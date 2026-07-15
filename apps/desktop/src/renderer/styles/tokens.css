@@ -1,0 +1,12 @@
+:root {
+  --bg: #0e0f13; --surface: #1a1c22; --fg: #f2f3f5; --primary: #5b8cff;
+  --tile: 180px; --font-base: 16px; --overscan: 0px; --focus-width: 3px; --gap: 16px;
+}
+:root[data-mode="handheld"] { --tile: 150px; --font-base: 17px; --overscan: 0px; --focus-width: 4px; --gap: 14px; }
+:root[data-mode="tv"] { --tile: 260px; --font-base: 24px; --overscan: 5vmin; --focus-width: 6px; --gap: 28px; }
+
+.focus-ring:focus-visible {
+  outline: var(--focus-width) solid var(--primary);
+  outline-offset: 2px; transform: scale(1.05); transition: transform 120ms ease;
+}
+/* Mouse clicks must not paint the big ring; :focus-visible already gates this. */

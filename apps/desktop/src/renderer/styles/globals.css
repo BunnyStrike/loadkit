@@ -1,0 +1,3 @@
+@tailwind base; @tailwind components; @tailwind utilities;
+html, body, #root { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-size: var(--font-base); }
+.app-shell { padding: var(--overscan); min-height: 100%; box-sizing: border-box; }
