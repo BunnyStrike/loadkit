@@ -4,14 +4,17 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig({
   main: { plugins: [externalizeDepsPlugin()] },
-  // Force CJS output (matches main's default) so the built file is named
-  // `index.js`, matching the path `src/main/index.ts` loads the preload
-  // from. With `"type": "module"` in package.json, electron-vite's default
-  // preload output format is ESM (`index.mjs`), which silently mismatches
-  // that hardcoded path.
+  // Force CJS output, emitted with a `.cjs` extension so the file's module
+  // system is unambiguous regardless of package.json's `"type": "module"`.
+  // Node/Electron classify extensionless-`.js` files by the nearest
+  // package.json `type` field — with `"type": "module"` that makes a plain
+  // `index.js` ESM, so the built `require('electron')` call would throw
+  // "require is not defined in ES module scope" and contextBridge would
+  // never run. `.cjs` always forces CommonJS regardless of `type`.
+  // `src/main/index.ts` loads this file from `../preload/index.cjs`.
   preload: {
     plugins: [externalizeDepsPlugin()],
-    build: { rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].js' } } },
+    build: { rollupOptions: { output: { format: 'cjs', entryFileNames: '[name].cjs' } } },
   },
   renderer: {
     resolve: { alias: { '@': resolve('src/renderer'), '@shared': resolve('src/shared') } },

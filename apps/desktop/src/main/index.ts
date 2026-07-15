@@ -4,7 +4,7 @@ import { join } from 'node:path';
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1280, height: 800, show: false,
-    webPreferences: { preload: join(__dirname, '../preload/index.js'), sandbox: false },
+    webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
   });
   win.on('ready-to-show', () => win.show());
   if (process.env['ELECTRON_RENDERER_URL']) {
