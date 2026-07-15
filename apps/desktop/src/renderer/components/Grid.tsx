@@ -3,10 +3,13 @@ import type { AppEntry } from '@shared/types';
 import { FocusableTile } from './FocusableTile';
 import { FocusProvider } from '../lib/FocusProvider';
 
-export function Grid({ entries, onSelect, onFocusEntry }: {
+export function Grid({ entries, onSelect, onFocusEntry, focusKey: focusKeyParam }: {
   entries: AppEntry[]; onSelect: (e: AppEntry) => void; onFocusEntry?: (e: AppEntry) => void;
+  focusKey?: string;
 }) {
-  const { ref, focusKey } = useFocusable({ trackChildren: true, saveLastFocusedChild: true });
+  const { ref, focusKey } = useFocusable({
+    focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
+  });
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="grid gap-[var(--gap)]"

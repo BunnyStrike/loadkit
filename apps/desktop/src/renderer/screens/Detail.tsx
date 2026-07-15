@@ -1,4 +1,5 @@
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useEffect } from 'react';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 
@@ -13,7 +14,10 @@ function Action({ label, disabled, onPress }: { label: string; disabled?: boolea
 }
 
 export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void }) {
-  const { ref, focusKey } = useFocusable({ trackChildren: true });
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell flex gap-8">

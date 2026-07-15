@@ -1,5 +1,6 @@
+import { useEffect } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { DisplayMode } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
@@ -22,7 +23,10 @@ function BackButton({ onPress }: { onPress: () => void }) {
 }
 
 export function Settings({ onBack }: { onBack?: () => void } = {}) {
-  const { ref, focusKey } = useFocusable({ trackChildren: true });
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [, setManual] = useAtom(manualModeAtom);
   const mode = useAtomValue(displayModeAtom);
   const modality = useAtomValue(modalityAtom);

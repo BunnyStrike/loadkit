@@ -25,6 +25,18 @@ export function App() {
   useEffect(() => { window.loadkit.getCatalog().then((c) => setEntries(parseCatalog(c))); }, []);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
+  useEffect(() => {
+    // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
+    // filter isTrusted — this must catch both a real hardware Escape and InputBridge's
+    // synthetic Escape (dispatched for the gamepad `back` intent), unlike the modality
+    // listener in useInput which correctly ignores synthetic keydowns.
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      setRoute((r) => (r.name === 'detail' || r.name === 'settings' ? { name: 'library' } : r));
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
   const onMenu = useCallback(
     () => setRoute((r) => (r.name === 'settings' ? { name: 'library' } : { name: 'settings' })),
     [],
