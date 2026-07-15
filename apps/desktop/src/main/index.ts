@@ -1,5 +1,7 @@
-import { app, BrowserWindow } from 'electron';
+import { app, BrowserWindow, ipcMain } from 'electron';
 import { join } from 'node:path';
+import { getPlatformInfo } from './platform';
+import { loadCatalog } from './catalog';
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -17,7 +19,11 @@ function createWindow(): void {
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
-  app.whenReady().then(createWindow);
+  app.whenReady().then(() => {
+    ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
+    ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
+    createWindow();
+  });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }

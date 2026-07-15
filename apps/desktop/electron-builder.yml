@@ -2,5 +2,7 @@ appId: com.loadkit.app
 productName: Loadkit
 directories: { output: release, buildResources: build }
 files: ["out/**/*", "package.json"]
+extraResources:
+  - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
 linux: { target: [AppImage, flatpak], category: Game }
 mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games }
