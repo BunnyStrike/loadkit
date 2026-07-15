@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily } from '@shared/types';
@@ -25,13 +25,17 @@ export function App() {
   useEffect(() => { window.loadkit.getCatalog().then((c) => setEntries(parseCatalog(c))); }, []);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
-  useInput(setFamily, () => setRoute({ name: 'settings' }));
+  const onMenu = useCallback(
+    () => setRoute((r) => (r.name === 'settings' ? { name: 'library' } : { name: 'settings' })),
+    [],
+  );
+  useInput(setFamily, onMenu);
 
   return (
     <>
       {route.name === 'library' && <Library entries={entries} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
       {route.name === 'detail' && <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })} />}
-      {route.name === 'settings' && <Settings />}
+      {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
       <ButtonHintBar family={family}
         hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
     </>

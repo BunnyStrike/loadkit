@@ -15,7 +15,13 @@ function ModeButton({ label, onPress }: { label: string; onPress: () => void }) 
     className={`focus-ring rounded bg-surface px-4 py-2 ${focused ? 'is-focused' : ''}`}>{label}</button>;
 }
 
-export function Settings() {
+function BackButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return <button ref={ref} onClick={onPress}
+    className={`focus-ring rounded bg-surface px-4 py-2 ${focused ? 'is-focused' : ''}`}>Back</button>;
+}
+
+export function Settings({ onBack }: { onBack?: () => void } = {}) {
   const { ref, focusKey } = useFocusable({ trackChildren: true });
   const [, setManual] = useAtom(manualModeAtom);
   const mode = useAtomValue(displayModeAtom);
@@ -32,9 +38,14 @@ export function Settings() {
           <dt className="opacity-60">Input</dt><dd>{modality}</dd>
           <dt className="opacity-60">Display mode</dt><dd data-testid="detected-mode">{mode}</dd>
         </dl>
-        <div className="flex gap-3">
+        <div className="mb-6 flex gap-3">
           {OPTIONS.map((o) => <ModeButton key={o.value} label={o.label} onPress={() => setManual(o.value)} />)}
         </div>
+        {onBack && (
+          <div className="flex gap-3">
+            <BackButton onPress={onBack} />
+          </div>
+        )}
       </div>
     </FocusProvider>
   );
