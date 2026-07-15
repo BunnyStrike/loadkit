@@ -1,18 +1,16 @@
-export type OSPlatform = 'linux' | 'win32' | 'darwin' | 'tv';
-
-export type InputModality = 'gamepad' | 'keyboard' | 'touch' | 'voice';
-
-export type DisplayMode = 'ui' | 'fullscreen' | 'windowed';
-
-export type NavIntent = 'launch' | 'settings' | 'search' | 'home' | 'catalog';
-
-export type GlyphFamily = 'symbols' | 'brands' | 'material';
+export type OSPlatform = 'linux' | 'macos' | 'windows';
+export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
+export type DisplayMode = 'desktop' | 'handheld' | 'tv';
+export type NavIntent =
+  | 'up' | 'down' | 'left' | 'right'
+  | 'confirm' | 'back' | 'altAction' | 'tabPrev' | 'tabNext' | 'menu';
+export type GlyphFamily = 'xbox' | 'playstation' | 'nintendo' | 'steamdeck' | 'generic';
 
 export interface PlatformInfo {
   os: OSPlatform;
-  arch: string;
-  inputModality: InputModality;
-  displayMode: DisplayMode;
+  isSteamDeck: boolean;
+  isGameMode: boolean;
+  screen: { width: number; height: number };
 }
 
 export interface AppEntry {
@@ -25,9 +23,6 @@ export interface AppEntry {
 }
 
 export interface LoadkitApi {
-  platform: () => Promise<PlatformInfo>;
-  catalog: {
-    list: () => Promise<AppEntry[]>;
-    launch: (id: string) => Promise<void>;
-  };
+  getCatalog(): Promise<AppEntry[]>;
+  getPlatformInfo(): Promise<PlatformInfo>;
 }
