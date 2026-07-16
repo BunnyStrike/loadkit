@@ -22,6 +22,8 @@ export interface AppEntry {
   subCategory?: string;
   heroUrl?: string;
   logoUrl?: string;
+  runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
+  installSource?: string;
 }
 
 export interface LoadkitApi {

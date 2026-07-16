@@ -26,5 +26,11 @@
   { "id": "crunchyroll", "name": "Crunchyroll", "url": "https://www.crunchyroll.com",
     "coverUrl": "covers/crunchyroll.png", "category": "Entertainment", "subCategory": "Anime" },
   { "id": "amazon-luna", "name": "Amazon Luna", "url": "https://luna.amazon.com",
-    "coverUrl": "covers/amazon-luna.png", "category": "Cloud Games", "subCategory": "Cloud" }
+    "coverUrl": "covers/amazon-luna.png", "category": "Cloud Games", "subCategory": "Cloud" },
+  { "id": "discord", "name": "Discord", "url": "", "coverUrl": "covers/discord.png",
+    "category": "Apps", "runnerType": "flatpak", "installSource": "com.discordapp.Discord" },
+  { "id": "obs", "name": "OBS Studio", "url": "", "coverUrl": "covers/obs.png",
+    "category": "Apps", "runnerType": "flatpak", "installSource": "com.obsproject.Studio" },
+  { "id": "retroarch", "name": "RetroArch", "url": "", "coverUrl": "covers/retroarch.png",
+    "category": "Apps", "runnerType": "flatpak", "installSource": "org.libretro.RetroArch" }
 ]

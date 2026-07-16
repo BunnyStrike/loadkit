@@ -6,6 +6,8 @@ const entrySchema = z.object({
   coverUrl: z.string(), category: z.string(), subCategory: z.string().optional(),
   heroUrl: z.string().optional(),
   logoUrl: z.string().optional(),
+  runnerType: z.enum(['web', 'flatpak', 'appimage', 'winget', 'exe', 'dmg', 'brew']).optional(),
+  installSource: z.string().optional(),
 });
 
 export function parseCatalog(raw: unknown): AppEntry[] {

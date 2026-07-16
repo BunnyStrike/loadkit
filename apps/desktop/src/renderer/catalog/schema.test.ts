@@ -24,4 +24,11 @@ describe('parseCatalog', () => {
     expect(out[0].heroUrl).toBe('h');
     expect(out[0].logoUrl).toBe('l');
   });
+  it('accepts runnerType + installSource', () => {
+    const raw = [{ id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps',
+      runnerType: 'flatpak', installSource: 'com.discordapp.Discord' }];
+    const out = parseCatalog(raw);
+    expect(out[0].runnerType).toBe('flatpak');
+    expect(out[0].installSource).toBe('com.discordapp.Discord');
+  });
 });
