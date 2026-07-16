@@ -4,6 +4,7 @@ import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily } from '@shared/types';
 import { parseCatalog } from './catalog/schema';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
+import { themeAtom } from './theme';
 import { useInput } from './input/useInput';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
@@ -22,10 +23,12 @@ export function App() {
   const setPlatform = useSetAtom(platformAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
+  const theme = useAtomValue(themeAtom);
 
   useEffect(() => { window.loadkit.getCatalog().then((c) => setEntries(parseCatalog(c))); }, []);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
+  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   useEffect(() => {
     // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
     // filter isTrusted — this must catch both a real hardware Escape and InputBridge's

@@ -36,8 +36,11 @@ body::before {
 
 #root { position: relative; z-index: 1; }
 
+/* Vertical safe-area only — horizontal padding comes from each screen's px-shell
+   (a `padding` shorthand here would zero the sides and, sitting after Tailwind's
+   utilities in the cascade, override px-shell). */
 .app-shell {
-  padding: var(--overscan) 0 0;
+  padding-block: var(--overscan);
   min-height: 100%;
   box-sizing: border-box;
 }

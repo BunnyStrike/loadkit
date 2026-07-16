@@ -5,6 +5,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { DisplayMode } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
+import { themeAtom, THEMES, type ThemeDef } from '../theme';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
@@ -33,6 +34,29 @@ function BackButton({ onPress }: { onPress: () => void }) {
   );
 }
 
+function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: boolean; onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} aria-label={theme.name}
+      className={`focus-ring relative flex w-[132px] flex-col gap-2.5 rounded-sm2 border p-2.5 text-left transition-colors
+        ${active ? 'border-accent' : 'border-line hover:border-line-strong'} ${focused ? 'is-focused' : ''}`}
+      style={{ background: theme.swatch.bg }}>
+      <div className="flex gap-1.5">
+        <span className="h-9 flex-1 rounded" style={{ background: theme.swatch.surface }} />
+        <span className="h-9 w-3.5 rounded" style={{ background: theme.swatch.accent, boxShadow: `0 0 10px ${theme.swatch.accent}66` }} />
+      </div>
+      <div className="flex items-center justify-between gap-1">
+        <span className="truncate font-display text-[0.76em] font-medium text-white/90">{theme.name}</span>
+        {theme.premium && (
+          <span className="shrink-0 rounded bg-white/12 px-1.5 py-0.5 text-[0.58em] font-semibold uppercase tracking-wide text-white/75">Pro</span>
+        )}
+      </div>
+      {active && <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full ring-2 ring-black/30"
+        style={{ background: theme.swatch.accent }} />}
+    </button>
+  );
+}
+
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
     <>
@@ -48,6 +72,7 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [manual, setManual] = useAtom(manualModeAtom);
+  const [theme, setTheme] = useAtom(themeAtom);
   const mode = useAtomValue(displayModeAtom);
   const modality = useAtomValue(modalityAtom);
   const platform = useAtomValue(platformAtom);
@@ -57,6 +82,16 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
       <div ref={ref} className="app-shell max-w-3xl px-shell pt-10">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Theme</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">Skin the whole app. More themes — and premium packs — coming.</p>
+          <div className="flex flex-wrap gap-3">
+            {THEMES.map((t) => (
+              <ThemeSwatch key={t.id} theme={t} active={theme === t.id} onPress={() => setTheme(t.id)} />
+            ))}
+          </div>
+        </section>
 
         <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
           <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Display mode</h2>
