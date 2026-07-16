@@ -12,7 +12,15 @@ function deps(over = {}) {
     run: vi.fn((_c: string, a: string[]) => ({ status: a[0] === 'info' ? 0 : 0 })),
     spawnStream: vi.fn(() => fakeStream(0)),
     spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
-    appImage: { fetch: vi.fn(), ensureDir: vi.fn(), writeChunk: vi.fn(), chmod: vi.fn(), remove: vi.fn(), exists: vi.fn(() => false) },
+    appImage: {
+      fetch: vi.fn(),
+      ensureDir: vi.fn(),
+      writeChunk: vi.fn(),
+      chmod: vi.fn(),
+      remove: vi.fn(),
+      exists: vi.fn(() => false),
+      createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => '') })),
+    },
     emit: vi.fn(),
     ...over,
   };
@@ -22,7 +30,7 @@ describe('installer', () => {
   it('isInstalled(flatpak) uses flatpak info', () => {
     const d = deps();
     expect(createInstaller(d).isInstalled(flatpakEntry as any)).toBe(true);
-    expect(d.run).toHaveBeenCalledWith('flatpak', ['info', 'com.discordapp.Discord']);
+    expect(d.run).toHaveBeenCalledWith('flatpak', ['info', '--', 'com.discordapp.Discord']);
   });
   it('install(flatpak) runs install, emits progress with the entry id, returns ok', async () => {
     const d = deps();

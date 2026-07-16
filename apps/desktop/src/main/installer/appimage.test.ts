@@ -5,6 +5,12 @@ import type { AppImageDeps } from './appimage';
 async function* body(chunks: Uint8Array[]) { for (const c of chunks) yield c; }
 const chunk = (n: number) => new Uint8Array(n);
 
+const GOOD_SHA = 'abc123';
+
+function fakeHasher(digest = GOOD_SHA) {
+  return { update: vi.fn(), digest: vi.fn(() => digest) };
+}
+
 function fakeDeps(over: Partial<AppImageDeps> = {}): AppImageDeps & { written: number } {
   const state = { written: 0 };
   return {
@@ -15,6 +21,7 @@ function fakeDeps(over: Partial<AppImageDeps> = {}): AppImageDeps & { written: n
     chmod: vi.fn(),
     remove: vi.fn(),
     exists: vi.fn(() => false),
+    createHash: vi.fn(() => fakeHasher()),
     get _w() { return state.written; },
     ...over,
   } as any;
@@ -24,22 +31,55 @@ describe('appimage', () => {
   it('appImagePath → ~/Applications/<name>.AppImage', () => {
     expect(appImagePath('OBS Studio', '/home/deck')).toBe('/home/deck/Applications/OBS Studio.AppImage');
   });
+  it('appImagePath throws on a traversal name', () => {
+    expect(() => appImagePath('../../etc/cron.d/x', '/home/deck')).toThrow(/invalid app name|path escape/);
+  });
+  it('appImagePath throws on a leading-dot name', () => {
+    expect(() => appImagePath('..secret', '/home/deck')).toThrow(/invalid app name|path escape/);
+  });
+  it('appImagePath sanitizes slashes/special chars and stays under Applications', () => {
+    const p = appImagePath('foo/bar:baz', '/home/deck');
+    expect(p).toBe('/home/deck/Applications/foo_bar_baz.AppImage');
+    expect(p.startsWith('/home/deck/Applications/')).toBe(true);
+  });
   it('isAppImageInstalled reflects exists()', () => {
     expect(isAppImageInstalled('/p', () => true)).toBe(true);
   });
-  it('downloadAppImage streams byte-progress, writes, chmods +x, resolves ok', async () => {
+  it('downloadAppImage streams byte-progress, writes, chmods +x, resolves ok on sha256 match', async () => {
     const seen: (number | null)[] = [];
-    const deps = fakeDeps();
-    const res = await downloadAppImage('http://x/app.AppImage', '/home/deck/Applications/app.AppImage', deps, (p) => seen.push(p.percent));
+    const deps = fakeDeps({ createHash: vi.fn(() => fakeHasher(GOOD_SHA)) });
+    const res = await downloadAppImage('https://x/app.AppImage', '/home/deck/Applications/app.AppImage', GOOD_SHA, deps, (p) => seen.push(p.percent));
     expect(res.ok).toBe(true);
     expect(deps.chmod).toHaveBeenCalledWith('/home/deck/Applications/app.AppImage', 0o755);
     expect(seen).toEqual([50, 100]); // 50/100 then 100/100
   });
   it('downloadAppImage returns ok:false + removes partial on !res.ok', async () => {
     const deps = fakeDeps({ fetch: vi.fn(async () => ({ ok: false, status: 404, contentLength: null, body: body([]) })) });
-    const res = await downloadAppImage('http://x', '/p', deps, () => {});
+    const res = await downloadAppImage('https://x', '/p', GOOD_SHA, deps, () => {});
     expect(res.ok).toBe(false);
     expect(deps.remove).toHaveBeenCalledWith('/p');
+  });
+  it('downloadAppImage rejects a non-https URL without fetching', async () => {
+    const deps = fakeDeps();
+    const res = await downloadAppImage('http://x/app.AppImage', '/p', GOOD_SHA, deps, () => {});
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/https/i);
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+  it('downloadAppImage rejects a missing sha256 without fetching', async () => {
+    const deps = fakeDeps();
+    const res = await downloadAppImage('https://x/app.AppImage', '/p', undefined, deps, () => {});
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/sha256/i);
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+  it('downloadAppImage on sha256 mismatch removes the file, does NOT chmod, returns ok:false', async () => {
+    const deps = fakeDeps({ createHash: vi.fn(() => fakeHasher('deadbeef')) });
+    const res = await downloadAppImage('https://x/app.AppImage', '/p', GOOD_SHA, deps, () => {});
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/sha256 mismatch/i);
+    expect(deps.remove).toHaveBeenCalledWith('/p');
+    expect(deps.chmod).not.toHaveBeenCalled();
   });
   it('runAppImage spawns the file detached with an error handler', () => {
     const child = { on: vi.fn(), unref: vi.fn() };
