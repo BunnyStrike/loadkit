@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { DisplayMode } from '@shared/types';
@@ -10,16 +11,35 @@ const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Handheld', value: 'handheld' }, { label: 'TV', value: 'tv' },
 ];
 
-function ModeButton({ label, onPress }: { label: string; onPress: () => void }) {
+function ModeButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
   const { ref, focused } = useFocusable({ onEnterPress: onPress });
-  return <button ref={ref} onClick={onPress}
-    className={`focus-ring rounded bg-surface px-4 py-2 ${focused ? 'is-focused' : ''}`}>{label}</button>;
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring rounded-sm2 px-4 py-2 font-display text-[0.8em] font-medium uppercase tracking-wide transition-colors
+        ${active ? 'bg-accent text-accent-ink' : 'border border-line bg-surface text-muted hover:text-fg'} ${focused ? 'is-focused' : ''}`}>
+      {label}
+    </button>
+  );
 }
 
 function BackButton({ onPress }: { onPress: () => void }) {
   const { ref, focused } = useFocusable({ onEnterPress: onPress });
-  return <button ref={ref} onClick={onPress}
-    className={`focus-ring rounded bg-surface px-4 py-2 ${focused ? 'is-focused' : ''}`}>Back</button>;
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Back
+    </button>
+  );
+}
+
+function Row({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <>
+      <dt className="text-muted">{label}</dt>
+      <dd className="font-medium text-fg">{value}</dd>
+    </>
+  );
 }
 
 export function Settings({ onBack }: { onBack?: () => void } = {}) {
@@ -27,29 +47,45 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
     focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
-  const [, setManual] = useAtom(manualModeAtom);
+  const [manual, setManual] = useAtom(manualModeAtom);
   const mode = useAtomValue(displayModeAtom);
   const modality = useAtomValue(modalityAtom);
   const platform = useAtomValue(platformAtom);
+
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell">
-        <h1 className="mb-4 text-2xl font-bold">Settings</h1>
-        <dl className="mb-6 grid grid-cols-[10rem_auto] gap-y-1">
-          <dt className="opacity-60">OS</dt><dd>{platform.os}</dd>
-          <dt className="opacity-60">Steam Deck</dt><dd>{String(platform.isSteamDeck)}</dd>
-          <dt className="opacity-60">Game Mode</dt><dd>{String(platform.isGameMode)}</dd>
-          <dt className="opacity-60">Input</dt><dd>{modality}</dd>
-          <dt className="opacity-60">Display mode</dt><dd data-testid="detected-mode">{mode}</dd>
-        </dl>
-        <div className="mb-6 flex gap-3">
-          {OPTIONS.map((o) => <ModeButton key={o.value} label={o.label} onPress={() => setManual(o.value)} />)}
-        </div>
-        {onBack && (
-          <div className="flex gap-3">
-            <BackButton onPress={onBack} />
+      <div ref={ref} className="app-shell max-w-3xl px-shell pt-10">
+        <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
+        <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Display mode</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
+            Density preset. <span className="text-fg">Auto</span> reads your device; override it to preview the couch or handheld feel.
+          </p>
+          <div className="flex flex-wrap gap-2.5">
+            {OPTIONS.map((o) => (
+              <ModeButton key={o.value} label={o.label} active={manual === o.value} onPress={() => setManual(o.value)} />
+            ))}
           </div>
-        )}
+          <p className="mt-4 text-[0.8em] text-muted-2">
+            Currently showing:{' '}
+            <span data-testid="detected-mode" className="font-display font-semibold text-accent">{mode}</span>
+          </p>
+        </section>
+
+        <section className="mb-6 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="mb-4 font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">System</h2>
+          <dl className="grid grid-cols-[9rem_auto] gap-y-3 text-[0.88em]">
+            <Row label="OS" value={platform.os} />
+            <Row label="Steam Deck" value={String(platform.isSteamDeck)} />
+            <Row label="Game Mode" value={String(platform.isGameMode)} />
+            <Row label="Input" value={modality} />
+            <Row label="Resolved mode" value={mode} />
+          </dl>
+        </section>
+
+        {onBack && <BackButton onPress={onBack} />}
       </div>
     </FocusProvider>
   );
