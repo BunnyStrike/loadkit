@@ -17,8 +17,8 @@
     "@noriginmedia/norigin-spatial-navigation": "^3.2.1",
     "crc": "^4.3.2",
     "jotai": "^2.10.0",
-    "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react": "19.2.4",
+    "react-dom": "19.2.4",
     "zod": "^3.23.8"
   },
   "devDependencies": {
@@ -26,8 +26,8 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^22.10.0",
-    "@types/react": "^18.3.11",
-    "@types/react-dom": "^18.3.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^4.3.2",
     "autoprefixer": "^10.4.20",
     "electron": "33.2.1",
