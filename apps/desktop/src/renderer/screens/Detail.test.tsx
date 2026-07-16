@@ -86,4 +86,26 @@ describe('Detail', () => {
     expect((screen.getByRole('button', { name: 'Launch' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(false);
   });
+
+  it('installable entry shows Install; installing shows progress; then Launch + Uninstall', async () => {
+    let progressCb: ((p: any) => void) | null = null;
+    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
+      isAddedToSteam: async () => false,
+      isInstalled: vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true),
+      installApp: vi.fn(async () => ({ ok: true })),
+      uninstallApp: vi.fn(async () => {}),
+      launchApp: vi.fn(),
+      onInstallProgress: (cb: any) => { progressCb = cb; return () => {}; },
+    };
+    render(<Detail entry={entry as any} onBack={() => {}} />);
+    const install = await screen.findByRole('button', { name: 'Install' });
+    install.click();
+    (progressCb as ((p: any) => void) | null)?.({ id: 'discord', phase: 'install', percent: 42 });
+    await screen.findByText(/42%/);
+    await screen.findByRole('button', { name: 'Launch' });
+    expect(await screen.findByRole('button', { name: 'Uninstall' })).toBeTruthy();
+    expect((window as any).loadkit.installApp).toHaveBeenCalledWith(expect.objectContaining({ id: 'discord' }));
+  });
 });

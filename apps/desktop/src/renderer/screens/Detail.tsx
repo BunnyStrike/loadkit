@@ -31,6 +31,10 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
   const [note, setNote] = useState<string | null>(null);
   const [chrome, setChrome] = useState<'present' | 'missing' | 'n/a'>('n/a');
   const [steamInstalled, setSteamInstalled] = useState(true);
+  const [installed, setInstalled] = useState(false);
+  const [percent, setPercent] = useState<number | null>(null);
+  const installing = percent !== null;
+  const isInstallable = entry.runnerType === 'flatpak' || entry.runnerType === 'appimage';
 
   useEffect(() => {
     if (!window.loadkit) return;
@@ -41,6 +45,11 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     });
     window.loadkit.isAddedToSteam(entry).then(setAdded);
   }, [entry]);
+
+  useEffect(() => {
+    if (!window.loadkit || !isInstallable) return;
+    window.loadkit.isInstalled(entry).then(setInstalled).catch(() => {});
+  }, [entry, isInstallable]);
 
   async function onAdd() {
     if (!window.loadkit) return;
@@ -80,6 +89,46 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     }
   }
 
+  async function onInstall() {
+    if (!window.loadkit) return;
+    const unsub = window.loadkit.onInstallProgress((p) => {
+      if (p.id === entry.id) setPercent(p.percent ?? 0);
+    });
+    setPercent(0);
+    try {
+      const r = await window.loadkit.installApp(entry);
+      if (r.ok) {
+        setInstalled(await window.loadkit.isInstalled(entry));
+      } else {
+        setNote(r.error ?? 'Install failed.');
+      }
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
+    } finally {
+      setPercent(null);
+      unsub();
+    }
+  }
+
+  async function onUninstall() {
+    if (!window.loadkit) return;
+    try {
+      await window.loadkit.uninstallApp(entry);
+      setInstalled(false);
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
+    }
+  }
+
+  function onLaunchApp() {
+    if (!window.loadkit) return;
+    try {
+      window.loadkit.launchApp(entry);
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
+    }
+  }
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell flex gap-8">
@@ -88,12 +137,30 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
           <h1 className="text-3xl font-bold">{entry.name}</h1>
           <p className="mt-1 opacity-70">{entry.category}{entry.subCategory ? ` · ${entry.subCategory}` : ''}</p>
           <div className="mt-6 flex gap-3">
-            {added
-              ? <Action label="Remove from Steam" onPress={onRemove} />
-              : <Action label="Add to Steam" onPress={onAdd} disabled={!steamInstalled} />}
-            <Action label="Launch" onPress={onLaunch} disabled={!steamInstalled} />
-            <Action label="Back" onPress={onBack} />
+            {isInstallable ? (
+              <>
+                {installing ? null
+                  : installed
+                    ? (
+                      <>
+                        <Action label="Launch" onPress={onLaunchApp} />
+                        <Action label="Uninstall" onPress={onUninstall} />
+                      </>
+                    )
+                    : <Action label="Install" onPress={onInstall} />}
+                <Action label="Back" onPress={onBack} />
+              </>
+            ) : (
+              <>
+                {added
+                  ? <Action label="Remove from Steam" onPress={onRemove} />
+                  : <Action label="Add to Steam" onPress={onAdd} disabled={!steamInstalled} />}
+                <Action label="Launch" onPress={onLaunch} disabled={!steamInstalled} />
+                <Action label="Back" onPress={onBack} />
+              </>
+            )}
           </div>
+          {isInstallable && installing && <p className="mt-3 opacity-80">Installing… {percent}%</p>}
           {note && <p className="mt-3 opacity-80">{note}</p>}
         </div>
       </div>
