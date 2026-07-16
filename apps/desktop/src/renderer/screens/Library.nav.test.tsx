@@ -17,10 +17,11 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
     render(<Library entries={entries} onOpen={onOpen} />);
 
     await waitFor(() => expect(focusedTile()).toBeTruthy());
-    expect(focusedTile()!.textContent).toBe('Netflix');
+    // The tile text includes the decorative CoverArt initials ("N") plus the name.
+    expect(focusedTile()!.textContent).toContain('Netflix');
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-    await waitFor(() => expect(focusedTile()!.textContent).toBe('Spotify'));
+    await waitFor(() => expect(focusedTile()!.textContent).toContain('Spotify'));
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await waitFor(() => expect(onOpen).toHaveBeenCalledOnce());

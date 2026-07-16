@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
+import { CoverArt } from '../components/CoverArt';
 
 function Action({ label, disabled, onPress }: { label: string; disabled?: boolean; onPress?: () => void }) {
   const { ref, focused } = useFocusable({ focusable: !disabled, onEnterPress: onPress });
@@ -132,7 +133,7 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell flex gap-8">
-        <div className="aspect-[2/3] w-64 shrink-0 rounded-lg bg-black/40" aria-hidden />
+        <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-64 shrink-0 rounded-lg" />
         <div>
           <h1 className="text-3xl font-bold">{entry.name}</h1>
           <p className="mt-1 opacity-70">{entry.category}{entry.subCategory ? ` · ${entry.subCategory}` : ''}</p>
