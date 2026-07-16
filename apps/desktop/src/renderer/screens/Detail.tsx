@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -18,6 +18,43 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
+  const [added, setAdded] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const [chrome, setChrome] = useState<'present' | 'missing' | 'n/a'>('n/a');
+
+  useEffect(() => {
+    if (!window.loadkit) return;
+    window.loadkit.getSteamStatus().then((s) => setChrome(s.chrome));
+    window.loadkit.isAddedToSteam(entry).then(setAdded);
+  }, [entry]);
+
+  async function onAdd() {
+    if (!window.loadkit) return;
+    if (chrome === 'missing') {
+      setNote('Netflix needs Chrome for DRM. Installing…');
+      await window.loadkit.installChrome();
+      setChrome('present');
+    }
+    const res = await window.loadkit.addToSteam(entry);
+    setAdded(res.added);
+    setNote(res.needsSteamRestart
+      ? 'Added — restart Steam (or return to Desktop and back) to see it.'
+      : 'Added to Steam.');
+  }
+
+  async function onRemove() {
+    if (!window.loadkit) return;
+    await window.loadkit.removeFromSteam(entry);
+    setAdded(false);
+    setNote('Removed from Steam.');
+  }
+
+  function onLaunch() {
+    if (!window.loadkit) return;
+    window.loadkit.launchExternal(entry);
+  }
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell flex gap-8">
@@ -25,12 +62,14 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
         <div>
           <h1 className="text-3xl font-bold">{entry.name}</h1>
           <p className="mt-1 opacity-70">{entry.category}{entry.subCategory ? ` · ${entry.subCategory}` : ''}</p>
-          <p className="mt-4 max-w-prose opacity-80">Launchable shortcut. Install and Add-to-Steam arrive in later slices.</p>
           <div className="mt-6 flex gap-3">
-            <Action label="Add to Steam" disabled />
-            <Action label="Install" disabled />
+            {added
+              ? <Action label="Remove from Steam" onPress={onRemove} />
+              : <Action label="Add to Steam" onPress={onAdd} />}
+            <Action label="Launch" onPress={onLaunch} />
             <Action label="Back" onPress={onBack} />
           </div>
+          {note && <p className="mt-3 opacity-80">{note}</p>}
         </div>
       </div>
     </FocusProvider>
