@@ -11,10 +11,22 @@ export function FocusableTile({ entry, onSelect, onFocus }: {
   });
   return (
     <button ref={ref} data-focusable="true" onClick={() => onSelect(entry)}
-      className={`focus-ring rounded-lg bg-surface p-2 text-left ${focused ? 'is-focused' : ''}`}
+      className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
+        transition-colors hover:border-line-strong ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
-      <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full rounded" />
-      <div className="mt-2 truncate">{entry.name}</div>
+      <div className="relative">
+        <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full" />
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
+          bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
+        <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
+          px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-sm">
+          {entry.category}
+        </span>
+        <div className="absolute inset-x-0 bottom-0 p-2.5">
+          <div className="truncate font-display text-[0.92em] font-semibold leading-tight text-fg">{entry.name}</div>
+          {entry.subCategory && <div className="truncate text-[0.72em] text-muted">{entry.subCategory}</div>}
+        </div>
+      </div>
     </button>
   );
 }

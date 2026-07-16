@@ -19,10 +19,17 @@ function SearchField({ value, onChange, modality, onOpenOsk }: {
     focusKey: 'library-search', onEnterPress: openIfGamepad, onFocus: openIfGamepad,
   });
   return (
-    <input ref={ref} data-searchfield="true"
-      className={`focus-ring mb-4 w-full max-w-md rounded bg-surface px-3 py-2 ${focused ? 'is-focused' : ''}`}
-      placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)}
-      onFocus={openIfGamepad} />
+    <div className={`focus-ring flex w-full max-w-xs items-center gap-2.5 rounded-sm2 border border-line
+      bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 transition-colors ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+        className="shrink-0 text-muted-2" aria-hidden>
+        <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
+      </svg>
+      <input ref={ref} data-searchfield="true"
+        className="w-full bg-transparent text-[0.9em] outline-none placeholder:text-muted-2"
+        placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)}
+        onFocus={openIfGamepad} />
+    </div>
   );
 }
 
@@ -33,6 +40,17 @@ export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: 
   const filtered = useMemo(
     () => entries.filter((e) => e.name.toLowerCase().includes(query.toLowerCase())),
     [entries, query]);
+
+  // Group by category (first-appearance order) for the browse view.
+  const groups = useMemo(() => {
+    const order: string[] = [];
+    const map = new Map<string, AppEntry[]>();
+    for (const e of entries) {
+      if (!map.has(e.category)) { map.set(e.category, []); order.push(e.category); }
+      map.get(e.category)!.push(e);
+    }
+    return order.map((cat) => ({ cat, items: map.get(cat)! }));
+  }, [entries]);
 
   const { ref, focusKey } = useFocusable({
     focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true,
@@ -62,15 +80,42 @@ export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: 
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell">
-        <h1 className="mb-4 text-2xl font-bold">Library</h1>
-        <SearchField value={query} onChange={setQuery} modality={modality} onOpenOsk={() => setOsk(true)} />
+      <div ref={ref} className="app-shell px-shell pt-8">
+        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
+            <p className="mt-2 text-[0.85em] text-muted">
+              {entries.length} {entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch
+            </p>
+          </div>
+          <SearchField value={query} onChange={setQuery} modality={modality} onOpenOsk={() => setOsk(true)} />
+        </div>
+
         {osk && (
-          <div className="mb-4"><VirtualKeyboard value={query} onChange={setQuery} onClose={() => setOsk(false)} /></div>
+          <div className="mb-6 max-w-md"><VirtualKeyboard value={query} onChange={setQuery} onClose={() => setOsk(false)} /></div>
         )}
-        {filtered.length === 0
-          ? <p className="opacity-60">No results.</p>
-          : <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} />}
+
+        {query ? (
+          filtered.length === 0 ? (
+            <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
+              <p className="font-display text-[1.05em] text-fg">No results.</p>
+              <p className="mt-1 text-[0.85em] text-muted">Nothing matches &ldquo;{query}&rdquo;.</p>
+            </div>
+          ) : (
+            <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} />
+          )
+        ) : (
+          groups.map((g, i) => (
+            <section key={g.cat} className="mb-10">
+              <div className="mb-3.5 flex items-center gap-3">
+                <h2 className="font-display text-[1em] font-semibold uppercase tracking-[0.14em] text-fg">{g.cat}</h2>
+                <span className="rounded-full bg-surface px-2 py-0.5 text-[0.68em] text-muted-2">{g.items.length}</span>
+                <span className="h-px flex-1 bg-line" />
+              </div>
+              <Grid focusKey={i === 0 ? GRID_FOCUS_KEY : `grid-${g.cat}`} entries={g.items} onSelect={onOpen} />
+            </section>
+          ))
+        )}
       </div>
     </FocusProvider>
   );

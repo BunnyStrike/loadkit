@@ -19,11 +19,16 @@ export function CoverArt({ name, src, className }: { name: string; src?: string;
   return (
     <div
       className={`relative overflow-hidden ${className ?? ''}`}
-      style={{ background: `linear-gradient(140deg, hsl(${hue} 52% 34%), hsl(${(hue + 40) % 360} 58% 16%))` }}
+      style={{
+        background: `radial-gradient(120% 100% at 25% 15%, hsl(${hue} 62% 30%), hsl(${(hue + 44) % 360} 60% 12%) 70%)`,
+      }}
       aria-hidden
     >
-      <span className="absolute inset-0 grid place-items-center font-bold text-white/85"
-        style={{ fontSize: 'clamp(1.5rem, 22%, 3rem)' }}>
+      {/* diagonal sheen for depth */}
+      <div className="absolute inset-0 opacity-40"
+        style={{ background: 'linear-gradient(125deg, rgba(255,255,255,0.14), transparent 42%)' }} />
+      <span className="absolute inset-0 grid place-items-center font-display font-bold text-white/80"
+        style={{ fontSize: 'clamp(1.6rem, 26%, 3.4rem)', letterSpacing: '0.04em', textShadow: '0 2px 14px rgba(0,0,0,0.4)' }}>
         {initials}
       </span>
       {src && !failed && (
