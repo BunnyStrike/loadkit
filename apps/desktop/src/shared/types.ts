@@ -58,3 +58,5 @@ export interface InstallResult {
   ok: boolean;
   error?: string;
 }
+export type InstallPhase = 'download' | 'install' | 'done' | 'error';
+export interface InstallProgress { id: string; phase: InstallPhase; percent: number | null; line?: string }
