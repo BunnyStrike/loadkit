@@ -4,14 +4,26 @@ import type { AppEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { CoverArt } from '../components/CoverArt';
 
-function Action({ label, disabled, onPress }: { label: string; disabled?: boolean; onPress?: () => void }) {
+function Action({ label, disabled, onPress, variant = 'secondary' }: {
+  label: string; disabled?: boolean; onPress?: () => void; variant?: 'primary' | 'secondary';
+}) {
   const { ref, focused } = useFocusable({ focusable: !disabled, onEnterPress: onPress });
+  const styles = variant === 'primary'
+    ? 'bg-accent text-accent-ink hover:brightness-110 shadow-[0_0_20px_-4px_var(--accent-glow)]'
+    : 'border border-line-strong bg-surface text-fg hover:bg-surface-2';
   return (
     <button ref={ref} disabled={disabled} onClick={onPress}
-      className={`focus-ring rounded bg-primary px-4 py-2 disabled:opacity-40 ${focused ? 'is-focused' : ''}`}>
+      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
+        transition disabled:opacity-40 ${styles} ${focused ? 'is-focused' : ''}`}>
       {label}
     </button>
   );
+}
+
+function subtitle(entry: AppEntry): string {
+  if (entry.runnerType === 'flatpak') return `Flatpak${entry.installSource ? ` · ${entry.installSource}` : ''}`;
+  if (entry.runnerType === 'appimage') return 'AppImage';
+  return 'Streaming shortcut · opens in your browser, add it to Steam to launch from Game Mode';
 }
 
 function friendlyErrorNote(err: unknown): string {
@@ -132,37 +144,74 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell flex gap-8">
-        <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-64 shrink-0 rounded-lg" />
-        <div>
-          <h1 className="text-3xl font-bold">{entry.name}</h1>
-          <p className="mt-1 opacity-70">{entry.category}{entry.subCategory ? ` · ${entry.subCategory}` : ''}</p>
-          <div className="mt-6 flex gap-3">
-            {isInstallable ? (
-              <>
-                {installing ? null
-                  : installed
-                    ? (
-                      <>
-                        <Action label="Launch" onPress={onLaunchApp} />
-                        <Action label="Uninstall" onPress={onUninstall} />
-                      </>
-                    )
-                    : <Action label="Install" onPress={onInstall} />}
-                <Action label="Back" onPress={onBack} />
-              </>
-            ) : (
-              <>
-                {added
-                  ? <Action label="Remove from Steam" onPress={onRemove} />
-                  : <Action label="Add to Steam" onPress={onAdd} disabled={!steamInstalled} />}
-                <Action label="Launch" onPress={onLaunch} disabled={!steamInstalled} />
-                <Action label="Back" onPress={onBack} />
-              </>
+      <div ref={ref} className="app-shell relative min-h-full">
+        {/* cinematic backdrop derived from the cover */}
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
+          <CoverArt name={entry.name} src={entry.coverUrl}
+            className="absolute -inset-[12%] scale-110 opacity-25 blur-3xl" />
+          <div className="absolute inset-0 bg-gradient-to-t from-bg via-[rgba(11,13,17,0.86)] to-[rgba(11,13,17,0.55)]" />
+        </div>
+
+        <div className="relative z-10 flex gap-10 px-shell pt-10">
+          <div className="shrink-0">
+            <CoverArt name={entry.name} src={entry.coverUrl}
+              className="aspect-[2/3] w-60 rounded-tile border border-line-strong shadow-[0_24px_60px_-16px_rgba(0,0,0,0.8)]" />
+          </div>
+
+          <div className="max-w-xl pt-1">
+            <div className="mb-3 flex items-center gap-2">
+              <span className="rounded-full border border-line bg-surface/70 px-2.5 py-0.5 text-[0.66em] font-medium uppercase tracking-wider text-muted">
+                {entry.category}
+              </span>
+              {entry.subCategory && <span className="text-[0.75em] text-muted-2">{entry.subCategory}</span>}
+            </div>
+            <h1 className="font-display text-[2.6em] font-bold leading-none tracking-tight">{entry.name}</h1>
+            <p className="mt-4 max-w-md text-[0.9em] leading-relaxed text-muted">{subtitle(entry)}</p>
+
+            <div className="mt-7 flex flex-wrap gap-3">
+              {isInstallable ? (
+                <>
+                  {installing ? null
+                    : installed
+                      ? (
+                        <>
+                          <Action label="Launch" variant="primary" onPress={onLaunchApp} />
+                          <Action label="Uninstall" onPress={onUninstall} />
+                        </>
+                      )
+                      : <Action label="Install" variant="primary" onPress={onInstall} />}
+                  <Action label="Back" onPress={onBack} />
+                </>
+              ) : (
+                <>
+                  {added
+                    ? <Action label="Remove from Steam" onPress={onRemove} />
+                    : <Action label="Add to Steam" variant="primary" onPress={onAdd} disabled={!steamInstalled} />}
+                  <Action label="Launch" variant={added ? 'primary' : 'secondary'} onPress={onLaunch} disabled={!steamInstalled} />
+                  <Action label="Back" onPress={onBack} />
+                </>
+              )}
+            </div>
+
+            {isInstallable && installing && (
+              <div className="mt-7 max-w-sm">
+                <div className="mb-2 flex justify-between text-[0.78em]">
+                  <span className="text-muted">Installing…</span>
+                  <span className="font-display font-semibold text-accent">{percent}%</span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-surface-2">
+                  <div className="h-full rounded-full bg-accent shadow-[0_0_12px_var(--accent-glow)] transition-[width] duration-300"
+                    style={{ width: `${percent}%` }} />
+                </div>
+              </div>
+            )}
+
+            {note && (
+              <p className="mt-6 inline-block rounded-sm2 border border-line bg-surface/60 px-4 py-2.5 text-[0.85em] text-muted">
+                {note}
+              </p>
             )}
           </div>
-          {isInstallable && installing && <p className="mt-3 opacity-80">Installing… {percent}%</p>}
-          {note && <p className="mt-3 opacity-80">{note}</p>}
         </div>
       </div>
     </FocusProvider>
