@@ -77,7 +77,10 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           child.stdout?.on('data', (d) => cb(String(d)));
           child.stderr?.on('data', (d) => cb(String(d)));
         },
-        onClose: (cb) => child.on('close', (code) => cb(code)),
+        onClose: (cb) => {
+          child.on('close', (code) => cb(code));
+          child.on('error', (err) => { console.error('[loadkit] install spawn error', err); cb(null); });
+        },
       };
     },
     spawn: (c, a, o) => spawn(c, a, o),
