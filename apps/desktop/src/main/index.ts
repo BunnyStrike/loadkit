@@ -1,6 +1,15 @@
 import { app, BrowserWindow, ipcMain, nativeImage } from 'electron';
 import { join } from 'node:path';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import {
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  appendFileSync,
+  chmodSync,
+} from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { getPlatformInfo } from './platform';
@@ -9,6 +18,8 @@ import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
+import { createInstaller } from './installer/index';
+import type { InstallProgress } from '../shared/types';
 
 const REMOTE_URL_RE = /^https?:\/\//i;
 
@@ -54,6 +65,42 @@ function buildSteamService() {
   });
 }
 
+function buildInstaller(emit: (p: InstallProgress) => void) {
+  return createInstaller({
+    platform: process.platform,
+    home: os.homedir(),
+    run: (c, a) => spawnSync(c, a),
+    spawnStream: (c, a) => {
+      const child = spawn(c, a);
+      return {
+        onStdout: (cb) => {
+          child.stdout?.on('data', (d) => cb(String(d)));
+          child.stderr?.on('data', (d) => cb(String(d)));
+        },
+        onClose: (cb) => child.on('close', (code) => cb(code)),
+      };
+    },
+    spawn: (c, a, o) => spawn(c, a, o),
+    appImage: {
+      fetch: async (url) => {
+        const res = await fetch(url, { signal: AbortSignal.timeout(600000) });
+        return {
+          ok: res.ok,
+          status: res.status,
+          contentLength: Number(res.headers.get('content-length')) || null,
+          body: res.body as AsyncIterable<Uint8Array>,
+        };
+      },
+      ensureDir: (d) => mkdirSync(d, { recursive: true }),
+      writeChunk: (p, chunk) => appendFileSync(p, Buffer.from(chunk)),
+      chmod: (p, mode) => chmodSync(p, mode),
+      remove: (p) => { if (existsSync(p)) rmSync(p); },
+      exists: existsSync,
+    },
+    emit,
+  });
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1280, height: 800, show: false,
@@ -79,6 +126,12 @@ else {
     ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
     ipcMain.handle('loadkit:launchExternal', (_e, entry) => launchExternal(entry, process.platform, spawn));
     ipcMain.handle('loadkit:installChrome', () => installChromeFlatpak((c, a) => spawnSync(c, a)));
+    ipcMain.handle('loadkit:isInstalled', (_e, entry) => buildInstaller(() => {}).isInstalled(entry));
+    ipcMain.handle('loadkit:installApp', (e, entry) =>
+      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry)
+    );
+    ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
+    ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
     createWindow();
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

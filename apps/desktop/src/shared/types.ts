@@ -35,6 +35,11 @@ export interface LoadkitApi {
   removeFromSteam(entry: AppEntry): Promise<void>;
   launchExternal(entry: AppEntry): Promise<void>;
   installChrome(): Promise<InstallResult>;
+  isInstalled(entry: AppEntry): Promise<boolean>;
+  installApp(entry: AppEntry): Promise<InstallResult>;
+  uninstallApp(entry: AppEntry): Promise<void>;
+  launchApp(entry: AppEntry): Promise<void>;
+  onInstallProgress(cb: (p: InstallProgress) => void): () => void;
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)
