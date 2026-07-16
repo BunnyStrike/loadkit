@@ -13,6 +13,14 @@ function Action({ label, disabled, onPress }: { label: string; disabled?: boolea
   );
 }
 
+function friendlyErrorNote(err: unknown): string {
+  const message = err instanceof Error ? err.message : String(err);
+  if (/not implemented/i.test(message) || /linux only/i.test(message)) {
+    return 'Not supported on this OS yet — Linux/Steam Deck only for now.';
+  }
+  return 'Something went wrong. Please try again.';
+}
+
 export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void }) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
@@ -22,37 +30,54 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
   const [added, setAdded] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [chrome, setChrome] = useState<'present' | 'missing' | 'n/a'>('n/a');
+  const [steamInstalled, setSteamInstalled] = useState(true);
 
   useEffect(() => {
     if (!window.loadkit) return;
-    window.loadkit.getSteamStatus().then((s) => setChrome(s.chrome));
+    window.loadkit.getSteamStatus().then((s) => {
+      setChrome(s.chrome);
+      setSteamInstalled(s.steamInstalled);
+      if (!s.steamInstalled) setNote('Steam not found.');
+    });
     window.loadkit.isAddedToSteam(entry).then(setAdded);
   }, [entry]);
 
   async function onAdd() {
     if (!window.loadkit) return;
-    if (chrome === 'missing') {
-      setNote('Netflix needs Chrome for DRM. Installing…');
-      await window.loadkit.installChrome();
-      setChrome('present');
+    try {
+      if (chrome === 'missing') {
+        setNote(`${entry.name} needs Chrome for DRM — installing…`);
+        await window.loadkit.installChrome();
+        setChrome('present');
+      }
+      const res = await window.loadkit.addToSteam(entry);
+      setAdded(res.added);
+      setNote(res.needsSteamRestart
+        ? 'Added — restart Steam (or return to Desktop and back) to see it.'
+        : 'Added to Steam.');
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
     }
-    const res = await window.loadkit.addToSteam(entry);
-    setAdded(res.added);
-    setNote(res.needsSteamRestart
-      ? 'Added — restart Steam (or return to Desktop and back) to see it.'
-      : 'Added to Steam.');
   }
 
   async function onRemove() {
     if (!window.loadkit) return;
-    await window.loadkit.removeFromSteam(entry);
-    setAdded(false);
-    setNote('Removed from Steam.');
+    try {
+      await window.loadkit.removeFromSteam(entry);
+      setAdded(false);
+      setNote('Removed from Steam.');
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
+    }
   }
 
-  function onLaunch() {
+  async function onLaunch() {
     if (!window.loadkit) return;
-    window.loadkit.launchExternal(entry);
+    try {
+      await window.loadkit.launchExternal(entry);
+    } catch (err) {
+      setNote(friendlyErrorNote(err));
+    }
   }
 
   return (
@@ -65,8 +90,8 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
           <div className="mt-6 flex gap-3">
             {added
               ? <Action label="Remove from Steam" onPress={onRemove} />
-              : <Action label="Add to Steam" onPress={onAdd} />}
-            <Action label="Launch" onPress={onLaunch} />
+              : <Action label="Add to Steam" onPress={onAdd} disabled={!steamInstalled} />}
+            <Action label="Launch" onPress={onLaunch} disabled={!steamInstalled} />
             <Action label="Back" onPress={onBack} />
           </div>
           {note && <p className="mt-3 opacity-80">{note}</p>}

@@ -54,4 +54,36 @@ describe('Detail', () => {
     (await screen.findByRole('button', { name: 'Launch' })).click();
     expect((window as any).loadkit.launchExternal).toHaveBeenCalledWith(expect.objectContaining({ id: 'netflix' }));
   });
+
+  it('shows a friendly error note when addToSteam rejects, without crashing', async () => {
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(async () => { throw new Error('NotImplementedError: Launch not implemented for platform: darwin (Linux only this slice)'); }),
+      removeFromSteam: vi.fn(),
+      launchExternal: vi.fn(),
+      installChrome: vi.fn(),
+    };
+    render(<Detail entry={entry} onBack={() => {}} />);
+    const btn = await screen.findByRole('button', { name: 'Add to Steam' });
+    btn.click();
+    await screen.findByText(/linux\/steam deck only for now/i);
+    expect(screen.getByText('Netflix')).toBeTruthy();
+  });
+
+  it('disables Add to Steam and Launch, and shows a note, when Steam is not found', async () => {
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(),
+      removeFromSteam: vi.fn(),
+      launchExternal: vi.fn(),
+      installChrome: vi.fn(),
+    };
+    render(<Detail entry={entry} onBack={() => {}} />);
+    await screen.findByText(/steam not found/i);
+    expect((screen.getByRole('button', { name: 'Add to Steam' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Launch' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Back' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
