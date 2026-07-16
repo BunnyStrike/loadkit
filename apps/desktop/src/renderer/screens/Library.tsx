@@ -80,7 +80,7 @@ export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: 
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell px-shell pt-14">
+      <div ref={ref} className="app-shell px-shell pt-7">
         <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
