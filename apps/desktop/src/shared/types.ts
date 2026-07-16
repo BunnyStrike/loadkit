@@ -20,9 +20,33 @@ export interface AppEntry {
   coverUrl: string;
   category: string;
   subCategory?: string;
+  heroUrl?: string;
+  logoUrl?: string;
 }
 
 export interface LoadkitApi {
   getCatalog(): Promise<AppEntry[]>;
   getPlatformInfo(): Promise<PlatformInfo>;
+}
+
+// APPENDED to existing src/shared/types.ts (do not remove existing types)
+export interface SteamUser {
+  id: string;
+  configDir: string;
+  shortcutsVdf: string;
+  gridDir: string;
+}
+export interface SteamStatus {
+  steamInstalled: boolean;
+  userCount: number;
+  chrome: 'present' | 'missing' | 'n/a'; // n/a on non-Linux
+}
+export interface AddResult {
+  added: boolean;
+  needsSteamRestart: boolean;
+  warnings: string[];
+}
+export interface InstallResult {
+  ok: boolean;
+  error?: string;
 }

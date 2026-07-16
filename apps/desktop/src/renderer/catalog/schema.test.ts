@@ -17,4 +17,11 @@ describe('parseCatalog', () => {
     expect(parseCatalog(null)).toEqual([]);
     expect(parseCatalog({})).toEqual([]);
   });
+  it('accepts optional heroUrl/logoUrl', () => {
+    const raw = [{ id: 'a', name: 'Netflix', url: 'https://x', coverUrl: 'c', category: 'E',
+      heroUrl: 'h', logoUrl: 'l' }];
+    const out = parseCatalog(raw);
+    expect(out[0].heroUrl).toBe('h');
+    expect(out[0].logoUrl).toBe('l');
+  });
 });
