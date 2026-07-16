@@ -33,7 +33,19 @@ function SearchField({ value, onChange, modality, onOpenOsk }: {
   );
 }
 
-export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: AppEntry) => void }) {
+function SkeletonGrid() {
+  return (
+    <div className="grid gap-[var(--gap)]" style={{ gridTemplateColumns: 'repeat(auto-fill, var(--tile))' }}>
+      {Array.from({ length: 10 }).map((_, i) => (
+        <div key={i} className="skeleton aspect-[2/3] rounded-tile border border-line" style={{ width: 'var(--tile)' }} />
+      ))}
+    </div>
+  );
+}
+
+export function Library({ entries, loading, onOpen }: {
+  entries: AppEntry[]; loading?: boolean; onOpen: (e: AppEntry) => void;
+}) {
   const [query, setQuery] = useState('');
   const [osk, setOsk] = useState(false);
   const modality = useAtomValue(modalityAtom);
@@ -85,7 +97,7 @@ export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: 
           <div>
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
             <p className="mt-2 text-[0.85em] text-muted">
-              {entries.length} {entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch
+              {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
             </p>
           </div>
           <SearchField value={query} onChange={setQuery} modality={modality} onOpenOsk={() => setOsk(true)} />
@@ -95,7 +107,9 @@ export function Library({ entries, onOpen }: { entries: AppEntry[]; onOpen: (e: 
           <div className="mb-6 max-w-md"><VirtualKeyboard value={query} onChange={setQuery} onClose={() => setOsk(false)} /></div>
         )}
 
-        {query ? (
+        {loading ? (
+          <SkeletonGrid />
+        ) : query ? (
           filtered.length === 0 ? (
             <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
               <p className="font-display text-[1.05em] text-fg">No results.</p>

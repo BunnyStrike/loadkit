@@ -19,13 +19,16 @@ type Route = { name: 'library' } | { name: 'detail'; entry: AppEntry } | { name:
 export function App() {
   const [route, setRoute] = useState<Route>({ name: 'library' });
   const [entries, setEntries] = useState<AppEntry[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const setPlatform = useSetAtom(platformAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
   const theme = useAtomValue(themeAtom);
 
-  useEffect(() => { window.loadkit.getCatalog().then((c) => setEntries(parseCatalog(c))); }, []);
+  useEffect(() => {
+    window.loadkit.getCatalog().then((c) => { setEntries(parseCatalog(c)); setLoaded(true); }).catch(() => setLoaded(true));
+  }, []);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
@@ -55,7 +58,7 @@ export function App() {
         onSettings={() => setRoute({ name: 'settings' })}
       />
       <main className="relative flex-1 overflow-y-auto pb-24">
-        {route.name === 'library' && <Library entries={entries} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
+        {route.name === 'library' && <Library entries={entries} loading={!loaded} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
         {route.name === 'detail' && <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })} />}
         {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
       </main>

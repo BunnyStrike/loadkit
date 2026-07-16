@@ -12,9 +12,9 @@ export function FocusableTile({ entry, onSelect, onFocus }: {
   return (
     <button ref={ref} data-focusable="true" onClick={() => onSelect(entry)}
       className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
-        transition-colors hover:border-line-strong ${focused ? 'is-focused' : ''}`}
+        transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
-      <div className="relative">
+      <div className="relative transition duration-200 group-hover:brightness-[1.08]">
         <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
           bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
