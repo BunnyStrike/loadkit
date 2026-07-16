@@ -1,7 +1,39 @@
-import { app, BrowserWindow, ipcMain } from 'electron';
+import { app, BrowserWindow, ipcMain, nativeImage } from 'electron';
 import { join } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import { spawn, spawnSync } from 'node:child_process';
 import { getPlatformInfo } from './platform';
 import { loadCatalog } from './catalog';
+import { getSteamRoot, listSteamUsers } from './steam/paths';
+import { createSteamService } from './steam/index';
+import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
+import { launchExternal } from './steam/launch';
+
+function buildSteamService() {
+  const platform = process.platform;
+  const home = os.homedir();
+  const root = getSteamRoot(platform, process.env, home, existsSync);
+  const users = root
+    ? listSteamUsers(root, {
+        readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
+        exists: existsSync,
+      })
+    : [];
+  const run = (cmd: string, args: string[]) => spawnSync(cmd, args);
+  return createSteamService({
+    platform, loadkitExe: app.getPath('exe'), root, users,
+    chromePresent: platform === 'linux' ? detectChromeFlatpak(run) : false,
+    readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
+    writeFile: (p, b) => writeFileSync(p, b),
+    ensureDir: (p) => mkdirSync(p, { recursive: true }),
+    fetchBuf: async (url) => Buffer.from(await (await fetch(url)).arrayBuffer()),
+    toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),
+    writeImage: (p, b) => writeFileSync(p, b),
+    imageExists: existsSync,
+    removeImage: (p) => { if (existsSync(p)) rmSync(p); },
+  });
+}
 
 function createWindow(): void {
   const win = new BrowserWindow({
@@ -22,6 +54,12 @@ else {
   app.whenReady().then(() => {
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
+    ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
+    ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
+    ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
+    ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
+    ipcMain.handle('loadkit:launchExternal', (_e, entry) => launchExternal(entry, process.platform, spawn));
+    ipcMain.handle('loadkit:installChrome', () => installChromeFlatpak((c, a) => spawnSync(c, a)));
     createWindow();
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

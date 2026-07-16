@@ -27,6 +27,12 @@ export interface AppEntry {
 export interface LoadkitApi {
   getCatalog(): Promise<AppEntry[]>;
   getPlatformInfo(): Promise<PlatformInfo>;
+  getSteamStatus(): Promise<SteamStatus>;
+  isAddedToSteam(entry: AppEntry): Promise<boolean>;
+  addToSteam(entry: AppEntry): Promise<AddResult>;
+  removeFromSteam(entry: AppEntry): Promise<void>;
+  launchExternal(entry: AppEntry): Promise<void>;
+  installChrome(): Promise<InstallResult>;
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)
