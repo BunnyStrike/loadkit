@@ -15,7 +15,7 @@ function fakeDeps(over: Partial<AppImageDeps> = {}): AppImageDeps & { written: n
   const state = { written: 0 };
   return {
     written: 0,
-    fetch: vi.fn(async () => ({ ok: true, status: 200, contentLength: 100, body: body([chunk(50), chunk(50)]) })),
+    fetch: vi.fn(async () => ({ ok: true, status: 200, contentLength: 100, body: body([chunk(50), chunk(50)]), url: 'https://x/app.AppImage' })),
     ensureDir: vi.fn(),
     writeChunk: vi.fn((_p, c) => { state.written += c.length; }),
     chmod: vi.fn(),
@@ -25,6 +25,18 @@ function fakeDeps(over: Partial<AppImageDeps> = {}): AppImageDeps & { written: n
     get _w() { return state.written; },
     ...over,
   } as any;
+}
+
+// Records the interleaving of remove()/writeChunk() calls so we can assert ordering
+// (e.g. the stale-file clear happens BEFORE any bytes are written).
+function fakeDepsWithCallOrder(over: Partial<AppImageDeps> = {}) {
+  const order: string[] = [];
+  const deps = fakeDeps({
+    remove: vi.fn(() => { order.push('remove'); }),
+    writeChunk: vi.fn(() => { order.push('writeChunk'); }),
+    ...over,
+  });
+  return { deps, order };
 }
 
 describe('appimage', () => {
@@ -54,7 +66,7 @@ describe('appimage', () => {
     expect(seen).toEqual([50, 100]); // 50/100 then 100/100
   });
   it('downloadAppImage returns ok:false + removes partial on !res.ok', async () => {
-    const deps = fakeDeps({ fetch: vi.fn(async () => ({ ok: false, status: 404, contentLength: null, body: body([]) })) });
+    const deps = fakeDeps({ fetch: vi.fn(async () => ({ ok: false, status: 404, contentLength: null, body: body([]), url: 'https://x' })) });
     const res = await downloadAppImage('https://x', '/p', GOOD_SHA, deps, () => {});
     expect(res.ok).toBe(false);
     expect(deps.remove).toHaveBeenCalledWith('/p');
@@ -72,6 +84,26 @@ describe('appimage', () => {
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/sha256/i);
     expect(deps.fetch).not.toHaveBeenCalled();
+  });
+  it('downloadAppImage clears the target path before writing any bytes (truncate stale/partial file)', async () => {
+    const { deps, order } = fakeDepsWithCallOrder({ createHash: vi.fn(() => fakeHasher(GOOD_SHA)) });
+    const res = await downloadAppImage('https://x/app.AppImage', '/home/deck/Applications/app.AppImage', GOOD_SHA, deps, () => {});
+    expect(res.ok).toBe(true);
+    const firstRemove = order.indexOf('remove');
+    const firstWrite = order.indexOf('writeChunk');
+    expect(firstRemove).toBeGreaterThanOrEqual(0);
+    expect(firstWrite).toBeGreaterThanOrEqual(0);
+    expect(firstRemove).toBeLessThan(firstWrite);
+  });
+  it('downloadAppImage rejects a redirect that downgrades to a non-https final URL, does NOT chmod', async () => {
+    const deps = fakeDeps({
+      fetch: vi.fn(async () => ({ ok: true, status: 200, contentLength: 100, body: body([chunk(50), chunk(50)]), url: 'http://evil/x' })),
+    });
+    const res = await downloadAppImage('https://x/app.AppImage', '/p', GOOD_SHA, deps, () => {});
+    expect(res.ok).toBe(false);
+    expect(res.error).toMatch(/https/i);
+    expect(deps.chmod).not.toHaveBeenCalled();
+    expect(deps.writeChunk).not.toHaveBeenCalled();
   });
   it('downloadAppImage on sha256 mismatch removes the file, does NOT chmod, returns ok:false', async () => {
     const deps = fakeDeps({ createHash: vi.fn(() => fakeHasher('deadbeef')) });

@@ -93,6 +93,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           status: res.status,
           contentLength: Number(res.headers.get('content-length')) || null,
           body: res.body as AsyncIterable<Uint8Array>,
+          url: res.url,
         };
       },
       ensureDir: (d) => mkdirSync(d, { recursive: true }),

@@ -8,6 +8,7 @@ export interface FetchResult {
   status: number;
   contentLength: number | null;
   body: AsyncIterable<Uint8Array>;
+  url: string;
 }
 export interface AppImageDeps {
   fetch: (url: string) => Promise<FetchResult>;
@@ -59,7 +60,20 @@ export async function downloadAppImage(
   try {
     const res = await deps.fetch(url);
     if (!res.ok) { deps.remove(path); return { ok: false, error: `download failed (${res.status})` }; }
+    try {
+      if (new URL(res.url).protocol !== 'https:') {
+        deps.remove(path);
+        return { ok: false, error: 'download redirected to a non-https URL' };
+      }
+    } catch {
+      deps.remove(path);
+      return { ok: false, error: 'invalid final URL' };
+    }
     deps.ensureDir(dirname(path));
+    // Clear any stale bytes (a prior partial/failed download, or a reinstall) before writing —
+    // otherwise fresh bytes get appended to old ones and the sha256 (which only hashes the new
+    // chunks) can still "verify" content that's actually stale+new concatenated.
+    deps.remove(path);
     const hasher = deps.createHash();
     let received = 0;
     for await (const c of res.body) {
