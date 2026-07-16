@@ -114,16 +114,16 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     if (!window.loadkit) return;
     try {
       await window.loadkit.uninstallApp(entry);
-      setInstalled(false);
+      setInstalled(await window.loadkit.isInstalled(entry));
     } catch (err) {
       setNote(friendlyErrorNote(err));
     }
   }
 
-  function onLaunchApp() {
+  async function onLaunchApp() {
     if (!window.loadkit) return;
     try {
-      window.loadkit.launchApp(entry);
+      await window.loadkit.launchApp(entry);
     } catch (err) {
       setNote(friendlyErrorNote(err));
     }

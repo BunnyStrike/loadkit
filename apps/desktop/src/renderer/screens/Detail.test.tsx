@@ -108,4 +108,22 @@ describe('Detail', () => {
     expect(await screen.findByRole('button', { name: 'Uninstall' })).toBeTruthy();
     expect((window as any).loadkit.installApp).toHaveBeenCalledWith(expect.objectContaining({ id: 'discord' }));
   });
+
+  it('shows a friendly error note when launchApp rejects, without crashing', async () => {
+    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
+      isAddedToSteam: async () => false,
+      isInstalled: vi.fn().mockResolvedValue(true),
+      installApp: vi.fn(),
+      uninstallApp: vi.fn(),
+      launchApp: vi.fn(async () => { throw new Error('NotImplementedError: Launch not implemented for platform: darwin (Linux only this slice)'); }),
+      onInstallProgress: (_cb: any) => () => {},
+    };
+    render(<Detail entry={entry as any} onBack={() => {}} />);
+    const launch = await screen.findByRole('button', { name: 'Launch' });
+    launch.click();
+    await screen.findByText(/linux\/steam deck only for now|went wrong/i);
+    expect(screen.getByText('Discord')).toBeTruthy();
+  });
 });
