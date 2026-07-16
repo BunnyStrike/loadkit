@@ -29,7 +29,7 @@ export function createInstaller(deps: InstallerDeps) {
       if (!entry.runnerType || entry.runnerType === 'web') throw new Error(`"${entry.name}" is not installable`);
       requireLinux(`install ${entry.runnerType}`);
       if (entry.runnerType === 'flatpak') return installFlatpak(entry.installSource ?? '', deps.spawnStream, emitFor(entry.id));
-      if (entry.runnerType === 'appimage') return downloadAppImage(entry.installSource ?? '', appImagePath(entry.name, deps.home), deps.appImage, emitFor(entry.id));
+      if (entry.runnerType === 'appimage') return downloadAppImage(entry.installSource ?? '', appImagePath(entry.name, deps.home), entry.sha256, deps.appImage, emitFor(entry.id));
       throw new NotImplementedError(`install ${entry.runnerType}`);
     },
     async uninstall(entry: AppEntry): Promise<InstallResult> {

@@ -24,6 +24,7 @@ export interface AppEntry {
   logoUrl?: string;
   runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
   installSource?: string;
+  sha256?: string;
 }
 
 export interface LoadkitApi {

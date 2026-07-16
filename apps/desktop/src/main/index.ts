@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { getPlatformInfo } from './platform';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
@@ -92,6 +93,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           status: res.status,
           contentLength: Number(res.headers.get('content-length')) || null,
           body: res.body as AsyncIterable<Uint8Array>,
+          url: res.url,
         };
       },
       ensureDir: (d) => mkdirSync(d, { recursive: true }),
@@ -99,6 +101,10 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
       chmod: (p, mode) => chmodSync(p, mode),
       remove: (p) => { if (existsSync(p)) rmSync(p); },
       exists: existsSync,
+      createHash: () => {
+        const h = createHash('sha256');
+        return { update: (c: Uint8Array) => { h.update(Buffer.from(c)); }, digest: () => h.digest('hex') };
+      },
     },
     emit,
   });
