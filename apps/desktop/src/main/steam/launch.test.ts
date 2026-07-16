@@ -1,0 +1,34 @@
+import { describe, it, expect, vi } from 'vitest';
+import { steamLaunchSpec, launchExternal, NotImplementedError } from './launch';
+
+const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: 'c', category: 'E' };
+
+describe('steamLaunchSpec', () => {
+  it('linux → flatpak Chrome kiosk with the url', () => {
+    const spec = steamLaunchSpec(entry, 'linux');
+    expect(spec.exe).toBe('/usr/bin/flatpak');
+    expect(spec.launchOptions).toContain('com.google.Chrome');
+    expect(spec.launchOptions).toContain('--kiosk');
+    expect(spec.launchOptions).toContain('https://netflix.com');
+  });
+  it('darwin/win32 throw NotImplementedError', () => {
+    expect(() => steamLaunchSpec(entry, 'darwin')).toThrow(NotImplementedError);
+    expect(() => steamLaunchSpec(entry, 'win32')).toThrow(NotImplementedError);
+  });
+});
+
+describe('launchExternal', () => {
+  it('spawns flatpak with the kiosk args, detached', () => {
+    const spawn = vi.fn();
+    launchExternal(entry, 'linux', spawn);
+    expect(spawn).toHaveBeenCalledOnce();
+    const [exe, args, opts] = spawn.mock.calls[0];
+    expect(exe).toBe('/usr/bin/flatpak');
+    expect(args).toContain('--kiosk');
+    expect(args).toContain('https://netflix.com');
+    expect(opts).toMatchObject({ detached: true });
+  });
+  it('throws on darwin/win32', () => {
+    expect(() => launchExternal(entry, 'darwin', vi.fn())).toThrow(NotImplementedError);
+  });
+});
