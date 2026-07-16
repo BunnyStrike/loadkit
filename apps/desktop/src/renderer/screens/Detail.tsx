@@ -152,7 +152,7 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
           <div className="absolute inset-0 bg-gradient-to-t from-bg via-[rgba(11,13,17,0.86)] to-[rgba(11,13,17,0.55)]" />
         </div>
 
-        <div className="relative z-10 flex gap-10 px-shell pt-7">
+        <div className="screen-in relative z-10 flex gap-10 px-shell pt-7">
           <div className="shrink-0">
             <CoverArt name={entry.name} src={entry.coverUrl}
               className="aspect-[2/3] w-60 rounded-tile border border-line-strong shadow-[0_24px_60px_-16px_rgba(0,0,0,0.8)]" />
