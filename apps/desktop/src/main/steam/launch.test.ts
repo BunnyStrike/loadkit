@@ -31,4 +31,11 @@ describe('launchExternal', () => {
   it('throws on darwin/win32', () => {
     expect(() => launchExternal(entry, 'darwin', vi.fn())).toThrow(NotImplementedError);
   });
+  it('registers an error listener and unrefs when spawn returns a ChildProcess-like object', () => {
+    const child = { on: vi.fn(), unref: vi.fn() };
+    const spawn = vi.fn(() => child);
+    launchExternal(entry, 'linux', spawn);
+    expect(child.on).toHaveBeenCalledWith('error', expect.any(Function));
+    expect(child.unref).toHaveBeenCalledOnce();
+  });
 });

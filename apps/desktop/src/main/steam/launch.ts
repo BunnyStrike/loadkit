@@ -27,5 +27,11 @@ export function launchExternal(
   spawn: (cmd: string, args: string[], opts: object) => unknown,
 ): void {
   if (platform !== 'linux') throw new NotImplementedError(platform);
-  spawn('/usr/bin/flatpak', chromeKioskArgs(entry.url), { detached: true, stdio: 'ignore' });
+  const child = spawn('/usr/bin/flatpak', chromeKioskArgs(entry.url), { detached: true, stdio: 'ignore' });
+  if (child && typeof (child as { on?: unknown }).on === 'function') {
+    (child as { on: (e: string, cb: (err: unknown) => void) => void }).on('error', (err) => {
+      console.error('[loadkit] external launch failed', err);
+    });
+    (child as { unref?: () => void }).unref?.();
+  }
 }

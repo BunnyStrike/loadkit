@@ -10,6 +10,25 @@ import { createSteamService } from './steam/index';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 
+const REMOTE_URL_RE = /^https?:\/\//i;
+
+// Renderer-asset art paths (relative, e.g. "covers/netflix-hero.png") live next to the
+// packaged app's resources; in dev they live in src. Mirrors seedPath() in catalog.ts.
+function rendererAssetPath(relPath: string): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, relPath)
+    : join(__dirname, '../../src/renderer', relPath);
+}
+
+async function fetchBuf(url: string): Promise<Buffer> {
+  if (REMOTE_URL_RE.test(url)) {
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!res.ok) throw new Error(`fetch ${url} failed: ${res.status} ${res.statusText}`);
+    return Buffer.from(await res.arrayBuffer());
+  }
+  return readFileSync(rendererAssetPath(url));
+}
+
 function buildSteamService() {
   const platform = process.platform;
   const home = os.homedir();
@@ -27,7 +46,7 @@ function buildSteamService() {
     readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
     writeFile: (p, b) => writeFileSync(p, b),
     ensureDir: (p) => mkdirSync(p, { recursive: true }),
-    fetchBuf: async (url) => Buffer.from(await (await fetch(url)).arrayBuffer()),
+    fetchBuf,
     toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),
     writeImage: (p, b) => writeFileSync(p, b),
     imageExists: existsSync,
