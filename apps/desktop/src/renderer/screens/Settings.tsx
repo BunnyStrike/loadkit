@@ -79,7 +79,7 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell max-w-3xl px-shell pt-10">
+      <div ref={ref} className="app-shell max-w-3xl px-shell pt-14">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
 
