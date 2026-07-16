@@ -48,7 +48,7 @@ export function App() {
   useInput(setFamily, onMenu);
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full flex-col" style={{ padding: 'var(--overscan)' }}>
       <TopBar
         route={route.name}
         onHome={() => setRoute({ name: 'library' })}
