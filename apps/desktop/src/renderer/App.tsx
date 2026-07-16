@@ -9,6 +9,7 @@ import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
 import { Settings } from './screens/Settings';
 import { ButtonHintBar } from './components/ButtonHintBar';
+import { TopBar } from './components/TopBar';
 
 init({ debug: false, visualDebug: false });
 
@@ -44,12 +45,19 @@ export function App() {
   useInput(setFamily, onMenu);
 
   return (
-    <>
-      {route.name === 'library' && <Library entries={entries} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
-      {route.name === 'detail' && <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })} />}
-      {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
+    <div className="flex h-full flex-col">
+      <TopBar
+        route={route.name}
+        onHome={() => setRoute({ name: 'library' })}
+        onSettings={() => setRoute({ name: 'settings' })}
+      />
+      <main className="relative flex-1 overflow-y-auto pb-24">
+        {route.name === 'library' && <Library entries={entries} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
+        {route.name === 'detail' && <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })} />}
+        {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
+      </main>
       <ButtonHintBar family={family}
         hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
-    </>
+    </div>
   );
 }

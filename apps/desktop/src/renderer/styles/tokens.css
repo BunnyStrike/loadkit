@@ -1,12 +1,65 @@
 :root {
-  --bg: #0e0f13; --surface: #1a1c22; --fg: #f2f3f5; --primary: #5b8cff;
-  --tile: 180px; --font-base: 16px; --overscan: 0px; --focus-width: 3px; --gap: 16px;
-}
-:root[data-mode="handheld"] { --tile: 150px; --font-base: 17px; --overscan: 0px; --focus-width: 4px; --gap: 14px; }
-:root[data-mode="tv"] { --tile: 260px; --font-base: 24px; --overscan: 5vmin; --focus-width: 6px; --gap: 28px; }
+  /* ---- Loadkit "console OS" palette: deep ink + one electric-lime signal ---- */
+  --ink: #08090c;
+  --bg: #0b0d11;
+  --surface: #14171e;      /* tiles / cards */
+  --surface-2: #1b1f28;    /* elevated / hover */
+  --line: rgba(233, 240, 250, 0.08);
+  --line-strong: rgba(233, 240, 250, 0.14);
+  --fg: #eef2f7;
+  --muted: #8b95a7;
+  --muted-2: #5c6576;
 
-.focus-ring:focus-visible {
-  outline: var(--focus-width) solid var(--primary);
-  outline-offset: 2px; transform: scale(1.05); transition: transform 120ms ease;
+  --accent: #c6ff3a;        /* electric lime — the "powered-on" signal */
+  --accent-ink: #0a0c05;    /* text on accent */
+  --accent-glow: rgba(198, 255, 58, 0.45);
+  --accent-soft: rgba(198, 255, 58, 0.12);
+  --info: #63b3ff;
+
+  /* keep --primary as an alias so any older refs still resolve */
+  --primary: var(--accent);
+
+  --font-display: 'Chakra Petch', 'Rajdhani', ui-sans-serif, system-ui, sans-serif;
+  --font-body: 'Sora', ui-sans-serif, system-ui, sans-serif;
+
+  /* density-driven (overridden per mode) */
+  --tile: 176px;
+  --font-base: 15px;
+  --overscan: 0px;
+  --focus-width: 2px;
+  --gap: 18px;
+  --radius: 14px;
+  --radius-sm: 10px;
+  --pad-shell: 40px;
+  --header-h: 68px;
 }
-/* Mouse clicks must not paint the big ring; :focus-visible already gates this. */
+
+:root[data-mode="handheld"] {
+  --tile: 152px; --font-base: 16px; --overscan: 0px; --focus-width: 3px;
+  --gap: 14px; --radius: 12px; --pad-shell: 22px; --header-h: 60px;
+}
+:root[data-mode="tv"] {
+  --tile: 268px; --font-base: 22px; --overscan: 5vmin; --focus-width: 3px;
+  --gap: 30px; --radius: 20px; --radius-sm: 14px; --pad-shell: 56px; --header-h: 92px;
+}
+
+/* ---- The signature: a glowing focus state. It is the cursor at 10 feet. ----
+   Applied to BOTH :focus-visible (keyboard) AND .is-focused (Norigin/controller),
+   never on mouse click. */
+.focus-ring { position: relative; transition: transform 150ms cubic-bezier(.2,.7,.3,1), box-shadow 150ms ease; }
+.focus-ring:focus-visible,
+.focus-ring.is-focused,
+.is-focused {
+  outline: none;
+  transform: scale(1.055) translateY(-3px);
+  box-shadow:
+    0 0 0 var(--focus-width) var(--accent),
+    0 0 0 calc(var(--focus-width) + 4px) rgba(198, 255, 58, 0.18),
+    0 0 34px 2px var(--accent-glow),
+    0 14px 30px -8px rgba(0, 0, 0, 0.7);
+  z-index: 3;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-ring:focus-visible, .focus-ring.is-focused, .is-focused { transform: none; }
+}

@@ -1,3 +1,51 @@
-@tailwind base; @tailwind components; @tailwind utilities;
-html, body, #root { height: 100%; margin: 0; background: var(--bg); color: var(--fg); font-size: var(--font-base); }
-.app-shell { padding: var(--overscan); min-height: 100%; box-sizing: border-box; }
+@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Sora:wght@300;400;500;600;700&display=swap');
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root {
+  height: 100%;
+  margin: 0;
+  color: var(--fg);
+  font-size: var(--font-base);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  background:
+    radial-gradient(1100px 640px at 12% -8%, rgba(198, 255, 58, 0.10), transparent 58%),
+    radial-gradient(1000px 560px at 108% -6%, rgba(70, 110, 190, 0.12), transparent 55%),
+    linear-gradient(180deg, #0c0f14 0%, var(--bg) 40%, var(--ink) 100%);
+  background-attachment: fixed;
+}
+
+/* faint tech grid overlay for depth — sits behind everything, non-interactive */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(233, 240, 250, 0.022) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(233, 240, 250, 0.022) 1px, transparent 1px);
+  background-size: 46px 46px;
+  mask-image: radial-gradient(120% 90% at 50% 0%, #000 30%, transparent 85%);
+  z-index: 0;
+}
+
+#root { position: relative; z-index: 1; }
+
+.app-shell {
+  padding: var(--overscan) 0 0;
+  min-height: 100%;
+  box-sizing: border-box;
+}
+
+/* display type helper */
+.font-display { font-family: var(--font-display); letter-spacing: 0.01em; }
+
+/* subtle scrollbar to match the dark theme */
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
