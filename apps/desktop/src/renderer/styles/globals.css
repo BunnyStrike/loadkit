@@ -37,8 +37,8 @@ body::before {
 #root { position: relative; z-index: 1; }
 
 /* No padding here — it sits after Tailwind's utilities in the cascade, so any
-   padding (even padding-block) would override the screens' px-*/pt-* utilities.
-   Horizontal + top padding live on each screen; the TV overscan safe-area is
+   padding (even padding-block) would override the screens' horizontal + top
+   padding utilities. Those live on each screen; the TV overscan safe-area is
    applied once on the outer shell (App.tsx). */
 .app-shell {
   min-height: 100%;
