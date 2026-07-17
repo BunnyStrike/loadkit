@@ -67,6 +67,22 @@ describe('createAuthService.getSession', () => {
     expect(await svc.getSession()).toBeNull();
     expect(store.peek()).toBeNull();
   });
+
+  it('clears the token when a reached 200 has no user (expired session)', async () => {
+    const store = tokenStore(); store.writeToken('stale');
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes(null, { status: 200 }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toBeNull();
+    expect(store.peek()).toBeNull();
+  });
+
+  it('keeps the token on a network error (not an invalid-token signal)', async () => {
+    const store = tokenStore(); store.writeToken('tok');
+    const fetchImpl = vi.fn().mockRejectedValue(new Error('offline'));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toBeNull();
+    expect(store.peek()).toBe('tok');
+  });
 });
 
 describe('createAuthService.signOut', () => {

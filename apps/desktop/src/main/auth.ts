@@ -41,7 +41,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
       });
       if (!res.ok) {
         const msg = await res.text().catch(() => '');
-        return { ok: false, error: msg || `sign-in failed (${res.status})` };
+        return { ok: false, error: msg || `authentication failed (${res.status})` };
       }
       const token = res.headers.get('set-auth-token');
       const session = toSession((await res.json().catch(() => ({}))) as UserBody);
@@ -79,13 +79,16 @@ export function createAuthService(deps: AuthDeps): AuthService {
           headers: { authorization: `Bearer ${token}` },
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
-        if (!res.ok) {
-          deps.clearToken();
-          return null;
-        }
-        return toSession((await res.json().catch(() => ({}))) as UserBody);
+        // 5xx is a transient server error — report no session but KEEP the token.
+        if (res.status >= 500) return null;
+        // Any other reached response is authoritative. better-auth returns 200 + null
+        // body for an invalid/expired token (not 401), so derive the session and, if
+        // there is none, clear the dead token.
+        const session = res.ok ? toSession((await res.json().catch(() => ({}))) as UserBody) : null;
+        if (!session) deps.clearToken();
+        return session;
       } catch {
-        // Network error ≠ invalid token: keep the token, just report no session right now.
+        // Network error ≠ invalid token: keep it, just report no session right now.
         return null;
       }
     },
