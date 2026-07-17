@@ -1,0 +1,79 @@
+import { describe, expect, it, vi } from 'vitest';
+import { createAuthService } from './auth';
+
+function jsonRes(body: unknown, init: { status?: number; token?: string } = {}) {
+  const headers = new Headers();
+  if (init.token) headers.set('set-auth-token', init.token);
+  return new Response(JSON.stringify(body), { status: init.status ?? 200, headers });
+}
+
+function tokenStore() {
+  let tok: string | null = null;
+  return { readToken: () => tok, writeToken: (t: string) => void (tok = t), clearToken: () => void (tok = null), peek: () => tok };
+}
+
+describe('createAuthService.signIn', () => {
+  it('stores the set-auth-token header and returns the session on success', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes({ user: { id: 'u1', email: 'a@b.com', name: 'A' } }, { token: 'tok123' }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    const res = await svc.signIn('a@b.com', 'pw');
+    expect(res).toEqual({ ok: true, session: { userId: 'u1', email: 'a@b.com', name: 'A' } });
+    expect(store.peek()).toBe('tok123');
+    expect(fetchImpl).toHaveBeenCalledWith('https://x/auth/sign-in/email', expect.objectContaining({ method: 'POST' }));
+  });
+
+  it('returns ok:false and stores no token on bad credentials', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes({ message: 'Invalid' }, { status: 401 }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    const res = await svc.signIn('a@b.com', 'bad');
+    expect(res.ok).toBe(false);
+    expect(store.peek()).toBeNull();
+  });
+
+  it('returns ok:false (never throws) when the network throws', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn().mockRejectedValue(new Error('offline'));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    const res = await svc.signIn('a@b.com', 'pw');
+    expect(res.ok).toBe(false);
+  });
+});
+
+describe('createAuthService.getSession', () => {
+  it('returns null when there is no stored token (no network call)', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn();
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('returns the session for a valid token via Authorization: Bearer', async () => {
+    const store = tokenStore(); store.writeToken('tok123');
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes({ user: { id: 'u1', email: 'a@b.com' } }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toEqual({ userId: 'u1', email: 'a@b.com' });
+    expect(fetchImpl).toHaveBeenCalledWith('https://x/auth/get-session', expect.objectContaining({
+      headers: expect.objectContaining({ authorization: 'Bearer tok123' }),
+    }));
+  });
+
+  it('clears the token and returns null when the session is rejected', async () => {
+    const store = tokenStore(); store.writeToken('stale');
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes(null, { status: 401 }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toBeNull();
+    expect(store.peek()).toBeNull();
+  });
+});
+
+describe('createAuthService.signOut', () => {
+  it('clears the stored token', async () => {
+    const store = tokenStore(); store.writeToken('tok');
+    const svc = createAuthService({ ...store, fetchImpl: (async () => jsonRes({})) as unknown as typeof fetch, base: 'https://x' });
+    await svc.signOut();
+    expect(store.peek()).toBeNull();
+  });
+});

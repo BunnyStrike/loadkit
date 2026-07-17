@@ -1,0 +1,94 @@
+import type { AuthResult, Session } from '../shared/types';
+
+export interface AuthDeps {
+  readToken(): string | null;
+  writeToken(t: string): void;
+  clearToken(): void;
+  fetchImpl?: typeof fetch;
+  base?: string;
+}
+
+export interface AuthService {
+  signIn(email: string, password: string): Promise<AuthResult>;
+  signUp(email: string, password: string, name?: string): Promise<AuthResult>;
+  signOut(): Promise<void>;
+  getSession(): Promise<Session | null>;
+  getToken(): string | null;
+}
+
+const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com';
+const TIMEOUT_MS = 8000;
+
+type UserBody = { user?: { id?: string; email?: string; name?: string | null } | null };
+
+function toSession(body: UserBody): Session | null {
+  const u = body?.user;
+  if (!u?.id || !u.email) return null;
+  return { userId: u.id, email: u.email, ...(u.name ? { name: u.name } : {}) };
+}
+
+export function createAuthService(deps: AuthDeps): AuthService {
+  const doFetch = deps.fetchImpl ?? fetch;
+  const base = deps.base ?? DEFAULT_BASE;
+
+  async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
+    try {
+      const res = await doFetch(`${base}/auth/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      if (!res.ok) {
+        const msg = await res.text().catch(() => '');
+        return { ok: false, error: msg || `sign-in failed (${res.status})` };
+      }
+      const token = res.headers.get('set-auth-token');
+      const session = toSession((await res.json().catch(() => ({}))) as UserBody);
+      if (!token || !session) return { ok: false, error: 'malformed auth response' };
+      deps.writeToken(token);
+      return { ok: true, session };
+    } catch {
+      return { ok: false, error: 'network error' };
+    }
+  }
+
+  return {
+    signIn: (email, password) => credential('sign-in/email', { email, password }),
+    signUp: (email, password, name) => credential('sign-up/email', { email, password, name: name ?? email }),
+    async signOut() {
+      const token = deps.readToken();
+      deps.clearToken();
+      if (!token) return;
+      // Best-effort server revoke; local token is already gone regardless.
+      try {
+        await doFetch(`${base}/auth/sign-out`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch {
+        /* ignore */
+      }
+    },
+    async getSession() {
+      const token = deps.readToken();
+      if (!token) return null;
+      try {
+        const res = await doFetch(`${base}/auth/get-session`, {
+          headers: { authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          deps.clearToken();
+          return null;
+        }
+        return toSession((await res.json().catch(() => ({}))) as UserBody);
+      } catch {
+        // Network error ≠ invalid token: keep the token, just report no session right now.
+        return null;
+      }
+    },
+    getToken: () => deps.readToken(),
+  };
+}

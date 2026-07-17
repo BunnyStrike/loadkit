@@ -27,6 +27,23 @@ export interface AppEntry {
   sha256?: string;
 }
 
+export interface Session {
+  userId: string;
+  email: string;
+  name?: string;
+}
+
+export interface AuthResult {
+  ok: boolean;
+  error?: string;
+  session?: Session;
+}
+
+export interface LibraryData {
+  favorites: string[];
+  recent: { slug: string; at: string }[];
+}
+
 export interface LoadkitApi {
   getCatalog(): Promise<AppEntry[]>;
   getPlatformInfo(): Promise<PlatformInfo>;
@@ -41,6 +58,13 @@ export interface LoadkitApi {
   uninstallApp(entry: AppEntry): Promise<void>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
+  signIn(email: string, password: string): Promise<AuthResult>;
+  signUp(email: string, password: string, name?: string): Promise<AuthResult>;
+  signOut(): Promise<void>;
+  getSession(): Promise<Session | null>;
+  getLibrary(): Promise<LibraryData>;
+  toggleFavorite(slug: string, on: boolean): Promise<void>;
+  recordLaunch(slug: string): Promise<void>;
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)
