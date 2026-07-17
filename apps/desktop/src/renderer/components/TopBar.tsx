@@ -32,9 +32,14 @@ const GridIcon = (
     <rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
   </svg>
 );
+const UserIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+    <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a6 6 0 0 1 12 0v1" />
+  </svg>
+);
 
-export function TopBar({ route, onHome, onSettings }: {
-  route: string; onHome: () => void; onSettings: () => void;
+export function TopBar({ route, onHome, onSettings, onAccount }: {
+  route: string; onHome: () => void; onSettings: () => void; onAccount: () => void;
 }) {
   return (
     <header className="sticky top-0 z-20 flex h-header shrink-0 items-center justify-between
@@ -54,6 +59,7 @@ export function TopBar({ route, onHome, onSettings }: {
       <nav className="flex items-center gap-1">
         <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
         <NavButton label="Settings" icon={GearIcon} active={route === 'settings'} onPress={onSettings} />
+        <NavButton label="Account" icon={UserIcon} active={route === 'account' || route === 'login'} onPress={onAccount} />
       </nav>
     </header>
   );
