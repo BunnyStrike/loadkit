@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import type { AppEntry } from '../shared/types';
 
-const DEFAULT_URL = process.env.LOADKIT_CATALOG_URL ?? 'https://loadkit-catalog.novahelm.dev/api/v1/catalog';
+// Baked into every shipped binary — installed clients keep calling it forever, so this
+// stays on the brand-owned domain, not the fleet's internal one.
+const DEFAULT_URL = process.env.LOADKIT_CATALOG_URL ?? 'https://api.getloadkit.com/api/v1/catalog';
 const TTL_MS = 30 * 60 * 1000; // 30 min
 const TIMEOUT_MS = 4000;
 
