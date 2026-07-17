@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Detail } from './Detail';
 
@@ -125,5 +125,26 @@ describe('Detail', () => {
     launch.click();
     await screen.findByText(/linux\/steam deck only for now|went wrong/i);
     expect(screen.getByText('Discord')).toBeTruthy();
+  });
+
+  it('records a launch and toggles favorite via window.loadkit', async () => {
+    const recordLaunch = vi.fn().mockResolvedValue(undefined);
+    const onToggleFavorite = vi.fn();
+    (window as any).loadkit = {
+      getSteamStatus: vi.fn().mockResolvedValue({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: vi.fn().mockResolvedValue(true),
+      isInstalled: vi.fn().mockResolvedValue(false),
+      addToSteam: vi.fn(),
+      removeFromSteam: vi.fn(),
+      launchExternal: vi.fn().mockResolvedValue(undefined),
+      installChrome: vi.fn(),
+      recordLaunch,
+    };
+    const localEntry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: '', category: 'Entertainment', runnerType: 'web' as const };
+    render(<Detail entry={localEntry} onBack={() => {}} favorited={false} onToggleFavorite={onToggleFavorite} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Launch' }));
+    await waitFor(() => expect(recordLaunch).toHaveBeenCalledWith('netflix'));
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
+    expect(onToggleFavorite).toHaveBeenCalledWith(true);
   });
 });

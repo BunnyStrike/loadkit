@@ -21,4 +21,11 @@ describe('FocusableTile', () => {
     el.click();
     expect(onSelect).toHaveBeenCalledWith(entry);
   });
+  it('renders a favorite star when favorited', () => {
+    const entry = { id: 'netflix', name: 'Netflix', url: '', coverUrl: '', category: 'Entertainment' };
+    const { rerender, queryByTestId } = render(<FocusableTile entry={entry} onSelect={() => {}} />);
+    expect(queryByTestId('tile-fav-netflix')).toBeNull();
+    rerender(<FocusableTile entry={entry} onSelect={() => {}} favorited />);
+    expect(queryByTestId('tile-fav-netflix')).not.toBeNull();
+  });
 });

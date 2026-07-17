@@ -34,7 +34,9 @@ function friendlyErrorNote(err: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
-export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void }) {
+export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
+  entry: AppEntry; onBack: () => void; favorited?: boolean; onToggleFavorite?: (on: boolean) => void;
+}) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
   });
@@ -97,6 +99,7 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     if (!window.loadkit) return;
     try {
       await window.loadkit.launchExternal(entry);
+      window.loadkit.recordLaunch(entry.id).catch(() => {});
     } catch (err) {
       setNote(friendlyErrorNote(err));
     }
@@ -137,6 +140,7 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
     if (!window.loadkit) return;
     try {
       await window.loadkit.launchApp(entry);
+      window.loadkit.recordLaunch(entry.id).catch(() => {});
     } catch (err) {
       setNote(friendlyErrorNote(err));
     }
@@ -180,6 +184,9 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
                         </>
                       )
                       : <Action label="Install" variant="primary" onPress={onInstall} />}
+                  {onToggleFavorite && (
+                    <Action label={favorited ? 'Favorited' : 'Favorite'} onPress={() => onToggleFavorite(!favorited)} />
+                  )}
                   <Action label="Back" onPress={onBack} />
                 </>
               ) : (
@@ -188,6 +195,9 @@ export function Detail({ entry, onBack }: { entry: AppEntry; onBack: () => void 
                     ? <Action label="Remove from Steam" onPress={onRemove} />
                     : <Action label="Add to Steam" variant="primary" onPress={onAdd} disabled={!steamInstalled} />}
                   <Action label="Launch" variant={added ? 'primary' : 'secondary'} onPress={onLaunch} disabled={!steamInstalled} />
+                  {onToggleFavorite && (
+                    <Action label={favorited ? 'Favorited' : 'Favorite'} onPress={() => onToggleFavorite(!favorited)} />
+                  )}
                   <Action label="Back" onPress={onBack} />
                 </>
               )}

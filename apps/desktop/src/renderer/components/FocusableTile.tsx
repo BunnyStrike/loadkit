@@ -2,8 +2,8 @@ import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { CoverArt } from './CoverArt';
 
-export function FocusableTile({ entry, onSelect, onFocus }: {
-  entry: AppEntry; onSelect: (e: AppEntry) => void; onFocus?: (e: AppEntry) => void;
+export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
+  entry: AppEntry; onSelect: (e: AppEntry) => void; onFocus?: (e: AppEntry) => void; favorited?: boolean;
 }) {
   const { ref, focused } = useFocusable({
     onEnterPress: () => onSelect(entry),
@@ -16,6 +16,12 @@ export function FocusableTile({ entry, onSelect, onFocus }: {
       style={{ width: 'var(--tile)' }}>
       <div className="relative transition duration-200 group-hover:brightness-[1.08]">
         <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full" />
+        {favorited && (
+          <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
+            className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-sm">
+            ★
+          </span>
+        )}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
           bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
         <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
