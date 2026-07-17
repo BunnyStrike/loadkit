@@ -1,0 +1,51 @@
+import { useState } from 'react';
+import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import type { Session } from '@shared/types';
+import { FocusProvider } from '../lib/FocusProvider';
+
+function Btn({ id, label, variant = 'secondary', onPress }: {
+  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void;
+}) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} data-testid={id} onClick={onPress}
+      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
+        transition-colors ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
+        ${focused ? 'is-focused' : ''}`}>
+      {label}
+    </button>
+  );
+}
+
+export function Account({ session, onBack, onSignedOut }: {
+  session: Session; onBack: () => void; onSignedOut: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  async function signOut() {
+    if (!window.loadkit || busy) return;
+    setBusy(true);
+    await window.loadkit.signOut();
+    setBusy(false);
+    onSignedOut();
+  }
+  const initial = (session.name || session.email || '?').trim().charAt(0).toUpperCase();
+  return (
+    <FocusProvider value="account">
+      <div className="mx-auto flex max-w-sm flex-col gap-6 pt-8">
+        <div className="flex items-center gap-4">
+          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-accent font-display text-[1.4em] font-semibold text-accent-ink">
+            {initial}
+          </div>
+          <div className="flex flex-col">
+            {session.name && <span className="font-display text-[1.05em] font-semibold text-fg">{session.name}</span>}
+            <span className="text-[0.9em] text-muted">{session.email}</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <Btn id="account-signout" label="Sign out" variant="primary" onPress={signOut} />
+          <Btn id="account-back" label="Back" onPress={onBack} />
+        </div>
+      </div>
+    </FocusProvider>
+  );
+}
