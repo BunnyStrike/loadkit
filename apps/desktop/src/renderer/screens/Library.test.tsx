@@ -27,4 +27,14 @@ describe('Library', () => {
     screen.getByText('Netflix').closest('button')!.click();
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'netflix' }));
   });
+  it('renders a My Library section for favorited entries', () => {
+    const entries = [
+      { id: 'netflix', name: 'Netflix', url: '', coverUrl: '', category: 'Entertainment' },
+      { id: 'spotify', name: 'Spotify', url: '', coverUrl: '', category: 'Music' },
+    ];
+    render(<Library entries={entries} loading={false} onOpen={() => {}} favorites={['spotify']} />);
+    const section = screen.getByTestId('my-library');
+    expect(section.textContent).toContain('Spotify');
+    expect(section.textContent).not.toContain('Netflix');
+  });
 });

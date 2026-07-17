@@ -43,8 +43,8 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, onOpen }: {
-  entries: AppEntry[]; loading?: boolean; onOpen: (e: AppEntry) => void;
+export function Library({ entries, loading, onOpen, favorites }: {
+  entries: AppEntry[]; loading?: boolean; onOpen: (e: AppEntry) => void; favorites?: string[];
 }) {
   const [query, setQuery] = useState('');
   const [osk, setOsk] = useState(false);
@@ -52,6 +52,8 @@ export function Library({ entries, loading, onOpen }: {
   const filtered = useMemo(
     () => entries.filter((e) => e.name.toLowerCase().includes(query.toLowerCase())),
     [entries, query]);
+  const favSet = useMemo(() => new Set(favorites ?? []), [favorites]);
+  const favoriteEntries = useMemo(() => entries.filter((e) => favSet.has(e.id)), [entries, favSet]);
 
   // Group by category (first-appearance order) for the browse view.
   const groups = useMemo(() => {
@@ -107,6 +109,13 @@ export function Library({ entries, loading, onOpen }: {
           <div className="mb-6 max-w-md"><VirtualKeyboard value={query} onChange={setQuery} onClose={() => setOsk(false)} /></div>
         )}
 
+        {favoriteEntries.length > 0 && (
+          <section data-testid="my-library" className="mb-6">
+            <h2 className="mb-3 font-display text-[0.82em] font-semibold uppercase tracking-wider text-muted">My Library</h2>
+            <Grid entries={favoriteEntries} onSelect={onOpen} focusKey="my-library-grid" renderFavorited={(e) => favSet.has(e.id)} />
+          </section>
+        )}
+
         {loading ? (
           <SkeletonGrid />
         ) : query ? (
@@ -116,7 +125,7 @@ export function Library({ entries, loading, onOpen }: {
               <p className="mt-1 text-[0.85em] text-muted">Nothing matches &ldquo;{query}&rdquo;.</p>
             </div>
           ) : (
-            <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} />
+            <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
           )
         ) : (
           groups.map((g, i) => (
@@ -126,7 +135,7 @@ export function Library({ entries, loading, onOpen }: {
                 <span className="rounded-full bg-surface px-2 py-0.5 text-[0.68em] text-muted-2">{g.items.length}</span>
                 <span className="h-px flex-1 bg-line" />
               </div>
-              <Grid focusKey={i === 0 ? GRID_FOCUS_KEY : `grid-${g.cat}`} entries={g.items} onSelect={onOpen} />
+              <Grid focusKey={i === 0 ? GRID_FOCUS_KEY : `grid-${g.cat}`} entries={g.items} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
             </section>
           ))
         )}
