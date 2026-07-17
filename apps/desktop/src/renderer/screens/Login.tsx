@@ -1,0 +1,102 @@
+import { useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import type { Session } from '@shared/types';
+import { FocusProvider } from '../lib/FocusProvider';
+import { VirtualKeyboard } from '../components/VirtualKeyboard';
+import { modalityAtom } from '../input/inputMode';
+
+type FieldId = 'email' | 'password' | 'name';
+
+function Field({ id, label, type, value, onChange, onOpenOsk }: {
+  id: FieldId; label: string; type: string; value: string; onChange: (v: string) => void; onOpenOsk: () => void;
+}) {
+  // Gamepad focus (norigin onFocus/onEnterPress) or a real DOM focus both call onOpenOsk,
+  // which is gamepad-gated by the parent — mouse/keyboard focus is a no-op. Mirrors Library's SearchField.
+  const { ref, focused } = useFocusable({ onEnterPress: onOpenOsk, onFocus: onOpenOsk });
+  return (
+    <label className="flex flex-col gap-1.5">
+      <span className="font-display text-[0.72em] font-medium uppercase tracking-wide text-muted">{label}</span>
+      <input
+        ref={ref as unknown as React.RefObject<HTMLInputElement>}
+        data-testid={`login-${id}`} type={type} value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onFocus={onOpenOsk}
+        className={`focus-ring rounded-sm2 border border-line bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 text-[0.9em]
+          outline-none transition-colors placeholder:text-muted-2 ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}
+      />
+    </label>
+  );
+}
+
+function Btn({ id, label, variant = 'secondary', onPress }: {
+  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void;
+}) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} data-testid={id} onClick={onPress}
+      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
+        transition-colors ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
+        ${focused ? 'is-focused' : ''}`}>
+      {label}
+    </button>
+  );
+}
+
+export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; onBack: () => void }) {
+  const modality = useAtomValue(modalityAtom);
+  const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [name, setName] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [oskField, setOskField] = useState<FieldId | null>(null);
+
+  // Only the gamepad needs the on-screen keyboard; mouse/keyboard type directly.
+  const openOsk = (f: FieldId) => { if (modality === 'gamepad') setOskField(f); };
+  const setters: Record<FieldId, (v: string) => void> = { email: setEmail, password: setPassword, name: setName };
+  const values: Record<FieldId, string> = { email, password, name };
+
+  async function submit() {
+    if (!window.loadkit || busy || !email || !password) return;
+    setBusy(true);
+    setError(null);
+    const res = mode === 'sign-in'
+      ? await window.loadkit.signIn(email, password)
+      : await window.loadkit.signUp(email, password, name || undefined);
+    setBusy(false);
+    if (res.ok && res.session) onAuthed(res.session);
+    else setError(res.error ?? 'Something went wrong.');
+  }
+
+  return (
+    <FocusProvider value="login">
+      <div className="mx-auto flex max-w-sm flex-col gap-5 pt-8">
+        <div>
+          <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in' : 'Create account'}</h1>
+          <p className="mt-1 text-[0.85em] text-muted">Your library follows you to any rig.</p>
+        </div>
+        <div className="flex flex-col gap-3.5">
+          {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}
+          <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
+          <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
+        </div>
+        {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
+        <div className="flex items-center gap-3">
+          <Btn id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
+          <Btn id="login-back" label="Back" onPress={onBack} />
+        </div>
+        <button data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
+          className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">
+          {mode === 'sign-in' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
+        </button>
+        {oskField && (
+          <div className="mt-2">
+            <VirtualKeyboard value={values[oskField]} onChange={setters[oskField]} onClose={() => setOskField(null)} />
+          </div>
+        )}
+      </div>
+    </FocusProvider>
+  );
+}
