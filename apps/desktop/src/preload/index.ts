@@ -19,5 +19,12 @@ const api: LoadkitApi = {
     ipcRenderer.on('loadkit:installProgress', listener);
     return () => ipcRenderer.removeListener('loadkit:installProgress', listener);
   },
+  signIn: (email, password) => ipcRenderer.invoke('loadkit:signIn', email, password),
+  signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
+  signOut: () => ipcRenderer.invoke('loadkit:signOut'),
+  getSession: () => ipcRenderer.invoke('loadkit:getSession'),
+  getLibrary: () => ipcRenderer.invoke('loadkit:getLibrary'),
+  toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
+  recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
 };
 contextBridge.exposeInMainWorld('loadkit', api);

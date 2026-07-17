@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, nativeImage } from 'electron';
+import { app, BrowserWindow, ipcMain, nativeImage, safeStorage } from 'electron';
 import { join } from 'node:path';
 import {
   readFileSync,
@@ -20,7 +20,11 @@ import { createSteamService } from './steam/index';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { createInstaller } from './installer/index';
-import type { InstallProgress } from '../shared/types';
+import { createAuthService } from './auth';
+import { createLibraryService } from './library';
+import { createTokenStore, createJsonFileStore } from './token-store';
+import type { InstallProgress, LibraryData } from '../shared/types';
+import type { QueuedWrite } from './library';
 
 const REMOTE_URL_RE = /^https?:\/\//i;
 
@@ -110,6 +114,24 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
   });
 }
 
+function buildAuthAndLibrary() {
+  const dir = join(app.getPath('userData'), 'loadkit');
+  mkdirSync(dir, { recursive: true });
+  const fs = { readFileSync, writeFileSync, existsSync, rmSync };
+  const tokenStore = createTokenStore({ path: join(dir, 'session.bin'), safeStorage, fs });
+  const cacheStore = createJsonFileStore<LibraryData>({ path: join(dir, 'library-cache.json'), fs });
+  const queueStore = createJsonFileStore<QueuedWrite[]>({ path: join(dir, 'library-queue.json'), fs });
+  const auth = createAuthService({
+    readToken: tokenStore.readToken, writeToken: tokenStore.writeToken, clearToken: tokenStore.clearToken,
+  });
+  const library = createLibraryService({
+    getToken: tokenStore.readToken,
+    readCache: cacheStore.read, writeCache: cacheStore.write,
+    readQueue: () => queueStore.read() ?? [], writeQueue: queueStore.write,
+  });
+  return { auth, library };
+}
+
 function createWindow(): void {
   const win = new BrowserWindow({
     width: 1280, height: 800, show: false,
@@ -141,6 +163,16 @@ else {
     );
     ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
+    const { auth, library } = buildAuthAndLibrary();
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => auth.signIn(email, password));
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => auth.signUp(email, password, name));
+    ipcMain.handle('loadkit:signOut', () => auth.signOut());
+    ipcMain.handle('loadkit:getSession', () => auth.getSession());
+    ipcMain.handle('loadkit:getLibrary', () => library.getLibrary());
+    ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
+    ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
+    // Best-effort: drain any queued writes from a previous offline session at startup.
+    void library.flushQueue();
     createWindow();
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
