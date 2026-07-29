@@ -1,0 +1,197 @@
+import { useState } from 'react';
+import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import type { RecipeEntry, StepEntry } from '@shared/types';
+import { KNOWN_STEP_KINDS } from '@shared/types';
+import { FocusProvider } from '../lib/FocusProvider';
+
+// Same "no themed token for this" idiom Login.tsx already uses for its error text
+// (`var(--danger, #ff5f6d)`) — reused here rather than a hardcoded Tailwind color, and rather
+// than inventing a new token for one screen.
+const WARN = 'text-[color:var(--danger,#ff5f6d)]';
+const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
+
+/** Plain text, paragraphs split on blank lines. Text, NOT html — the feed sends plain text
+ *  precisely so nothing here needs dangerouslySetInnerHTML. */
+function Prose({ text, className }: { text: string; className?: string }) {
+  return (
+    <div className={className}>
+      {text.split(/\n{2,}/).map((para, i) => (
+        <p key={i} className="mt-2 text-[0.88em] leading-relaxed text-muted first:mt-0">{para}</p>
+      ))}
+    </div>
+  );
+}
+
+/** Renders ONE step's payload. Every action the user takes comes from here — prose fields
+ *  never restate a step, so this is the only place instructions are displayed. */
+function StepBody({ step }: { step: StepEntry }) {
+  if (!(KNOWN_STEP_KINDS as readonly string[]).includes(step.kind)) {
+    // A step kind added to the backend AFTER this binary shipped (KNOWN_STEP_KINDS is this
+    // build's list, not the wire contract). Say so rather than rendering nothing — a silently
+    // missing step leaves someone following an incomplete fix and believing they finished it.
+    return (
+      <p className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+        This step needs a newer version of Loadkit ({step.kind}).
+      </p>
+    );
+  }
+
+  switch (step.kind as (typeof KNOWN_STEP_KINDS)[number]) {
+    case 'launch-option':
+      return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.launchOption}</code>;
+    case 'config-edit':
+      return (
+        <div className="font-mono text-[0.85em]">
+          {/* The path root is shown because "settings.ini" alone is ambiguous — the same
+              filename means a different location under each root (Proton prefix vs. install
+              dir vs. user profile). */}
+          <div>
+            <span className="text-muted">[{step.configPathRoot ?? 'install-dir'}]</span>{' '}
+            {step.configFile}
+          </div>
+          <div>
+            {step.configKey} = {step.configValue}
+            {step.configFormat ? ` (${step.configFormat})` : ''}
+          </div>
+        </div>
+      );
+    case 'game-setting':
+      return (
+        <div className="text-[0.88em]">
+          {step.settingMenuPath ? <div className="text-muted">{step.settingMenuPath}</div> : null}
+          <div>
+            <strong className="text-fg">{step.settingOption}</strong>: {step.settingValue}
+          </div>
+        </div>
+      );
+    case 'deck-performance-setting':
+      return (
+        <div className="text-[0.88em]">
+          <div className="text-muted">Steam performance overlay (per-game)</div>
+          <div>
+            <strong className="text-fg">{step.deckSetting}</strong>: {step.deckValue}
+          </div>
+        </div>
+      );
+    case 'artifact':
+      return (
+        <div className="text-[0.88em]">
+          <div className="text-fg">{step.artifact?.name}</div>
+          <a href={step.artifact?.originUrl} className="text-info underline">{step.artifact?.originUrl}</a>
+          {/* The hash is shown so the user can verify what they downloaded before running it. */}
+          <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.artifact?.sha256}</div>
+          {step.artifactDest ? <div className="text-[0.78em] text-muted">→ {step.artifactDest}</div> : null}
+        </div>
+      );
+    case 'proton-setting':
+      return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.protonSetting}</code>;
+    case 'manual':
+      return <p className="text-[0.88em]">{step.manualText}</p>;
+  }
+}
+
+function StepToggle({ index, checked, onToggle }: { index: number; checked: boolean; onToggle: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onToggle });
+  return (
+    <button ref={ref} onClick={onToggle} aria-label={`Step ${index + 1}`} aria-pressed={checked}
+      className={`focus-ring mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-sm2 border text-[0.7em]
+        ${checked ? 'border-accent bg-accent text-accent-ink' : 'border-line-strong bg-surface'}
+        ${focused ? 'is-focused' : ''}`}>
+      {checked ? '✓' : ''}
+    </button>
+  );
+}
+
+function BackButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring mt-8 rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Back
+    </button>
+  );
+}
+
+export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: () => void }) {
+  const [done, setDone] = useState<Set<number>>(new Set());
+  const toggle = (i: number) =>
+    setDone((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i); else next.add(i);
+      return next;
+    });
+
+  return (
+    <FocusProvider value="recipe">
+      <div className="app-shell screen-in max-w-2xl px-shell pt-7">
+        <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
+        <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
+
+        {/* An unverified recipe must NEVER look the same as a verified one — same visual
+            weight as any other warning, not grey small print. */}
+        {recipe.verifiedOn.length === 0 ? (
+          <p className={`mt-4 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+            This fix has not been verified on any device yet. Treat it as unproven.
+          </p>
+        ) : null}
+
+        {recipe.introText ? <Prose text={recipe.introText} className="mt-5" /> : null}
+
+        {/* CAVEATS RENDER ABOVE THE STEPS, DELIBERATELY. A recipe has to tell you what it does
+            NOT fix BEFORE you follow it — a limit stated after the steps is read too late to
+            matter. There is a DOM-order test on this; do not reorder for layout taste. */}
+        {recipe.caveatsText ? (
+          <section className="mt-5 rounded-tile border border-line bg-surface/40 p-4">
+            <h2 className="font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">
+              Before you start
+            </h2>
+            <Prose text={recipe.caveatsText} className="mt-1.5" />
+          </section>
+        ) : null}
+
+        <ol className="mt-6 space-y-4">
+          {recipe.steps.map((step, i) => (
+            <li key={i} className="flex gap-3 rounded-tile border border-line bg-surface/40 p-3.5">
+              <StepToggle index={i} checked={done.has(i)} onToggle={() => toggle(i)} />
+              <div className="min-w-0 flex-1">
+                <StepBody step={step} />
+                {step.note ? <p className="mt-1.5 text-[0.78em] text-muted-2">{step.note}</p> : null}
+              </div>
+            </li>
+          ))}
+        </ol>
+
+        {recipe.provenance.length > 0 ? (
+          <section className="mt-8">
+            <h2 className="font-display text-[1em] font-semibold text-fg">Where this comes from</h2>
+            <ul className="mt-2 space-y-1.5 text-[0.85em]">
+              {recipe.provenance.map((p) => (
+                <li key={p.url}>
+                  <a href={p.url} className="text-info underline">{p.title ?? p.url}</a>
+                  <span className="text-muted"> — <span className="text-fg">{p.supports}</span></span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        {recipe.verifiedOn.length > 0 ? (
+          <section className="mt-8">
+            <h2 className="font-display text-[1em] font-semibold text-fg">Verified on</h2>
+            <ul className="mt-2 space-y-1.5 text-[0.85em]">
+              {recipe.verifiedOn.map((v, i) => (
+                <li key={i}>
+                  <span className="font-mono text-fg">{v.deviceClass}</span> on {v.date}
+                  {v.versions ? ` (${v.versions})` : ''}: {v.observed}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        <BackButton onPress={onBack} />
+      </div>
+    </FocusProvider>
+  );
+}

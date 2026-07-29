@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, GlyphFamily, Session } from '@shared/types';
+import type { AppEntry, GlyphFamily, RecipeEntry, Session } from '@shared/types';
 import { parseCatalog } from './catalog/schema';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
@@ -12,12 +12,21 @@ import { Detail } from './screens/Detail';
 import { Settings } from './screens/Settings';
 import { Login } from './screens/Login';
 import { Account } from './screens/Account';
+import { Games } from './screens/Games';
+import { RecipeView } from './screens/RecipeView';
 import { ButtonHintBar } from './components/ButtonHintBar';
 import { TopBar } from './components/TopBar';
 
 init({ debug: false, visualDebug: false });
 
-type Route = { name: 'library' } | { name: 'detail'; entry: AppEntry } | { name: 'settings' } | { name: 'login' } | { name: 'account' };
+type Route =
+  | { name: 'library' }
+  | { name: 'detail'; entry: AppEntry }
+  | { name: 'settings' }
+  | { name: 'login' }
+  | { name: 'account' }
+  | { name: 'games' }
+  | { name: 'recipe'; recipe: RecipeEntry };
 
 export function App() {
   const [route, setRoute] = useState<Route>({ name: 'library' });
@@ -60,11 +69,18 @@ export function App() {
     // listener in useInput which correctly ignores synthetic keydowns.
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      setRoute((r) =>
-        r.name === 'detail' || r.name === 'settings' || r.name === 'login' || r.name === 'account'
-          ? { name: 'library' }
-          : r,
-      );
+      setRoute((r) => {
+        // Recipe is nested one level under Games — Escape pops to the games list, not all
+        // the way to Library, same as Detail pops to Library rather than closing the app.
+        if (r.name === 'recipe') return { name: 'games' };
+        if (
+          r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
+          r.name === 'account' || r.name === 'games'
+        ) {
+          return { name: 'library' };
+        }
+        return r;
+      });
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -80,6 +96,7 @@ export function App() {
       <TopBar
         route={route.name}
         onHome={() => setRoute({ name: 'library' })}
+        onGames={() => setRoute({ name: 'games' })}
         onSettings={() => setRoute({ name: 'settings' })}
         onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
       />
@@ -89,6 +106,13 @@ export function App() {
           <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })}
             favorited={favorites.includes(route.entry.id)}
             onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
+        )}
+        {route.name === 'games' && (
+          <Games onOpenRecipe={(recipe) => setRoute({ name: 'recipe', recipe })}
+            onBack={() => setRoute({ name: 'library' })} />
+        )}
+        {route.name === 'recipe' && (
+          <RecipeView recipe={route.recipe} onBack={() => setRoute({ name: 'games' })} />
         )}
         {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
         {route.name === 'login' && (
