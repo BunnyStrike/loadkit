@@ -57,6 +57,7 @@ export interface LoadkitApi {
   getCatalog(): Promise<AppEntry[]>;
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
+  getGameLibrary(): Promise<LibraryGame[]>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;

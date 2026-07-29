@@ -13,12 +13,15 @@ import {
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { getPlatformInfo } from './platform';
+import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
+import { scanInstalledGames } from './steam/library-scan';
+import { loadGames } from './games';
+import { joinLibrary } from './library-join';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
@@ -152,6 +155,19 @@ else {
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
+    ipcMain.handle('loadkit:getGameLibrary', async () => {
+      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+      const installed = root
+        ? scanInstalledGames(root, {
+            readFile: (p) => readFileSync(p, 'utf-8'),
+            readDir: (p) => readdirSync(p),
+            exists: existsSync,
+          })
+        : [];
+      const games = await loadGames();
+      const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
+      return joinLibrary(installed, games, deviceClass);
+    });
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
     ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
