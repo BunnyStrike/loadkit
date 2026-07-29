@@ -115,4 +115,17 @@ describe('RecipeView', () => {
     render(<RecipeView recipe={withArtifact} onBack={vi.fn()} />);
     expect(screen.getByText(/abc123/)).toBeTruthy();
   });
+
+  it('renders a prefix-exec step with its sha256 and the Proton prefix warning', () => {
+    const withPrefixExec = { ...recipe, steps: [{
+      kind: 'prefix-exec' as const,
+      prefixExecArtifact: { name: 'XTEAther', originUrl: 'https://github.example/xteather.zip', sha256: 'gpl789' },
+      prefixExecArgs: 'deadspace2.exe',
+      prefixExecWorkingDir: '.',
+    }] };
+    render(<RecipeView recipe={withPrefixExec} onBack={vi.fn()} />);
+    expect(screen.getByText('XTEAther')).toBeTruthy();
+    expect(screen.getByText(/gpl789/)).toBeTruthy();
+    expect(screen.getByText(/Proton prefix/i)).toBeTruthy();
+  });
 });

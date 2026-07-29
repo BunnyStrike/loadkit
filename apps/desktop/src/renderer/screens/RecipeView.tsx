@@ -91,6 +91,19 @@ function StepBody({ step }: { step: StepEntry }) {
       return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.protonSetting}</code>;
     case 'manual':
       return <p className="text-[0.88em]">{step.manualText}</p>;
+    case 'prefix-exec':
+      return (
+        <div className="text-[0.88em]">
+          <div className="text-fg">{step.prefixExecArtifact?.name}</div>
+          <a href={step.prefixExecArtifact?.originUrl} className="text-info underline">{step.prefixExecArtifact?.originUrl}</a>
+          {/* The hash is shown so the user can verify what they downloaded BEFORE running it —
+              this is a Windows binary about to be executed, not just placed on disk. */}
+          <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.prefixExecArtifact?.sha256}</div>
+          {step.prefixExecArgs ? <div className="mt-1 font-mono text-[0.78em] text-muted">args: {step.prefixExecArgs}</div> : null}
+          {step.prefixExecWorkingDir ? <div className="text-[0.78em] text-muted">in: {step.prefixExecWorkingDir}</div> : null}
+          <div className={`mt-1.5 text-[0.8em] ${WARN}`}>Runs inside the game&apos;s Proton prefix, not on the host system.</div>
+        </div>
+      );
     default:
       // Defense in depth: KNOWN_STEP_KINDS is checked above already, but `noImplicitReturns`
       // is not enabled for this project, so a kind added to KNOWN_STEP_KINDS without a matching

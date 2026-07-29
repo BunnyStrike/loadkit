@@ -123,7 +123,7 @@ export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' 
 // or silently dropping the step.
 export const KNOWN_STEP_KINDS = [
   'launch-option', 'config-edit', 'game-setting', 'deck-performance-setting',
-  'artifact', 'proton-setting', 'manual',
+  'artifact', 'proton-setting', 'manual', 'prefix-exec',
 ] as const;
 export type KnownStepKind = (typeof KNOWN_STEP_KINDS)[number];
 
@@ -151,6 +151,12 @@ export interface StepEntry {
   artifactDest?: string;
   protonSetting?: string;
   manualText?: string;
+  /** A Windows helper EXE that must be run inside the game's Proton prefix — the same
+   *  serialized artifact shape `artifact` uses. No apply-engine exists yet; this renders as
+   *  instructions, including the sha256, since a user is about to run a downloaded binary. */
+  prefixExecArtifact?: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+  prefixExecArgs?: string;
+  prefixExecWorkingDir?: string;
 }
 
 export interface RecipeEntry {
