@@ -113,14 +113,30 @@ export interface InstalledGame {
 // deploy — deliberately re-declared rather than imported.
 export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' | 'background';
 
+// The step kinds this build of the renderer knows how to display. This is NOT the wire type
+// for StepEntry.kind (see below) — it is what the renderer's switch statement branches on.
+// An installed client is long-lived and updates independently of the backend; the backend can
+// start emitting an eighth kind (an operator adds one in Payload, or a deploy ships one) while
+// an older binary is still running. The renderer falls back to an explicit "needs a newer
+// version of Loadkit" placeholder for any kind not in this list (Task 12) rather than crashing
+// or silently dropping the step.
+export const KNOWN_STEP_KINDS = [
+  'launch-option', 'config-edit', 'game-setting', 'deck-performance-setting',
+  'artifact', 'proton-setting', 'manual',
+] as const;
+export type KnownStepKind = (typeof KNOWN_STEP_KINDS)[number];
+
 export interface StepEntry {
-  kind: 'launch-option' | 'config-edit' | 'game-setting' | 'deck-performance-setting'
-      | 'artifact' | 'proton-setting' | 'manual';
+  // Wire data from an independently-deployed service (apps/loadkit-catalog) — a literal union
+  // here would assert a guarantee the network does not make. Compare against KNOWN_STEP_KINDS
+  // at render time instead of trusting the type system to have validated this value.
+  kind: string;
   note?: string;
   launchOption?: string;
   /** What configFile is relative TO. Windows games under Proton write to the compatdata
-   *  prefix, not the install dir, so install-dir-relative alone is not enough. */
-  configPathRoot?: 'install-dir' | 'prefix-userprofile' | 'steam-userdata' | 'xdg-config';
+   *  prefix, not the install dir, so install-dir-relative alone is not enough.
+   *  Wire data — same reasoning as StepEntry.kind: not narrowed to a literal union. */
+  configPathRoot?: string;
   configFile?: string;
   configKey?: string;
   configValue?: string;
@@ -146,9 +162,13 @@ export interface RecipeEntry {
   introText?: string;
   caveatsText?: string;
   steps: StepEntry[];
-  appliesTo: DeviceClassSlug[];
+  // Wire data — an unrecognized class here is not an error: it simply never matches the
+  // locally-detected DeviceClassSlug (see PlatformInfo below), so the recipe is correctly
+  // not shown. That is the fail-safe behavior; a literal union would only hide the mismatch
+  // behind a bad cast instead of letting it fail closed naturally.
+  appliesTo: string[];
   provenance: { url: string; title?: string; supports: string }[];
-  verifiedOn: { deviceClass: DeviceClassSlug; date: string; versions?: string; observed: string }[];
+  verifiedOn: { deviceClass: string; date: string; versions?: string; observed: string }[];
 }
 
 export interface GameEntry {
