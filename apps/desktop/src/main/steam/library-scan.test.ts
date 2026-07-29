@@ -70,3 +70,80 @@ describe('scanInstalledGames', () => {
     expect(scanInstalledGames('/home/deck/.local/share/Steam', throwing)).toEqual([]);
   });
 });
+
+describe('scanInstalledGames — path containment and tool filtering', () => {
+  it('skips a manifest whose installdir attempts a path traversal', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_traversal.acf')) return fixture('appmanifest_traversal.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') return ['appmanifest_traversal.acf'];
+        return [];
+      },
+      exists: () => true,
+    };
+    expect(scanInstalledGames('/home/deck/.local/share/Steam', deps)).toEqual([]);
+  });
+
+  it('accepts a manifest whose installdir is a nested path that stays contained', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_nested.acf')) return fixture('appmanifest_nested.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') return ['appmanifest_nested.acf'];
+        return [];
+      },
+      exists: () => true,
+    };
+    expect(scanInstalledGames('/home/deck/.local/share/Steam', deps)).toEqual([
+      {
+        appId: '222222',
+        name: 'Nested Game',
+        installDir: '/home/deck/.local/share/Steam/steamapps/common/Some Game/Sub',
+        libraryPath: '/home/deck/.local/share/Steam',
+      },
+    ]);
+  });
+
+  it('excludes known Steam tool installs (e.g. Proton) while keeping real games', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_1693980.acf')) return fixture('appmanifest_1693980.acf');
+        if (p.endsWith('appmanifest_proton.acf')) return fixture('appmanifest_proton.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') {
+          return ['appmanifest_1693980.acf', 'appmanifest_proton.acf'];
+        }
+        return [];
+      },
+      exists: () => true,
+    };
+    const games = scanInstalledGames('/home/deck/.local/share/Steam', deps);
+    expect(games.map((g) => g.appId)).toEqual(['1693980']);
+  });
+
+  it('skips a manifest whose installDir does not exist on disk', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_1693980.acf')) return fixture('appmanifest_1693980.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') return ['appmanifest_1693980.acf'];
+        return [];
+      },
+      exists: () => false,
+    };
+    expect(scanInstalledGames('/home/deck/.local/share/Steam', deps)).toEqual([]);
+  });
+});
