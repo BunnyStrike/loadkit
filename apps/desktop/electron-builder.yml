@@ -4,5 +4,6 @@ directories: { output: release, buildResources: build }
 files: ["out/**/*", "package.json"]
 extraResources:
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
+  - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
 linux: { target: [AppImage, flatpak], category: Game }
 mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games }

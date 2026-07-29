@@ -108,3 +108,64 @@ export interface InstalledGame {
   installDir: string;
   libraryPath: string;
 }
+
+// Kept in lockstep with apps/loadkit-catalog/lib/game-entry.ts. Separate app, separate
+// deploy — deliberately re-declared rather than imported.
+export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' | 'background';
+
+export interface StepEntry {
+  kind: 'launch-option' | 'config-edit' | 'game-setting' | 'deck-performance-setting'
+      | 'artifact' | 'proton-setting' | 'manual';
+  note?: string;
+  launchOption?: string;
+  /** What configFile is relative TO. Windows games under Proton write to the compatdata
+   *  prefix, not the install dir, so install-dir-relative alone is not enough. */
+  configPathRoot?: 'install-dir' | 'prefix-userprofile' | 'steam-userdata' | 'xdg-config';
+  configFile?: string;
+  configKey?: string;
+  configValue?: string;
+  configFormat?: string;
+  settingMenuPath?: string;
+  settingOption?: string;
+  settingValue?: string;
+  deckSetting?: string;
+  deckValue?: string;
+  artifact?: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+  artifactDest?: string;
+  protonSetting?: string;
+  manualText?: string;
+}
+
+export interface RecipeEntry {
+  id: string;
+  title: string;
+  problem: string;
+  /** Plain text extracted from the Lexical rich-text fields, paragraphs joined by "\n\n".
+   *  caveatsText is REQUIRED product behavior: a recipe must tell the user what it does NOT
+   *  fix before they follow it. */
+  introText?: string;
+  caveatsText?: string;
+  steps: StepEntry[];
+  appliesTo: DeviceClassSlug[];
+  provenance: { url: string; title?: string; supports: string }[];
+  verifiedOn: { deviceClass: DeviceClassSlug; date: string; versions?: string; observed: string }[];
+}
+
+export interface GameEntry {
+  id: string;
+  name: string;
+  steamAppId?: string;
+  epicId?: string;
+  gogId?: string;
+  summary?: string;
+  art: Partial<Record<AssetKind, string>>;
+  recipes: RecipeEntry[];
+}
+
+/** An installed game joined to its catalog row, if we have one.
+ *  `InstalledGame` was already added to this file in Task 3 — do NOT redeclare it. */
+export interface LibraryGame {
+  installed: InstalledGame;
+  game: GameEntry | null;
+  applicableRecipes: RecipeEntry[];
+}
