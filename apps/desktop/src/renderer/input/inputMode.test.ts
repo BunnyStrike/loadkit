@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { resolveDisplayMode, applyDomAttrs } from './inputMode';
 import type { PlatformInfo } from '@shared/types';
 
-const base: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, screen: { width: 1920, height: 1080 } };
+const base: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
 
 describe('resolveDisplayMode', () => {
   it('honors a manual override above everything', () => {

@@ -17,7 +17,7 @@ export function applyDomAttrs(doc: Document, modality: InputModality, mode: Disp
   doc.documentElement.setAttribute('data-whatinput', modality);
 }
 
-const DEFAULT_PLATFORM: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, screen: { width: 1280, height: 800 } };
+const DEFAULT_PLATFORM: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1280, height: 800 } };
 
 export const modalityAtom = atom<InputModality>('mouse');
 export const manualModeAtom = atom<'auto' | DisplayMode>('auto');

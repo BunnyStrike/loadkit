@@ -6,10 +6,19 @@ export type NavIntent =
   | 'confirm' | 'back' | 'altAction' | 'tabPrev' | 'tabNext' | 'menu';
 export type GlyphFamily = 'xbox' | 'playstation' | 'nintendo' | 'steamdeck' | 'generic';
 
+export type DeviceClassSlug =
+  | 'steamdeck-lcd'
+  | 'steamdeck-oled'
+  | 'steam-machine'
+  | 'bazzite-desktop'
+  | 'generic-linux'
+  | 'generic-desktop';
+
 export interface PlatformInfo {
   os: OSPlatform;
   isSteamDeck: boolean;
   isGameMode: boolean;
+  deviceClass: DeviceClassSlug;
   screen: { width: number; height: number };
 }
 
