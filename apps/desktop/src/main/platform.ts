@@ -6,10 +6,12 @@ const DECK_CPU_MODELS = ['AMD Custom APU 0405', 'AMD Custom APU 0932'];
 const DECK_LCD_APU = 'AMD Custom APU 0405';
 const DECK_OLED_APU = 'AMD Custom APU 0932';
 
-/** DMI product_name → device class. The Steam Machine's real value is UNKNOWN until read
- *  off the hardware (see the checkpoint-1 plan, Task 13). Do not guess entries here —
- *  an unmapped machine correctly falls through to generic-linux. */
-const DMI_DEVICE_CLASSES: Record<string, DeviceClassSlug> = {};
+/** DMI product_name → device class. Values are read from real hardware only;
+ *  do not guess. "Fremont" was confirmed on 2026-07-28. An unmapped machine
+ *  correctly falls through to generic-linux. */
+const DMI_DEVICE_CLASSES: Record<string, DeviceClassSlug> = {
+  'Fremont': 'steam-machine',
+};
 
 function toOS(platform: NodeJS.Platform): OSPlatform {
   if (platform === 'darwin') return 'macos';

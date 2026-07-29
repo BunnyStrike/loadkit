@@ -47,4 +47,8 @@ describe('detectDeviceClass', () => {
     expect(detectDeviceClass('darwin', {}, cpu('Apple M3'), null)).toBe('generic-desktop');
     expect(detectDeviceClass('win32', {}, cpu('Intel i7'), null)).toBe('generic-desktop');
   });
+
+  it('falls through to DMI lookup for non-Deck AMD CPUs (Steam Machine)', () => {
+    expect(detectDeviceClass('linux', {}, cpu('AMD Custom CPU 1772'), 'Fremont')).toBe('steam-machine');
+  });
 });
