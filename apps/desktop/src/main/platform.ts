@@ -45,7 +45,7 @@ export function detectPlatform(
   env: NodeJS.ProcessEnv,
   cpus: { model: string }[],
   primaryDisplay: { size: { width: number; height: number } },
-  dmiProductName: string | null = null,
+  dmiProductName: string | null,
 ): PlatformInfo {
   const osName = toOS(platform);
   const isSteamDeck = osName === 'linux'
