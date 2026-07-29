@@ -90,3 +90,12 @@ export interface InstallResult {
 }
 export type InstallPhase = 'download' | 'install' | 'done' | 'error';
 export interface InstallProgress { id: string; phase: InstallPhase; percent: number | null; line?: string }
+
+/** A game found by the local Steam disk scan. `installDir` is the absolute install path —
+ *  the thing recipes actually need, and the thing a store API cannot tell you. */
+export interface InstalledGame {
+  appId: string;
+  name: string;
+  installDir: string;
+  libraryPath: string;
+}
