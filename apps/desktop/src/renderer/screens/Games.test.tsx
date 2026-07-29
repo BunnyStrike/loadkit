@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Games } from './Games';
 
@@ -45,5 +45,22 @@ describe('Games', () => {
     (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
     render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByText(/no installed games/i)).toBeTruthy());
+  });
+
+  it('activating a tile with recipes opens the first applicable recipe', async () => {
+    const onOpenRecipe = vi.fn();
+    render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+    fireEvent.click(tile);
+    expect(onOpenRecipe).toHaveBeenCalledOnce();
+    expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r0' }));
+  });
+
+  it('does not fire onOpenRecipe for a tile with no applicable recipes', async () => {
+    const onOpenRecipe = vi.fn();
+    render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    const tile = (await waitFor(() => screen.getByText('Unknown'))).closest('button')!;
+    fireEvent.click(tile);
+    expect(onOpenRecipe).not.toHaveBeenCalled();
   });
 });

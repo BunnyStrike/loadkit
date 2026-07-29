@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useEffect, useState } from 'react';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { RecipeEntry, StepEntry } from '@shared/types';
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -22,18 +22,22 @@ function Prose({ text, className }: { text: string; className?: string }) {
   );
 }
 
+// A step kind added to the backend AFTER this binary shipped (KNOWN_STEP_KINDS is this build's
+// list, not the wire contract). Say so rather than rendering nothing — a silently missing step
+// leaves someone following an incomplete fix and believing they finished it.
+function UnknownStepPlaceholder({ kind }: { kind: string }) {
+  return (
+    <p className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+      This step needs a newer version of Loadkit ({kind}).
+    </p>
+  );
+}
+
 /** Renders ONE step's payload. Every action the user takes comes from here — prose fields
  *  never restate a step, so this is the only place instructions are displayed. */
 function StepBody({ step }: { step: StepEntry }) {
   if (!(KNOWN_STEP_KINDS as readonly string[]).includes(step.kind)) {
-    // A step kind added to the backend AFTER this binary shipped (KNOWN_STEP_KINDS is this
-    // build's list, not the wire contract). Say so rather than rendering nothing — a silently
-    // missing step leaves someone following an incomplete fix and believing they finished it.
-    return (
-      <p className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
-        This step needs a newer version of Loadkit ({step.kind}).
-      </p>
-    );
+    return <UnknownStepPlaceholder kind={step.kind} />;
   }
 
   switch (step.kind as (typeof KNOWN_STEP_KINDS)[number]) {
@@ -87,6 +91,12 @@ function StepBody({ step }: { step: StepEntry }) {
       return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.protonSetting}</code>;
     case 'manual':
       return <p className="text-[0.88em]">{step.manualText}</p>;
+    default:
+      // Defense in depth: KNOWN_STEP_KINDS is checked above already, but `noImplicitReturns`
+      // is not enabled for this project, so a kind added to KNOWN_STEP_KINDS without a matching
+      // case here would otherwise render nothing instead of falling back to the placeholder —
+      // exactly the silent-drop failure this whole switch exists to prevent.
+      return <UnknownStepPlaceholder kind={step.kind} />;
   }
 }
 
@@ -122,9 +132,18 @@ export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: ()
       return next;
     });
 
+  // A FocusProvider value that was never registered via useFocusable is a dead focus key:
+  // smartNavigate looks it up in focusableComponents, finds nothing, and every D-pad/Enter
+  // press silently no-ops (only the global Escape/B listener still works). Matches
+  // Detail.tsx:40-43 / Settings.tsx:70-73 — a real root, tracked children, focused on mount.
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'recipe-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
   return (
-    <FocusProvider value="recipe">
-      <div className="app-shell screen-in max-w-2xl px-shell pt-7">
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
         <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
 
@@ -166,8 +185,9 @@ export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: ()
           <section className="mt-8">
             <h2 className="font-display text-[1em] font-semibold text-fg">Where this comes from</h2>
             <ul className="mt-2 space-y-1.5 text-[0.85em]">
-              {recipe.provenance.map((p) => (
-                <li key={p.url}>
+              {recipe.provenance.map((p, i) => (
+                // Indexed, not p.url — two entries can cite the same URL for different claims.
+                <li key={i}>
                   <a href={p.url} className="text-info underline">{p.title ?? p.url}</a>
                   <span className="text-muted"> — <span className="text-fg">{p.supports}</span></span>
                 </li>

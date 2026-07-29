@@ -94,16 +94,21 @@ export function Games({
     focusKey: 'games-root', trackChildren: true, saveLastFocusedChild: true,
   });
 
-  // Auto-focus the grid once, when the scan resolves with at least one game — mirrors
-  // Library's auto-focus-on-load behavior (delegates to the grid's first tile, not the root,
-  // so arrow nav / Enter land on a tile immediately).
+  // Unconditional root focus on mount, matching every other screen (Detail.tsx:40-43,
+  // Settings.tsx:70-73) — without this, Back is reachable only by navigating down from TopBar.
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
+  // Once the scan resolves, refine focus: if there's at least one game, delegate straight to
+  // the grid's first tile (mirrors Library's auto-focus-on-load). If there are none — including
+  // a failed scan, which resolves to [] — re-target the root so it lands on whatever IS
+  // focusable (the Back button), instead of leaving focus on a container with nothing in it.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
-    if (games && games.length > 0 && !didAutoFocusRef.current) {
+    if (games !== null && !didAutoFocusRef.current) {
       didAutoFocusRef.current = true;
-      setFocus(GRID_FOCUS_KEY);
+      setFocus(games.length > 0 ? GRID_FOCUS_KEY : focusKey);
     }
-  }, [games]);
+  }, [games, focusKey]);
 
   if (games === null) {
     return (
