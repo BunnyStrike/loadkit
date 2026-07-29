@@ -2,9 +2,13 @@ import os from 'node:os';
 import { readFileSync } from 'node:fs';
 import type { OSPlatform, PlatformInfo, DeviceClassSlug } from '../shared/types';
 
-const DECK_CPU_MODELS = ['AMD Custom APU 0405', 'AMD Custom APU 0932'];
+// Single source of truth for the two Deck APU strings — `isSteamDeck` (any Deck) and
+// `detectDeviceClass` (WHICH Deck) used to each hardcode their own copy, which a future edit
+// to one could silently desync from the other. DECK_CPU_MODELS is derived FROM these, not
+// declared independently.
 const DECK_LCD_APU = 'AMD Custom APU 0405';
 const DECK_OLED_APU = 'AMD Custom APU 0932';
+const DECK_CPU_MODELS = [DECK_LCD_APU, DECK_OLED_APU];
 
 /** DMI product_name → device class. Values are read from real hardware only;
  *  do not guess. "Fremont" was confirmed on 2026-07-28. An unmapped machine

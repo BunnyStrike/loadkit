@@ -63,4 +63,39 @@ describe('Games', () => {
     fireEvent.click(tile);
     expect(onOpenRecipe).not.toHaveBeenCalled();
   });
+
+  it('expands a tile with more than one applicable recipe instead of guessing which one', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Dead Space', 2)]);
+    const onOpenRecipe = vi.fn();
+    render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+    fireEvent.click(tile);
+    // Activating a 2-recipe tile must NOT guess by opening applicableRecipes[0] — it presents
+    // both choices instead.
+    expect(onOpenRecipe).not.toHaveBeenCalled();
+    expect(await screen.findByText('Recipe 0')).toBeTruthy();
+    expect(screen.getByText('Recipe 1')).toBeTruthy();
+  });
+
+  it('reaches and opens the SECOND recipe from an expanded tile', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Dead Space', 2)]);
+    const onOpenRecipe = vi.fn();
+    render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+    fireEvent.click(tile);
+    const second = await screen.findByText('Recipe 1');
+    fireEvent.click(second);
+    expect(onOpenRecipe).toHaveBeenCalledOnce();
+    expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }));
+  });
+
+  it('still opens the single applicable recipe directly, with exactly one available', async () => {
+    const onOpenRecipe = vi.fn();
+    render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+    fireEvent.click(tile);
+    expect(onOpenRecipe).toHaveBeenCalledOnce();
+    expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r0' }));
+    expect(screen.queryByText('Recipe 0')).toBeNull();
+  });
 });

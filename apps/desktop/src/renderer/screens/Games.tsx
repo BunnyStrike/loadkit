@@ -12,12 +12,66 @@ const GRID_FOCUS_KEY = 'games-grid';
 // is built by hand, deliberately mirroring FocusableTile's structure, classes, and focus wiring
 // (`focus-ring`, `is-focused`, the same CoverArt + gradient + label layout) so it looks and
 // navigates identically. CoverArt itself IS reused directly — it was already generic.
-function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void }) {
-  const count = entry.applicableRecipes.length;
-  const open = () => { if (count > 0) onOpenRecipe(entry.applicableRecipes[0]); };
-  const { ref, focused } = useFocusable({ onEnterPress: open });
+// One choice in the expanded picker (more than one applicable recipe). A separate focusable
+// leaf, not a click handler on a shared list — reachable by gamepad the same way every other
+// focusable control on this screen is, not just by mouse.
+function RecipeChoice({
+  gameId, recipe, onOpenRecipe, autoFocus,
+}: { gameId: string; recipe: RecipeEntry; onOpenRecipe: (recipe: RecipeEntry) => void; autoFocus: boolean }) {
+  const open = () => onOpenRecipe(recipe);
+  const { ref, focusKey, focused } = useFocusable({
+    focusKey: `${gameId}::recipe-choice::${recipe.id}`,
+    onEnterPress: open,
+  });
+  // The tile's own button (which held focus) unmounts the instant the list of choices
+  // replaces it, so focus has to be explicitly re-targeted onto the first choice — otherwise
+  // it silently falls off the focus tree and every D-pad/Enter press no-ops.
+  useEffect(() => { if (autoFocus) setFocus(focusKey); }, [autoFocus, focusKey]);
   return (
     <button ref={ref} data-focusable="true" onClick={open}
+      className={`focus-ring block w-full truncate rounded-sm2 border border-line-strong bg-surface-2
+        px-2.5 py-1.5 text-left text-[0.78em] font-medium text-fg transition-colors hover:bg-surface
+        ${focused ? 'is-focused' : ''}`}>
+      {recipe.title}
+    </button>
+  );
+}
+
+function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void }) {
+  const recipes = entry.applicableRecipes;
+  const count = recipes.length;
+  const [picking, setPicking] = useState(false);
+  // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
+  // more than one expands the tile into a list of choices instead of guessing which the user
+  // meant by always opening applicableRecipes[0] — that silently stranded every recipe past
+  // the first, even though the tile's own count promised more than one existed.
+  const activate = () => {
+    if (count === 0) return;
+    if (count === 1) { onOpenRecipe(recipes[0]); return; }
+    setPicking(true);
+  };
+  const { ref, focused } = useFocusable({ onEnterPress: activate });
+
+  if (picking) {
+    return (
+      <div style={{ width: 'var(--tile)' }}
+        className="overflow-hidden rounded-tile border border-line-strong bg-surface p-2.5">
+        <div className="truncate font-display text-[0.82em] font-semibold leading-tight text-fg">
+          {entry.installed.name}
+        </div>
+        <ul className="mt-2 space-y-1.5">
+          {recipes.map((recipe, i) => (
+            <li key={recipe.id}>
+              <RecipeChoice gameId={entry.installed.appId} recipe={recipe} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
+            </li>
+          ))}
+        </ul>
+      </div>
+    );
+  }
+
+  return (
+    <button ref={ref} data-focusable="true" onClick={activate}
       className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
