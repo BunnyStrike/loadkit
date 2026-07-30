@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, nativeImage, safeStorage } from 'electron';
+import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage } from 'electron';
 import { join } from 'node:path';
 import {
   readFileSync,
@@ -14,6 +14,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
+import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
@@ -136,13 +137,31 @@ function buildAuthAndLibrary() {
 }
 
 function createWindow(): void {
+  // Fullscreen by default (see resolveWindowMode in ./window.ts): Loadkit is a couch/TV/handheld
+  // launcher, so fullscreen, native-resolution rendering is the intended presentation everywhere.
+  //
+  // Found 2026-07-29 on a real 4K TV via a Valve Steam Machine in Steam Game Mode: the window was
+  // hardcoded to 1280x800 (16:10). That happens to be an EXACT match for a Steam Deck's panel size,
+  // so on a Deck it coincidentally filled the screen and this went unnoticed for a long time. On the
+  // TV (3840x2160, 16:9) gamescope instead scaled that 1280x800 window up ~2.7x to fill the display,
+  // producing black pillarbox bars down both sides and visibly soft/blurry text. Going fullscreen
+  // lets the renderer draw at the display's native resolution instead of being upscaled.
+  //
+  // Set LOADKIT_WINDOWED to opt back into a normal 1280x800 window for local dev on a Mac, where
+  // forcing fullscreen would be disruptive.
+  const mode = resolveWindowMode(process.env);
   const win = new BrowserWindow({
-    width: 1280, height: 800, show: false,
+    show: false,
+    ...mode,
     webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
   });
   win.on('ready-to-show', () => win.show());
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL']);
+    // Dev-only: the application menu (and its default "Toggle Developer Tools" accelerator) is
+    // removed entirely below, so open devtools automatically here instead — this keeps devtools
+    // reachable in development without reintroducing a menu bar in production.
+    win.webContents.openDevTools();
   } else {
     win.loadFile(join(__dirname, '../renderer/index.html'));
   }
@@ -152,6 +171,11 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
   app.whenReady().then(() => {
+    // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
+    // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
+    // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
+    // The app's own UI provides navigation and Escape/Back is already handled in the renderer.
+    Menu.setApplicationMenu(null);
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
