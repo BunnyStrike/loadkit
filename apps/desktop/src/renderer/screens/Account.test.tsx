@@ -19,9 +19,13 @@ describe('Account', () => {
     vi.mocked(setFocus).mockClear();
   });
 
-  it('focuses something on mount (previously nothing was ever focused)', () => {
+  it('focuses the Sign out button directly on mount, not the root (previously nothing was ever focused)', () => {
     render(<Account session={{ userId: 'u1', email: 'a@b.com' }} onBack={() => {}} onSignedOut={() => {}} />);
-    expect(setFocus).toHaveBeenCalledWith('account-root');
+    // Focusing the root and hoping trackChildren delegates was the previous approach; CDP
+    // measurement of that same pattern on Library, with an empty catalog, showed focus landing
+    // on and staying on the empty root container. Target the real leaf directly instead.
+    expect(setFocus).toHaveBeenCalledWith('account-signout');
+    expect(setFocus).not.toHaveBeenCalledWith('account-root');
   });
 
   it('shows the signed-in email and name', () => {

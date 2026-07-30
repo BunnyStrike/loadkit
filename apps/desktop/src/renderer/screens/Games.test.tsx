@@ -1,12 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Games } from './Games';
 
 // Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
 // Library.nav.test.tsx, ...) — Games builds its own focusable tiles rather than reusing
 // Grid/FocusableTile (those are typed directly to AppEntry, not LibraryGame), but it uses the
 // same Norigin useFocusable() hook, which throws if init() hasn't run.
+//
+// setFocus is additionally mocked (like Library.test.tsx / Account.test.tsx) so the "which
+// focus key does mount/resolution target" tests below don't depend on jsdom's layout engine.
+vi.mock('@noriginmedia/norigin-spatial-navigation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@noriginmedia/norigin-spatial-navigation')>();
+  return { ...actual, setFocus: vi.fn() };
+});
+
 init({ debug: false, visualDebug: false });
 
 const libraryGame = (name: string, recipeCount: number) => ({
@@ -22,6 +30,7 @@ beforeEach(() => {
   (window as any).loadkit = {
     getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Unknown', 0)]),
   };
+  vi.mocked(setFocus).mockClear();
 });
 
 describe('Games', () => {
@@ -97,5 +106,27 @@ describe('Games', () => {
     expect(onOpenRecipe).toHaveBeenCalledOnce();
     expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r0' }));
     expect(screen.queryByText('Recipe 0')).toBeNull();
+  });
+
+  describe('initial focus (the exact hardware regression: nothing focused, arrow keys no-op)', () => {
+    it('focuses the grid once the scan resolves with games installed', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-grid'));
+      expect(setFocus).not.toHaveBeenCalledWith('games-back');
+    });
+
+    it('focuses the Back button directly, not the root, once the scan resolves with no games', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      // Previously this re-targeted the root ('games-root') on the bet that trackChildren would
+      // delegate to the Back button. CDP measurement of that same pattern on Library, with an
+      // empty catalog, showed focus landing on and staying on the empty root container instead —
+      // so this must target the Back button directly.
+      await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-back'));
+      expect(setFocus).not.toHaveBeenCalledWith('games-grid');
+      // 'games-back' must be the LAST call, winning over the unconditional root focus that also
+      // fires (during the transient scanning window, before Back is even mounted).
+      expect(vi.mocked(setFocus).mock.calls.at(-1)).toEqual(['games-back']);
+    });
   });
 });

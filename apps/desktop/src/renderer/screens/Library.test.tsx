@@ -52,26 +52,30 @@ describe('Library', () => {
   });
 
   describe('initial focus (the exact hardware regression: nothing focused, arrow keys no-op)', () => {
-    it('focuses the screen root when the catalog is empty (0 published apps)', () => {
+    it('focuses the search field, not the root, when the catalog is empty (0 published apps)', () => {
       render(<Library entries={[]} onOpen={() => {}} />);
       // The regression: Library used to only call setFocus when entries.length > 0, so an
-      // empty catalog left NOTHING focused. It must always focus something on mount — here,
-      // the root (which delegates to the search field, the only focusable thing available).
-      expect(setFocus).toHaveBeenCalledWith('library-root');
+      // empty catalog left NOTHING focused. A later fix focused the root instead, betting on
+      // trackChildren delegation — but CDP measurement on real hardware showed focus landing on
+      // and staying on the empty root <div>, with arrow keys doing nothing. It must focus a real,
+      // always-present leaf directly: the search field.
+      expect(setFocus).toHaveBeenCalledWith('library-search');
+      expect(setFocus).not.toHaveBeenCalledWith('library-root');
       expect(setFocus).not.toHaveBeenCalledWith('library-grid');
     });
 
     it('focuses the grid when entries are present on mount', () => {
       render(<Library entries={entries} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('library-grid');
-      // The grid focus is the LAST call — it should win over the unconditional root focus that
-      // also fires on mount, since the grid is the more useful landing spot once there's content.
+      // The grid focus is the LAST call — it should win over the unconditional search-field
+      // focus that also fires on mount, since the grid is the more useful landing spot once
+      // there's content.
       expect(vi.mocked(setFocus).mock.calls.at(-1)).toEqual(['library-grid']);
     });
 
     it('mounts empty and later receives entries: ends up focused on the grid, never left unfocused', () => {
       const { rerender } = render(<Library entries={[]} onOpen={() => {}} />);
-      expect(setFocus).toHaveBeenCalledWith('library-root');
+      expect(setFocus).toHaveBeenCalledWith('library-search');
       expect(setFocus).not.toHaveBeenCalledWith('library-grid');
 
       // Catalog load resolves after mount (the real-world ordering: Library renders before

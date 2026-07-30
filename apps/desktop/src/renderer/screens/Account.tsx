@@ -3,10 +3,10 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 
-function Btn({ id, label, variant = 'secondary', onPress }: {
-  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void;
+function Btn({ id, label, variant = 'secondary', onPress, focusKey }: {
+  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void; focusKey?: string;
 }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
   return (
     <button ref={ref} data-testid={id} onClick={onPress}
       className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
@@ -17,6 +17,9 @@ function Btn({ id, label, variant = 'secondary', onPress }: {
   );
 }
 
+const SIGNOUT_FOCUS_KEY = 'account-signout';
+const BACK_FOCUS_KEY = 'account-back';
+
 export function Account({ session, onBack, onSignedOut }: {
   session: Session; onBack: () => void; onSignedOut: () => void;
 }) {
@@ -25,13 +28,17 @@ export function Account({ session, onBack, onSignedOut }: {
   // A FocusProvider value that was never registered via useFocusable is a dead focus key (see
   // RecipeView.tsx) — Account previously passed the hardcoded string "account" straight to
   // FocusProvider and never called setFocus at all, so a controller-only user landed here with
-  // nothing focused and no way to reach Sign out or Back. Give it a real root and focus it on
-  // mount; with trackChildren + saveLastFocusedChild that delegates to the first focusable
-  // descendant (the Sign out button).
+  // nothing focused and no way to reach Sign out or Back. Give it a real root (kept below as the
+  // FocusProvider context value / trackChildren anchor), but focus the Sign out button directly
+  // on mount rather than the root itself: CDP measurement of Library's equivalent "focus the
+  // root and hope it delegates" pattern, with an empty catalog, showed focus landing on and
+  // staying on the empty root container with arrow keys doing nothing. A container only
+  // delegates if it already has a registered focusable child at the moment setFocus resolves —
+  // targeting the real leaf directly is the safe version of "give this screen an initial focus."
   const { ref, focusKey } = useFocusable({
     focusKey: 'account-root', trackChildren: true, saveLastFocusedChild: true,
   });
-  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+  useEffect(() => { setFocus(SIGNOUT_FOCUS_KEY); }, []);
 
   async function signOut() {
     if (!window.loadkit || busy) return;
@@ -54,8 +61,8 @@ export function Account({ session, onBack, onSignedOut }: {
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <Btn id="account-signout" label="Sign out" variant="primary" onPress={signOut} />
-          <Btn id="account-back" label="Back" onPress={onBack} />
+          <Btn id="account-signout" label="Sign out" variant="primary" onPress={signOut} focusKey={SIGNOUT_FOCUS_KEY} />
+          <Btn id="account-back" label="Back" onPress={onBack} focusKey={BACK_FOCUS_KEY} />
         </div>
       </div>
     </FocusProvider>

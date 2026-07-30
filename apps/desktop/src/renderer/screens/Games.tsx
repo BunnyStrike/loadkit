@@ -5,6 +5,7 @@ import { CoverArt } from '../components/CoverArt';
 import { FocusProvider } from '../lib/FocusProvider';
 
 const GRID_FOCUS_KEY = 'games-grid';
+const BACK_FOCUS_KEY = 'games-back';
 
 // `Grid` / `FocusableTile` (used by Library) are typed directly to `AppEntry` — they render an
 // app catalog entry, not a Steam install joined to a recipe catalog row. Rather than force a
@@ -114,8 +115,8 @@ function GamesGrid({ games, onOpenRecipe }: { games: LibraryGame[]; onOpenRecipe
   );
 }
 
-function BackButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: string }) {
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
   return (
     <button ref={ref} onClick={onPress}
       className={`focus-ring mt-8 rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -150,19 +151,29 @@ export function Games({
 
   // Unconditional root focus on mount, matching every other screen (Detail.tsx:40-43,
   // Settings.tsx:70-73) — without this, Back is reachable only by navigating down from TopBar.
+  // The root IS the right target here (unlike the two effects below): during the scan, the only
+  // thing rendered is a plain "Scanning your library…" string — the Back button below isn't
+  // mounted yet, so there's nothing else to delegate to. This is a brief, transient window; the
+  // refinement effect below re-targets focus onto a real element the moment the scan resolves.
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
 
-  // Once the scan resolves, refine focus: if there's at least one game, delegate straight to
-  // the grid's first tile (mirrors Library's auto-focus-on-load). If there are none — including
-  // a failed scan, which resolves to [] — re-target the root so it lands on whatever IS
-  // focusable (the Back button), instead of leaving focus on a container with nothing in it.
+  // Once the scan resolves, refine focus onto a real leaf — never leave it on the root:
+  // - games present: the grid's first tile. Safe because the grid only renders once
+  //   games.length > 0, i.e. exactly when this branch runs, so the child it delegates to is
+  //   guaranteed to exist.
+  // - no games (including a failed scan, which resolves to []): the Back button, which is
+  //   unconditionally rendered below the empty state regardless of game count, so it's always
+  //   there to target. (The empty state itself — "No installed games found" — is text-only, no
+  //   focusable element in it.) Previously this re-targeted the root, betting on trackChildren
+  //   delegation; CDP measurement on Library's equivalent empty-catalog case showed that lands
+  //   on and stays on the empty container itself, so target the Back button directly instead.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
     if (games !== null && !didAutoFocusRef.current) {
       didAutoFocusRef.current = true;
-      setFocus(games.length > 0 ? GRID_FOCUS_KEY : focusKey);
+      setFocus(games.length > 0 ? GRID_FOCUS_KEY : BACK_FOCUS_KEY);
     }
-  }, [games, focusKey]);
+  }, [games]);
 
   if (games === null) {
     return (
@@ -196,7 +207,7 @@ export function Games({
           </div>
         )}
 
-        <BackButton onPress={onBack} />
+        <BackButton onPress={onBack} focusKey={BACK_FOCUS_KEY} />
       </div>
     </FocusProvider>
   );

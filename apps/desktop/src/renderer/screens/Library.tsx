@@ -8,6 +8,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { modalityAtom } from '../input/inputMode';
 
 const GRID_FOCUS_KEY = 'library-grid';
+const SEARCH_FOCUS_KEY = 'library-search';
 
 function SearchField({ value, onChange, modality, onOpenOsk }: {
   value: string; onChange: (v: string) => void; modality: InputModality; onOpenOsk: () => void;
@@ -16,7 +17,7 @@ function SearchField({ value, onChange, modality, onOpenOsk }: {
   // but only in gamepad modality — mouse/keyboard users type into the input directly.
   const openIfGamepad = useCallback(() => { if (modality === 'gamepad') onOpenOsk(); }, [modality, onOpenOsk]);
   const { ref, focused } = useFocusable({
-    focusKey: 'library-search', onEnterPress: openIfGamepad, onFocus: openIfGamepad,
+    focusKey: SEARCH_FOCUS_KEY, onEnterPress: openIfGamepad, onFocus: openIfGamepad,
   });
   return (
     <div className={`focus-ring flex w-full max-w-xs items-center gap-2.5 rounded-sm2 border border-line
@@ -70,25 +71,32 @@ export function Library({ entries, loading, onOpen, favorites }: {
     focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true,
   });
 
-  // Unconditional root focus on mount, matching every other screen (Detail.tsx, Settings.tsx,
+  // Unconditional focus on mount, matching every other screen (Detail.tsx, Settings.tsx,
   // RecipeView.tsx, Games.tsx) — without this, an empty catalog at mount (0 published apps is
   // a real, observed state) left NOTHING focused: Norigin then has no origin to navigate from
   // and arrow/D-pad presses silently no-op. We were previously relying on Norigin's "nothing
   // focused" fallback picking a candidate anyway — that was undefined behaviour and stopped
   // happening under Chromium 150 (Electron 43), which is exactly how this shipped unnavigable.
-  // Landing on the root here (not the grid) delegates to the first focusable descendant, i.e.
-  // the search field — reachable even when there are zero tiles to put a grid focus on.
-  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+  //
+  // This used to target the ROOT (trackChildren delegating down to the first focusable
+  // descendant). Measured on real hardware via CDP with an empty catalog: focus landed on the
+  // root — an empty `<div>` — and stayed there; every arrow press no-opped. A container only
+  // delegates focus if it already has a registered focusable child at the moment setFocus
+  // resolves, so it's not a substitute for targeting a real element. Focus a leaf the user can
+  // act on directly instead: the search field is unconditionally rendered regardless of catalog
+  // size, so it's always a safe target.
+  useEffect(() => { setFocus(SEARCH_FOCUS_KEY); }, []);
 
   // Auto-focus a tile once on initial catalog load / whenever Library is (re)mounted (screen
   // shown) — NOT on every keystroke, so retyping a search query doesn't yank focus back
-  // mid-typing. Focuses the grid (delegates to its first tile) rather than the root (which would
-  // delegate to the search field) so initial focus + arrow nav land on a tile as expected; arrow
-  // nav still reaches the search field by navigating up out of the grid. If the catalog is (still)
-  // empty this effect never fires — the unconditional root-focus effect above is what keeps the
-  // screen navigable in that case, so mounting empty and populating later never ends with nothing
-  // focused: root holds focus until entries arrive, then this effect moves it to the grid exactly
-  // once.
+  // mid-typing. Focuses the grid directly (delegates to its first tile — safe because the grid
+  // only exists once entries.length > 0, i.e. exactly when this effect fires, so the child it
+  // delegates to is guaranteed to be there) so initial focus + arrow nav land on a tile as
+  // expected; arrow nav still reaches the search field by navigating up out of the grid. If the
+  // catalog is (still) empty this effect never fires — the unconditional search-focus effect
+  // above is what keeps the screen navigable in that case, so mounting empty and populating
+  // later never ends with nothing focused: the search field holds focus until entries arrive,
+  // then this effect moves it to the grid exactly once.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
     if (entries.length > 0 && !didAutoFocusRef.current) {
