@@ -148,4 +148,63 @@ describe('scanInstalledGames — path containment and tool filtering', () => {
     };
     expect(scanInstalledGames('/home/deck/.local/share/Steam', deps)).toEqual([]);
   });
+
+  it('excludes appid 228980 (Steamworks Shared) from results', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_228980.acf')) return fixture('appmanifest_228980.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') return ['appmanifest_228980.acf'];
+        return [];
+      },
+      exists: () => true,
+    };
+    expect(scanInstalledGames('/home/deck/.local/share/Steam', deps)).toEqual([]);
+  });
+
+  it('includes a real game and excludes Steamworks Shared from the same library', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_1693980.acf')) return fixture('appmanifest_1693980.acf');
+        if (p.endsWith('appmanifest_228980.acf')) return fixture('appmanifest_228980.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') {
+          return ['appmanifest_1693980.acf', 'appmanifest_228980.acf'];
+        }
+        return [];
+      },
+      exists: () => true,
+    };
+    const games = scanInstalledGames('/home/deck/.local/share/Steam', deps);
+    expect(games).toHaveLength(1);
+    expect(games[0].appId).toBe('1693980');
+    expect(games[0].name).toBe('Dead Space');
+  });
+
+  it('excludes Proton by prefix while keeping real games (both filtering mechanisms live)', () => {
+    const deps = {
+      readFile: (p: string) => {
+        if (p.endsWith('libraryfolders.vdf')) return fixture('libraryfolders.vdf');
+        if (p.endsWith('appmanifest_1693980.acf')) return fixture('appmanifest_1693980.acf');
+        if (p.endsWith('appmanifest_proton.acf')) return fixture('appmanifest_proton.acf');
+        if (p.endsWith('appmanifest_228980.acf')) return fixture('appmanifest_228980.acf');
+        throw new Error(`unexpected read: ${p}`);
+      },
+      readDir: (p: string) => {
+        if (p === '/home/deck/.local/share/Steam/steamapps') {
+          return ['appmanifest_1693980.acf', 'appmanifest_proton.acf', 'appmanifest_228980.acf'];
+        }
+        return [];
+      },
+      exists: () => true,
+    };
+    const games = scanInstalledGames('/home/deck/.local/share/Steam', deps);
+    expect(games.map((g) => g.appId)).toEqual(['1693980']);
+  });
 });
