@@ -26,16 +26,16 @@ describe('expectsController', () => {
 });
 
 describe('shouldShowNoControllerHint', () => {
-  it('shows once game mode + no gamepad + past grace', () => {
-    expect(shouldShowNoControllerHint({ platform: gameMode, everConnected: false, pastGrace: true })).toBe(true);
+  it('shows once game mode + no input ever seen + past grace', () => {
+    expect(shouldShowNoControllerHint({ platform: gameMode, everInputSeen: false, pastGrace: true })).toBe(true);
   });
-  it('does not show once a gamepad has connected', () => {
-    expect(shouldShowNoControllerHint({ platform: gameMode, everConnected: true, pastGrace: true })).toBe(false);
+  it('does not show once real input has been seen', () => {
+    expect(shouldShowNoControllerHint({ platform: gameMode, everInputSeen: true, pastGrace: true })).toBe(false);
   });
   it('does not show on a plain desktop', () => {
-    expect(shouldShowNoControllerHint({ platform: desktop, everConnected: false, pastGrace: true })).toBe(false);
+    expect(shouldShowNoControllerHint({ platform: desktop, everInputSeen: false, pastGrace: true })).toBe(false);
   });
   it('does not show before the grace period elapses', () => {
-    expect(shouldShowNoControllerHint({ platform: gameMode, everConnected: false, pastGrace: false })).toBe(false);
+    expect(shouldShowNoControllerHint({ platform: gameMode, everInputSeen: false, pastGrace: false })).toBe(false);
   });
 });

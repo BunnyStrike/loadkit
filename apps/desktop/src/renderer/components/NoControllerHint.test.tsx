@@ -10,8 +10,15 @@ import type { GamepadPollerStatus } from '../input/GamepadPoller';
 const gameMode: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: true, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
 const desktop: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
 
-const DISCONNECTED: GamepadPollerStatus = { connected: false, nonStandard: false };
-const CONNECTED: GamepadPollerStatus = { connected: true, id: 'Xbox', mapping: 'standard', nonStandard: false };
+const DISCONNECTED: GamepadPollerStatus = { connected: false, padCount: 0, nonStandard: false, hasInput: false };
+// Pad visible, but silent — the Steam Machine failure mode: Steam Input exposes multiple
+// emulated pads and only feeds one, so a connected pad is not proof the bug is absent.
+const CONNECTED_SILENT: GamepadPollerStatus = {
+  connected: true, padCount: 2, id: 'Microsoft X-Box 360 pad 0', mapping: 'standard', nonStandard: false, hasInput: false,
+};
+const CONNECTED_WITH_INPUT: GamepadPollerStatus = {
+  connected: true, padCount: 2, id: 'Microsoft X-Box 360 pad 2', mapping: 'standard', nonStandard: false, hasInput: true,
+};
 
 function renderHint(platform: PlatformInfo, getStatus: () => GamepadPollerStatus) {
   const store = createStore();
@@ -31,10 +38,10 @@ describe('NoControllerHint', () => {
     expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/Controller Settings/);
   });
 
-  it('does NOT show once a gamepad has connected', () => {
-    let status = DISCONNECTED;
+  it('does NOT show once real input has been seen (a connected-but-silent pad is not enough)', () => {
+    let status = CONNECTED_SILENT;
     renderHint(gameMode, () => status);
-    act(() => { status = CONNECTED; vi.advanceTimersByTime(500); }); // poll interval picks up the connect
+    act(() => { status = CONNECTED_WITH_INPUT; vi.advanceTimersByTime(500); }); // poll picks up real input
     act(() => { vi.advanceTimersByTime(5000); }); // past grace too
     expect(screen.queryByTestId('no-controller-hint')).toBeNull();
   });
@@ -48,6 +55,33 @@ describe('NoControllerHint', () => {
   it('does NOT show while still inside the grace period', () => {
     renderHint(gameMode, () => DISCONNECTED);
     act(() => { vi.advanceTimersByTime(4999); });
+    expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+  });
+
+  it('shows "no controller detected" when NO gamepad is visible at all', () => {
+    renderHint(gameMode, () => DISCONNECTED);
+    act(() => { vi.advanceTimersByTime(5000); });
+    const hint = screen.getByTestId('no-controller-hint');
+    expect(hint.textContent).toMatch(/No controller detected/);
+    expect(hint.textContent).not.toMatch(/Controller detected \(/);
+  });
+
+  it('shows a distinct "pad visible but silent" message, including pad count and id, when a pad is connected but produces no input', () => {
+    renderHint(gameMode, () => CONNECTED_SILENT);
+    act(() => { vi.advanceTimersByTime(5000); });
+    const hint = screen.getByTestId('no-controller-hint');
+    expect(hint.textContent).toMatch(/Controller detected/);
+    expect(hint.textContent).toMatch(/2 pads/);
+    expect(hint.textContent).toMatch(/Microsoft X-Box 360 pad 0/);
+    expect(hint.textContent).not.toMatch(/^No controller detected/);
+  });
+
+  it('never shows once a pad has produced input, even if it later goes silent again', () => {
+    let status: GamepadPollerStatus = CONNECTED_WITH_INPUT;
+    renderHint(gameMode, () => status);
+    act(() => { vi.advanceTimersByTime(500); }); // poll sees hasInput -> sticky
+    status = CONNECTED_SILENT; // pad stops sending (e.g. released) — must stay hidden
+    act(() => { vi.advanceTimersByTime(5000); });
     expect(screen.queryByTestId('no-controller-hint')).toBeNull();
   });
 });

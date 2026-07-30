@@ -20,15 +20,17 @@ export function expectsController(platform: PlatformInfo): boolean {
  * trigger matrix (the risky part: a warning that never fires, or one that never stops firing)
  * is testable without React/timers plumbing.
  *
- * `everConnected` must be sticky true once a gamepad has delivered ANY input this session —
- * Chromium hides a pad from `navigator.getGamepads()` until a real button press, so "has it
- * ever reported connected" is the only honest signal (see GamepadPoller.getStatus() doc).
+ * Gates on `everInputSeen`, not mere pad *presence*. A Steam Machine measurement showed a case
+ * where a pad was correctly connected and visible the whole time yet never drove the UI — so
+ * "a gamepad object exists" is not proof the bug is absent. `everInputSeen` must be sticky true
+ * once ANY pad has produced a real, mapped intent this session (see GamepadPoller.getStatus()'s
+ * `hasInput`), which is the only honest "the controller actually works" signal.
  * `pastGrace` gates a normal, untouched-controller startup from flashing the hint immediately.
  */
 export function shouldShowNoControllerHint(input: {
   platform: PlatformInfo;
-  everConnected: boolean;
+  everInputSeen: boolean;
   pastGrace: boolean;
 }): boolean {
-  return expectsController(input.platform) && !input.everConnected && input.pastGrace;
+  return expectsController(input.platform) && !input.everInputSeen && input.pastGrace;
 }
