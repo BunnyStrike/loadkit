@@ -5,5 +5,12 @@ files: ["out/**/*", "package.json"]
 extraResources:
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
   - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
-linux: { target: [AppImage, flatpak], category: Game }
+# UNSANDBOXED ONLY — decided 2026-07-30, do not re-add flatpak.
+# Loadkit's whole job is reaching into things it does not own: game install dirs,
+# Wine/Proton prefixes, Steam's shortcuts.vdf, host tooling. A flatpak sandbox
+# withholds all of that by default, and worse, it MOVES data somewhere no docs
+# predict — the operator's own flatpak Heroic keeps its Legendary config under
+# ~/.var/app/com.heroicgameslauncher.hgl/... which is what would have made a
+# research-derived Epic scanner find nothing. Accepted cost: no Flathub.
+linux: { target: [AppImage], category: Game }
 mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games }
