@@ -107,6 +107,7 @@ export function scanInstalledGames(root: string, deps: ScanDeps): InstalledGame[
         appId: manifest.appId,
         name: manifest.name,
         installDir,
+        store: 'steam',
         libraryPath,
       });
     }

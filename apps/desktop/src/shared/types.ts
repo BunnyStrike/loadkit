@@ -101,13 +101,25 @@ export interface InstallResult {
 export type InstallPhase = 'download' | 'install' | 'done' | 'error';
 export interface InstallProgress { id: string; phase: InstallPhase; percent: number | null; line?: string }
 
-/** A game found by the local Steam disk scan. `installDir` is the absolute install path —
- *  the thing recipes actually need, and the thing a store API cannot tell you. */
+/** A game found by a local disk scan, from any supported store. `installDir` is the absolute
+ *  install path — the thing recipes actually need, and the thing a store API cannot tell you.
+ *
+ *  `store` is OUR OWN locally-produced data (the scanner that found this entry knows exactly
+ *  which store it came from), not wire data from an independently-deployed service — unlike
+ *  StepEntry.kind, a literal union here is honest, not a false guarantee.
+ *
+ *  `libraryPath` is Steam-specific: the Steam library root the game was found under (there can
+ *  be several — main disk, SD card, ...). Epic/Heroic installs have no equivalent "library
+ *  root" concept (Heroic tracks per-game install paths and a separate prefix directory, not a
+ *  set of library roots), so the field is optional rather than renamed to something
+ *  store-neutral that would falsely imply every store shares this concept. Only the Steam
+ *  scanner (steam/library-scan.ts) sets it. */
 export interface InstalledGame {
   appId: string;
   name: string;
   installDir: string;
-  libraryPath: string;
+  store: 'steam' | 'epic' | 'gog';
+  libraryPath?: string;
 }
 
 // Kept in lockstep with apps/loadkit-catalog/lib/game-entry.ts. Separate app, separate
@@ -124,6 +136,7 @@ export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' 
 export const KNOWN_STEP_KINDS = [
   'launch-option', 'config-edit', 'game-setting', 'deck-performance-setting',
   'artifact', 'proton-setting', 'manual', 'prefix-exec',
+  'prefix-dependency', 'firmware-setting',
 ] as const;
 export type KnownStepKind = (typeof KNOWN_STEP_KINDS)[number];
 
@@ -134,6 +147,13 @@ export interface StepEntry {
   kind: string;
   note?: string;
   launchOption?: string;
+  // Where a launch-option/proton-setting step actually applies (steam-launch-options |
+  // heroic-env | heroic-wine-version | prefix-env). Wire data — same reasoning as
+  // StepEntry.kind: not narrowed to a literal union. See apps/loadkit-catalog/lib/game-entry.ts
+  // and the research doc: a Heroic-launched game's Steam shortcut runs Heroic, not the game, so
+  // Steam's launch-options box never reaches the game — the value must be rendered alongside
+  // WHERE it goes, or a user will type a correct value into the wrong box.
+  target?: string;
   /** What configFile is relative TO. Windows games under Proton write to the compatdata
    *  prefix, not the install dir, so install-dir-relative alone is not enough.
    *  Wire data — same reasoning as StepEntry.kind: not narrowed to a literal union. */
@@ -157,6 +177,18 @@ export interface StepEntry {
   prefixExecArtifact?: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
   prefixExecArgs?: string;
   prefixExecWorkingDir?: string;
+  // prefix-dependency: a Winetricks/Protontricks verb install, NOT an Artifact (see
+  // game-entry.ts's depProvider field comment — there is no file to hash for a host-resolved
+  // verb name).
+  depProvider?: string;
+  depComponents?: string[];
+  depNote?: string;
+  // firmware-setting: a device firmware/BIOS change (e.g. Steam Deck UMA buffer size). Riskier
+  // and far less reversible than any other step kind — firmwareWarning must render as a visible
+  // warning, not routine prose.
+  firmwareSetting?: string;
+  firmwareValue?: string;
+  firmwareWarning?: string;
 }
 
 export interface RecipeEntry {
@@ -165,7 +197,10 @@ export interface RecipeEntry {
   problem: string;
   /** Plain text extracted from the Lexical rich-text fields, paragraphs joined by "\n\n".
    *  caveatsText is REQUIRED product behavior: a recipe must tell the user what it does NOT
-   *  fix before they follow it. */
+   *  fix before they follow it. prerequisitesText is what must already be true before ANY
+   *  step applies (install Heroic, sign in, install the game) — NOT a step, so it must not be
+   *  confused with one on render. */
+  prerequisitesText?: string;
   introText?: string;
   caveatsText?: string;
   steps: StepEntry[];

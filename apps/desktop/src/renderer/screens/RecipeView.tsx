@@ -22,6 +22,31 @@ function Prose({ text, className }: { text: string; className?: string }) {
   );
 }
 
+// Human labels for StepEntry.target. Wire data — same reasoning as StepEntry.kind (see
+// shared/types.ts): a value this build does not recognise must still show something, via the
+// raw-string fallback below, rather than vanish. Motivating case (research doc "Step kinds the
+// schema does not have" #2): a Heroic-launched Epic game's Steam shortcut runs Heroic, so
+// Steam's launch-options box never reaches the game — the env var/version has to go into
+// Heroic's own settings instead. A user who sees the value but not its destination will type it
+// into the wrong box and conclude the fix doesn't work.
+const TARGET_LABELS: Record<string, string> = {
+  'steam-launch-options': 'Steam → Launch Options',
+  'heroic-env': 'Heroic → Settings → Advanced (environment variables)',
+  'heroic-wine-version': 'Heroic → Settings → Wine/Proton version',
+  'prefix-env': 'Set inside the Wine/Proton prefix environment',
+};
+function targetLabel(target: string): string {
+  return TARGET_LABELS[target] ?? target;
+}
+function TargetTag({ target }: { target?: string }) {
+  if (!target) return null;
+  return (
+    <div className="mb-1 font-display text-[0.72em] font-semibold uppercase tracking-wide text-accent">
+      {targetLabel(target)}
+    </div>
+  );
+}
+
 // A step kind added to the backend AFTER this binary shipped (KNOWN_STEP_KINDS is this build's
 // list, not the wire contract). Say so rather than rendering nothing — a silently missing step
 // leaves someone following an incomplete fix and believing they finished it.
@@ -42,7 +67,12 @@ function StepBody({ step }: { step: StepEntry }) {
 
   switch (step.kind as (typeof KNOWN_STEP_KINDS)[number]) {
     case 'launch-option':
-      return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.launchOption}</code>;
+      return (
+        <div>
+          <TargetTag target={step.target} />
+          <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.launchOption}</code>
+        </div>
+      );
     case 'config-edit':
       return (
         <div className="font-mono text-[0.85em]">
@@ -88,9 +118,49 @@ function StepBody({ step }: { step: StepEntry }) {
         </div>
       );
     case 'proton-setting':
-      return <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.protonSetting}</code>;
+      return (
+        <div>
+          <TargetTag target={step.target} />
+          <code className="block rounded-sm2 bg-surface-2 p-2.5 font-mono text-[0.85em]">{step.protonSetting}</code>
+        </div>
+      );
     case 'manual':
       return <p className="text-[0.88em]">{step.manualText}</p>;
+    case 'prefix-dependency':
+      return (
+        <div className="text-[0.88em]">
+          <div className="text-muted">Install via {step.depProvider ?? 'the prefix tool'}</div>
+          {/* Components are copy-paste targets (Winetricks/Protontricks verb names), so each
+              gets its own row rather than being run together into a sentence. */}
+          <ul className="mt-1.5 space-y-1">
+            {(step.depComponents ?? []).map((component, i) => (
+              <li key={i} className="w-fit rounded-sm2 bg-surface-2 px-2 py-1 font-mono text-[0.85em] text-fg">
+                {component}
+              </li>
+            ))}
+          </ul>
+          {/* Says where the UI lives (e.g. "Heroic per-game Settings → Winetricks") — without
+              it, a user has the right verbs but no idea where to run them. */}
+          {step.depNote ? <div className="mt-1.5 text-[0.78em] text-muted-2">{step.depNote}</div> : null}
+        </div>
+      );
+    case 'firmware-setting':
+      return (
+        <div className="text-[0.88em]">
+          <div>
+            <strong className="text-fg">{step.firmwareSetting}</strong>: {step.firmwareValue}
+          </div>
+          {/* This kind changes device firmware — riskier and far less reversible than anything
+              else in the schema. It must not read like a routine step, so it gets the SAME
+              visual weight as the unverified-recipe warning at the top of the screen, not a
+              muted note. */}
+          {step.firmwareWarning ? (
+            <p className={`mt-1.5 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-2.5 text-[0.8em] ${WARN}`}>
+              {step.firmwareWarning}
+            </p>
+          ) : null}
+        </div>
+      );
     case 'prefix-exec':
       return (
         <div className="text-[0.88em]">
@@ -159,6 +229,24 @@ export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: ()
       <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
         <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
+
+        {/* PREREQUISITES RENDER ABOVE EVERYTHING ELSE, DELIBERATELY. These are things that must
+            already be true (install Heroic, sign in to Epic, install the game) — NOT fixes, and
+            NOT tickable — so this is a plain section, not a step in the <ol> below. It reads as
+            a different kind of thing from "Before you start" (caveatsText): prerequisites are
+            preconditions to check BEFORE following the recipe at all; caveats are limits of the
+            fix itself. Different border weight + an explanatory subline keep the two from
+            reading as duplicates. There is a DOM-order test on this; do not reorder for layout
+            taste. */}
+        {recipe.prerequisitesText ? (
+          <section className="mt-5 rounded-tile border border-line-strong bg-surface/60 p-4">
+            <h2 className="font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">
+              What you need first
+            </h2>
+            <p className="mt-0.5 text-[0.72em] text-muted-2">These must already be true — they are not steps.</p>
+            <Prose text={recipe.prerequisitesText} className="mt-1.5" />
+          </section>
+        ) : null}
 
         {/* An unverified recipe must NEVER look the same as a verified one — same visual
             weight as any other warning, not grey small print. */}

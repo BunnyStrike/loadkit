@@ -54,6 +54,7 @@ describe('scanInstalledGames', () => {
         appId: '1693980',
         name: 'Dead Space',
         installDir: '/home/deck/.local/share/Steam/steamapps/common/Dead Space (2023)',
+        store: 'steam',
         libraryPath: '/home/deck/.local/share/Steam',
       },
     ]);
@@ -106,6 +107,7 @@ describe('scanInstalledGames — path containment and tool filtering', () => {
         appId: '222222',
         name: 'Nested Game',
         installDir: '/home/deck/.local/share/Steam/steamapps/common/Some Game/Sub',
+        store: 'steam',
         libraryPath: '/home/deck/.local/share/Steam',
       },
     ]);

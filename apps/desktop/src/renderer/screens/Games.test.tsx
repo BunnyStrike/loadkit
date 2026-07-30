@@ -10,7 +10,7 @@ import { Games } from './Games';
 init({ debug: false, visualDebug: false });
 
 const libraryGame = (name: string, recipeCount: number) => ({
-  installed: { appId: name, name, installDir: `/games/${name}`, libraryPath: '/games' },
+  installed: { appId: name, name, installDir: `/games/${name}`, store: 'steam' as const, libraryPath: '/games' },
   game: recipeCount ? { id: 'ds', name, art: {}, recipes: [] } : null,
   applicableRecipes: Array.from({ length: recipeCount }, (_, i) => ({
     id: `r${i}`, title: `Recipe ${i}`, problem: 'p', steps: [],

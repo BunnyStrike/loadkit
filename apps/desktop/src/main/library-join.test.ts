@@ -2,19 +2,19 @@ import { describe, it, expect } from 'vitest';
 import { joinLibrary } from './library-join';
 import type { GameEntry, InstalledGame } from '../shared/types';
 
-const installed = (appId: string, name: string): InstalledGame =>
-  ({ appId, name, installDir: `/games/${name}`, libraryPath: '/games' });
+const installed = (appId: string, name: string, store: InstalledGame['store'] = 'steam'): InstalledGame =>
+  ({ appId, name, installDir: `/games/${name}`, store, libraryPath: store === 'steam' ? '/games' : undefined });
 
 const recipe = (id: string, appliesTo: string[]) =>
   ({ id, title: id, problem: 'p', steps: [], appliesTo, provenance: [], verifiedOn: [] }) as never;
 
-const catalogGame = (steamAppId: string, recipes: unknown[]): GameEntry =>
-  ({ id: 'ds', name: 'Dead Space', steamAppId, art: {}, recipes }) as never;
+const catalogGame = (ids: Partial<Pick<GameEntry, 'steamAppId' | 'epicId' | 'gogId'>>, recipes: unknown[] = []): GameEntry =>
+  ({ id: 'ds', name: 'Dead Space', art: {}, recipes, ...ids }) as never;
 
 describe('joinLibrary', () => {
   it('matches an installed game to its catalog row by steamAppId', () => {
     const result = joinLibrary([installed('1693980', 'Dead Space')],
-      [catalogGame('1693980', [])], 'steamdeck-lcd');
+      [catalogGame({ steamAppId: '1693980' })], 'steamdeck-lcd');
     expect(result[0].game?.id).toBe('ds');
   });
 
@@ -26,7 +26,7 @@ describe('joinLibrary', () => {
   });
 
   it('includes only recipes applicable to this device class', () => {
-    const game = catalogGame('1693980', [
+    const game = catalogGame({ steamAppId: '1693980' }, [
       recipe('for-lcd', ['steamdeck-lcd']),
       recipe('for-machine', ['steam-machine']),
     ]);
@@ -35,7 +35,7 @@ describe('joinLibrary', () => {
   });
 
   it('includes a recipe that claims multiple classes including this one', () => {
-    const game = catalogGame('1693980', [recipe('both', ['steamdeck-lcd', 'steam-machine'])]);
+    const game = catalogGame({ steamAppId: '1693980' }, [recipe('both', ['steamdeck-lcd', 'steam-machine'])]);
     const result = joinLibrary([installed('1693980', 'Dead Space')], [game], 'steam-machine');
     expect(result[0].applicableRecipes.map((r) => r.id)).toEqual(['both']);
   });
@@ -44,5 +44,36 @@ describe('joinLibrary', () => {
     const result = joinLibrary(
       [installed('2', 'Zeta'), installed('1', 'Alpha')], [], 'steamdeck-lcd');
     expect(result.map((r) => r.installed.name)).toEqual(['Alpha', 'Zeta']);
+  });
+
+  // Part 3 — the store discriminator. A steam-scanned entry must only ever match a row by
+  // steamAppId, never by a coincidentally-equal epicId/gogId on the same row.
+  it('matches a steam entry by steamAppId and NOT by a coincidentally-equal epicId', () => {
+    const game = catalogGame({ epicId: '1693980' }); // same string value, wrong field
+    const result = joinLibrary([installed('1693980', 'Dead Space', 'steam')], [game], 'steamdeck-lcd');
+    expect(result[0].game).toBeNull();
+  });
+
+  it('matches an epic entry by epicId', () => {
+    const epicId = 'dc9d2e595d0e4650b35d659f90d41059';
+    const game = catalogGame({ epicId });
+    const result = joinLibrary([installed(epicId, 'Alan Wake 2', 'epic')], [game], 'steamdeck-lcd');
+    expect(result[0].game?.id).toBe('ds');
+  });
+
+  it('matches a gog entry by gogId', () => {
+    const gogId = '1234567890';
+    const game = catalogGame({ gogId });
+    const result = joinLibrary([installed(gogId, 'Some GOG Game', 'gog')], [game], 'steamdeck-lcd');
+    expect(result[0].game?.id).toBe('ds');
+  });
+
+  it('keeps an entry whose store has no matching row, with game: null', () => {
+    const game = catalogGame({ steamAppId: '1693980' }); // no epicId at all
+    const result = joinLibrary(
+      [installed('dc9d2e595d0e4650b35d659f90d41059', 'Alan Wake 2', 'epic')], [game], 'steamdeck-lcd');
+    expect(result).toHaveLength(1);
+    expect(result[0].game).toBeNull();
+    expect(result[0].applicableRecipes).toEqual([]);
   });
 });

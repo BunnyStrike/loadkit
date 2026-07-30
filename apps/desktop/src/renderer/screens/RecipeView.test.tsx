@@ -128,4 +128,85 @@ describe('RecipeView', () => {
     expect(screen.getByText(/gpl789/)).toBeTruthy();
     expect(screen.getByText(/Proton prefix/i)).toBeTruthy();
   });
+
+  it('renders a prefix-dependency step with its provider, component list, and note', () => {
+    const withDep = { ...recipe, steps: [{
+      kind: 'prefix-dependency' as const,
+      depProvider: 'winetricks',
+      depComponents: ['vcrun2022', 'd3dcompiler_43', 'd3dcompiler_47'],
+      depNote: 'In Heroic, per-game Settings → Winetricks',
+    }] };
+    render(<RecipeView recipe={withDep} onBack={vi.fn()} />);
+    expect(screen.getByText('Install via winetricks')).toBeTruthy();
+    expect(screen.getByText('vcrun2022')).toBeTruthy();
+    expect(screen.getByText('d3dcompiler_43')).toBeTruthy();
+    expect(screen.getByText('d3dcompiler_47')).toBeTruthy();
+    expect(screen.getByText(/per-game Settings → Winetricks/)).toBeTruthy();
+  });
+
+  it('renders a firmware-setting step with a visible warning', () => {
+    const withFirmware = { ...recipe, steps: [{
+      kind: 'firmware-setting' as const,
+      firmwareSetting: 'UMA Buffer',
+      firmwareValue: '256M',
+      firmwareWarning: 'This changes device firmware and is far less reversible than any other step.',
+    }] };
+    render(<RecipeView recipe={withFirmware} onBack={vi.fn()} />);
+    expect(screen.getByText('UMA Buffer')).toBeTruthy();
+    expect(screen.getByText(/256M/)).toBeTruthy();
+    expect(screen.getByText(/far less reversible/)).toBeTruthy();
+  });
+
+  it('maps a known launch-option target to a human label, next to the value', () => {
+    const withTarget = { ...recipe, steps: [{
+      kind: 'launch-option' as const,
+      launchOption: 'RADV_ZERO_VRAM=false',
+      target: 'heroic-env',
+    }] };
+    render(<RecipeView recipe={withTarget} onBack={vi.fn()} />);
+    expect(screen.getByText(/Heroic.*Advanced/)).toBeTruthy();
+    expect(screen.getByText('RADV_ZERO_VRAM=false')).toBeTruthy();
+  });
+
+  it('maps a known proton-setting target to a human label', () => {
+    const withTarget = { ...recipe, steps: [{
+      kind: 'proton-setting' as const,
+      protonSetting: 'GE-Proton',
+      target: 'heroic-wine-version',
+    }] };
+    render(<RecipeView recipe={withTarget} onBack={vi.fn()} />);
+    expect(screen.getByText(/Heroic.*Wine\/Proton version/)).toBeTruthy();
+  });
+
+  it('still shows something for a target value this build does not recognise', () => {
+    const withUnknownTarget = { ...recipe, steps: [{
+      kind: 'launch-option' as const,
+      launchOption: '-someflag',
+      target: 'some-future-target',
+    }] };
+    render(<RecipeView recipe={withUnknownTarget} onBack={vi.fn()} />);
+    expect(screen.getByText('some-future-target')).toBeTruthy();
+  });
+
+  it('renders prerequisitesText above everything else, separate from the tickable steps', () => {
+    const withPrereqs = { ...recipe, prerequisitesText: 'Install Heroic.\n\nSign in to Epic and install the game.' };
+    const { container } = render(<RecipeView recipe={withPrereqs} onBack={vi.fn()} />);
+    expect(screen.getByText(/What you need first/i)).toBeTruthy();
+    expect(screen.getByText(/Install Heroic/)).toBeTruthy();
+
+    const prereqHeading = screen.getByText(/What you need first/i);
+    const caveat = screen.getByText(/does NOT fix the traversal stutter/);
+    const steps = container.querySelector('ol');
+    // Node.DOCUMENT_POSITION_FOLLOWING === 4: prerequisites come BEFORE caveats and BEFORE steps.
+    expect(prereqHeading.compareDocumentPosition(caveat) & 4).toBeTruthy();
+    expect(prereqHeading.compareDocumentPosition(steps!) & 4).toBeTruthy();
+
+    // Not part of the step list: no step-toggle checkbox rendered for the prerequisites text.
+    expect(screen.queryAllByRole('button', { name: /^Step \d+$/ })).toHaveLength(recipe.steps.length);
+  });
+
+  it('omits the prerequisites block entirely when there are none', () => {
+    render(<RecipeView recipe={{ ...recipe, prerequisitesText: undefined }} onBack={vi.fn()} />);
+    expect(screen.queryByText(/What you need first/i)).toBeNull();
+  });
 });
