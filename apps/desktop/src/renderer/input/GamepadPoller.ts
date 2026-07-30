@@ -9,6 +9,13 @@ const INITIAL_DELAY = 400;
 const REPEAT_EVERY = 120;
 const DEADZONE = 0.5;
 
+export interface GamepadPollerStatus {
+  connected: boolean;
+  id?: string;
+  mapping?: string;
+  nonStandard: boolean;
+}
+
 export class GamepadPoller {
   private getGamepads: () => (Gamepad | null)[];
   private now: () => number;
@@ -36,8 +43,32 @@ export class GamepadPoller {
     return set;
   }
 
+  // Prefer a standard-mapped pad, but fall back to the first connected pad rather than
+  // discarding it. Chromium only sets mapping === 'standard' for pads it recognises and can
+  // map onto the Standard Gamepad layout; an unrecognised pad (common on Linux, near-certain
+  // for a custom-named uinput device like rigbench-virtual-pad) reports mapping as ''. The
+  // BUTTON_INTENT indices and axes[0]/axes[1] assumptions below are only *guaranteed* correct
+  // under the standard mapping, so a non-standard pad may map some buttons wrong — but
+  // partially-wrong navigation is strictly better than a launcher that silently ignores the
+  // controller entirely, which is what real hardware (Steam Machine, Game Mode) experienced.
+  private selectGamepad(): Gamepad | null {
+    const pads = this.getGamepads().filter((g): g is Gamepad => g != null);
+    return pads.find((g) => g.mapping === 'standard') ?? pads[0] ?? null;
+  }
+
+  /**
+   * Pure read of what the poller currently sees — recomputed on demand from getGamepads(),
+   * independent of poll()'s internal repeat-timing state. Safe to call every render; does not
+   * emit intents or log, so it's also safe to call from inside the rAF loop if ever needed.
+   */
+  getStatus(): GamepadPollerStatus {
+    const gp = this.selectGamepad();
+    if (!gp) return { connected: false, nonStandard: false };
+    return { connected: true, id: gp.id, mapping: gp.mapping, nonStandard: gp.mapping !== 'standard' };
+  }
+
   poll(): void {
-    const gp = this.getGamepads().find((g): g is Gamepad => g != null && g.mapping === 'standard');
+    const gp = this.selectGamepad();
     const t = this.now();
     const pressed = gp ? this.currentIntents(gp) : new Set<NavIntent>();
     // release: drop intents no longer held
