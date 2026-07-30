@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { InstallProgress, LoadkitApi } from '../shared/types';
+import type { InstallProgress, LoadkitApi, NavIntent } from '../shared/types';
 
 const api: LoadkitApi = {
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
@@ -19,6 +19,11 @@ const api: LoadkitApi = {
     const listener = (_e: unknown, p: InstallProgress) => cb(p);
     ipcRenderer.on('loadkit:installProgress', listener);
     return () => ipcRenderer.removeListener('loadkit:installProgress', listener);
+  },
+  onGamepadIntent: (cb) => {
+    const listener = (_e: unknown, intent: NavIntent) => cb(intent);
+    ipcRenderer.on('loadkit:gamepadIntent', listener);
+    return () => ipcRenderer.removeListener('loadkit:gamepadIntent', listener);
   },
   signIn: (email, password) => ipcRenderer.invoke('loadkit:signIn', email, password),
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),

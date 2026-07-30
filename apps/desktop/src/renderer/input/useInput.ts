@@ -6,16 +6,33 @@ import { modalityAtom } from './inputMode';
 import { glyphFamily } from './glyphs';
 import type { GlyphFamily, NavIntent } from '@shared/types';
 
+// Two input sources can both fire the SAME physical press: on Linux outside Steam Game Mode,
+// Chromium's Gamepad API works fine (GamepadPoller) AND the main-process evdev reader is also
+// running (see src/main/gamepad/). Within this window, treat a repeat of the same intent from
+// the other source as the same press rather than a second one. Comfortably under GamepadPoller/
+// evdev's own 120ms REPEAT_EVERY, so a genuine held-button repeat still comes through.
+const DEDUPE_WINDOW_MS = 40;
+
 export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => void) {
   const setModality = useSetAtom(modalityAtom);
   useEffect(() => {
     const bridge = new InputBridge(window);
     bridge.onMenu(onMenu);
     const poller = new GamepadPoller();
-    const unsub = poller.subscribe((intent: NavIntent) => {
+    const lastFired = new Map<NavIntent, number>();
+    const dispatch = (intent: NavIntent) => {
+      const now = performance.now();
+      const last = lastFired.get(intent);
+      if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return;
+      lastFired.set(intent, now);
       setModality('gamepad');
       bridge.handleIntent(intent);
-    });
+    };
+    const unsub = poller.subscribe(dispatch);
+    // Main-process evdev reader (Linux only; no-ops elsewhere — see src/main/gamepad/reader.ts).
+    // window.loadkit is undefined in some test/harness contexts, matching the `!window.loadkit`
+    // guard used elsewhere in this app (e.g. screens/Detail.tsx).
+    const unsubEvdev = window.loadkit?.onGamepadIntent?.(dispatch);
     const onConnect = (e: GamepadEvent) => onGlyphFamily(glyphFamily(e.gamepad.id));
     const onMouse = () => setModality('mouse');
     // InputBridge drives Norigin by dispatching SYNTHETIC keydown events (isTrusted === false).
@@ -27,7 +44,7 @@ export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => 
     window.addEventListener('keydown', onKey);
     poller.start();
     return () => {
-      unsub(); poller.stop();
+      unsub(); unsubEvdev?.(); poller.stop();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMouse);
       window.removeEventListener('keydown', onKey);

@@ -1,0 +1,156 @@
+// Maps raw evdev events (button codes, d-pad/stick axis values) to NavIntent, and reproduces
+// GamepadPoller's press/repeat semantics (src/renderer/input/GamepadPoller.ts) so navigation
+// behaves identically whichever source — Chromium's Gamepad API or this evdev reader — actually
+// fired.
+//
+// Deliberately duplicated rather than imported from the renderer: main and renderer are separate
+// bundles/processes in this Electron app (no shared runtime module crosses that boundary — see
+// how src/main already re-imports ../../shared/types by relative path rather than through a
+// renderer-side module). Keep BUTTON_INTENT/REPEATABLE/INITIAL_DELAY/REPEAT_EVERY/DEADZONE here
+// in lockstep with GamepadPoller's constants if NavIntent semantics ever change.
+import type { NavIntent } from '../../shared/types';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y } from './codes';
+import type { RawInputEvent } from './struct';
+
+// Mirrors GamepadPoller's BUTTON_INTENT map (W3C Standard Gamepad button *indices* there;
+// evdev button *codes* here) — same NavIntent meanings, different source vocabulary.
+export const BUTTON_INTENT: Partial<Record<number, NavIntent>> = {
+  [BTN_A]: 'confirm',
+  [BTN_B]: 'back',
+  [BTN_X]: 'altAction',
+  [BTN_Y]: 'menu',
+  [BTN_TL]: 'tabPrev',
+  [BTN_TR]: 'tabNext',
+};
+
+export const REPEATABLE = new Set<NavIntent>(['up', 'down', 'left', 'right']);
+export const INITIAL_DELAY = 400;
+export const REPEAT_EVERY = 120;
+
+// Same deadzone concept/threshold as GamepadPoller's DEADZONE (0.5 of a [-1, 1] normalized
+// axis), applied here after dividing the raw evdev value by AXIS_MAX.
+export const DEADZONE = 0.5;
+
+// NOT VERIFIED ON HARDWARE: the signed range xpad-style drivers typically report for ABS_X/
+// ABS_Y (Xbox 360 pad emulation) is -32768..32767; AXIS_MAX picks the positive bound so
+// value/AXIS_MAX lands in roughly [-1, 1]. Confirm the real range on the target device (`evtest
+// /dev/input/eventN` or an EVIOCGABS ioctl) before trusting left-stick navigation — if it's
+// wrong, sticks will feel dead or maxed-out well before the physical limit. The d-pad
+// (ABS_HAT0X/Y) does NOT depend on this constant: those always report -1/0/1 directly.
+export const AXIS_MAX = 32767;
+
+export interface DebugLogger {
+  (msg: string): void;
+}
+
+interface AxisSlot {
+  code: number;
+  negative: NavIntent;
+  positive: NavIntent;
+}
+
+// d-pad: value is exactly -1, 0, or 1 — no deadzone needed.
+const HAT_AXES: AxisSlot[] = [
+  { code: ABS_HAT0X, negative: 'left', positive: 'right' },
+  { code: ABS_HAT0Y, negative: 'up', positive: 'down' },
+];
+// left stick: continuous value, needs AXIS_MAX normalization + DEADZONE.
+const STICK_AXES: AxisSlot[] = [
+  { code: ABS_X, negative: 'left', positive: 'right' },
+  { code: ABS_Y, negative: 'up', positive: 'down' },
+];
+
+/**
+ * Tracks ONE physical device's currently-held NavIntents from a stream of raw evdev events.
+ *
+ * Buttons are edge-based: EV_KEY value 0 = released, 1 = pressed, 2 = kernel autorepeat (both 1
+ * and 2 count as "held" here — our OWN repeat timing in RepeatEmitter is what actually paces
+ * repeated intents, so the kernel's autorepeat value is just another "still down" signal).
+ *
+ * Axes are level-based and tracked per-axis-code, not merged into one "direction" slot: the
+ * d-pad (ABS_HAT0X/Y) and left stick (ABS_X/Y) can be held independently, and two axes on the
+ * same device (X and Y) must not clobber each other when one goes back to center.
+ */
+export class DeviceIntentState {
+  private buttons = new Set<NavIntent>();
+  private axisIntent = new Map<number, NavIntent | null>();
+
+  constructor(private opts?: { debug?: boolean; log?: DebugLogger }) {}
+
+  apply(evt: RawInputEvent): void {
+    if (evt.type === EV_KEY) return this.applyKey(evt.code, evt.value);
+    if (evt.type === EV_ABS) return this.applyAbs(evt.code, evt.value);
+    // EV_SYN and anything else: not itself a discrete input change, nothing to update.
+  }
+
+  private applyKey(code: number, value: number): void {
+    const intent = BUTTON_INTENT[code];
+    if (!intent) {
+      if (this.opts?.debug) this.opts.log?.(`[gamepad] unrecognised EV_KEY code=0x${code.toString(16)} value=${value}`);
+      return;
+    }
+    if (value === 0) this.buttons.delete(intent);
+    else this.buttons.add(intent);
+  }
+
+  private applyAbs(code: number, value: number): void {
+    const hat = HAT_AXES.find((a) => a.code === code);
+    if (hat) {
+      this.axisIntent.set(code, value < 0 ? hat.negative : value > 0 ? hat.positive : null);
+      return;
+    }
+    const stick = STICK_AXES.find((a) => a.code === code);
+    if (stick) {
+      const norm = value / AXIS_MAX;
+      const dir = norm <= -DEADZONE ? stick.negative : norm >= DEADZONE ? stick.positive : null;
+      this.axisIntent.set(code, dir);
+      return;
+    }
+    if (this.opts?.debug) this.opts.log?.(`[gamepad] unrecognised EV_ABS code=0x${code.toString(16)} value=${value}`);
+  }
+
+  /** Union of every currently-held button + axis intent on this one device. */
+  activeIntents(): Set<NavIntent> {
+    const set = new Set(this.buttons);
+    for (const intent of this.axisIntent.values()) if (intent) set.add(intent);
+    return set;
+  }
+}
+
+/**
+ * Turns "what's currently held, across every open device" into discrete NavIntent emissions,
+ * with GamepadPoller-matching timing: a newly-active intent fires once immediately; only
+ * directional intents (REPEATABLE) auto-repeat, first after INITIAL_DELAY then every
+ * REPEAT_EVERY; an intent no longer held by ANY device stops repeating. This is the exact
+ * multi-device union GamepadPoller.poll() does over `navigator.getGamepads()`, applied here over
+ * evdev device states instead.
+ */
+export class RepeatEmitter {
+  private active = new Map<NavIntent, { last: number; repeating: boolean }>();
+
+  /** Call on every tick with the full union of currently-held intents and the current time.
+   *  Returns the intents that should fire THIS tick. */
+  tick(pressed: Set<NavIntent>, now: number): NavIntent[] {
+    const fire: NavIntent[] = [];
+    for (const intent of [...this.active.keys()]) if (!pressed.has(intent)) this.active.delete(intent);
+    for (const intent of pressed) {
+      const state = this.active.get(intent);
+      if (!state) {
+        fire.push(intent);
+        this.active.set(intent, { last: now, repeating: false });
+        continue;
+      }
+      if (!REPEATABLE.has(intent)) continue; // face buttons/menu/tabs fire once per press
+      const threshold = state.repeating ? REPEAT_EVERY : INITIAL_DELAY;
+      if (now - state.last >= threshold) {
+        fire.push(intent);
+        this.active.set(intent, { last: now, repeating: true });
+      }
+    }
+    return fire;
+  }
+
+  reset(): void {
+    this.active.clear();
+  }
+}

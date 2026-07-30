@@ -1,0 +1,178 @@
+// Orchestrates evdev gamepad reading in the main process: discovers matching devices, opens and
+// parses each one, re-enumerates periodically for hotplug, and emits NavIntent with the same
+// repeat timing as GamepadPoller. All I/O is injected (see GamepadReaderDeps) so this is
+// testable without any real device or filesystem.
+import type { NavIntent } from '../../shared/types';
+import { InputEventStreamParser } from './struct';
+import { discoverGamepads, type SysfsOps, type DiscoveredDevice } from './discovery';
+import { DeviceIntentState, RepeatEmitter } from './intent-state';
+
+/** What a caller gets back for one opened device node — deliberately narrow (not "a Node
+ *  ReadStream") so tests can supply a fake without touching real fs/streams. */
+export interface DeviceHandle {
+  onData(cb: (chunk: Buffer) => void): void;
+  onError(cb: (err: Error) => void): void;
+  close(): void;
+}
+
+export interface GamepadReaderDeps {
+  /** Only 'linux' ever does anything real — see start(). */
+  platform: NodeJS.Platform;
+  sysfs: SysfsOps;
+  /** Opens one device node. Returns null (does NOT throw) if it couldn't be opened — permissions,
+   *  or the device vanished between enumeration and open (a real hotplug race). May also throw;
+   *  the reader catches that too. Either way the failure is logged once, not retried in a tight
+   *  loop (retried only on the next periodic rescan, a few seconds later). */
+  openDevice(devicePath: string): DeviceHandle | null;
+  now(): number;
+  log(msg: string): void;
+  debug?: boolean;
+  /** How often to re-enumerate for hotplug. Defaults to 3000ms. Exposed for tests that want to
+   *  assert the wiring without waiting on a real timer. */
+  rescanIntervalMs?: number;
+}
+
+interface OpenDevice {
+  handle: DeviceHandle;
+  parser: InputEventStreamParser;
+  state: DeviceIntentState;
+}
+
+const DEFAULT_RESCAN_INTERVAL_MS = 3000;
+
+export class GamepadReader {
+  private devices = new Map<string, OpenDevice>();
+  // Devices we've already logged an open failure for. Never cleared while the device keeps
+  // showing up in enumeration — deliberately: opening is retried every rescan (cheap, and lets a
+  // permissions fix take effect without restarting the app), but the log line fires only once so
+  // a permanently-unopenable device doesn't spam the log forever.
+  private loggedFailures = new Set<string>();
+  private emitter = new RepeatEmitter();
+  private subscribers = new Set<(intent: NavIntent) => void>();
+  private rescanTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(private deps: GamepadReaderDeps) {}
+
+  subscribe(cb: (intent: NavIntent) => void): () => void {
+    this.subscribers.add(cb);
+    return () => this.subscribers.delete(cb);
+  }
+
+  private emit(intent: NavIntent): void {
+    this.subscribers.forEach((cb) => cb(intent));
+  }
+
+  /** No-op on macOS/Windows: evdev is Linux-only, and this must never throw or log there — the
+   *  renderer's GamepadPoller (Chromium's Gamepad API) is the only input source on those
+   *  platforms, unaffected by anything in this class not running. */
+  start(): void {
+    if (this.deps.platform !== 'linux') return;
+    this.rescan();
+    const interval = this.deps.rescanIntervalMs ?? DEFAULT_RESCAN_INTERVAL_MS;
+    this.rescanTimer = setInterval(() => this.rescan(), interval);
+  }
+
+  stop(): void {
+    if (this.rescanTimer) {
+      clearInterval(this.rescanTimer);
+      this.rescanTimer = null;
+    }
+    for (const dev of this.devices.values()) this.closeQuietly(dev);
+    this.devices.clear();
+    this.loggedFailures.clear();
+    this.emitter.reset();
+  }
+
+  /**
+   * Re-enumerates sysfs and reconciles: opens newly-appeared gamepad devices, closes vanished
+   * ones. Public (not just an internal timer callback) so tests can drive hotplug deterministically
+   * without fake timers.
+   *
+   * This is not optional — Steam recreates its emulated pads across app launches AND every
+   * suspend/resume. Without re-enumeration the reader would keep polling a device fd that Steam
+   * has already torn down, exactly the failure this module exists to route around.
+   */
+  rescan(): void {
+    let found: DiscoveredDevice[];
+    try {
+      found = discoverGamepads(this.deps.sysfs);
+    } catch (err) {
+      this.deps.log(`[gamepad] sysfs enumeration failed: ${String(err)}`);
+      return;
+    }
+    const seen = new Set(found.map((d) => d.eventName));
+    for (const [eventName, dev] of this.devices) {
+      if (seen.has(eventName)) continue;
+      this.closeQuietly(dev);
+      this.devices.delete(eventName);
+      this.loggedFailures.delete(eventName); // gone; a future reappearance can log again
+    }
+    for (const dev of found) {
+      if (this.devices.has(dev.eventName)) continue;
+      this.openOne(dev);
+    }
+  }
+
+  private openOne(dev: DiscoveredDevice): void {
+    let handle: DeviceHandle | null;
+    try {
+      handle = this.deps.openDevice(dev.devicePath);
+    } catch (err) {
+      this.logOpenFailureOnce(dev, err);
+      return;
+    }
+    if (!handle) {
+      this.logOpenFailureOnce(dev);
+      return;
+    }
+
+    const entry: OpenDevice = {
+      handle,
+      parser: new InputEventStreamParser(),
+      state: new DeviceIntentState({ debug: this.deps.debug, log: this.deps.log }),
+    };
+    handle.onData((chunk) => {
+      let events;
+      try {
+        events = entry.parser.feed(chunk);
+      } catch (err) {
+        this.deps.log(`[gamepad] ${dev.name} (${dev.eventName}) parse error: ${String(err)}`);
+        return;
+      }
+      for (const evt of events) entry.state.apply(evt);
+    });
+    handle.onError((err) => {
+      this.logOpenFailureOnce(dev, err);
+      this.closeQuietly(entry);
+      this.devices.delete(dev.eventName);
+    });
+    this.devices.set(dev.eventName, entry);
+  }
+
+  private logOpenFailureOnce(dev: DiscoveredDevice, err?: unknown): void {
+    if (this.loggedFailures.has(dev.eventName)) return;
+    this.loggedFailures.add(dev.eventName);
+    const suffix = err !== undefined ? `: ${String(err)}` : '';
+    this.deps.log(`[gamepad] could not open ${dev.name} (${dev.eventName})${suffix} — skipping`);
+  }
+
+  private closeQuietly(dev: OpenDevice): void {
+    try {
+      dev.handle.close();
+    } catch {
+      // already gone — nothing to clean up
+    }
+  }
+
+  /**
+   * Advances the repeat/emit scheduler: unions every open device's currently-held intents and
+   * emits whatever should fire this tick (new presses + due repeats). Call this periodically
+   * (see gamepad/index.ts's POLL_INTERVAL_MS) — device state itself updates as data arrives via
+   * openDevice's onData callback, independent of this tick.
+   */
+  poll(): void {
+    const pressed = new Set<NavIntent>();
+    for (const dev of this.devices.values()) for (const intent of dev.state.activeIntents()) pressed.add(intent);
+    for (const intent of this.emitter.tick(pressed, this.deps.now())) this.emit(intent);
+  }
+}

@@ -68,6 +68,7 @@ export interface LoadkitApi {
   uninstallApp(entry: AppEntry): Promise<void>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
+  onGamepadIntent(cb: (intent: NavIntent) => void): () => void;
   signIn(email: string, password: string): Promise<AuthResult>;
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;

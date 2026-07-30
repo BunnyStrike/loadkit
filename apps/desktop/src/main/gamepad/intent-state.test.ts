@@ -1,0 +1,166 @@
+import { describe, it, expect, vi } from 'vitest';
+import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX } from './intent-state';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y } from './codes';
+import type { RawInputEvent } from './struct';
+
+function key(code: number, value: number): RawInputEvent {
+  return { tvSec: 0, tvUsec: 0, type: EV_KEY, code, value };
+}
+function abs(code: number, value: number): RawInputEvent {
+  return { tvSec: 0, tvUsec: 0, type: EV_ABS, code, value };
+}
+
+describe('DeviceIntentState — buttons', () => {
+  const cases: [number, string][] = [
+    [BTN_A, 'confirm'],
+    [BTN_B, 'back'],
+    [BTN_X, 'altAction'],
+    [BTN_Y, 'menu'],
+    [BTN_TL, 'tabPrev'],
+    [BTN_TR, 'tabNext'],
+  ];
+  it.each(cases)('maps button code %d to intent %s on press', (code, intent) => {
+    const state = new DeviceIntentState();
+    state.apply(key(code, 1));
+    expect(state.activeIntents()).toEqual(new Set([intent]));
+  });
+
+  it('clears the intent on release (value 0)', () => {
+    const state = new DeviceIntentState();
+    state.apply(key(BTN_A, 1));
+    state.apply(key(BTN_A, 0));
+    expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('treats kernel autorepeat (value 2) as still held', () => {
+    const state = new DeviceIntentState();
+    state.apply(key(BTN_A, 1));
+    state.apply(key(BTN_A, 2));
+    expect(state.activeIntents()).toEqual(new Set(['confirm']));
+  });
+});
+
+describe('DeviceIntentState — d-pad (ABS_HAT0X/Y)', () => {
+  it('maps each axis value to its directional intent', () => {
+    const left = new DeviceIntentState();
+    left.apply(abs(ABS_HAT0X, -1));
+    expect(left.activeIntents()).toEqual(new Set(['left']));
+
+    const right = new DeviceIntentState();
+    right.apply(abs(ABS_HAT0X, 1));
+    expect(right.activeIntents()).toEqual(new Set(['right']));
+
+    const up = new DeviceIntentState();
+    up.apply(abs(ABS_HAT0Y, -1));
+    expect(up.activeIntents()).toEqual(new Set(['up']));
+
+    const down = new DeviceIntentState();
+    down.apply(abs(ABS_HAT0Y, 1));
+    expect(down.activeIntents()).toEqual(new Set(['down']));
+  });
+
+  it('returns to neutral (no intent) at value 0, without touching the other axis', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_HAT0X, -1));
+    state.apply(abs(ABS_HAT0Y, 1));
+    expect(state.activeIntents()).toEqual(new Set(['left', 'down']));
+    state.apply(abs(ABS_HAT0X, 0));
+    expect(state.activeIntents()).toEqual(new Set(['down']));
+  });
+});
+
+describe('DeviceIntentState — left stick deadzone (ABS_X/Y)', () => {
+  const threshold = Math.round(AXIS_MAX * 0.5);
+
+  it('produces no intent inside the deadzone', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_X, threshold - 1000));
+    expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('produces a directional intent once past the deadzone', () => {
+    const right = new DeviceIntentState();
+    right.apply(abs(ABS_X, threshold));
+    expect(right.activeIntents()).toEqual(new Set(['right']));
+
+    const left = new DeviceIntentState();
+    left.apply(abs(ABS_X, -threshold));
+    expect(left.activeIntents()).toEqual(new Set(['left']));
+
+    const down = new DeviceIntentState();
+    down.apply(abs(ABS_Y, threshold));
+    expect(down.activeIntents()).toEqual(new Set(['down']));
+
+    const up = new DeviceIntentState();
+    up.apply(abs(ABS_Y, -threshold));
+    expect(up.activeIntents()).toEqual(new Set(['up']));
+  });
+
+  it('tracks X and Y independently (diagonal hold)', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_X, threshold));
+    state.apply(abs(ABS_Y, -threshold));
+    expect(state.activeIntents()).toEqual(new Set(['right', 'up']));
+  });
+});
+
+describe('DeviceIntentState — unrecognised codes', () => {
+  it('ignores an unrecognised EV_KEY code without throwing', () => {
+    const state = new DeviceIntentState();
+    expect(() => state.apply(key(0x9999, 1))).not.toThrow();
+    expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('ignores an unrecognised EV_ABS code without throwing', () => {
+    const state = new DeviceIntentState();
+    expect(() => state.apply(abs(0x9999, 12345))).not.toThrow();
+    expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('logs unrecognised codes when debug is enabled, and stays silent when it is not', () => {
+    const log = vi.fn();
+    const quiet = new DeviceIntentState();
+    quiet.apply(key(0x9999, 1));
+    expect(log).not.toHaveBeenCalled();
+
+    const debugState = new DeviceIntentState({ debug: true, log });
+    debugState.apply(key(0x9999, 1));
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0][0]).toMatch(/unrecognised EV_KEY code=0x9999/);
+  });
+});
+
+describe('RepeatEmitter — timing matches GamepadPoller semantics', () => {
+  it('fires a directional intent once immediately, then only after INITIAL_DELAY, then every REPEAT_EVERY', () => {
+    const emitter = new RepeatEmitter();
+    let t = 0;
+
+    expect(emitter.tick(new Set(['right']), t)).toEqual(['right']);
+
+    t += INITIAL_DELAY - 1;
+    expect(emitter.tick(new Set(['right']), t)).toEqual([]); // not yet due
+
+    t += 1; // exactly INITIAL_DELAY since first fire
+    expect(emitter.tick(new Set(['right']), t)).toEqual(['right']);
+
+    t += REPEAT_EVERY - 1;
+    expect(emitter.tick(new Set(['right']), t)).toEqual([]); // not yet due for the tighter repeat
+
+    t += 1; // exactly REPEAT_EVERY since the previous repeat
+    expect(emitter.tick(new Set(['right']), t)).toEqual(['right']);
+  });
+
+  it('fires a non-repeatable intent (e.g. confirm) once per press, never again while held', () => {
+    const emitter = new RepeatEmitter();
+    expect(emitter.tick(new Set(['confirm']), 0)).toEqual(['confirm']);
+    expect(emitter.tick(new Set(['confirm']), 1000)).toEqual([]);
+    expect(emitter.tick(new Set(['confirm']), 5000)).toEqual([]);
+  });
+
+  it('stops repeating once the intent is no longer held, and can fire it again fresh later', () => {
+    const emitter = new RepeatEmitter();
+    expect(emitter.tick(new Set(['up']), 0)).toEqual(['up']);
+    expect(emitter.tick(new Set(), 50)).toEqual([]); // released before repeat kicks in
+    expect(emitter.tick(new Set(['up']), 100)).toEqual(['up']); // fresh press, fires immediately again
+  });
+});

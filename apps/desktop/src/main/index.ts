@@ -27,6 +27,7 @@ import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
+import { createEvdevGamepadReader } from './gamepad/index';
 import type { InstallProgress, LibraryData } from '../shared/types';
 import type { QueuedWrite } from './library';
 
@@ -140,6 +141,12 @@ function buildAuthAndLibrary() {
   return { auth, library };
 }
 
+// The webContents intents from the evdev gamepad reader (see gamepad/index.ts) are forwarded
+// to — scoped like loadkit:installProgress's e.sender.send, not a broadcast to every window.
+// Loadkit only ever has the one window open (see the win.focus() comment below), so "the most
+// recently created window" is always the right target.
+let activeWebContents: Electron.WebContents | null = null;
+
 function createWindow(): void {
   // Fullscreen by default (see resolveWindowMode in ./window.ts): Loadkit is a couch/TV/handheld
   // launcher, so fullscreen, native-resolution rendering is the intended presentation everywhere.
@@ -159,6 +166,9 @@ function createWindow(): void {
     ...mode,
     webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
   });
+  const wc = win.webContents;
+  activeWebContents = wc;
+  win.on('closed', () => { if (activeWebContents === wc) activeWebContents = null; });
   win.on('ready-to-show', () => {
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
@@ -242,6 +252,17 @@ else {
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue();
     createWindow();
+    // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
+    // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
+    // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
+    // runs ALONGSIDE the renderer's GamepadPoller (still needed for desktop/non-Steam Linux,
+    // macOS, Windows), so useInput.ts dedupes if both ever report the same press.
+    const stopGamepadReader = createEvdevGamepadReader((intent) => {
+      if (activeWebContents && !activeWebContents.isDestroyed()) {
+        activeWebContents.send('loadkit:gamepadIntent', intent);
+      }
+    });
+    app.on('before-quit', stopGamepadReader);
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
