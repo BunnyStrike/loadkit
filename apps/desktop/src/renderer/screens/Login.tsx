@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { VirtualKeyboard } from '../components/VirtualKeyboard';
@@ -13,7 +13,9 @@ function Field({ id, label, type, value, onChange, onOpenOsk }: {
 }) {
   // Gamepad focus (norigin onFocus/onEnterPress) or a real DOM focus both call onOpenOsk,
   // which is gamepad-gated by the parent — mouse/keyboard focus is a no-op. Mirrors Library's SearchField.
-  const { ref, focused } = useFocusable({ onEnterPress: onOpenOsk, onFocus: onOpenOsk });
+  // Explicit focusKey (`login-${id}`) so the screen can target a specific field programmatically
+  // (see the mount-focus effect below) instead of relying on Norigin's auto-generated key.
+  const { ref, focused } = useFocusable({ focusKey: `login-${id}`, onEnterPress: onOpenOsk, onFocus: onOpenOsk });
   return (
     <label className="flex flex-col gap-1.5">
       <span className="font-display text-[0.72em] font-medium uppercase tracking-wide text-muted">{label}</span>
@@ -53,6 +55,21 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
   const [busy, setBusy] = useState(false);
   const [oskField, setOskField] = useState<FieldId | null>(null);
 
+  // A FocusProvider value that was never registered via useFocusable is a dead focus key (see
+  // RecipeView.tsx) — Login previously passed the hardcoded string "login" straight to
+  // FocusProvider without ever calling useFocusable for it. Give it a real root, matching every
+  // other screen.
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'login-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+
+  // Login previously called setFocus NOWHERE — this is the worst case of the fleet-wide
+  // no-initial-focus bug: a controller-only user has no way to reach ANY field, so sign-in is
+  // completely unreachable without a mouse/keyboard. Focus the email field directly on mount —
+  // it's the one field present in both sign-in and sign-up mode (name only appears in sign-up,
+  // password comes after), so it's the sensible first stop regardless of which mode is active.
+  useEffect(() => { setFocus('login-email'); }, []);
+
   // Only the gamepad needs the on-screen keyboard; mouse/keyboard type directly.
   const openOsk = (f: FieldId) => { if (modality === 'gamepad') setOskField(f); };
   const setters: Record<FieldId, (v: string) => void> = { email: setEmail, password: setPassword, name: setName };
@@ -71,8 +88,8 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
   }
 
   return (
-    <FocusProvider value="login">
-      <div className="mx-auto flex max-w-sm flex-col gap-5 pt-8">
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto flex max-w-sm flex-col gap-5 pt-8">
         <div>
           <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in' : 'Create account'}</h1>
           <p className="mt-1 text-[0.85em] text-muted">Your library follows you to any rig.</p>

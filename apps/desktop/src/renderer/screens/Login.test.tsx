@@ -1,10 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Login } from './Login';
 import { modalityAtom } from '../input/inputMode';
 import type { InputModality, Session } from '@shared/types';
+
+// Login previously called setFocus NOWHERE — a controller-only user landed here with no field
+// focused and no way to sign in. Mock only `setFocus` (useFocusable/init stay real) so we can
+// assert WHICH field gets focused on mount, without depending on jsdom's lack of a layout engine.
+vi.mock('@noriginmedia/norigin-spatial-navigation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@noriginmedia/norigin-spatial-navigation')>();
+  return { ...actual, setFocus: vi.fn() };
+});
 
 init({ debug: false });
 
@@ -24,7 +32,12 @@ function renderLogin(onAuthed: (s: Session) => void = () => {}, modality: InputM
 }
 
 describe('Login', () => {
-  beforeEach(() => { stubLoadkit(); });
+  beforeEach(() => { stubLoadkit(); vi.mocked(setFocus).mockClear(); });
+
+  it('focuses the email field on mount (the worst case of the no-initial-focus bug: NO field was ever focused)', () => {
+    renderLogin();
+    expect(setFocus).toHaveBeenCalledWith('login-email');
+  });
 
   it('signs in with the entered credentials and calls onAuthed with the session', async () => {
     const onAuthed = vi.fn();

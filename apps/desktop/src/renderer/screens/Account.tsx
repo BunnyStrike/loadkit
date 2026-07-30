@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useEffect, useState } from 'react';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 
@@ -21,6 +21,18 @@ export function Account({ session, onBack, onSignedOut }: {
   session: Session; onBack: () => void; onSignedOut: () => void;
 }) {
   const [busy, setBusy] = useState(false);
+
+  // A FocusProvider value that was never registered via useFocusable is a dead focus key (see
+  // RecipeView.tsx) — Account previously passed the hardcoded string "account" straight to
+  // FocusProvider and never called setFocus at all, so a controller-only user landed here with
+  // nothing focused and no way to reach Sign out or Back. Give it a real root and focus it on
+  // mount; with trackChildren + saveLastFocusedChild that delegates to the first focusable
+  // descendant (the Sign out button).
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'account-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
   async function signOut() {
     if (!window.loadkit || busy) return;
     setBusy(true);
@@ -30,8 +42,8 @@ export function Account({ session, onBack, onSignedOut }: {
   }
   const initial = (session.name || session.email || '?').trim().charAt(0).toUpperCase();
   return (
-    <FocusProvider value="account">
-      <div className="mx-auto flex max-w-sm flex-col gap-6 pt-8">
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto flex max-w-sm flex-col gap-6 pt-8">
         <div className="flex items-center gap-4">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-accent font-display text-[1.4em] font-semibold text-accent-ink">
             {initial}

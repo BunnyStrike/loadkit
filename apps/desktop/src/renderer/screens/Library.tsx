@@ -70,11 +70,25 @@ export function Library({ entries, loading, onOpen, favorites }: {
     focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true,
   });
 
+  // Unconditional root focus on mount, matching every other screen (Detail.tsx, Settings.tsx,
+  // RecipeView.tsx, Games.tsx) — without this, an empty catalog at mount (0 published apps is
+  // a real, observed state) left NOTHING focused: Norigin then has no origin to navigate from
+  // and arrow/D-pad presses silently no-op. We were previously relying on Norigin's "nothing
+  // focused" fallback picking a candidate anyway — that was undefined behaviour and stopped
+  // happening under Chromium 150 (Electron 43), which is exactly how this shipped unnavigable.
+  // Landing on the root here (not the grid) delegates to the first focusable descendant, i.e.
+  // the search field — reachable even when there are zero tiles to put a grid focus on.
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
   // Auto-focus a tile once on initial catalog load / whenever Library is (re)mounted (screen
   // shown) — NOT on every keystroke, so retyping a search query doesn't yank focus back
   // mid-typing. Focuses the grid (delegates to its first tile) rather than the root (which would
   // delegate to the search field) so initial focus + arrow nav land on a tile as expected; arrow
-  // nav still reaches the search field by navigating up out of the grid.
+  // nav still reaches the search field by navigating up out of the grid. If the catalog is (still)
+  // empty this effect never fires — the unconditional root-focus effect above is what keeps the
+  // screen navigable in that case, so mounting empty and populating later never ends with nothing
+  // focused: root holds focus until entries arrive, then this effect moves it to the grid exactly
+  // once.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
     if (entries.length > 0 && !didAutoFocusRef.current) {
