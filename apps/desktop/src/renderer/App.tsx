@@ -15,6 +15,7 @@ import { Account } from './screens/Account';
 import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
 import { ButtonHintBar } from './components/ButtonHintBar';
+import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 
 init({ debug: false, visualDebug: false });
@@ -100,6 +101,7 @@ export function App() {
         onSettings={() => setRoute({ name: 'settings' })}
         onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
       />
+      <NoControllerHint />
       <main className="relative flex-1 overflow-y-auto pb-24">
         {route.name === 'library' && <Library entries={entries} loading={!loaded} favorites={favorites} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
         {route.name === 'detail' && (
