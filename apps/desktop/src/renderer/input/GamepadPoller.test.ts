@@ -1,16 +1,50 @@
 import { describe, it, expect, vi } from 'vitest';
-import { GamepadPoller } from './GamepadPoller';
+import { GamepadPoller, type GamepadEventSource } from './GamepadPoller';
 import type { NavIntent } from '@shared/types';
 
 function pad(
   buttons: number[],
   axes: number[] = [0, 0, 0, 0],
-  opts?: { mapping?: string; id?: string; index?: number },
+  opts?: { mapping?: string; id?: string; index?: number; timestamp?: number },
 ): Gamepad {
   return { buttons: buttons.map((v) => ({ pressed: v === 1, value: v })),
     axes, mapping: opts?.mapping ?? 'standard', id: opts?.id ?? 'Xbox', connected: true,
-    index: opts?.index ?? 0, timestamp: 0,
+    index: opts?.index ?? 0, timestamp: opts?.timestamp ?? 0,
     hapticActuators: [], vibrationActuator: null } as unknown as Gamepad;
+}
+
+// A fake requestAnimationFrame/cancelAnimationFrame pair that queues callbacks instead of
+// scheduling them against a real clock, so tests can deterministically assert "is the loop
+// currently queued to run another frame" and step it by hand rather than racing real timers.
+function fakeRaf() {
+  let nextId = 0;
+  const pending = new Map<number, FrameRequestCallback>();
+  const raf = (cb: FrameRequestCallback): number => { nextId += 1; pending.set(nextId, cb); return nextId; };
+  const caf = (handle: number): void => { pending.delete(handle); };
+  const step = (): void => {
+    const callbacks = [...pending.values()];
+    pending.clear();
+    callbacks.forEach((cb) => cb(0));
+  };
+  return { raf, caf, step, pendingCount: () => pending.size };
+}
+
+// Fake GamepadEventSource: records listeners so tests can fire synthetic gamepadconnected /
+// gamepaddisconnected events (as Heroic's discovery relies on) without a real `window`, and so
+// stop() can be asserted against without leaking a real global listener.
+function fakeTarget(): GamepadEventSource & {
+  dispatch(type: 'gamepadconnected' | 'gamepaddisconnected', gamepad: Gamepad): void;
+  listenerCount(type: 'gamepadconnected' | 'gamepaddisconnected'): number;
+} {
+  const listeners: Record<'gamepadconnected' | 'gamepaddisconnected', ((e: GamepadEvent) => void)[]> = {
+    gamepadconnected: [], gamepaddisconnected: [],
+  };
+  return {
+    addEventListener: (type, cb) => { listeners[type].push(cb); },
+    removeEventListener: (type, cb) => { listeners[type] = listeners[type].filter((l) => l !== cb); },
+    dispatch: (type, gamepad) => { listeners[type].forEach((cb) => cb({ gamepad } as GamepadEvent)); },
+    listenerCount: (type) => listeners[type].length,
+  };
 }
 
 const NO_BUTTONS = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
@@ -60,7 +94,7 @@ describe('GamepadPoller', () => {
     poller.poll();
     expect(seen).toEqual(['confirm']);
     expect(poller.getStatus()).toEqual({
-      connected: true, padCount: 1, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: true,
+      connected: true, padCount: 1, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: true, polling: false,
     });
   });
 
@@ -72,7 +106,7 @@ describe('GamepadPoller', () => {
     poller.poll();
     expect(seen).toEqual(['confirm']);
     expect(poller.getStatus()).toEqual({
-      connected: true, padCount: 1, id: 'rigbench-virtual-pad', mapping: '', nonStandard: true, hasInput: true,
+      connected: true, padCount: 1, id: 'rigbench-virtual-pad', mapping: '', nonStandard: true, hasInput: true, polling: false,
     });
   });
 
@@ -82,7 +116,7 @@ describe('GamepadPoller', () => {
     const poller = new GamepadPoller({ getGamepads: () => [std, nonStd], now: () => 0 });
     poller.poll();
     expect(poller.getStatus()).toEqual({
-      connected: true, padCount: 2, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: false,
+      connected: true, padCount: 2, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: false, polling: false,
     });
   });
 
@@ -92,7 +126,7 @@ describe('GamepadPoller', () => {
     const poller = new GamepadPoller({ getGamepads: () => [nonStd, std], now: () => 0 });
     poller.poll();
     expect(poller.getStatus()).toEqual({
-      connected: true, padCount: 2, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: false,
+      connected: true, padCount: 2, id: 'Xbox', mapping: 'standard', nonStandard: false, hasInput: false, polling: false,
     });
   });
 
@@ -110,7 +144,7 @@ describe('GamepadPoller', () => {
 
   it('getStatus reports disconnected when no pad is present', () => {
     const poller = new GamepadPoller({ getGamepads: () => [null, null], now: () => 0 });
-    expect(poller.getStatus()).toEqual({ connected: false, padCount: 0, nonStandard: false, hasInput: false });
+    expect(poller.getStatus()).toEqual({ connected: false, padCount: 0, nonStandard: false, hasInput: false, polling: false });
   });
 
   // --- Regression coverage for the Steam Machine measurement: Steam Input exposes several
@@ -176,5 +210,147 @@ describe('GamepadPoller', () => {
     const live = pad(A_PRESSED, [0, 0, 0, 0], { id: 'pad 2', index: 2 });
     const poller = new GamepadPoller({ getGamepads: () => [null, idle, live, null], now: () => 0 });
     expect(poller.getStatus()).toMatchObject({ connected: true, padCount: 2, hasInput: true });
+  });
+
+  // --- Event-driven discovery, matching Heroic Games Launcher (v2.22.0, read from its shipped
+  // app.asar 2026-07-30): the rAF loop starts on `gamepadconnected` and stops once the last pad
+  // disconnects, instead of spinning unconditionally from mount. That unconditional loop is what
+  // the Steam Machine measurement showed doing nothing: navigator.getGamepads() returned four
+  // nulls every frame while the browser process held a live /dev/input device open the whole time.
+
+  describe('event-driven start/stop', () => {
+    it('start() with no pads exposed emits nothing and does not spin the rAF loop', () => {
+      const { raf, caf, pendingCount } = fakeRaf();
+      vi.stubGlobal('requestAnimationFrame', raf);
+      vi.stubGlobal('cancelAnimationFrame', caf);
+      const target = fakeTarget();
+      const poller = new GamepadPoller({ getGamepads: () => [null, null], now: () => 0, target });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+
+      poller.start();
+
+      expect(seen).toEqual([]);
+      expect(pendingCount()).toBe(0);
+      expect(poller.getStatus().polling).toBe(false);
+      vi.unstubAllGlobals();
+    });
+
+    it('firing gamepadconnected starts polling, and a held button then emits its intent', () => {
+      const { raf, caf, step } = fakeRaf();
+      vi.stubGlobal('requestAnimationFrame', raf);
+      vi.stubGlobal('cancelAnimationFrame', caf);
+      const target = fakeTarget();
+      let frame: Gamepad | null = null;
+      const poller = new GamepadPoller({ getGamepads: () => [frame], now: () => 0, target });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+
+      poller.start();
+      expect(poller.getStatus().polling).toBe(false); // nothing connected yet -> loop not spinning
+
+      frame = pad(A_PRESSED, [0, 0, 0, 0], { index: 0 });
+      target.dispatch('gamepadconnected', frame);
+      expect(poller.getStatus().polling).toBe(true);
+      expect(seen).toEqual([]); // event fired, but no frame has run yet
+
+      step(); // run the queued frame
+      expect(seen).toEqual(['confirm']);
+      vi.unstubAllGlobals();
+    });
+
+    it('gamepaddisconnected for the only pad stops the loop; a later gamepadconnected restarts it', () => {
+      const { raf, caf, pendingCount } = fakeRaf();
+      vi.stubGlobal('requestAnimationFrame', raf);
+      vi.stubGlobal('cancelAnimationFrame', caf);
+      const target = fakeTarget();
+      const gp = pad(NO_BUTTONS, [0, 0, 0, 0], { index: 3 });
+      const poller = new GamepadPoller({ getGamepads: () => [gp], now: () => 0, target });
+
+      poller.start();
+      target.dispatch('gamepadconnected', gp);
+      expect(poller.getStatus().polling).toBe(true);
+
+      target.dispatch('gamepaddisconnected', gp);
+      expect(poller.getStatus().polling).toBe(false);
+      expect(pendingCount()).toBe(0); // the pending frame was cancelled, not just ignored
+
+      target.dispatch('gamepadconnected', gp);
+      expect(poller.getStatus().polling).toBe(true);
+      vi.unstubAllGlobals();
+    });
+
+    it('picks up a pad already present at start() without waiting for an event', () => {
+      const { raf, caf } = fakeRaf();
+      vi.stubGlobal('requestAnimationFrame', raf);
+      vi.stubGlobal('cancelAnimationFrame', caf);
+      const target = fakeTarget();
+      const gp = pad(NO_BUTTONS, [0, 0, 0, 0], { index: 0 });
+      const poller = new GamepadPoller({ getGamepads: () => [gp], now: () => 0, target });
+
+      poller.start();
+
+      expect(poller.getStatus().polling).toBe(true);
+      vi.unstubAllGlobals();
+    });
+
+    it('stop() removes the gamepadconnected/gamepaddisconnected listeners from the injected target', () => {
+      const target = fakeTarget();
+      const poller = new GamepadPoller({ getGamepads: () => [null], now: () => 0, target });
+
+      poller.start();
+      expect(target.listenerCount('gamepadconnected')).toBe(1);
+      expect(target.listenerCount('gamepaddisconnected')).toBe(1);
+
+      poller.stop();
+      expect(target.listenerCount('gamepadconnected')).toBe(0);
+      expect(target.listenerCount('gamepaddisconnected')).toBe(0);
+    });
+  });
+
+  // --- Valve-vs-emulated dedupe, ported from Heroic's shipped bundle: Steam Input can expose
+  // both the real Valve device (id contains "Vendor: 28de") and a synthetic Xbox-style pad
+  // mirroring it. Heroic trusts the Valve pad and drops any non-Valve pad within 10ms of a
+  // Valve pad's timestamp. We measured exactly this duplication on the Steam Machine.
+
+  describe('Valve vs. Steam Input twin dedupe', () => {
+    it('emits once when a Valve pad and a non-Valve twin (5ms apart) both hold the same button', () => {
+      const valve = pad(A_PRESSED, [0, 0, 0, 0], {
+        id: 'Valve Software Steam Controller (Vendor: 28de Product: 1142)', index: 0, timestamp: 1000,
+      });
+      const twin = pad(A_PRESSED, [0, 0, 0, 0], {
+        id: 'Microsoft X-Box 360 pad 0 (STANDARD GAMEPAD Vendor: 045e Product: 028e)', index: 1, timestamp: 1005,
+      });
+      const poller = new GamepadPoller({ getGamepads: () => [valve, twin], now: () => 0 });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+      poller.poll();
+      expect(seen).toEqual(['confirm']);
+    });
+
+    it('processes a non-Valve pad whose timestamp is far (500ms) from the Valve pad — not a twin', () => {
+      const valve = pad(NO_BUTTONS, [0, 0, 0, 0], {
+        id: 'Valve Software Steam Controller (Vendor: 28de Product: 1142)', index: 0, timestamp: 1000,
+      });
+      const other = pad(A_PRESSED, [0, 0, 0, 0], {
+        id: 'Microsoft X-Box 360 pad 0 (STANDARD GAMEPAD Vendor: 045e Product: 028e)', index: 1, timestamp: 1500,
+      });
+      const poller = new GamepadPoller({ getGamepads: () => [valve, other], now: () => 0 });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+      poller.poll();
+      expect(seen).toEqual(['confirm']);
+    });
+
+    it('processes ordinary non-Valve pads normally when no Valve pad is present at all', () => {
+      const p = pad(A_PRESSED, [0, 0, 0, 0], {
+        id: 'Microsoft X-Box 360 pad 0 (STANDARD GAMEPAD Vendor: 045e Product: 028e)', index: 0, timestamp: 1000,
+      });
+      const poller = new GamepadPoller({ getGamepads: () => [p], now: () => 0 });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+      poller.poll();
+      expect(seen).toEqual(['confirm']);
+    });
   });
 });
