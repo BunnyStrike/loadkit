@@ -159,7 +159,31 @@ function createWindow(): void {
     ...mode,
     webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
   });
-  win.on('ready-to-show', () => win.show());
+  win.on('ready-to-show', () => {
+    win.show();
+    // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
+    // fullscreen): `navigator.getGamepads()` returned four permanent nulls (`nonNull: 0`) while
+    // the SAME process held /dev/input/event257 ("Microsoft X-Box 360 pad 2") open and that
+    // device emitted 1.1MB of real input in 45s of button presses — i.e. a live pad the OS was
+    // feeding, invisible to the page. The one standout field: `docFocused: false`. Chromium only
+    // exposes gamepads to a FOCUSED document (deliberate, documented behaviour) — a visible-but-
+    // unfocused window gets nulls forever no matter how many pads exist, and `show()` alone does
+    // not imply focus, especially under a compositor (gamescope) that may not honour a bare
+    // show/map request as a focus grant. So: explicitly ask for it. `win.focus()` asks the OS/
+    // compositor to give the native window input focus; `win.webContents.focus()` additionally
+    // focuses the renderer side, which is the actual thing Chromium's gamepad-visibility check
+    // reads. Deliberately NOT using `alwaysOnTop`: Loadkit hands off to full games, and a
+    // permanently-on-top launcher window would misbehave badly for every one of them. Also
+    // deliberately NOT calling `win.moveTop()`: that only reorders THIS app's own windows relative
+    // to each other (Electron z-order within the app, not a global OS raise), and Loadkit only
+    // ever has the one window open — there is nothing else in its own stack to be above, so it
+    // would be a no-op here. Re-run on every `ready-to-show` (not just once at startup) since
+    // `app.on('activate')` can recreate the window later. Regaining focus after the Steam overlay
+    // or an alt-tab is handled by Chromium itself once the OS hands focus back — nothing here
+    // suppresses that, so no extra `focus`/`blur` wiring is needed for the recovery case.
+    win.focus();
+    win.webContents.focus();
+  });
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL']);
     // Dev-only: the application menu (and its default "Toggle Developer Tools" accelerator) is

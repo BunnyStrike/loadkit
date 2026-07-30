@@ -26,8 +26,19 @@ function renderHint(platform: PlatformInfo, getStatus: () => GamepadPollerStatus
   return render(<Provider store={store}><NoControllerHint getStatus={getStatus} graceMs={5000} pollIntervalMs={500} /></Provider>);
 }
 
-beforeEach(() => { vi.useFakeTimers(); });
-afterEach(() => { vi.useRealTimers(); });
+let hasFocusSpy: ReturnType<typeof vi.spyOn>;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  // Default every test to a focused document (the common case) unless it overrides this itself —
+  // keeps the pre-existing tests, which never cared about focus, deterministic rather than at the
+  // mercy of jsdom's real (and environment-dependent) document.hasFocus().
+  hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  hasFocusSpy.mockRestore();
+});
 
 describe('NoControllerHint', () => {
   it('shows the hint: game mode + no gamepad + past the grace period', () => {
@@ -83,5 +94,60 @@ describe('NoControllerHint', () => {
     status = CONNECTED_SILENT; // pad stops sending (e.g. released) — must stay hidden
     act(() => { vi.advanceTimersByTime(5000); });
     expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+  });
+
+  describe('document focus diagnosis', () => {
+    it('shows the focus-specific message when the document is NOT focused, even with no pad', () => {
+      hasFocusSpy.mockReturnValue(false);
+      renderHint(gameMode, () => DISCONNECTED);
+      act(() => { vi.advanceTimersByTime(5000); });
+      const hint = screen.getByTestId('no-controller-hint');
+      expect(hint.textContent).toMatch(/doesn't have input focus/);
+      expect(hint.textContent).not.toMatch(/Controller Settings/);
+    });
+
+    it('shows the Steam Input message (not the focus message) when focused with no pad', () => {
+      hasFocusSpy.mockReturnValue(true);
+      renderHint(gameMode, () => DISCONNECTED);
+      act(() => { vi.advanceTimersByTime(5000); });
+      const hint = screen.getByTestId('no-controller-hint');
+      expect(hint.textContent).toMatch(/No controller detected/);
+      expect(hint.textContent).not.toMatch(/doesn't have input focus/);
+    });
+
+    it('shows the silent-pad message (not the focus message) when focused with a connected-but-silent pad', () => {
+      hasFocusSpy.mockReturnValue(true);
+      renderHint(gameMode, () => CONNECTED_SILENT);
+      act(() => { vi.advanceTimersByTime(5000); });
+      const hint = screen.getByTestId('no-controller-hint');
+      expect(hint.textContent).toMatch(/Controller detected/);
+      expect(hint.textContent).not.toMatch(/doesn't have input focus/);
+    });
+
+    it('shows nothing once a pad delivers real input, regardless of focus state', () => {
+      hasFocusSpy.mockReturnValue(true);
+      renderHint(gameMode, () => CONNECTED_WITH_INPUT);
+      act(() => { vi.advanceTimersByTime(500); }); // poll sees hasInput -> sticky
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+    });
+
+    it('updates the message when a blur/focus event fires, without waiting for the poll interval', () => {
+      hasFocusSpy.mockReturnValue(true);
+      renderHint(gameMode, () => DISCONNECTED);
+      act(() => { vi.advanceTimersByTime(5000); });
+      expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/No controller detected/);
+
+      // Window loses focus (e.g. Steam overlay) — re-evaluated immediately via the 'blur'
+      // listener, not on the next poll tick.
+      hasFocusSpy.mockReturnValue(false);
+      act(() => { window.dispatchEvent(new Event('blur')); });
+      expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/doesn't have input focus/);
+
+      // Window regains focus — flips back immediately via the 'focus' listener.
+      hasFocusSpy.mockReturnValue(true);
+      act(() => { window.dispatchEvent(new Event('focus')); });
+      expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/No controller detected/);
+    });
   });
 });

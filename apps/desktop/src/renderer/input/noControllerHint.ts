@@ -34,3 +34,25 @@ export function shouldShowNoControllerHint(input: {
 }): boolean {
   return expectsController(input.platform) && !input.everInputSeen && input.pastGrace;
 }
+
+/** Which of the three on-screen diagnostic messages applies. */
+export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad';
+
+/**
+ * Picks the message variant from the two orthogonal facts that matter: whether the DOCUMENT
+ * (window) currently has focus, and whether a gamepad object is visible at all.
+ *
+ * `docFocused` is checked FIRST and short-circuits the other two variants. Measured on a real
+ * Valve Steam Machine (2026-07-30, CDP): `document.hasFocus() === false` while the OS held a live
+ * controller open and fed it 1.1MB of real input in 45s — Chromium only exposes
+ * `navigator.getGamepads()` to a focused document (deliberate, documented behaviour), so an
+ * unfocused window sees `connected: false` forever regardless of how many real pads exist. Without
+ * this check first, that case would render as "no controller detected -> go fix Steam Input",
+ * which sends the operator to fix a Steam setting that was never broken — the actual bug is ours
+ * (the window not taking focus; see createWindow() in main/index.ts), not the user's Steam Input
+ * config. Once focused, the existing connected/silent distinction still applies unchanged.
+ */
+export function selectHintMessageKind(input: { docFocused: boolean; connected: boolean }): HintMessageKind {
+  if (!input.docFocused) return 'unfocused';
+  return input.connected ? 'silentPad' : 'noPad';
+}

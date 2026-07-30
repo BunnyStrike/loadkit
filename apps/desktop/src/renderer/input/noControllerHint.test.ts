@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { expectsController, shouldShowNoControllerHint } from './noControllerHint';
+import { expectsController, selectHintMessageKind, shouldShowNoControllerHint } from './noControllerHint';
 import type { PlatformInfo } from '@shared/types';
 
 const desktop: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
@@ -37,5 +37,18 @@ describe('shouldShowNoControllerHint', () => {
   });
   it('does not show before the grace period elapses', () => {
     expect(shouldShowNoControllerHint({ platform: gameMode, everInputSeen: false, pastGrace: false })).toBe(false);
+  });
+});
+
+describe('selectHintMessageKind', () => {
+  it('is "unfocused" whenever the document is not focused, even with a pad connected', () => {
+    expect(selectHintMessageKind({ docFocused: false, connected: false })).toBe('unfocused');
+    expect(selectHintMessageKind({ docFocused: false, connected: true })).toBe('unfocused');
+  });
+  it('is "noPad" when focused with no gamepad visible', () => {
+    expect(selectHintMessageKind({ docFocused: true, connected: false })).toBe('noPad');
+  });
+  it('is "silentPad" when focused with a gamepad visible', () => {
+    expect(selectHintMessageKind({ docFocused: true, connected: true })).toBe('silentPad');
   });
 });
