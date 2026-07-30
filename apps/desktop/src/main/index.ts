@@ -100,7 +100,11 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           ok: res.ok,
           status: res.status,
           contentLength: Number(res.headers.get('content-length')) || null,
-          body: res.body as AsyncIterable<Uint8Array>,
+          // Node's web-streams `ReadableStream` genuinely implements `Symbol.asyncIterator`
+          // at runtime (see @types/node's stream/web.d.ts); TS 5.9's generic Uint8Array
+          // (`Uint8Array<ArrayBuffer>` vs `<ArrayBufferLike>`) just makes the two interfaces
+          // not *structurally* overlap enough for a direct `as`, hence the `unknown` hop.
+          body: res.body as unknown as AsyncIterable<Uint8Array>,
           url: res.url,
         };
       },

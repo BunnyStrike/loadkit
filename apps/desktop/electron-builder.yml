@@ -1,5 +1,10 @@
 appId: com.loadkit.app
 productName: Loadkit
+# electron-builder v26 derives a default `executableName` from package.json's `name`
+# ("@novalite/loadkit-desktop") when unset, and its scope characters (`@`, `/`) fail
+# v26's stricter path-safety validation. v25 didn't hit this because it fell back to
+# `productName` instead. Pin it explicitly rather than rely on that default.
+executableName: Loadkit
 directories: { output: release, buildResources: build }
 files: ["out/**/*", "package.json"]
 extraResources:
