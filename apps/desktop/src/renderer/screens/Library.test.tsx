@@ -28,11 +28,17 @@ describe('Library', () => {
     expect(screen.getByText('Netflix')).toBeTruthy();
     expect(screen.getByText('Spotify')).toBeTruthy();
   });
+  // The box itself moved to the TopBar (see components/SearchField.tsx) — typing into it is
+  // covered by TopBar.test.tsx. What this screen still owns is applying the query.
   it('filters by the search query', () => {
-    render(<Library entries={entries} onOpen={() => {}} />);
-    fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'net' } });
+    render(<Library entries={entries} query="net" onOpen={() => {}} />);
     expect(screen.getByText('Netflix')).toBeTruthy();
     expect(screen.queryByText('Spotify')).toBeNull();
+  });
+
+  it('does not render a search box of its own — it would sit between the nav and the first tile', () => {
+    render(<Library entries={entries} onOpen={() => {}} />);
+    expect(screen.queryByPlaceholderText('Search')).toBeNull();
   });
   it('opens an entry on select', () => {
     const onOpen = vi.fn();
@@ -82,6 +88,35 @@ describe('Library', () => {
       // App.tsx's getCatalog() promise settles).
       rerender(<Library entries={entries} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('library-grid');
+    });
+  });
+
+  describe('failed catalog load', () => {
+    // The shipped bug: `loading` meant "the promise hasn't settled", so a request that never
+    // settled left the skeleton grid up forever with nothing to press. There must always be a
+    // reachable way out.
+    it('shows the reason and a focused retry instead of a spinner that never ends', () => {
+      const onRetry = vi.fn();
+      render(<Library entries={[]} loading={false} error="The catalog didn't respond within 10 seconds."
+        onRetry={onRetry} onOpen={() => {}} />);
+
+      expect(screen.getByText(/Couldn’t load your library/)).toBeTruthy();
+      expect(screen.getByText(/didn't respond within 10 seconds/)).toBeTruthy();
+      expect(setFocus).toHaveBeenCalledWith('library-retry');
+
+      fireEvent.click(screen.getByText('Try again'));
+      expect(onRetry).toHaveBeenCalledOnce();
+    });
+
+    it('does not show the error while the load is still in flight', () => {
+      render(<Library entries={[]} loading error="stale" onOpen={() => {}} />);
+      expect(screen.queryByText(/Couldn’t load your library/)).toBeNull();
+    });
+
+    it('does not show the error when entries arrived despite one (seed fallback)', () => {
+      render(<Library entries={entries} loading={false} error="live fetch failed" onOpen={() => {}} />);
+      expect(screen.queryByText(/Couldn’t load your library/)).toBeNull();
+      expect(screen.getByText('Netflix')).toBeTruthy();
     });
   });
 });

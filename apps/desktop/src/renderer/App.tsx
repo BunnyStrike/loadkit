@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily, RecipeEntry, Session } from '@shared/types';
-import { parseCatalog } from './catalog/schema';
+import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
@@ -33,6 +33,8 @@ export function App() {
   const [route, setRoute] = useState<Route>({ name: 'library' });
   const [entries, setEntries] = useState<AppEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
+  const [query, setQuery] = useState('');
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const setPlatform = useSetAtom(platformAtom);
   const modality = useAtomValue(modalityAtom);
@@ -57,9 +59,16 @@ export function App() {
     window.loadkit.toggleFavorite(slug, on).catch(() => {});
   }, []);
 
-  useEffect(() => {
-    window.loadkit.getCatalog().then((c) => { setEntries(parseCatalog(c)); setLoaded(true); }).catch(() => setLoaded(true));
+  const refreshCatalog = useCallback(() => {
+    setLoaded(false);
+    setCatalogError(undefined);
+    loadCatalogOnce(() => window.loadkit.getCatalog()).then((r) => {
+      setEntries(r.entries);
+      setCatalogError(r.error);
+      setLoaded(true);
+    });
   }, []);
+  useEffect(() => { refreshCatalog(); }, [refreshCatalog]);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
@@ -96,6 +105,9 @@ export function App() {
     <div className="flex h-full flex-col" style={{ padding: 'var(--overscan)' }}>
       <TopBar
         route={route.name}
+        // Only the library is searchable, so the box only exists there — Steam-style, in the
+        // header rather than between the nav and the first tile.
+        search={route.name === 'library' ? { value: query, onChange: setQuery } : undefined}
         onHome={() => setRoute({ name: 'library' })}
         onGames={() => setRoute({ name: 'games' })}
         onSettings={() => setRoute({ name: 'settings' })}
@@ -103,7 +115,10 @@ export function App() {
       />
       <NoControllerHint />
       <main className="relative flex-1 overflow-y-auto pb-24">
-        {route.name === 'library' && <Library entries={entries} loading={!loaded} favorites={favorites} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />}
+        {route.name === 'library' && (
+          <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog}
+            query={query} favorites={favorites} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
+        )}
         {route.name === 'detail' && (
           <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })}
             favorited={favorites.includes(route.entry.id)}

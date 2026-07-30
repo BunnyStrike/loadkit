@@ -1,5 +1,6 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
+import { SearchField } from './SearchField';
 
 function NavButton({ label, icon, active, onPress }: {
   label: string; icon?: ReactNode; active?: boolean; onPress: () => void;
@@ -43,8 +44,12 @@ const WrenchIcon = (
   </svg>
 );
 
-export function TopBar({ route, onHome, onGames, onSettings, onAccount }: {
-  route: string; onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
+export function TopBar({ route, search, onHome, onGames, onSettings, onAccount }: {
+  route: string;
+  /** Omitted on every route that has nothing to search — a box that filters nothing is worse
+   *  than no box, and on a controller it is one more thing to navigate past. */
+  search?: { value: string; onChange: (v: string) => void };
+  onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
 }) {
   return (
     <header className="sticky top-0 z-20 flex h-header shrink-0 items-center justify-between
@@ -61,12 +66,15 @@ export function TopBar({ route, onHome, onGames, onSettings, onAccount }: {
         </span>
       </button>
 
-      <nav className="flex items-center gap-1">
-        <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
-        <NavButton label="Games" icon={WrenchIcon} active={route === 'games' || route === 'recipe'} onPress={onGames} />
-        <NavButton label="Settings" icon={GearIcon} active={route === 'settings'} onPress={onSettings} />
-        <NavButton label="Account" icon={UserIcon} active={route === 'account' || route === 'login'} onPress={onAccount} />
-      </nav>
+      <div className="flex items-center gap-4">
+        {search && <SearchField value={search.value} onChange={search.onChange} />}
+        <nav className="flex items-center gap-1">
+          <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
+          <NavButton label="Games" icon={WrenchIcon} active={route === 'games' || route === 'recipe'} onPress={onGames} />
+          <NavButton label="Settings" icon={GearIcon} active={route === 'settings'} onPress={onSettings} />
+          <NavButton label="Account" icon={UserIcon} active={route === 'account' || route === 'login'} onPress={onAccount} />
+        </nav>
+      </div>
     </header>
   );
 }

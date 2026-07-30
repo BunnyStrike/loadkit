@@ -1,35 +1,33 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, InputModality } from '@shared/types';
+import type { AppEntry } from '@shared/types';
 import { Grid } from '../components/Grid';
-import { VirtualKeyboard } from '../components/VirtualKeyboard';
 import { FocusProvider } from '../lib/FocusProvider';
-import { modalityAtom } from '../input/inputMode';
+import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
+  from '../lib/focusKeys';
 
-const GRID_FOCUS_KEY = 'library-grid';
-const SEARCH_FOCUS_KEY = 'library-search';
+const RETRY_FOCUS_KEY = 'library-retry';
 
-function SearchField({ value, onChange, modality, onOpenOsk }: {
-  value: string; onChange: (v: string) => void; modality: InputModality; onOpenOsk: () => void;
-}) {
-  // Norigin-focused (arrow/gamepad nav landing here) or Enter-pressed on it opens the OSK,
-  // but only in gamepad modality — mouse/keyboard users type into the input directly.
-  const openIfGamepad = useCallback(() => { if (modality === 'gamepad') onOpenOsk(); }, [modality, onOpenOsk]);
-  const { ref, focused } = useFocusable({
-    focusKey: SEARCH_FOCUS_KEY, onEnterPress: openIfGamepad, onFocus: openIfGamepad,
-  });
+/**
+ * Shown when the catalog could not be loaded. This screen exists because the alternative —
+ * what shipped — was a skeleton grid that spun forever: `loading` was driven purely by whether
+ * a promise had settled, so a request that never settled left a console device sitting on
+ * placeholder tiles with no message, no reason, and nothing to press. A launcher must always
+ * resolve to a state the user can act on.
+ */
+function CatalogError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: RETRY_FOCUS_KEY, onEnterPress: () => onRetry?.() });
   return (
-    <div className={`focus-ring flex w-full max-w-xs items-center gap-2.5 rounded-sm2 border border-line
-      bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 transition-colors ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}>
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-        className="shrink-0 text-muted-2" aria-hidden>
-        <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
-      </svg>
-      <input ref={ref} data-searchfield="true"
-        className="w-full bg-transparent text-[0.9em] outline-none placeholder:text-muted-2"
-        placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)}
-        onFocus={openIfGamepad} />
+    <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
+      <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load your library.</p>
+      <p className="mt-1 text-[0.85em] text-muted">{message}</p>
+      {onRetry && (
+        <button ref={ref} onClick={onRetry}
+          className={`focus-ring mt-5 rounded-sm2 border border-line bg-surface px-5 py-2
+            font-display text-[0.82em] uppercase tracking-wider ${focused ? 'is-focused' : ''}`}>
+          Try again
+        </button>
+      )}
     </div>
   );
 }
@@ -44,12 +42,13 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, onOpen, favorites }: {
-  entries: AppEntry[]; loading?: boolean; onOpen: (e: AppEntry) => void; favorites?: string[];
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, query = '' }: {
+  entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
+  onOpen: (e: AppEntry) => void; favorites?: string[];
+  /** Owned by App and rendered by the TopBar's SearchField — see components/SearchField.tsx for
+   *  why the box is not in this screen any more. */
+  query?: string;
 }) {
-  const [query, setQuery] = useState('');
-  const [osk, setOsk] = useState(false);
-  const modality = useAtomValue(modalityAtom);
   const filtered = useMemo(
     () => entries.filter((e) => e.name.toLowerCase().includes(query.toLowerCase())),
     [entries, query]);
@@ -83,8 +82,8 @@ export function Library({ entries, loading, onOpen, favorites }: {
   // root — an empty `<div>` — and stayed there; every arrow press no-opped. A container only
   // delegates focus if it already has a registered focusable child at the moment setFocus
   // resolves, so it's not a substitute for targeting a real element. Focus a leaf the user can
-  // act on directly instead: the search field is unconditionally rendered regardless of catalog
-  // size, so it's always a safe target.
+  // act on directly instead: the search field, which the TopBar renders for the whole time this
+  // screen is mounted regardless of catalog size, so it's always a safe target.
   useEffect(() => { setFocus(SEARCH_FOCUS_KEY); }, []);
 
   // Auto-focus a tile once on initial catalog load / whenever Library is (re)mounted (screen
@@ -105,31 +104,21 @@ export function Library({ entries, loading, onOpen, favorites }: {
     }
   }, [entries]);
 
-  // Escape closes the OSK while it's open. App.tsx's global Escape handler only acts on the
-  // detail/settings routes, so this doesn't conflict while on the library route.
-  useEffect(() => {
-    if (!osk) return;
-    const onKeyDown = (e: KeyboardEvent) => { if (e.key === 'Escape') setOsk(false); };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [osk]);
+  // A failed catalog load is the one state with a single obviously-useful action, so put focus
+  // on it rather than leaving the user to find it. Declared AFTER the mount effect above so it
+  // wins the initial render when the failure is already known.
+  const failed = !loading && !!error && entries.length === 0;
+  useEffect(() => { if (failed) setFocus(RETRY_FOCUS_KEY); }, [failed]);
 
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell screen-in px-shell pt-7">
-        <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
-            <p className="mt-2 text-[0.85em] text-muted">
-              {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
-            </p>
-          </div>
-          <SearchField value={query} onChange={setQuery} modality={modality} onOpenOsk={() => setOsk(true)} />
+        <div className="mb-8">
+          <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
+          <p className="mt-2 text-[0.85em] text-muted">
+            {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
+          </p>
         </div>
-
-        {osk && (
-          <div className="mb-6 max-w-md"><VirtualKeyboard value={query} onChange={setQuery} onClose={() => setOsk(false)} /></div>
-        )}
 
         {favoriteEntries.length > 0 && (
           <section data-testid="my-library" className="mb-6">
@@ -140,6 +129,8 @@ export function Library({ entries, loading, onOpen, favorites }: {
 
         {loading ? (
           <SkeletonGrid />
+        ) : failed ? (
+          <CatalogError message={error!} onRetry={onRetry} />
         ) : query ? (
           filtered.length === 0 ? (
             <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
