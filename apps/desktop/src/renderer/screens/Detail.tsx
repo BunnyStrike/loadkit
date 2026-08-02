@@ -151,14 +151,14 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       <div ref={ref} className="app-shell relative min-h-full">
         {/* cinematic backdrop derived from the cover */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-          <CoverArt name={entry.name} src={entry.coverUrl}
+          <CoverArt name={entry.name} art={entry.art} kind="cover-2:3"
             className="absolute -inset-[12%] scale-110 opacity-25 blur-3xl" />
           <div className="absolute inset-0 bg-gradient-to-t from-bg via-[rgba(11,13,17,0.86)] to-[rgba(11,13,17,0.55)]" />
         </div>
 
         <div className="screen-in relative z-10 flex gap-10 px-shell pt-7">
           <div className="shrink-0">
-            <CoverArt name={entry.name} src={entry.coverUrl}
+            <CoverArt name={entry.name} art={entry.art} kind="cover-2:3"
               className="aspect-[2/3] w-60 rounded-tile border border-line-strong shadow-[0_24px_60px_-16px_rgba(0,0,0,0.8)]" />
           </div>
 

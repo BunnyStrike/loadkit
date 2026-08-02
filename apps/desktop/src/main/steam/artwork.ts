@@ -11,7 +11,11 @@ export interface ArtworkDeps {
 export interface ArtSet { cover?: string; hero?: string; logo?: string }
 
 export function resolveArt(entry: AppEntry): ArtSet {
-  return { cover: entry.coverUrl, hero: entry.heroUrl, logo: entry.logoUrl };
+  return {
+    cover: entry.art['cover-2:3']?.url,
+    hero: entry.art['hero-wide']?.url,
+    logo: entry.art['logo-transparent']?.url,
+  };
 }
 
 export async function pushArtwork(gridDir: string, gridId: string, art: ArtSet, deps: ArtworkDeps): Promise<string[]> {

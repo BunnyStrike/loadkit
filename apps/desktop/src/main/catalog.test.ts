@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { fetchLiveCatalog, loadCatalog, __resetCatalogCache } from "./catalog";
 import type { AppEntry } from "../shared/types";
 
-const LIVE: AppEntry[] = [{ id: "a", name: "A", url: "https://a", coverUrl: "https://cdn/a.png", category: "C" }];
-const SEED: AppEntry[] = [{ id: "s", name: "S", url: "https://s", coverUrl: "seed/s.png", category: "Seed" }];
+const LIVE: AppEntry[] = [{ id: "a", name: "A", url: "https://a", art: { "cover-2:3": { url: "https://cdn/a.png" } }, category: "C" }];
+const SEED: AppEntry[] = [{ id: "s", name: "S", url: "https://s", art: { "cover-2:3": { url: "seed/s.png" } }, category: "Seed" }];
 const res = (body: unknown, ok = true, status = 200) =>
   ({ ok, status, json: async () => body }) as Response;
 

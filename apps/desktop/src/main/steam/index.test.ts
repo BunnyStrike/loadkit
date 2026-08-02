@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
 
-const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: 'c', category: 'E' };
+const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
 
 function fakeDeps() {
   const files = new Map<string, Buffer>(); // shortcutsVdf path -> buffer
@@ -31,7 +31,7 @@ describe('SteamService.addToSteam', () => {
   it('writes a shortcut + artwork to every user and flags restart', async () => {
     const d = fakeDeps();
     const svc = createSteamService(d);
-    const res = await svc.addToSteam({ ...entry, heroUrl: 'h', logoUrl: 'l' });
+    const res = await svc.addToSteam({ ...entry, art: { ...entry.art, 'hero-wide': { url: 'h' }, 'logo-transparent': { url: 'l' } } });
     expect(res.added).toBe(true);
     expect(res.needsSteamRestart).toBe(true);
     // one shortcuts.vdf written per user

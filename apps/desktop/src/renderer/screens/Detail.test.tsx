@@ -4,7 +4,7 @@ import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Detail } from './Detail';
 
 init({ debug: false });
-const entry = { id: 'netflix', name: 'Netflix', url: 'x', coverUrl: 'c', category: 'Entertainment' };
+const entry = { id: 'netflix', name: 'Netflix', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'Entertainment' };
 
 describe('Detail', () => {
   it('shows the entry and renders the action buttons enabled', async () => {
@@ -89,7 +89,7 @@ describe('Detail', () => {
 
   it('installable entry shows Install; installing shows progress; then Launch + Uninstall', async () => {
     let progressCb: ((p: any) => void) | null = null;
-    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    const entry = { id: 'discord', name: 'Discord', url: '', art: { 'cover-2:3': { url: 'c' } }, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
     (window as any).loadkit = {
       getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
       isAddedToSteam: async () => false,
@@ -110,7 +110,7 @@ describe('Detail', () => {
   });
 
   it('shows a friendly error note when launchApp rejects, without crashing', async () => {
-    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    const entry = { id: 'discord', name: 'Discord', url: '', art: { 'cover-2:3': { url: 'c' } }, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
     (window as any).loadkit = {
       getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
       isAddedToSteam: async () => false,
@@ -140,7 +140,7 @@ describe('Detail', () => {
       installChrome: vi.fn(),
       recordLaunch,
     };
-    const localEntry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: '', category: 'Entertainment', runnerType: 'web' as const };
+    const localEntry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: {}, category: 'Entertainment', runnerType: 'web' as const };
     render(<Detail entry={localEntry} onBack={() => {}} favorited={false} onToggleFavorite={onToggleFavorite} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Launch' }));
     await waitFor(() => expect(recordLaunch).toHaveBeenCalledWith('netflix'));

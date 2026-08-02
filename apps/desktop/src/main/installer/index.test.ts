@@ -2,9 +2,9 @@ import { describe, it, expect, vi } from 'vitest';
 import { createInstaller } from './index';
 import { NotImplementedError } from './types';
 
-const flatpakEntry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' } as const;
-const webEntry = { id: 'netflix', name: 'Netflix', url: 'https://x', coverUrl: 'c', category: 'E' } as const;
-const appImageEntry = { id: 'obs', name: 'OBS Studio', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'appimage', installSource: 'https://x/app.AppImage', sha256: 'abc123' } as const;
+const flatpakEntry = { id: 'discord', name: 'Discord', url: '', art: {}, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' } as const;
+const webEntry = { id: 'netflix', name: 'Netflix', url: 'https://x', art: {}, category: 'E' } as const;
+const appImageEntry = { id: 'obs', name: 'OBS Studio', url: '', art: {}, category: 'Apps', runnerType: 'appimage', installSource: 'https://x/app.AppImage', sha256: 'abc123' } as const;
 
 async function* body(chunks: Uint8Array[]) { for (const c of chunks) yield c; }
 

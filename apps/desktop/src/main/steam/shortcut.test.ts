@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { buildShortcutEntry } from './shortcut';
 import { shortcutId } from './appid';
 
-const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: 'c', category: 'E' };
+const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
 
 describe('buildShortcutEntry', () => {
   it('builds a valid Steam entry with the browser Exe/LaunchOptions and stable appid', () => {

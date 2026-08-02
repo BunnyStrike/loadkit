@@ -77,7 +77,7 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
       <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-        <CoverArt name={entry.installed.name} src={entry.game?.art['cover-2:3']} className="aspect-[2/3] w-full" />
+        <CoverArt name={entry.installed.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="aspect-[2/3] w-full" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
           bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
         <div className="absolute inset-x-0 bottom-0 p-2.5">

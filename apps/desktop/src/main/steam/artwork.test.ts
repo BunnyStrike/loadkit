@@ -15,7 +15,8 @@ const deps = () => {
 
 describe('artwork', () => {
   it('resolveArt maps entry url fields', () => {
-    expect(resolveArt({ coverUrl: 'c', heroUrl: 'h', logoUrl: 'l' } as any)).toEqual({ cover: 'c', hero: 'h', logo: 'l' });
+    const art = { 'cover-2:3': { url: 'c' }, 'hero-wide': { url: 'h' }, 'logo-transparent': { url: 'l' } };
+    expect(resolveArt({ art } as any)).toEqual({ cover: 'c', hero: 'h', logo: 'l' });
   });
   it('pushArtwork writes the right grid filenames for present art', async () => {
     const d = deps();

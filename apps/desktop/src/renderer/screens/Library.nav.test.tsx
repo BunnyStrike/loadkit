@@ -5,8 +5,8 @@ import { Library } from './Library';
 
 init({ debug: false });
 const entries = [
-  { id: 'netflix', name: 'Netflix', url: 'x', coverUrl: 'c', category: 'E' },
-  { id: 'spotify', name: 'Spotify', url: 'x', coverUrl: 'c', category: 'E' },
+  { id: 'netflix', name: 'Netflix', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' },
+  { id: 'spotify', name: 'Spotify', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' },
 ];
 
 const focusedTile = () => document.querySelector('.is-focused[data-focusable="true"]');

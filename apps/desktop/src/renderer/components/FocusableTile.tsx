@@ -15,7 +15,7 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
       <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-        <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full" />
+        <CoverArt name={entry.name} art={entry.art} kind="cover-2:3" className="aspect-[2/3] w-full" />
         {favorited && (
           <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
             className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-sm">

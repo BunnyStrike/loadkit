@@ -1,0 +1,23 @@
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { CoverArt } from './CoverArt';
+
+describe('CoverArt', () => {
+  it('renders the requested kind', () => {
+    render(<CoverArt name="Netflix" kind="cover-2:3" art={{ 'cover-2:3': { url: 'https://cdn/n.png' } }} />);
+    expect(screen.getByRole('presentation')).toHaveAttribute('src', 'https://cdn/n.png');
+  });
+
+  it('falls back to the initials tile when that kind is absent', () => {
+    render(<CoverArt name="Weird Atlas" kind="cover-2:3" art={{ 'hero-wide': { url: 'https://cdn/h.jpg' } }} />);
+    expect(screen.queryByRole('presentation')).toBeNull();
+    expect(screen.getByText('WA')).toBeInTheDocument();
+  });
+
+  // A ref means "the client fetches this itself" — until Task 8 resolves it there is no URL
+  // to put in a src, and rendering an empty src would fire a spurious error.
+  it('does not render an <img> for a ref-only asset', () => {
+    render(<CoverArt name="Doom" kind="cover-2:3" art={{ 'cover-2:3': { ref: 'sgdb:1' } }} />);
+    expect(screen.queryByRole('presentation')).toBeNull();
+  });
+});

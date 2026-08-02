@@ -1,13 +1,21 @@
 import { useState } from 'react';
+import type { AssetKind, ResolvedAsset } from '@shared/types';
 
 /**
  * Cover image with a deterministic gradient + initials fallback, so a catalog
  * entry whose cover asset is missing (all seed entries today) still renders as an
  * intentional tile rather than a blank box. The real image layers on top when it
  * loads; onError reveals the fallback.
+ *
+ * `art` carries the unified asset map (kind -> ResolvedAsset); `kind` picks which slot this
+ * instance renders. A `ref`-only asset (no `url` yet) has nothing displayable until a later
+ * task resolves it locally, so it renders the fallback too — never an <img> with an empty src.
  */
-export function CoverArt({ name, src, className }: { name: string; src?: string; className?: string }) {
+export function CoverArt({ name, art, kind, className }: {
+  name: string; art: Partial<Record<AssetKind, ResolvedAsset>>; kind: AssetKind; className?: string;
+}) {
   const [failed, setFailed] = useState(false);
+  const src = art[kind]?.url;
   const hue = [...name].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 7);
   const initials =
     name
@@ -22,17 +30,17 @@ export function CoverArt({ name, src, className }: { name: string; src?: string;
       style={{
         background: `radial-gradient(120% 100% at 25% 15%, hsl(${hue} 62% 30%), hsl(${(hue + 44) % 360} 60% 12%) 70%)`,
       }}
-      aria-hidden
     >
-      {/* diagonal sheen for depth */}
-      <div className="absolute inset-0 opacity-40"
+      {/* diagonal sheen for depth — aria-hidden individually (not on the wrapper) so a real
+          <img role="presentation"> inside is still reachable by role queries. */}
+      <div aria-hidden className="absolute inset-0 opacity-40"
         style={{ background: 'linear-gradient(125deg, rgba(255,255,255,0.14), transparent 42%)' }} />
-      <span className="absolute inset-0 grid place-items-center font-display font-bold text-white/80"
+      <span aria-hidden className="absolute inset-0 grid place-items-center font-display font-bold text-white/80"
         style={{ fontSize: 'clamp(1.6rem, 26%, 3.4rem)', letterSpacing: '0.04em', textShadow: '0 2px 14px rgba(0,0,0,0.4)' }}>
         {initials}
       </span>
       {src && !failed && (
-        <img src={src} alt="" onError={() => setFailed(true)}
+        <img src={src} alt="" role="presentation" onError={() => setFailed(true)}
           className="absolute inset-0 h-full w-full object-cover" />
       )}
     </div>
