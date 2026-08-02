@@ -69,6 +69,7 @@ function buildSteamService() {
     ensureDir: (p) => mkdirSync(p, { recursive: true }),
     fetchBuf,
     toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),
+    toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
     writeImage: (p, b) => writeFileSync(p, b),
     imageExists: existsSync,
     removeImage: (p) => { if (existsSync(p)) rmSync(p); },

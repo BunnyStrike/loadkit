@@ -1,11 +1,13 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
+import { parse } from './vdf';
 
 const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
 
 function fakeDeps() {
   const files = new Map<string, Buffer>(); // shortcutsVdf path -> buffer
   const written: string[] = [];
+  const images = new Set<string>(); // paths pushArtwork has actually written, backing imageExists
   return {
     platform: 'linux' as NodeJS.Platform,
     loadkitExe: '/opt/Loadkit',
@@ -15,15 +17,16 @@ function fakeDeps() {
       { id: '2', configDir: '/steam/userdata/2/config', shortcutsVdf: '/steam/userdata/2/config/shortcuts.vdf', gridDir: '/steam/userdata/2/config/grid' },
     ],
     chromePresent: true,
-    files, written,
+    files, written, images,
     readFile: (p: string) => files.get(p) ?? null,
     writeFile: (p: string, b: Buffer) => { files.set(p, b); },
     ensureDir: () => {},
     fetchBuf: async () => Buffer.from('img'),
     toJpeg: (b: Buffer) => b,
-    writeImage: (p: string) => { written.push(p); },
-    imageExists: () => false,
-    removeImage: () => {},
+    toPng: (b: Buffer) => b,
+    writeImage: (p: string) => { images.add(p); written.push(p); },
+    imageExists: (p: string) => images.has(p),
+    removeImage: (p: string) => { images.delete(p); },
   };
 }
 
@@ -56,6 +59,28 @@ describe('SteamService.addToSteam', () => {
     expect(res.added).toBe(true); // user 2 still succeeded
     expect(d.files.has('/steam/userdata/1/config/shortcuts.vdf')).toBe(false); // user 1 never written
     expect(d.files.has('/steam/userdata/2/config/shortcuts.vdf')).toBe(true);
+  });
+
+  // Steam reads shortcuts.vdf's `icon` field as a filesystem path. Pointing it at a file that
+  // doesn't exist just gives Steam a broken reference, so the path is only wired up once
+  // pushArtwork has actually put a file there.
+  it('wires the resolved icon into the shortcut icon field, once the file actually exists', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.addToSteam({ ...entry, art: { ...entry.art, icon: { url: 'i' } } });
+    const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!);
+    const iconField = obj.shortcuts[0].icon as string;
+    // Points at a real, actually-written file — not just a plausible-looking path.
+    expect(iconField).toMatch(/^\/steam\/userdata\/1\/config\/grid\/.+_icon\.png$/);
+    expect(d.images.has(iconField)).toBe(true);
+  });
+
+  it('leaves the shortcut icon field empty when no icon asset resolves', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.addToSteam(entry); // no icon in art
+    const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!);
+    expect(obj.shortcuts[0].icon).toBe('');
   });
 });
 

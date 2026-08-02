@@ -1,37 +1,89 @@
-import { describe, it, expect, vi } from 'vitest';
-import { resolveArt, pushArtwork, removeArtwork } from './artwork';
+import { describe, expect, it } from 'vitest';
+import { pushArtwork, removeArtwork, ART_VERSION, type ArtworkDeps } from './artwork';
 
-const deps = () => {
-  const written: string[] = [];
-  return {
-    written,
-    fetchBuf: vi.fn(async () => Buffer.from('img')),
-    toJpeg: (b: Buffer) => b,
-    write: (p: string) => { written.push(p); },
-    exists: () => false,
-    remove: vi.fn(),
+function deps(existing: string[] = []) {
+  const d = {
+    written: [] as string[], removed: [] as string[], encodings: [] as string[],
+    fetchBuf: async () => Buffer.from('x'),
+    toJpeg: (b: Buffer) => { d.encodings.push('jpeg'); return b; },
+    toPng: (b: Buffer) => { d.encodings.push('png'); return b; },
+    // The version stamp is an internal bookkeeping write through the same `write` primitive as
+    // real art files. Every test that asserts exact contents of `written` is asserting about
+    // ART FILES; the "already current" test probes the stamp separately, via `exists`. Filter it
+    // out here so the stamp's existence doesn't leak into unrelated assertions.
+    write: (p: string) => { if (!p.includes('.loadkit-art-')) d.written.push(p); },
+    exists: (p: string) => existing.includes(p),
+    remove: (p: string) => { d.removed.push(p); },
   };
+  return d as ArtworkDeps & typeof d;
+}
+
+const full = {
+  'cover-2:3': { url: 'c' }, 'capsule-wide': { url: 'k' },
+  'hero-wide': { url: 'h' }, 'logo-transparent': { url: 'l' },
 };
 
-describe('artwork', () => {
-  it('resolveArt maps entry url fields', () => {
-    const art = { 'cover-2:3': { url: 'c' }, 'hero-wide': { url: 'h' }, 'logo-transparent': { url: 'l' } };
-    expect(resolveArt({ art } as any)).toEqual({ cover: 'c', hero: 'h', logo: 'l' });
-  });
-  it('pushArtwork writes the right grid filenames for present art', async () => {
+describe('pushArtwork', () => {
+  it('writes the CAPSULE (not the hero) to <id>.jpg', async () => {
     const d = deps();
-    await pushArtwork('/grid', '42', { cover: 'c', hero: 'h', logo: 'l' }, d);
-    expect(d.written.sort()).toEqual(['/grid/42.jpg', '/grid/42_hero.jpg', '/grid/42_logo.jpg', '/grid/42p.jpg'].sort());
+    await pushArtwork('/grid', '42', full, d);
+    expect(d.written).toContain('/grid/42.jpg');
+    expect(d.written).toContain('/grid/42_hero.jpg');
+    expect(d.written).toContain('/grid/42p.jpg');
+    // Only the logo is PNG — extension matches encoding, and alpha survives.
+    expect(d.written).toContain('/grid/42_logo.png');
   });
-  it('pushArtwork skips missing art urls', async () => {
+
+  // The hero is ~3.1:1 and <id>.jpg is Steam's ~2.14:1 capsule slot. Writing the hero there
+  // was the original defect: every shortcut got a wrong-ratio capsule.
+  it('does NOT fall back to the hero for the capsule slot', async () => {
     const d = deps();
-    await pushArtwork('/grid', '42', { cover: 'c' }, d); // only cover
-    expect(d.written).toEqual(['/grid/42p.jpg']);
+    await pushArtwork('/grid', '42', { 'hero-wide': { url: 'h' } }, d);
+    expect(d.written).toEqual(['/grid/42_hero.jpg']);
   });
-  it('removeArtwork deletes all grid files incl. big-picture id', () => {
+
+  // JPEG has no alpha. asset-resolver flagged this as a known defect and it stayed live.
+  it('encodes the logo as PNG so transparency survives', async () => {
+    const d = deps();
+    await pushArtwork('/grid', '42', { 'logo-transparent': { url: 'l' } }, d);
+    expect(d.encodings).toEqual(['png']);
+  });
+
+  // The icon slot: no icon was ever written before this fix, so shortcuts showed Steam's
+  // generic placeholder. PNG, because icons commonly carry alpha.
+  it('writes the icon to <id>_icon.png, PNG-encoded', async () => {
+    const d = deps();
+    await pushArtwork('/grid', '42', { icon: { url: 'i' } }, d);
+    expect(d.written).toEqual(['/grid/42_icon.png']);
+    expect(d.encodings).toEqual(['png']);
+  });
+
+  it('skips a target that is already current, but re-pushes a stale one', async () => {
+    const cur = deps([`/grid/42p.jpg`, `/grid/.loadkit-art-${ART_VERSION}`]);
+    await pushArtwork('/grid', '42', { 'cover-2:3': { url: 'c' } }, cur);
+    expect(cur.written).toEqual([]);
+
+    // Same file present, but stamped by an older writer: the wrong-ratio capsule and the
+    // flattened logo live here. Without this, no existing install is ever repaired.
+    const stale = deps([`/grid/42p.jpg`]);
+    await pushArtwork('/grid', '42', { 'cover-2:3': { url: 'c' } }, stale);
+    expect(stale.written).toContain('/grid/42p.jpg');
+  });
+
+  it('never emits a src for a ref-only asset (nothing to fetch server-side)', async () => {
+    const d = deps();
+    await pushArtwork('/grid', '42', { 'cover-2:3': { ref: 'sgdb:1' } }, d);
+    expect(d.written).toEqual([]);
+  });
+});
+
+describe('removeArtwork', () => {
+  it('deletes both the new .png names and the legacy .jpg ones', () => {
     const d = deps();
     removeArtwork('/grid', '42', '999', d);
-    expect((d.remove as any).mock.calls.map((c: any[]) => c[0]).sort())
-      .toEqual(['/grid/42.jpg', '/grid/42_hero.jpg', '/grid/42_logo.jpg', '/grid/42p.jpg', '/grid/999.jpg'].sort());
+    for (const f of ['42p.png', '42.png', '42_hero.png', '42_logo.png', '42_icon.png', '999.png',
+                     '42p.jpg', '42.jpg', '42_hero.jpg', '42_logo.jpg', '42_icon.jpg', '999.jpg']) {
+      expect(d.removed).toContain(`/grid/${f}`);
+    }
   });
 });

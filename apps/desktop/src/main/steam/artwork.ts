@@ -1,47 +1,76 @@
 import { join } from 'node:path';
-import type { AppEntry } from '../../shared/types';
+import type { AppEntry, AssetKind, ResolvedAsset } from '../../shared/types';
+
+/** Bump when the mapping or encoding changes. `pushArtwork` skips files that already exist, so
+ *  without a version stamp every machine that has ever added a Loadkit shortcut keeps the art
+ *  written by the OLD mapping forever — the wrong-ratio capsule and the alpha-less logo would
+ *  survive this entire fix. A stamp mismatch forces exactly one re-push. */
+export const ART_VERSION = 2;
 
 export interface ArtworkDeps {
   fetchBuf: (url: string) => Promise<Buffer>;
   toJpeg: (buf: Buffer) => Buffer;
+  toPng: (buf: Buffer) => Buffer;
   write: (path: string, buf: Buffer) => void;
   exists: (path: string) => boolean;
   remove: (path: string) => void;
 }
-export interface ArtSet { cover?: string; hero?: string; logo?: string }
 
-export function resolveArt(entry: AppEntry): ArtSet {
-  return {
-    cover: entry.art['cover-2:3']?.url,
-    hero: entry.art['hero-wide']?.url,
-    logo: entry.art['logo-transparent']?.url,
-  };
+export type ArtMap = Partial<Record<AssetKind, ResolvedAsset>>;
+
+const iconName = (id: string) => `${id}_icon.png`;
+
+/** Steam's library slots. `<id>.jpg` is the ~2.14:1 HORIZONTAL CAPSULE — not the hero.
+ *  Extension matches encoding: photographic kinds are JPEG, logo and icon are PNG (they need
+ *  alpha; JPEG has none). */
+const SLOTS: Array<[AssetKind, (id: string) => string, 'png' | 'jpeg']> = [
+  ['cover-2:3', (id) => `${id}p.jpg`, 'jpeg'],
+  ['capsule-wide', (id) => `${id}.jpg`, 'jpeg'],
+  ['hero-wide', (id) => `${id}_hero.jpg`, 'jpeg'],
+  // PNG, always: this is the only slot with alpha, and JPEG silently destroys it.
+  ['logo-transparent', (id) => `${id}_logo.png`, 'png'],
+  // No icon was ever written before this fix, so shortcuts showed Steam's generic placeholder.
+  // PNG too — icons commonly carry alpha.
+  ['icon', iconName, 'png'],
+];
+
+/** Where `pushArtwork` writes the icon slot, for callers (shortcut.ts's `iconPath`) that need to
+ *  know the path WITHOUT duplicating the naming rule. */
+export function iconGridPath(gridDir: string, gridId: string): string {
+  return join(gridDir, iconName(gridId));
 }
 
-export async function pushArtwork(gridDir: string, gridId: string, art: ArtSet, deps: ArtworkDeps): Promise<string[]> {
+export function resolveArt(entry: AppEntry): ArtMap {
+  return entry.art ?? {};
+}
+
+export async function pushArtwork(gridDir: string, gridId: string, art: ArtMap, deps: ArtworkDeps): Promise<string[]> {
   const warnings: string[] = [];
-  const targets: Array<[string | undefined, string]> = [
-    [art.cover, `${gridId}p.jpg`],
-    [art.hero, `${gridId}.jpg`],
-    [art.hero, `${gridId}_hero.jpg`],
-    [art.logo, `${gridId}_logo.jpg`],
-  ];
-  for (const [url, filename] of targets) {
+  const stamp = join(gridDir, `.loadkit-art-${ART_VERSION}`);
+  const current = deps.exists(stamp);
+
+  for (const [kind, name, encoding] of SLOTS) {
+    // A ref-only asset is resolved on the user's machine by art/resolve.ts, which fills in
+    // `url` before we get here. Nothing to do if it is still unresolved.
+    const url = art[kind]?.url;
     if (!url) continue;
-    const path = join(gridDir, filename);
-    if (deps.exists(path)) continue; // cached
+    const path = join(gridDir, name(gridId));
+    if (current && deps.exists(path)) continue;
     try {
-      const buf = deps.toJpeg(await deps.fetchBuf(url));
-      deps.write(path, buf);
+      const raw = await deps.fetchBuf(url);
+      deps.write(path, encoding === 'png' ? deps.toPng(raw) : deps.toJpeg(raw));
     } catch (err) {
-      warnings.push(`artwork ${filename}: ${String(err)}`);
+      warnings.push(`artwork ${name(gridId)}: ${String(err)}`);
     }
+  }
+  if (!current) {
+    try { deps.write(stamp, Buffer.alloc(0)); } catch { /* stamp is an optimisation, not state */ }
   }
   return warnings;
 }
 
 export function removeArtwork(gridDir: string, gridId: string, bigId: string, deps: ArtworkDeps): void {
-  for (const f of [`${gridId}p.jpg`, `${gridId}.jpg`, `${gridId}_hero.jpg`, `${gridId}_logo.jpg`, `${bigId}.jpg`]) {
-    deps.remove(join(gridDir, f));
-  }
+  // Legacy .jpg names are removed too — a shortcut added before ART_VERSION 2 wrote those.
+  const names = [`${gridId}p`, `${gridId}`, `${gridId}_hero`, `${gridId}_logo`, `${gridId}_icon`, `${bigId}`];
+  for (const n of names) for (const ext of ['png', 'jpg']) deps.remove(join(gridDir, `${n}.${ext}`));
 }
