@@ -63,7 +63,12 @@ export async function pushArtwork(gridDir: string, gridId: string, art: ArtMap, 
       warnings.push(`artwork ${name(gridId)}: ${String(err)}`);
     }
   }
-  if (!current) {
+  // Only stamp a CLEAN run. A partial failure (e.g. a network blip on one slot) must not
+  // permanently mark the directory "current" — that would leave the failed slot on the OLD
+  // mapping forever, since a stamped directory is never revisited. Withholding the stamp keeps
+  // the whole directory eligible for a later retry, at the cost of re-touching slots that already
+  // succeeded (cheap and idempotent — correctness over efficiency here).
+  if (!current && warnings.length === 0) {
     try { deps.write(stamp, Buffer.alloc(0)); } catch { /* stamp is an optimisation, not state */ }
   }
   return warnings;

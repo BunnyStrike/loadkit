@@ -4,14 +4,15 @@ import { pushArtwork, removeArtwork, ART_VERSION, type ArtworkDeps } from './art
 function deps(existing: string[] = []) {
   const d = {
     written: [] as string[], removed: [] as string[], encodings: [] as string[],
-    fetchBuf: async () => Buffer.from('x'),
+    // The version stamp is an internal bookkeeping write through the same `write` primitive as
+    // real art files, but it's a DIFFERENT thing to assert about — tracked in its own array
+    // rather than either mixed into `written` (which pollutes exact-equality checks on art
+    // files) or silently dropped (which would make the stamp write itself untestable).
+    stampWrites: [] as string[],
+    fetchBuf: async (_url: string) => Buffer.from('x'),
     toJpeg: (b: Buffer) => { d.encodings.push('jpeg'); return b; },
     toPng: (b: Buffer) => { d.encodings.push('png'); return b; },
-    // The version stamp is an internal bookkeeping write through the same `write` primitive as
-    // real art files. Every test that asserts exact contents of `written` is asserting about
-    // ART FILES; the "already current" test probes the stamp separately, via `exists`. Filter it
-    // out here so the stamp's existence doesn't leak into unrelated assertions.
-    write: (p: string) => { if (!p.includes('.loadkit-art-')) d.written.push(p); },
+    write: (p: string) => { (p.includes('.loadkit-art-') ? d.stampWrites : d.written).push(p); },
     exists: (p: string) => existing.includes(p),
     remove: (p: string) => { d.removed.push(p); },
   };
@@ -56,6 +57,37 @@ describe('pushArtwork', () => {
     await pushArtwork('/grid', '42', { icon: { url: 'i' } }, d);
     expect(d.written).toEqual(['/grid/42_icon.png']);
     expect(d.encodings).toEqual(['png']);
+  });
+
+  // Finding 1 (review): the stamp write itself had no direct coverage — a regression that
+  // silently disabled it would leave every other test green. Assert it explicitly.
+  it('writes the version stamp once a run completes with no warnings', async () => {
+    const d = deps();
+    await pushArtwork('/grid', '42', full, d);
+    expect(d.stampWrites).toEqual([`/grid/.loadkit-art-${ART_VERSION}`]);
+  });
+
+  // Finding 2 (review): the stamp used to be written unconditionally, even when a slot's fetch
+  // threw. That permanently marks the directory "current" — so a transient network blip on ONE
+  // slot during the one-shot forced re-push would leave that slot on the OLD mapping forever,
+  // reintroducing defect 1 with no recovery short of deleting the stamp by hand.
+  it('does NOT stamp a run with a warning, so a later call retries the failed slot', async () => {
+    const flaky = deps();
+    flaky.fetchBuf = async (url: string) => {
+      if (url === 'k') throw new Error('network blip'); // capsule-wide's fetch fails
+      return Buffer.from('x');
+    };
+    const warnings = await pushArtwork('/grid', '42', full, flaky);
+    expect(warnings.length).toBeGreaterThan(0);
+    expect(flaky.stampWrites).toEqual([]); // NOT stamped — stays eligible for retry
+
+    // A later call sees no stamp (current=false), so it retries every slot, including the one
+    // that failed before — and this time it succeeds and the run gets stamped.
+    const retry = deps();
+    const warnings2 = await pushArtwork('/grid', '42', full, retry);
+    expect(warnings2).toEqual([]);
+    expect(retry.written).toContain('/grid/42.jpg'); // the capsule-wide slot, retried
+    expect(retry.stampWrites).toEqual([`/grid/.loadkit-art-${ART_VERSION}`]);
   });
 
   it('skips a target that is already current, but re-pushes a stale one', async () => {
