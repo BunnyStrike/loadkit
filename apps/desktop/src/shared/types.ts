@@ -125,7 +125,7 @@ export interface InstalledGame {
 
 // Kept in lockstep with apps/loadkit-catalog/lib/game-entry.ts. Separate app, separate
 // deploy — deliberately re-declared rather than imported.
-export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' | 'background';
+export type AssetKind = 'cover-2:3' | 'capsule-wide' | 'hero-wide' | 'logo-transparent' | 'icon' | 'background';
 
 // The step kinds this build of the renderer knows how to display. This is NOT the wire type
 // for StepEntry.kind (see below) — it is what the renderer's switch statement branches on.
