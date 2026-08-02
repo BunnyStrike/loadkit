@@ -264,6 +264,20 @@ else {
       }
     });
     app.on('before-quit', stopGamepadReader);
+    // Background repair, not a user action: re-push corrected artwork (see ART_VERSION in
+    // steam/artwork.ts) for any shortcut already in shortcuts.vdf. loadCatalog() is the same
+    // live-then-seed loader the loadkit:getCatalog IPC handler uses, called directly here since
+    // this is the main process's own first point of catalog access — nothing to wait on from the
+    // renderer. refreshArtwork only reads shortcuts.vdf and never enrolls anything (see its
+    // comment in steam/index.ts). Never blocks startup or surfaces to the user: fire-and-forget,
+    // warnings logged only. Safe to run on every launch — pushArtwork's ART_VERSION stamp makes
+    // an already-current grid dir a no-op.
+    void loadCatalog()
+      .then((entries) => buildSteamService().refreshArtwork(entries))
+      .then((warnings) => {
+        if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
+      })
+      .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

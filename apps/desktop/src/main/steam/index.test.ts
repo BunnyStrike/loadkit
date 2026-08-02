@@ -1,8 +1,15 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
-import { parse } from './vdf';
+import { parse, serialize, type ShortcutsObject } from './vdf';
 
 const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
+
+// Pre-populates a user's shortcuts.vdf with an already-added shortcut, the way a real one
+// would look after a prior addToSteam — refreshArtwork only ever reads this, never writes it.
+function withExistingShortcut(d: ReturnType<typeof fakeDeps>, userId: string, name: string) {
+  const obj: ShortcutsObject = { shortcuts: [{ AppName: name, Exe: '/usr/bin/flatpak', LaunchOptions: '' }] };
+  d.files.set(`/steam/userdata/${userId}/config/shortcuts.vdf`, serialize(obj));
+}
 
 function fakeDeps() {
   const files = new Map<string, Buffer>(); // shortcutsVdf path -> buffer
@@ -81,6 +88,55 @@ describe('SteamService.addToSteam', () => {
     await svc.addToSteam(entry); // no icon in art
     const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!);
     expect(obj.shortcuts[0].icon).toBe('');
+  });
+});
+
+describe('SteamService.refreshArtwork', () => {
+  // The repair population: the shortcut already exists, so addToSteam is unreachable from the
+  // UI (Detail.tsx swaps in "Remove from Steam" once isAddedToSteam is true). This is the ONLY
+  // path that can fix art on a machine that added its shortcut before ART_VERSION 2.
+  it('re-pushes art for shortcuts ALREADY in shortcuts.vdf', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    withExistingShortcut(d, '2', 'Netflix');
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
+    expect(d.written.some((p) => /^\/steam\/userdata\/1\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
+    expect(d.written.some((p) => /^\/steam\/userdata\/2\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
+  });
+
+  // The rule that must not be broken: refreshArtwork repairs art for shortcuts the user already
+  // chose to add. It must NEVER enroll anything — no shortcut created, no art written for it.
+  it('does NOT add a shortcut, or write any art, for an entry that was never added', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Hulu' }]);
+    expect(d.files.has('/steam/userdata/1/config/shortcuts.vdf')).toBe(false);
+    expect(d.files.has('/steam/userdata/2/config/shortcuts.vdf')).toBe(false);
+    expect(d.written.length).toBe(0);
+  });
+
+  // Pins the same rule from the write side: even for an entry that DOES already have a
+  // shortcut, refreshArtwork must never call writeFile (shortcuts.vdf is read-only to it).
+  it('never writes shortcuts.vdf, even when repairing an existing shortcut', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    const writeFileSpy = vi.spyOn(d, 'writeFile');
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
+    expect(writeFileSpy).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op on the second run (the ART_VERSION stamp is current)', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    withExistingShortcut(d, '2', 'Netflix');
+    const svc = createSteamService(d);
+    const withArt = { ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } };
+    await svc.refreshArtwork([withArt]);
+    const first = d.written.length;
+    await svc.refreshArtwork([withArt]);
+    expect(d.written.length).toBe(first);
   });
 });
 
