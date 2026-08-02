@@ -50,6 +50,13 @@ describe('readLibraryCache', () => {
     expect(art.icon).toBe('/cache/10/6b0312cd.jpg');
   });
 
+  it('does NOT pick up <sha1>.jpg from nested folders — only the root level', () => {
+    const art = readLibraryCache('/cache', '11', deps({
+      '/cache/11': ['/cache/11/6399de67/6399de67.jpg'],
+    }));
+    expect(art.icon).toBeUndefined();
+  });
+
   it('IGNORES library_hero_blur.jpg — it is 192x62 and useless', () => {
     const art = readLibraryCache('/cache', '7', deps({
       '/cache/7': ['/cache/7/library_hero_blur.jpg'],
