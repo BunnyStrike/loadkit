@@ -16,13 +16,20 @@ export interface RunnerDeps {
   // must not lock a user out of a benchmark binary they already have and already verified. This
   // is purely an availability fallback: the binary is still fully hash-verified against whatever
   // release doc is in play, cached or live, so there is no security loss — we're trusting a
-  // sha256 we already trusted, never skipping verification. Must not throw; return null on any
-  // read/parse failure so the caller falls through to the "no release available" error.
+  // sha256 we already trusted, never skipping verification. SHOULD return null on any read/parse
+  // failure, but ensureRunner does not rely on that — it wraps this call itself (see the catch
+  // block below) so a real implementation that throws instead still fails closed to ok:false
+  // rather than rejecting.
   readCachedRelease: () => RunnerRelease | null;
   // Best-effort persistence of a release doc that was just paired with a successfully
   // verified binary (see the two ok:true return sites). May throw; ensureRunner treats a write
   // failure as non-fatal to the run that just succeeded — only a future offline call is affected.
   writeCachedRelease: (release: RunnerRelease) => void;
+  // A token that is DIFFERENT on every call, used to build a per-call-unique temp download path
+  // (see tempPath below) — production wiring should combine process.pid with real randomness
+  // (e.g. `${process.pid}-${randomBytes(6).toString('hex')}`) so two ensureRunner calls, even
+  // across separate processes, can never collide.
+  randomId: () => string;
   fetch: (url: string) => Promise<FetchResult>;
   ensureDir: (dir: string) => void;
   writeChunk: (path: string, chunk: Uint8Array) => void;
@@ -54,12 +61,17 @@ export function runnerCachePath(version: string, home: string): string {
   return full;
 }
 
+// Defensive against a malformed/corrupted release doc (e.g. a hand-edited or truncated persisted
+// cache file — see RunnerDeps.readCachedRelease): a non-array `artifacts`, or a garbage element
+// within it, must fail closed to "no match" rather than throw out of ensureRunner's contract of
+// never rejecting.
 export function selectRunnerArtifact(
   artifacts: RunnerArtifact[],
   platform: RunnerPlatform,
   arch: RunnerArch,
 ): RunnerArtifact | undefined {
-  return artifacts.find((a) => a.platform === platform && a.arch === arch);
+  if (!Array.isArray(artifacts)) return undefined;
+  return artifacts.find((a) => a && a.platform === platform && a.arch === arch);
 }
 
 function toRunnerPlatform(platform: NodeJS.Platform): RunnerPlatform | null {
@@ -101,23 +113,43 @@ function persistRelease(release: RunnerRelease, deps: RunnerDeps): void {
   }
 }
 
+/** deps.remove may itself throw (a real fs.rmSync can hit a permissions error, or the injected
+ *  dep could simply be buggy). ensureRunner's contract is that it never rejects — every cleanup
+ *  call on the download path goes through this so a failed best-effort removal can't turn a
+ *  documented `ok:false` into a rejected promise. */
+function safeRemove(path: string, deps: RunnerDeps): void {
+  try {
+    deps.remove(path);
+  } catch {
+    // best-effort — see comment above.
+  }
+}
+
 /** Ensure the rigbench binary for this platform/arch is present and verified at its cache path,
  *  downloading it if necessary. Guards against RCE via a malicious/tampered download exactly as
  *  appimage.ts's downloadAppImage does: https required (checked before AND after any redirect),
  *  sha256 required, and the digest verified BEFORE chmod +x. We only ever execute a binary whose
  *  hash we checked.
  *
- *  Unlike downloadAppImage, the download lands at `<path>.part` first, gets chmod +x'd THERE, and
- *  is only `rename`d into the final `path` once fully verified. `rename` is atomic, so `path`
- *  itself only ever exists in one of two states: absent, or fully-written + verified + executable
- *  — never partially written. This closes two failure modes a plain truncate-then-write-in-place
- *  can't: (1) a crash between the final write and chmod leaving a complete-but-non-executable file
- *  parked at `path` forever (its hash matches, so the old code's reuse check would report ok:true
- *  and every launch attempt would then fail with EACCES), and (2) a second, concurrent
- *  ensureRunner call racing this one's writes/removes on the SAME final path.
+ *  Unlike downloadAppImage, the download lands at a per-call-unique `<path>.part.<id>` first,
+ *  gets chmod +x'd THERE, and is only `rename`d into the final `path` once fully verified.
+ *  `rename` is atomic, so `path` itself only ever exists in one of two states: absent, or
+ *  fully-written + verified + executable — never partially written. That alone fixes a crash
+ *  between the final write and chmod leaving a complete-but-non-executable file parked at `path`
+ *  forever (its hash matches, so a naive reuse check would report ok:true and every launch
+ *  attempt would then fail with EACCES).
+ *
+ *  The PER-CALL-UNIQUE suffix is the part that matters for concurrency, and is not optional: a
+ *  single FIXED temp name (just "<path>.part") does NOT close the concurrent-ensureRunner race —
+ *  two calls downloading the same version would share that one buffer (one call's `remove` can
+ *  truncate the bytes the other is mid-append into), and because each call's hasher digests the
+ *  bytes IT wrote rather than what's actually on disk, the digest check can still pass while the
+ *  file on disk is corrupted, leading to a verified-looking `chmod`+`rename` of bad bytes. Giving
+ *  every call its own randomly-suffixed temp path removes the shared buffer entirely, so this
+ *  can't happen regardless of interleaving.
  *
  *  The reuse-check branch below still chmods defensively on every hit — belt-and-braces for any
- *  file that reached disk under the OLD (pre-rename) code path before this landed.
+ *  file that reached disk complete-and-verified but was never made executable.
  *
  *  macOS returns ok:false immediately, without consulting the release feed or attempting any
  *  network call — there is no rigbench darwin build and there will not be one. */
@@ -134,8 +166,15 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   } catch (err) {
     // Offline, or a feed blip: fall back to whatever release doc last verified a binary on this
     // machine, if any. The binary this points at still gets fully re-hashed below — this only
-    // buys back availability, never bypasses verification.
-    const cached = deps.readCachedRelease();
+    // buys back availability, never bypasses verification. readCachedRelease is documented to
+    // return null rather than throw, but we don't trust that — a corrupted/hand-edited cache file
+    // throwing here must still fail closed to ok:false, not reject.
+    let cached: RunnerRelease | null;
+    try {
+      cached = deps.readCachedRelease();
+    } catch {
+      cached = null;
+    }
     if (!cached) {
       return { ok: false, error: `failed to fetch runner-release feed: ${String(err)}` };
     }
@@ -179,35 +218,41 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
     const cachedDigest = hashCachedFile(path, deps);
     if (cachedDigest && cachedDigest.toLowerCase() === artifact.sha256.toLowerCase()) {
       // Defensive re-chmod: recovers a file that reached disk complete-and-verified but was
-      // never made executable (e.g. a crash between write and chmod under the pre-rename code
-      // path). Cheap and idempotent when the file is already 0755.
+      // never made executable (e.g. a crash between write and chmod). Cheap and idempotent when
+      // the file is already 0755.
       deps.chmod(path, 0o755);
+      // Best-effort: also clear a stray un-suffixed "<path>.part" left behind by some other
+      // process/attempt. A uniquely-suffixed "<path>.part.<id>" leftover from an interrupted
+      // download under the current scheme can't be targeted here without a directory-listing
+      // dependency this module doesn't have — that residual is disk-leak-only, not correctness.
+      safeRemove(`${path}.part`, deps);
       persistRelease(release, deps);
       return { ok: true, path };
     }
   }
 
-  const tempPath = `${path}.part`;
+  const tempPath = `${path}.part.${deps.randomId()}`;
   try {
     const res = await deps.fetch(artifact.url);
     if (!res.ok) {
-      deps.remove(tempPath);
+      safeRemove(tempPath, deps);
       return { ok: false, error: `download failed (${res.status})` };
     }
     try {
       if (new URL(res.url).protocol !== 'https:') {
-        deps.remove(tempPath);
+        safeRemove(tempPath, deps);
         return { ok: false, error: 'download redirected to a non-https URL' };
       }
     } catch {
-      deps.remove(tempPath);
+      safeRemove(tempPath, deps);
       return { ok: false, error: 'invalid final URL' };
     }
     deps.ensureDir(dirname(path));
-    // Clear any stale bytes at the TEMP path (a prior partial/failed download) before writing —
-    // see downloadAppImage's identical comment on why this must happen before the first
-    // writeChunk. The final `path` is never touched until the atomic rename below.
-    deps.remove(tempPath);
+    // Clear any stale bytes at the TEMP path before writing (defense in depth — a freshly
+    // generated per-call-unique name should never already exist) — see downloadAppImage's
+    // identical comment on why this must happen before the first writeChunk. The final `path` is
+    // never touched until the atomic rename below.
+    safeRemove(tempPath, deps);
     const hasher = deps.createHash();
     for await (const c of res.body) {
       deps.writeChunk(tempPath, c);
@@ -215,7 +260,7 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
     }
     const digest = hasher.digest();
     if (digest.toLowerCase() !== artifact.sha256.toLowerCase()) {
-      deps.remove(tempPath);
+      safeRemove(tempPath, deps);
       return { ok: false, error: 'sha256 mismatch' };
     }
     deps.chmod(tempPath, 0o755);
@@ -223,7 +268,7 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
     persistRelease(release, deps);
     return { ok: true, path };
   } catch (err) {
-    deps.remove(tempPath);
+    safeRemove(tempPath, deps);
     return { ok: false, error: String(err) };
   }
 }

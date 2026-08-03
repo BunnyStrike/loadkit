@@ -11,7 +11,9 @@ const chunk = (n: number) => new Uint8Array(n);
 // the sha256 value used to build test artifacts throughout this file.
 const GOOD_SHA = 'a1b2c3d4e5f6a1b2'.repeat(4);
 const CACHE_PATH = '/home/deck/loadkit/bench/rigbench-0.4.2';
-const TEMP_PATH = `${CACHE_PATH}.part`;
+// fakeDeps' default randomId always returns 'r0', so the temp path is deterministic for tests
+// that don't care about concurrency; the one concurrency test below overrides randomId itself.
+const TEMP_PATH = `${CACHE_PATH}.part.r0`;
 
 function fakeHasher(digest = GOOD_SHA) {
   return { update: vi.fn(), digest: vi.fn(() => digest) };
@@ -28,6 +30,7 @@ function fakeDeps(over: Partial<RunnerDeps> = {}): RunnerDeps {
     fetchRelease: vi.fn(async () => RELEASE),
     readCachedRelease: vi.fn(() => null),
     writeCachedRelease: vi.fn(),
+    randomId: vi.fn(() => 'r0'),
     fetch: vi.fn(async () => ({ ok: true, status: 200, contentLength: 100, body: body([chunk(50), chunk(50)]), url: ARTIFACT.url })),
     ensureDir: vi.fn(),
     writeChunk: vi.fn(),
@@ -67,10 +70,18 @@ describe('selectRunnerArtifact', () => {
   it('returns undefined when nothing matches', () => {
     expect(selectRunnerArtifact([ARTIFACT], 'windows', 'arm64')).toBeUndefined();
   });
+  it('returns undefined (never throws) when artifacts is not an array', () => {
+    expect(selectRunnerArtifact(undefined as unknown as RunnerArtifact[], 'linux', 'amd64')).toBeUndefined();
+    expect(selectRunnerArtifact(null as unknown as RunnerArtifact[], 'linux', 'amd64')).toBeUndefined();
+  });
+  it('returns undefined (never throws) when the array contains a garbage entry', () => {
+    const garbage = [null, undefined, 42, ARTIFACT] as unknown as RunnerArtifact[];
+    expect(selectRunnerArtifact(garbage, 'linux', 'amd64')).toBe(ARTIFACT);
+  });
 });
 
 describe('ensureRunner', () => {
-  it('downloads to a .part temp file, verifies, chmods the temp file, renames atomically, and returns the final cache path', async () => {
+  it('downloads to a per-call .part.<id> temp file, verifies, chmods the temp file, renames atomically, and returns the final cache path', async () => {
     const deps = fakeDeps({ createHash: vi.fn(() => fakeHasher(GOOD_SHA)) });
     const res = await ensureRunner(deps);
     expect(res).toEqual({ ok: true, path: CACHE_PATH });
@@ -152,7 +163,7 @@ describe('ensureRunner', () => {
     expect(firstRemove).toBeLessThan(firstWrite);
   });
 
-  it('reuses an already-cached matching binary without downloading, and defensively re-chmods it', async () => {
+  it('reuses an already-cached matching binary without downloading, defensively re-chmods it, and clears any stray legacy .part', async () => {
     const deps = fakeDeps({
       exists: vi.fn(() => true),
       readFile: vi.fn(() => new Uint8Array([1, 2, 3])),
@@ -164,6 +175,7 @@ describe('ensureRunner', () => {
     // Must chmod on reuse too — a prior run could have crashed after the final write but before
     // chmod, leaving a complete, hash-matching, but non-executable file at this exact path.
     expect(deps.chmod).toHaveBeenCalledWith(CACHE_PATH, 0o755);
+    expect(deps.remove).toHaveBeenCalledWith(`${CACHE_PATH}.part`);
   });
 
   it('recovers a run that was interrupted between writing and chmod: a hash-matching cached file with stale/missing permissions is still returned ok, re-chmod, and never re-downloaded', async () => {
@@ -222,6 +234,21 @@ describe('ensureRunner', () => {
     expect(deps.fetch).not.toHaveBeenCalled();
   });
 
+  it('returns ok:false, not a throw, when a persisted release doc has no artifacts array (corrupted/hand-edited cache)', async () => {
+    const deps = fakeDeps({
+      fetchRelease: vi.fn(async () => { throw new Error('offline'); }),
+      readCachedRelease: vi.fn(() => ({ version: '0.4.2' } as unknown as RunnerRelease)),
+    });
+    await expect(ensureRunner(deps)).resolves.toEqual({ ok: false, error: expect.any(String) });
+  });
+
+  it('returns ok:false, not a throw, when the LIVE feed response is missing its artifacts array (defense in depth, same guard)', async () => {
+    const deps = fakeDeps({
+      fetchRelease: vi.fn(async () => ({ version: '0.4.2' } as unknown as RunnerRelease)),
+    });
+    await expect(ensureRunner(deps)).resolves.toEqual({ ok: false, error: expect.any(String) });
+  });
+
   it('returns ok:false on macOS — no darwin build exists, never fetches the release or the binary', async () => {
     const deps = fakeDeps({ platform: 'darwin' });
     const res = await ensureRunner(deps);
@@ -235,6 +262,14 @@ describe('ensureRunner', () => {
     const res = await ensureRunner(deps);
     expect(res.ok).toBe(false);
     expect(deps.readCachedRelease).toHaveBeenCalled();
+  });
+
+  it('returns ok:false, not a rejection, when readCachedRelease itself throws', async () => {
+    const deps = fakeDeps({
+      fetchRelease: vi.fn(async () => { throw new Error('offline'); }),
+      readCachedRelease: vi.fn(() => { throw new Error('cache file is corrupt JSON'); }),
+    });
+    await expect(ensureRunner(deps)).resolves.toEqual({ ok: false, error: expect.any(String) });
   });
 
   it('offline with a valid cached release + a valid cached binary still succeeds without any network access', async () => {
@@ -259,8 +294,11 @@ describe('ensureRunner', () => {
       createHash: vi.fn(() => fakeHasher('wrong-hash')),
     });
     const res = await ensureRunner(deps);
-    // No network to fall back to for a fresh download either, so this correctly stays ok:false —
-    // the point under test is that the mismatching cache is never trusted, not that it succeeds.
+    // The cache-hit check fails (its digest is 'wrong-hash', not GOOD_SHA), so this falls through
+    // to a fresh download attempt. fakeDeps' default `fetch` succeeds, but createHash is still the
+    // SAME 'wrong-hash' mock, so the freshly-"downloaded" content also fails verification — the
+    // point under test is that neither the stale cache NOR a download that can't produce a
+    // matching digest is ever trusted, not that there was literally no network available.
     expect(res.ok).toBe(false);
     expect(deps.chmod).not.toHaveBeenCalled();
   });
@@ -269,6 +307,38 @@ describe('ensureRunner', () => {
     const deps = fakeDeps({ fetchRelease: vi.fn(async () => ({ version: '', artifacts: [] })) });
     const res = await ensureRunner(deps);
     expect(res.ok).toBe(false);
+  });
+
+  it('two concurrent ensureRunner calls for the same version each get their own temp path and both end up verified', async () => {
+    let counter = 0;
+    const randomId = vi.fn(() => `r${counter++}`);
+    const writeChunkPaths: string[] = [];
+    const chmodPaths: string[] = [];
+    const renameCalls: Array<[string, string]> = [];
+    const deps = fakeDeps({
+      randomId,
+      createHash: vi.fn(() => fakeHasher(GOOD_SHA)),
+      writeChunk: vi.fn((p: string) => { writeChunkPaths.push(p); }),
+      chmod: vi.fn((p: string) => { chmodPaths.push(p); }),
+      rename: vi.fn((from: string, to: string) => { renameCalls.push([from, to]); }),
+    });
+
+    const [res1, res2] = await Promise.all([ensureRunner(deps), ensureRunner(deps)]);
+
+    expect(res1).toEqual({ ok: true, path: CACHE_PATH });
+    expect(res2).toEqual({ ok: true, path: CACHE_PATH });
+
+    // The two calls must never have shared a temp file — each wrote to, chmod'd, and renamed its
+    // own uniquely-suffixed path. If they'd shared one fixed ".part" name, this would collapse to
+    // a set of size 1 instead of 2.
+    const distinctTempPaths = new Set(writeChunkPaths);
+    expect(distinctTempPaths.size).toBe(2);
+    expect(new Set(chmodPaths)).toEqual(distinctTempPaths);
+    expect(renameCalls).toHaveLength(2);
+    for (const [from, to] of renameCalls) {
+      expect(distinctTempPaths.has(from)).toBe(true);
+      expect(to).toBe(CACHE_PATH);
+    }
   });
 });
 
