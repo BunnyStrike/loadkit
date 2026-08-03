@@ -11,11 +11,24 @@ export interface RunnerDeps {
   // named `home` to mirror appImagePath's signature in appimage.ts.
   home: string;
   fetchRelease: () => Promise<RunnerRelease>;
+  // Last-known-good release doc, persisted alongside the binary (see persistRelease below).
+  // Consulted ONLY when fetchRelease() throws — an offline device or an api.getloadkit.com blip
+  // must not lock a user out of a benchmark binary they already have and already verified. This
+  // is purely an availability fallback: the binary is still fully hash-verified against whatever
+  // release doc is in play, cached or live, so there is no security loss — we're trusting a
+  // sha256 we already trusted, never skipping verification. Must not throw; return null on any
+  // read/parse failure so the caller falls through to the "no release available" error.
+  readCachedRelease: () => RunnerRelease | null;
+  // Best-effort persistence of a release doc that was just paired with a successfully
+  // verified binary (see the two ok:true return sites). May throw; ensureRunner treats a write
+  // failure as non-fatal to the run that just succeeded — only a future offline call is affected.
+  writeCachedRelease: (release: RunnerRelease) => void;
   fetch: (url: string) => Promise<FetchResult>;
   ensureDir: (dir: string) => void;
   writeChunk: (path: string, chunk: Uint8Array) => void;
   chmod: (path: string, mode: number) => void;
   remove: (path: string) => void;
+  rename: (from: string, to: string) => void;
   exists: (path: string) => boolean;
   // Only used to re-verify an already-cached file's hash before reusing it — never called on the
   // download path (which hashes while streaming, per appimage.ts's pattern).
@@ -76,12 +89,35 @@ function hashCachedFile(path: string, deps: RunnerDeps): string | null {
   }
 }
 
+/** Best-effort: pair a successfully-verified binary with the release doc that verified it, so an
+ *  offline ensureRunner call can still find it (see RunnerDeps.readCachedRelease). A write
+ *  failure here must never fail the run that just succeeded — it only degrades a *future* offline
+ *  call back to "no cached release available". */
+function persistRelease(release: RunnerRelease, deps: RunnerDeps): void {
+  try {
+    deps.writeCachedRelease(release);
+  } catch {
+    // best-effort — see comment above.
+  }
+}
+
 /** Ensure the rigbench binary for this platform/arch is present and verified at its cache path,
  *  downloading it if necessary. Guards against RCE via a malicious/tampered download exactly as
  *  appimage.ts's downloadAppImage does: https required (checked before AND after any redirect),
- *  sha256 required, the destination truncated before any bytes are written (so fresh bytes can
- *  never be appended to stale ones and pass a hash computed only over the new chunks), and the
- *  digest verified BEFORE chmod +x. We only ever execute a binary whose hash we checked.
+ *  sha256 required, and the digest verified BEFORE chmod +x. We only ever execute a binary whose
+ *  hash we checked.
+ *
+ *  Unlike downloadAppImage, the download lands at `<path>.part` first, gets chmod +x'd THERE, and
+ *  is only `rename`d into the final `path` once fully verified. `rename` is atomic, so `path`
+ *  itself only ever exists in one of two states: absent, or fully-written + verified + executable
+ *  — never partially written. This closes two failure modes a plain truncate-then-write-in-place
+ *  can't: (1) a crash between the final write and chmod leaving a complete-but-non-executable file
+ *  parked at `path` forever (its hash matches, so the old code's reuse check would report ok:true
+ *  and every launch attempt would then fail with EACCES), and (2) a second, concurrent
+ *  ensureRunner call racing this one's writes/removes on the SAME final path.
+ *
+ *  The reuse-check branch below still chmods defensively on every hit — belt-and-braces for any
+ *  file that reached disk under the OLD (pre-rename) code path before this landed.
  *
  *  macOS returns ok:false immediately, without consulting the release feed or attempting any
  *  network call — there is no rigbench darwin build and there will not be one. */
@@ -96,7 +132,14 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   try {
     release = await deps.fetchRelease();
   } catch (err) {
-    return { ok: false, error: `failed to fetch runner-release feed: ${String(err)}` };
+    // Offline, or a feed blip: fall back to whatever release doc last verified a binary on this
+    // machine, if any. The binary this points at still gets fully re-hashed below — this only
+    // buys back availability, never bypasses verification.
+    const cached = deps.readCachedRelease();
+    if (!cached) {
+      return { ok: false, error: `failed to fetch runner-release feed: ${String(err)}` };
+    }
+    release = cached;
   }
   if (!release.version) {
     return { ok: false, error: 'no current runner release' };
@@ -106,7 +149,11 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   if (!artifact) {
     return { ok: false, error: `no rigbench artifact for ${platform}/${arch}` };
   }
-  if (!artifact.sha256) {
+  // A defensive shape check, not the primary gate: fetchRunnerRelease (the feed boundary) already
+  // requires a well-formed 64-hex sha256 per artifact before one ever reaches here. This just
+  // guards against a non-string sneaking in (e.g. a hand-edited cache file) and throwing out of
+  // `.toLowerCase()` below rather than failing closed with a clear error.
+  if (typeof artifact.sha256 !== 'string' || artifact.sha256.trim().length === 0) {
     return { ok: false, error: 'runner artifact has no sha256 for verification' };
   }
 
@@ -127,50 +174,56 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
     return { ok: false, error: String(err) };
   }
 
-  // A cached copy whose hash already matches is reused without re-downloading. Any other
-  // outcome (missing, unreadable, mismatched) falls through to a fresh verified download, which
-  // truncates this same path before writing.
+  // A cached copy whose hash already matches is reused without re-downloading.
   if (deps.exists(path)) {
     const cachedDigest = hashCachedFile(path, deps);
     if (cachedDigest && cachedDigest.toLowerCase() === artifact.sha256.toLowerCase()) {
+      // Defensive re-chmod: recovers a file that reached disk complete-and-verified but was
+      // never made executable (e.g. a crash between write and chmod under the pre-rename code
+      // path). Cheap and idempotent when the file is already 0755.
+      deps.chmod(path, 0o755);
+      persistRelease(release, deps);
       return { ok: true, path };
     }
   }
 
+  const tempPath = `${path}.part`;
   try {
     const res = await deps.fetch(artifact.url);
     if (!res.ok) {
-      deps.remove(path);
+      deps.remove(tempPath);
       return { ok: false, error: `download failed (${res.status})` };
     }
     try {
       if (new URL(res.url).protocol !== 'https:') {
-        deps.remove(path);
+        deps.remove(tempPath);
         return { ok: false, error: 'download redirected to a non-https URL' };
       }
     } catch {
-      deps.remove(path);
+      deps.remove(tempPath);
       return { ok: false, error: 'invalid final URL' };
     }
     deps.ensureDir(dirname(path));
-    // Clear any stale bytes (a prior partial/failed download, or an old cached copy that just
-    // failed the hash check above) before writing — see downloadAppImage's identical comment on
-    // why this must happen before the first writeChunk.
-    deps.remove(path);
+    // Clear any stale bytes at the TEMP path (a prior partial/failed download) before writing —
+    // see downloadAppImage's identical comment on why this must happen before the first
+    // writeChunk. The final `path` is never touched until the atomic rename below.
+    deps.remove(tempPath);
     const hasher = deps.createHash();
     for await (const c of res.body) {
-      deps.writeChunk(path, c);
+      deps.writeChunk(tempPath, c);
       hasher.update(c);
     }
     const digest = hasher.digest();
     if (digest.toLowerCase() !== artifact.sha256.toLowerCase()) {
-      deps.remove(path);
+      deps.remove(tempPath);
       return { ok: false, error: 'sha256 mismatch' };
     }
-    deps.chmod(path, 0o755);
+    deps.chmod(tempPath, 0o755);
+    deps.rename(tempPath, path);
+    persistRelease(release, deps);
     return { ok: true, path };
   } catch (err) {
-    deps.remove(path);
+    deps.remove(tempPath);
     return { ok: false, error: String(err) };
   }
 }
@@ -180,8 +233,35 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
 const DEFAULT_RELEASE_URL = process.env.LOADKIT_RUNNER_RELEASE_URL ?? 'https://api.getloadkit.com/api/v1/runner-release';
 const RELEASE_TIMEOUT_MS = 4000;
 
+const RUNNER_PLATFORMS = new Set(['linux', 'windows']);
+const RUNNER_ARCHES = new Set(['amd64', 'arm64']);
+// A verified sha256 digest is always exactly 64 lowercase/uppercase hex characters. Enforcing
+// this shape AT THE FEED BOUNDARY (rather than only checking truthiness downstream) closes two
+// distinct problems: a malformed value like "ab" would otherwise be silently indistinguishable
+// from a genuine hash mismatch, and a non-string value (e.g. a JSON `true`) would otherwise reach
+// `.toLowerCase()` in ensureRunner and throw, getting swallowed into a generic `String(err)`.
+const SHA256_RE = /^[0-9a-f]{64}$/i;
+
+/** Validate one artifact row from the wire feed, or drop it. Mirrors loadkit-catalog's own
+ *  toArtifact validator in app/api/v1/runner-release/route.ts (same allow-lists, same
+ *  fail-per-element-not-per-feed philosophy) so a single malformed row can't take out the whole
+ *  release — the other, valid artifacts (e.g. the other platform/arch) still serve. */
+function toValidatedArtifact(a: unknown): RunnerArtifact | null {
+  if (!a || typeof a !== 'object') return null;
+  const r = a as Record<string, unknown>;
+  const platform = r.platform;
+  const arch = r.arch;
+  const url = typeof r.url === 'string' ? r.url.trim() : '';
+  const sha256 = typeof r.sha256 === 'string' ? r.sha256.trim() : '';
+  if (typeof platform !== 'string' || !RUNNER_PLATFORMS.has(platform)) return null;
+  if (typeof arch !== 'string' || !RUNNER_ARCHES.has(arch)) return null;
+  if (!url) return null;
+  if (!SHA256_RE.test(sha256)) return null;
+  return { platform: platform as RunnerPlatform, arch: arch as RunnerArch, url, sha256 };
+}
+
 /** Fetch the live runner-release feed. Throws on non-200, timeout, or a malformed body —
- *  ensureRunner turns any throw into ok:false.
+ *  ensureRunner turns any throw into an offline-cache fallback (or ok:false with none available).
  *
  *  Deliberately uncached (unlike targets.ts's loadBenchmarkTargets): the release document is a
  *  few hundred bytes, and ensureRunner is only called right before a benchmark run starts, so
@@ -199,5 +279,6 @@ export async function fetchRunnerRelease(
   if (typeof b.version !== 'string' || !Array.isArray(b.artifacts)) {
     throw new Error('loadkit runner-release: malformed body');
   }
-  return { version: b.version, artifacts: b.artifacts as RunnerArtifact[] };
+  const artifacts = b.artifacts.map(toValidatedArtifact).filter((a): a is RunnerArtifact => a !== null);
+  return { version: b.version, artifacts };
 }
