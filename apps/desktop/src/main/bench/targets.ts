@@ -3,7 +3,9 @@ import type { BenchmarkTarget } from '../../shared/bench-types';
 // Baked into every shipped binary — installed clients keep calling it forever, so this stays on
 // the brand-owned domain, not the fleet's internal one. Mirrors catalog.ts's DEFAULT_URL.
 const DEFAULT_URL = process.env.LOADKIT_BENCH_TARGETS_URL ?? 'https://api.getloadkit.com/api/v1/benchmark-targets';
-const TTL_MS = 30 * 60 * 1000; // 30 min
+// Exported so tests can advance `now()` past expiry without hardcoding (and silently drifting
+// from) the real TTL.
+export const TTL_MS = 30 * 60 * 1000; // 30 min
 const TIMEOUT_MS = 4000;
 
 /** Fetch the live benchmark-targets feed. Throws on non-200, timeout, or a malformed body — the

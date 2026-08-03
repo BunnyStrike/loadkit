@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchLiveTargets, loadBenchmarkTargets, findTargetForAppId, __resetTargetsCache } from './targets';
+import { fetchLiveTargets, loadBenchmarkTargets, findTargetForAppId, __resetTargetsCache, TTL_MS } from './targets';
 import type { BenchmarkTarget } from '../../shared/bench-types';
 
 const TARGETS: BenchmarkTarget[] = [
@@ -57,12 +57,24 @@ describe('loadBenchmarkTargets', () => {
     expect(calls).toBe(2);
   });
 
-  it('caches a successful fetch within the TTL', async () => {
+  it('caches a successful fetch within the TTL — two calls inside the window produce exactly one fetch', async () => {
     __resetTargetsCache();
     const fetchImpl = vi.fn().mockResolvedValue(res({ targets: TARGETS }));
     await loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 1000 });
-    await loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 2000 });
+    await loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 1000 + TTL_MS - 1 });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-fetches once the TTL has expired — a call past TTL_MS triggers a second fetch', async () => {
+    __resetTargetsCache();
+    let calls = 0;
+    const fetchImpl = () => {
+      calls++;
+      return Promise.resolve(res({ targets: TARGETS }));
+    };
+    await loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 1000 });
+    await loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 1000 + TTL_MS });
+    expect(calls).toBe(2);
   });
 
   it('rejects a body with no targets array', async () => {
