@@ -1,6 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
+import { gridAppId } from './appid';
 import { parse, serialize, type ShortcutsObject } from './vdf';
+
+// The same derivation index.ts uses (steamLaunchSpec(entry, 'linux').exe is the flatpak path for
+// every web entry) — computed, not hardcoded, so the fixtures can't drift from the real ids.
+const gidFor = (name: string) => gridAppId('/usr/bin/flatpak', name);
 
 const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
 
@@ -125,6 +130,45 @@ describe('SteamService.refreshArtwork', () => {
     const svc = createSteamService(d);
     await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
     expect(writeFileSpy).not.toHaveBeenCalled();
+  });
+
+  // CRITICAL finding (whole-branch review): every test above drives ONE entry, and that is what
+  // hid the bug. A Steam user has ONE grid dir for their entire library, so refreshArtwork loops
+  // N entries against the SAME directory. With a per-DIRECTORY version stamp, entry #1 repaired
+  // its slots and stamped the dir, and entries #2..n then hit `current === true` and skipped
+  // every slot whose file already existed — i.e. the wrong-ratio capsules and JPEG logos left by
+  // the OLD mapping, now permanently marked repaired. The branch's entire answer to "machines
+  // that already added shortcuts keep the broken art" would have fixed exactly one shortcut per
+  // machine. The pre-seeded `images` set below is the load-bearing part: this must run against
+  // ACCUMULATED on-disk state (a machine that added both shortcuts before the fix), not a fresh
+  // deps() per entry.
+  it('repairs EVERY existing shortcut, not just the first, against one shared grid dir', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    // Second shortcut in the SAME user's vdf, so both are repaired in one pass over one gridDir.
+    const obj: ShortcutsObject = { shortcuts: [
+      { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+      { AppName: 'Hulu', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+    ] };
+    d.files.set('/steam/userdata/1/config/shortcuts.vdf', serialize(obj));
+
+    // Both shortcuts' art is already on disk, written by the OLD (ART_VERSION 1) mapping: the
+    // hero in the 2.14:1 capsule slot, the logo flattened to JPEG. No stamp of any kind exists,
+    // exactly like a machine that added its shortcuts before this branch.
+    const grid = '/steam/userdata/1/config/grid';
+    const stale = [gidFor('Netflix'), gidFor('Hulu')].flatMap((g) => [`${grid}/${g}.jpg`, `${grid}/${g}p.jpg`]);
+    for (const p of stale) d.images.add(p);
+
+    const svc = createSteamService(d);
+    const art = { 'cover-2:3': { url: 'c' }, 'capsule-wide': { url: 'k' } };
+    await svc.refreshArtwork([
+      { ...entry, id: 'netflix', name: 'Netflix', art },
+      { ...entry, id: 'hulu', name: 'Hulu', art },
+    ]);
+
+    // EVERY stale file is rewritten — asserted per entry, so "the first one was repaired" is not
+    // enough to pass. The second entry is the one a per-directory stamp silently skips.
+    for (const p of stale) expect(d.written).toContain(p);
   });
 
   it('is a no-op on the second run (the ART_VERSION stamp is current)', async () => {

@@ -64,7 +64,22 @@ describe('pushArtwork', () => {
   it('writes the version stamp once a run completes with no warnings', async () => {
     const d = deps();
     await pushArtwork('/grid', '42', full, d);
-    expect(d.stampWrites).toEqual([`/grid/.loadkit-art-${ART_VERSION}`]);
+    expect(d.stampWrites).toEqual([`/grid/.loadkit-art-42-${ART_VERSION}`]);
+  });
+
+  // Critical finding (whole-branch review): the stamp used to be per GRID DIRECTORY, but every
+  // Steam user has ONE grid dir for their whole library and pushArtwork runs once per SHORTCUT.
+  // refreshArtwork loops the catalog against that same dir, so shortcut #1 repaired its slots
+  // and stamped the directory — and every later shortcut then saw current=true and skipped each
+  // slot whose file already existed, which is precisely the ART_VERSION-1 wrong-ratio capsule
+  // and JPEG logo still on disk. Pinned at this level: a stamp for one gridId must NOT suppress
+  // the repair of a DIFFERENT gridId's stale files in the same directory.
+  it('a stamp for one shortcut does NOT mark a sibling shortcut in the same grid dir repaired', async () => {
+    // gid 42 is repaired and stamped; gid 99 still holds its stale (v1-era) capsule.
+    const d = deps([`/grid/.loadkit-art-42-${ART_VERSION}`, '/grid/99.jpg']);
+    await pushArtwork('/grid', '99', { 'capsule-wide': { url: 'k' } }, d);
+    expect(d.written).toContain('/grid/99.jpg');
+    expect(d.stampWrites).toEqual([`/grid/.loadkit-art-99-${ART_VERSION}`]);
   });
 
   // Finding 2 (review): the stamp used to be written unconditionally, even when a slot's fetch
@@ -87,11 +102,11 @@ describe('pushArtwork', () => {
     const warnings2 = await pushArtwork('/grid', '42', full, retry);
     expect(warnings2).toEqual([]);
     expect(retry.written).toContain('/grid/42.jpg'); // the capsule-wide slot, retried
-    expect(retry.stampWrites).toEqual([`/grid/.loadkit-art-${ART_VERSION}`]);
+    expect(retry.stampWrites).toEqual([`/grid/.loadkit-art-42-${ART_VERSION}`]);
   });
 
   it('skips a target that is already current, but re-pushes a stale one', async () => {
-    const cur = deps([`/grid/42p.jpg`, `/grid/.loadkit-art-${ART_VERSION}`]);
+    const cur = deps([`/grid/42p.jpg`, `/grid/.loadkit-art-42-${ART_VERSION}`]);
     await pushArtwork('/grid', '42', { 'cover-2:3': { url: 'c' } }, cur);
     expect(cur.written).toEqual([]);
 
@@ -117,5 +132,13 @@ describe('removeArtwork', () => {
                      '42p.jpg', '42.jpg', '42_hero.jpg', '42_logo.jpg', '42_icon.jpg', '999.jpg']) {
       expect(d.removed).toContain(`/grid/${f}`);
     }
+  });
+
+  // The per-shortcut stamp is this shortcut's bookkeeping — it goes when its art goes, or a grid
+  // dir accumulates one orphan dotfile per shortcut the user ever removed.
+  it("deletes this shortcut's own version stamp too", () => {
+    const d = deps();
+    removeArtwork('/grid', '42', '999', d);
+    expect(d.removed).toContain(`/grid/.loadkit-art-42-${ART_VERSION}`);
   });
 });

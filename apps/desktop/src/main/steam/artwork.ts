@@ -7,6 +7,21 @@ import type { AppEntry, AssetKind, ResolvedAsset } from '../../shared/types';
  *  survive this entire fix. A stamp mismatch forces exactly one re-push. */
 export const ART_VERSION = 2;
 
+/** The stamp is PER SHORTCUT, not per grid directory — every user shares ONE grid dir for their
+ *  whole library, and `pushArtwork` runs once per shortcut. A directory-wide stamp was only ever
+ *  coherent while `addToSteam` (one entry per call) was the sole caller: `refreshArtwork` loops
+ *  every catalog entry against the SAME gridDir, so the first entry repaired its slots and
+ *  stamped the directory, and entries 2..n then saw `current === true` and skipped every file
+ *  already on disk — i.e. exactly the ART_VERSION-1 wrong-ratio capsules and JPEG logos this
+ *  version exists to replace, permanently marked repaired. Keying the stamp on `gridId` makes
+ *  the staleness decision match what `pushArtwork` actually writes (one shortcut's slots), which
+ *  also means a persistently failing shortcut retries only ITSELF instead of forcing the whole
+ *  library to be re-fetched on every launch. Cost: one empty dotfile per shortcut in the grid
+ *  dir — Steam only ever looks for `<appid>.<ext>` there, so the dotfiles are inert. */
+function stampPath(gridDir: string, gridId: string): string {
+  return join(gridDir, `.loadkit-art-${gridId}-${ART_VERSION}`);
+}
+
 export interface ArtworkDeps {
   fetchBuf: (url: string) => Promise<Buffer>;
   toJpeg: (buf: Buffer) => Buffer;
@@ -46,7 +61,7 @@ export function resolveArt(entry: AppEntry): ArtMap {
 
 export async function pushArtwork(gridDir: string, gridId: string, art: ArtMap, deps: ArtworkDeps): Promise<string[]> {
   const warnings: string[] = [];
-  const stamp = join(gridDir, `.loadkit-art-${ART_VERSION}`);
+  const stamp = stampPath(gridDir, gridId);
   const current = deps.exists(stamp);
 
   for (const [kind, name, encoding] of SLOTS) {
@@ -78,4 +93,7 @@ export function removeArtwork(gridDir: string, gridId: string, bigId: string, de
   // Legacy .jpg names are removed too — a shortcut added before ART_VERSION 2 wrote those.
   const names = [`${gridId}p`, `${gridId}`, `${gridId}_hero`, `${gridId}_logo`, `${gridId}_icon`, `${bigId}`];
   for (const n of names) for (const ext of ['png', 'jpg']) deps.remove(join(gridDir, `${n}.${ext}`));
+  // This shortcut's own stamp goes with its art — leaving it behind would accumulate a dotfile
+  // per removed shortcut in a grid dir that is never cleaned up by anything else.
+  deps.remove(stampPath(gridDir, gridId));
 }
