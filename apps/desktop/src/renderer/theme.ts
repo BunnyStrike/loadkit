@@ -24,3 +24,9 @@ export const DEFAULT_THEME = 'lime';
 
 /** Current theme id, persisted to localStorage. */
 export const themeAtom = atomWithStorage<string>('loadkit:theme', DEFAULT_THEME);
+
+/** Whether looping motion art (webm behind the focused tile / detail hero) is allowed to play,
+ *  persisted to localStorage. Default on — motion is the enhancement, not something a user has
+ *  to opt into, but it's one of the gates MotionArt checks alongside reduced-motion and
+ *  battery. See components/MotionArt.tsx. */
+export const motionEnabledAtom = atomWithStorage<boolean>('loadkit:motion-enabled', true);

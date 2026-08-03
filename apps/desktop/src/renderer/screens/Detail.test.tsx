@@ -147,4 +147,59 @@ describe('Detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
     expect(onToggleFavorite).toHaveBeenCalledWith(true);
   });
+
+  // Hero degradation: a game with no hero-wide asset must not render an empty banner — the
+  // screen should look exactly like it did before this task (no hero region at all).
+  it('renders no hero banner when the entry has no hero-wide asset', () => {
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={entry} onBack={() => {}} />);
+    expect(screen.queryByTestId('detail-hero')).toBeNull();
+    expect(screen.queryByTestId('detail-hero-logo')).toBeNull();
+  });
+
+  it('renders the hero banner and honors the logo anchor', () => {
+    const heroEntry = {
+      id: 'doom', name: 'Doom', url: 'x', category: 'Games',
+      art: {
+        'cover-2:3': { url: 'c' },
+        'hero-wide': { url: 'https://cdn/h.jpg' },
+        'logo-transparent': { url: 'https://cdn/logo.png', anchor: 'UpperLeft' },
+      },
+    };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={heroEntry as any} onBack={() => {}} />);
+    expect(screen.getByTestId('detail-hero')).toBeInTheDocument();
+    const logo = screen.getByTestId('detail-hero-logo');
+    expect(logo).toHaveAttribute('src', 'https://cdn/logo.png');
+    expect(logo.parentElement?.className).toContain('items-start');
+    expect(logo.parentElement?.className).toContain('justify-start');
+  });
+
+  it('defaults the logo anchor to bottom-left when the asset has none', () => {
+    const heroEntry = {
+      id: 'doom', name: 'Doom', url: 'x', category: 'Games',
+      art: {
+        'cover-2:3': { url: 'c' },
+        'hero-wide': { url: 'https://cdn/h.jpg' },
+        'logo-transparent': { url: 'https://cdn/logo.png' },
+      },
+    };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={heroEntry as any} onBack={() => {}} />);
+    const logo = screen.getByTestId('detail-hero-logo');
+    expect(logo.parentElement?.className).toContain('items-end');
+    expect(logo.parentElement?.className).toContain('justify-start');
+  });
 });
