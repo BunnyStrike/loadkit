@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { pushArtwork, removeArtwork, ART_VERSION, type ArtworkDeps } from './artwork';
 
-function deps(existing: string[] = []) {
+/** `disk` is the ON-DISK state, shared across calls when a test passes its own set: a second
+ *  `deps()` over the same set is a LATER RUN on the same machine (files the first run wrote are
+ *  still there), which is the state the retry path actually has to cope with. A fresh set per
+ *  call — the old default everywhere — makes every run look like a clean install and quietly
+ *  skips the "some slots already succeeded" case entirely. */
+function deps(existing: string[] = [], disk: Set<string> = new Set(existing)) {
+  for (const p of existing) disk.add(p);
   const d = {
     written: [] as string[], removed: [] as string[], encodings: [] as string[],
     // The version stamp is an internal bookkeeping write through the same `write` primitive as
@@ -12,8 +18,11 @@ function deps(existing: string[] = []) {
     fetchBuf: async (_url: string) => Buffer.from('x'),
     toJpeg: (b: Buffer) => { d.encodings.push('jpeg'); return b; },
     toPng: (b: Buffer) => { d.encodings.push('png'); return b; },
-    write: (p: string) => { (p.includes('.loadkit-art-') ? d.stampWrites : d.written).push(p); },
-    exists: (p: string) => existing.includes(p),
+    write: (p: string) => {
+      disk.add(p); // a written file IS on disk from here on, for this run and any later one
+      (p.includes('.loadkit-art-') ? d.stampWrites : d.written).push(p);
+    },
+    exists: (p: string) => disk.has(p),
     remove: (p: string) => { d.removed.push(p); },
   };
   return d as ArtworkDeps & typeof d;
@@ -87,7 +96,10 @@ describe('pushArtwork', () => {
   // slot during the one-shot forced re-push would leave that slot on the OLD mapping forever,
   // reintroducing defect 1 with no recovery short of deleting the stamp by hand.
   it('does NOT stamp a run with a warning, so a later call retries the failed slot', async () => {
-    const flaky = deps();
+    // ONE machine's grid dir, carried across both runs — the retry has to cope with 3 of the 4
+    // slots ALREADY on disk from the failed run, which a fresh deps() per call never exercised.
+    const disk = new Set<string>();
+    const flaky = deps([], disk);
     flaky.fetchBuf = async (url: string) => {
       if (url === 'k') throw new Error('network blip'); // capsule-wide's fetch fails
       return Buffer.from('x');
@@ -95,14 +107,26 @@ describe('pushArtwork', () => {
     const warnings = await pushArtwork('/grid', '42', full, flaky);
     expect(warnings.length).toBeGreaterThan(0);
     expect(flaky.stampWrites).toEqual([]); // NOT stamped — stays eligible for retry
+    // Three slots succeeded and are on disk; the capsule is the one that is missing.
+    expect(flaky.written.sort()).toEqual(['/grid/42_hero.jpg', '/grid/42_logo.png', '/grid/42p.jpg']);
+    expect(disk.has('/grid/42.jpg')).toBe(false);
 
-    // A later call sees no stamp (current=false), so it retries every slot, including the one
-    // that failed before — and this time it succeeds and the run gets stamped.
-    const retry = deps();
+    // A later run on that SAME directory sees no stamp (current=false), so it re-pushes every
+    // slot — the three that already exist AND the one that failed — and this time it stamps.
+    // Re-touching the three is deliberate (correctness over efficiency): with no stamp there is
+    // no record of which of them were written by the CURRENT mapping.
+    const retry = deps([], disk);
     const warnings2 = await pushArtwork('/grid', '42', full, retry);
     expect(warnings2).toEqual([]);
-    expect(retry.written).toContain('/grid/42.jpg'); // the capsule-wide slot, retried
+    expect(retry.written.sort()).toEqual(
+      ['/grid/42.jpg', '/grid/42_hero.jpg', '/grid/42_logo.png', '/grid/42p.jpg']);
     expect(retry.stampWrites).toEqual([`/grid/.loadkit-art-42-${ART_VERSION}`]);
+
+    // And the run AFTER that is free: the stamp is now current and every file exists.
+    const settled = deps([], disk);
+    expect(await pushArtwork('/grid', '42', full, settled)).toEqual([]);
+    expect(settled.written).toEqual([]);
+    expect(settled.stampWrites).toEqual([]);
   });
 
   it('skips a target that is already current, but re-pushes a stale one', async () => {
