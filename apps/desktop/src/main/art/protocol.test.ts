@@ -37,6 +37,56 @@ describe('resolvePathForUrl', () => {
     expect(resolvePathForUrl('file:///etc/passwd', ['/steam/librarycache'])).toBeNull();
   });
 
+  // Multiple leading slashes ('////etc/passwd') is a classic path-vs-authority confusion:
+  // some parsers treat the extra slash as introducing an authority (host) component and only
+  // check the remainder against the allowlist. Here the WHATWG URL parser leaves the host
+  // empty (no authority was actually present) and folds the doubled slash into the pathname
+  // ('//etc/passwd'), which `normalize()` then collapses to '/etc/passwd' before the root
+  // check runs — so it's rejected the same as any other out-of-root path, not smuggled through.
+  it('REFUSES multi-slash traversal ("////etc/passwd")', () => {
+    expect(resolvePathForUrl('loadkit-art:////etc/passwd', ['/steam/librarycache'])).toBeNull();
+  });
+
+  // A non-empty host/authority component ('loadkit-art://evil-host/...') is attacker-controlled
+  // and never checked against anything — if it were silently ignored and only the pathname
+  // compared, this would be a free bypass. It isn't: resolvePathForUrl reconstructs a `file:`
+  // URL from the parsed href (including whatever host was present) before calling
+  // `fileURLToPath`, and `file:` URLs are only valid with an empty or 'localhost' host — Node
+  // throws `ERR_INVALID_FILE_URL_HOST` for anything else, which is caught and rejected here.
+  it('REFUSES a URL with a non-empty host/authority component', () => {
+    expect(resolvePathForUrl('loadkit-art://evil-host/etc/passwd', ['/steam/librarycache'])).toBeNull();
+  });
+
+  // Backslashes are NOT a path separator to the WHATWG URL parser for an arbitrary scheme —
+  // 'loadkit-art' is not one of the spec's "special" schemes (http/https/ws/wss/ftp/file), so a
+  // literal backslash in `loadkit-art://...` is just an ordinary character, not a segment
+  // break, when the URL is first parsed. This is currently safe only because of what happens
+  // NEXT, not because backslashes are handled at that first parse: resolvePathForUrl rebuilds
+  // the decoded href as a `file:` URL string and hands it to `fileURLToPath`, and `file:` IS a
+  // WHATWG special scheme — backslashes ARE path separators when Node reparses under `file:`,
+  // so the `..` segments they form are collapsed by that second parse, same as literal
+  // forward-slash dot-segments. This mechanism is invisible from reading resolvePathForUrl's
+  // guard loop alone (it lives entirely inside the special/non-special distinction between the
+  // two schemes) — a future refactor that stopped funnelling through a `file:` reparse (e.g.
+  // "simplifying" to read `parsed.pathname` directly) would silently lose this collapse.
+  it('REFUSES a backslash/mixed-separator traversal ("..\\\\..\\\\etc\\\\passwd")', () => {
+    expect(resolvePathForUrl('loadkit-art:///steam/librarycache/..\\..\\etc/passwd',
+      ['/steam/librarycache'])).toBeNull();
+  });
+
+  // Double-encoding ('%252e%252e%252f' — i.e. '%25' + '2e' etc., where %25 is an encoded '%')
+  // is a classic filter-bypass shape: a guard that decodes twice would see this become a real
+  // '../' traversal on the second pass. `fileURLToPath` performs exactly ONE decode pass (the
+  // same single pass a real `file://` URL gets), so '%252e%252e%252f' decodes only as far as
+  // the literal three-character string '%2e%2e%2f' — no new '/' or '..' segment is ever
+  // introduced. The result stays CONTAINED as one (nonsensical, harmless) filename segment
+  // under the allowed root rather than being rejected outright — pinned here as the exact
+  // resolved value so a future change to the decode/normalize order has something to break.
+  it('CONTAINS a double-encoded-slash traversal attempt rather than resolving it to "../"', () => {
+    expect(resolvePathForUrl('loadkit-art:///steam/librarycache/%252e%252e%252fetc/passwd',
+      ['/steam/librarycache'])).toBe('/steam/librarycache/%2e%2e%2fetc/passwd');
+  });
+
   it('REFUSES a malformed URL rather than throwing', () => {
     expect(resolvePathForUrl('not a url', ['/steam/librarycache'])).toBeNull();
   });

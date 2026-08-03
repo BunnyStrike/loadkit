@@ -235,14 +235,28 @@ async function enrichLibraryArt(library: LibraryGame[], steamRoot: string | null
     library.map(async (entry) => {
       const appId = entry.game?.steamAppId;
       if (!entry.game || !appId) return entry;
-      const cache = readLibraryCache(cacheDir, appId, cacheDeps);
-      const art = await resolveArtForEntry(entry.game.art, {
-        steamAppId: appId,
-        cache,
-        fetchToCache,
-        communityEnabled: false,
-      });
-      return { ...entry, game: { ...entry.game, art } };
+      // Per-entry isolation, not a try/catch around the whole Promise.all: Steam actively
+      // writes and replaces this exact directory while its client (and this app) may be
+      // running, so a file walk() just listed can vanish before readLibraryCache's later
+      // statSync reads its mtime — a real race, not a hypothetical. Left uncaught, that throw
+      // would reject this ONE array entry's promise, which Promise.all turns into a total
+      // failure for EVERY game, not just the one that raced. art/resolve.ts already states the
+      // house rule for this feature ("A failed art fetch is never fatal — the tile falls back
+      // to initials") — this is the same rule applied to the Steam-cache branch, which unlike
+      // the community-fetch branch had nothing catching its throw.
+      try {
+        const cache = readLibraryCache(cacheDir, appId, cacheDeps);
+        const art = await resolveArtForEntry(entry.game.art, {
+          steamAppId: appId,
+          cache,
+          fetchToCache,
+          communityEnabled: false,
+        });
+        return { ...entry, game: { ...entry.game, art } };
+      } catch (err) {
+        console.warn(`[loadkit] steam-cache art lookup failed for "${entry.game.name}" (${appId})`, err);
+        return entry;
+      }
     }),
   );
 }
