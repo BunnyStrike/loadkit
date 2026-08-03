@@ -14,6 +14,9 @@ import type { StatusSnapshot } from './status';
 // number is worse than no number, because it carries a hash and looks trustworthy.
 //
 // So startBenchmark deliberately gets out of the way, in this exact order:
+//   0. VALIDATE the target has a usable gameSlug/rigbenchRecipeId — fail closed before touching
+//      anything (no status path generated, no window destroyed, no intent written) if not. See the
+//      module's fix-round-3 note below for why this specific check exists.
 //   1. Compute a FRESH, per-run-unique status file path and clear anything already sitting at it,
 //      then persist run intent (target slug, recipe id, status-file path) so a killed Loadkit can
 //      reattach. Written BEFORE the window is destroyed, so even a crash between here and spawn
@@ -30,8 +33,8 @@ import type { StatusSnapshot } from './status';
 //   5. Recreate the window (retrying — see tryCreateWindow), read the status file ONCE (never tail
 //      it — rigbench writes temp+rename, which replaces the inode, so a follower silently watches a
 //      dead file forever), confirm the snapshot actually belongs to THIS invocation (see
-//      looksLikeThisRun), delete the status file (it has done its job), clear the intent file, and
-//      return the derived outcome.
+//      looksLikeThisRun), delete the status file ONLY if it was trusted or absent (fix round 3 — see
+//      below), clear the intent file, and return the derived outcome.
 //
 // Every dependency below is injected specifically so this whole sequence is unit-testable without
 // Electron or a real child_process — see RunDeps. And per a hard lesson from an earlier task in
@@ -84,6 +87,35 @@ import type { StatusSnapshot } from './status';
 //     have no part in producing.
 //   - Minor: the unused `RunDeps.readIntent` field is removed (dead — startBenchmark never read
 //     it). A double-settle test (`'exit'` and `'error'` both firing) pins waitForChild's latch.
+//
+// FIX ROUND 3 (review not-approved, 2 important) closed here. Framing that matters for anyone
+// touching this file next: rounds 1-2 were each a fix that tightened READING a persisted shape
+// while leaving WRITING it unvalidated, which reopened the same class of bug through a new door
+// (round 1's recipeId fix → round 2's reattach-throws-on-legacy-intent; round 2's toRunIntent
+// read-side validator → round 3's write-side gap below). The lesson: validate at the DOOR data
+// enters the system, not only where it's read back out.
+//   - IMPORTANT 1: `startBenchmark` wrote `recipeId: target.rigbenchRecipeId` without validating
+//     it — a JSON-backed `writeIntent` silently DROPS a key whose value is `undefined`
+//     (`JSON.stringify({a:undefined})` → `"{}"`), so a malformed target (targets.ts blind-casts the
+//     HTTP feed) produced an on-disk intent that round 2's own `toRunIntent` then rejected as
+//     legacy/malformed — hiding a genuinely LIVE run from `reattach` (`{status:'none'}`, intent
+//     never cleared), reopening round 1's two-drivers hazard. Fixed at the write door: `gameSlug`/
+//     `rigbenchRecipeId` are validated as non-empty strings as the very FIRST thing startBenchmark
+//     does, before anything else is touched, and it fails closed if they aren't. A round-trip
+//     invariant test (`toRunIntent` accepts everything `writeIntent` is ever called with) pins this.
+//   - IMPORTANT 2: the status file was deleted unconditionally after the trust check, including
+//     when the check REJECTED the snapshot as not-ours — destroying a result that (per finding 1)
+//     might genuinely have been this run's own, or that belongs to whatever produced it. The status
+//     file is now deleted only when the snapshot was trusted (or absent to begin with); an untrusted
+//     snapshot is left in place rather than erased, since deleting evidence we've just concluded we
+//     can't attribute is strictly worse than leaving it for a human to look at.
+//   - Minor: the `buildArgs` guard checked `args.includes(statusPath)`, which is positional-blind —
+//     it now checks the value immediately after the `--status-file` flag specifically. Added an
+//     accept-side test for the run_id-timestamp tolerance (every prior trust-passing fixture used an
+//     EXACT timestamp match, so the tolerance's accept path was unexercised). Added
+//     `sweepOrphanedStatusFiles`, an opt-in utility (not wired into reattach's hot path) for a later
+//     task to invoke occasionally, covering the one leak path reattach() itself structurally cannot
+//     close: an unreadable/malformed intent file never reveals a statusPath to clean up.
 
 /** Where run intent is persisted: `<userData>/loadkit/bench/in-progress.json`, exactly as specced.
  *  A pure path-builder (like runner.ts's runnerCachePath) so the real fs-backed readIntent/
@@ -137,7 +169,12 @@ export function uniqueStatusPath(statusDir: string, rawId: string): string {
  *  what makes looksLikeThisRun's run_id-timestamp cross-check possible (fix round 2, Important).
  *
  *  `recipeId` (target.rigbenchRecipeId) is what looksLikeThisRun checks a read-back snapshot
- *  against — see that function.
+ *  against — see that function. It is validated as a non-empty string at startBenchmark's very
+ *  first step (fix round 3, Important 1) precisely so this field is NEVER `undefined` here — a
+ *  JSON-backed `writeIntent` silently drops an `undefined`-valued key, which produced an on-disk
+ *  intent that round 2's own `toRunIntent` validator then rejected as legacy/malformed, hiding a
+ *  genuinely live run from `reattach`. Validating at the write door (here) means this field is
+ *  always present in anything this module ever persists.
  *
  *  `pid`/`startedAt` are optional because they are not yet known at the very first write (see the
  *  module header's sequence comment). This type describes what THIS module writes — what a given
@@ -162,8 +199,13 @@ function asNonEmptyString(v: unknown): string | null {
  *  like `recipeId`). A malformed or legacy intent degrades to "no intent" (null) rather than being
  *  trusted partially or, worse, thrown on: `looksLikeThisRun`'s bare `recipeId.length` on a
  *  `recipeId: undefined` intent was exactly fix round 2's Critical finding, and it broke `reattach`
- *  — the one function that MUST resolve before Loadkit even has a window. */
-function toRunIntent(v: unknown): RunIntent | null {
+ *  — the one function that MUST resolve before Loadkit even has a window.
+ *
+ *  Exported (fix round 3) specifically so the write side can be pinned against it: see
+ *  run.test.ts's round-trip invariant test, which asserts every RunIntent object startBenchmark
+ *  ever passes to `writeIntent` is itself accepted by this function. Round 3's Important 1 finding
+ *  was exactly a violation of that invariant — this module wrote a shape its own reader rejected. */
+export function toRunIntent(v: unknown): RunIntent | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
   const targetSlug = asNonEmptyString(r.targetSlug);
@@ -215,16 +257,21 @@ export interface RunDeps {
    *  a real fs.readFileSync by the production wiring) — returns null for absent/unreadable/
    *  unparseable/malformed, exactly as status.ts documents. */
   readStatus: (path: string) => StatusSnapshot | null;
-  /** Removal of any file at `path`. Called TWICE per run (fix round 2, Important — status files
-   *  used to leak forever): once on the FRESH per-run status path before spawn (fix round 1,
-   *  Critical 1 — belt-and-braces alongside uniqueStatusPath and looksLikeThisRun), and once more
-   *  after the outcome has been derived from it, since the file has done its job and nothing reads
-   *  it again. Typically `(p) => fs.rmSync(p, { force: true })` (force: true makes "already absent"
-   *  a silent no-op, which is the common case for the pre-spawn call). */
+  /** Removal of any file at `path`. Called on the FRESH per-run status path before spawn (fix round
+   *  1, Critical 1 — belt-and-braces alongside uniqueStatusPath and looksLikeThisRun), and again
+   *  after the outcome has been derived — but ONLY when the read-back snapshot was trusted or
+   *  absent (fix round 3, Important 2: deleting an UNTRUSTED snapshot destroys evidence that may
+   *  belong to something else, or — per finding 1 — may genuinely have been this run's own result
+   *  misfiled by a bug elsewhere). Typically `(p) => fs.rmSync(p, { force: true })` (force: true
+   *  makes "already absent" a silent no-op, which is the common case for the pre-spawn call). */
   clearStatus: (path: string) => void;
   /** Persist `intent`, or clear the intent file when passed null. One function instead of a
    *  separate clear/remove — "no intent" and "some intent" are the same write path with a
-   *  different value, not two different operations. */
+   *  different value, not two different operations. A real fs-backed implementation is typically
+   *  JSON.stringify + writeFileSync — which is exactly why every RunIntent passed here is validated
+   *  BEFORE this is ever called (see startBenchmark's first step and toRunIntent's doc comment):
+   *  JSON.stringify silently drops undefined-valued keys, so an unvalidated intent could produce
+   *  on-disk JSON this module's own reader then rejects. */
   writeIntent: (intent: RunIntent | null) => void;
   /** Current time, ms since epoch — used only to stamp RunIntent.startedAt (fix round 1,
    *  Important 5). Injected instead of calling Date.now() directly for the same testability reason
@@ -248,10 +295,12 @@ export interface RunDeps {
    *  `(statusPath) => ['gamerun', '--game', target.rigbenchRecipeId, '--status-file', statusPath, ...]`.
    *  A function rather than a precomputed array because the status path is only known once
    *  startBenchmark has generated it (uniqueStatusPath) — the caller could not have pre-built a
-   *  complete argv before calling startBenchmark even if it wanted to. The returned argv MUST
-   *  include `statusPath` verbatim — startBenchmark checks this and refuses to spawn otherwise (fix
-   *  round 2, Important): an argv that points `--status-file` somewhere else would silently defeat
-   *  two of Critical-1's three redundant defenses (uniqueStatusPath, clearStatus), leaving only the
+   *  complete argv before calling startBenchmark even if it wanted to. The returned argv MUST place
+   *  `statusPath` immediately after a literal `'--status-file'` flag — startBenchmark checks this
+   *  specifically (not merely "does the argv contain this string anywhere", which a positional
+   *  argument for something else could satisfy by coincidence — fix round 3, Minor) and refuses to
+   *  spawn otherwise: an argv that points `--status-file` somewhere else would silently defeat two
+   *  of Critical-1's three redundant defenses (uniqueStatusPath, clearStatus), leaving only the
    *  weaker recipe-id/timestamp check to catch it. */
   buildArgs: (statusPath: string) => string[];
   /** Directory the per-run status file is created under, e.g. `<userData>/loadkit/bench/status`. */
@@ -311,27 +360,21 @@ function looksLikeThisRun(snapshot: StatusSnapshot, recipeId: string, startedAt?
   return Math.abs(runTimestampSec * 1000 - startedAt) <= RUN_ID_TIMESTAMP_TOLERANCE_MS;
 }
 
-/** deriveOutcome (status.ts), guarded by looksLikeThisRun. Shared by startBenchmark and reattach so
- *  the trust check can never be applied in one path and forgotten in the other. */
-function deriveTrustedOutcome(snapshot: StatusSnapshot | null, recipeId: string, startedAt?: number): BenchmarkOutcome {
-  if (snapshot && !looksLikeThisRun(snapshot, recipeId, startedAt)) {
-    // A foreign/stale snapshot must never be reported as this run's outcome — see looksLikeThisRun.
-    return deriveOutcome(null);
-  }
-  return deriveOutcome(snapshot);
-}
-
-/** Wraps deriveTrustedOutcome in a try/catch (fix round 2, Critical) — the round-1 review found it
- *  called with nothing guarding it, which is exactly how a bare `recipeId.length` throw escaped all
- *  the way out of `reattach`. looksLikeThisRun is now itself defensive, but this wrapper is kept as
- *  independent, structural belt-and-braces: ANY future throw anywhere in this call chain degrades
- *  to 'unknown' rather than ever being allowed to reject the caller's promise. */
-function safeDeriveTrustedOutcome(snapshot: StatusSnapshot | null, recipeId: string, startedAt?: number): BenchmarkOutcome {
+/** Whether `snapshot` is safe to both REPORT AS this run's outcome and DELETE. `null` (nothing
+ *  read) is trivially trusted — there is nothing to misattribute or destroy. A non-null snapshot is
+ *  trusted only when looksLikeThisRun agrees; any throw out of that (belt-and-braces — it's already
+ *  internally guarded and shouldn't throw, but see the "never rejects" note) fails closed to NOT
+ *  trusted, which — critically, fix round 3, Important 2 — means NOT deleted either. Deleting a
+ *  snapshot we've just concluded isn't ours would destroy evidence that may belong to a different
+ *  run, or (per Important 1) may genuinely have been THIS run's own result, misfiled by a bug
+ *  elsewhere — either way, erasing it is strictly worse than leaving it for a human to look at. */
+function safeIsTrustedSnapshot(snapshot: StatusSnapshot | null, recipeId: string, startedAt?: number): boolean {
+  if (!snapshot) return true;
   try {
-    return deriveTrustedOutcome(snapshot, recipeId, startedAt);
+    return looksLikeThisRun(snapshot, recipeId, startedAt);
   } catch (err) {
-    console.error('[loadkit] deriveTrustedOutcome threw unexpectedly:', describeError(err));
-    return deriveOutcome(null);
+    console.error('[loadkit] looksLikeThisRun threw unexpectedly:', describeError(err));
+    return false;
   }
 }
 
@@ -351,6 +394,19 @@ function safeClearStatus(deps: Pick<RunDeps, 'clearStatus'>, path: string): void
     deps.clearStatus(path);
   } catch (err) {
     console.warn('[loadkit] failed to clear the status file:', describeError(err));
+  }
+}
+
+/** Delete the status file at `path` only if `trusted` — see safeIsTrustedSnapshot's doc comment for
+ *  why an untrusted snapshot must be left in place instead (fix round 3, Important 2). */
+function clearTrustedStatus(deps: Pick<RunDeps, 'clearStatus'>, path: string, trusted: boolean): void {
+  if (trusted) {
+    safeClearStatus(deps, path);
+  } else {
+    console.warn(
+      '[loadkit] status file did not pass the run-identity trust check — leaving it in place for diagnosis instead of deleting a result that may not be (or may actually be) this run\'s own:',
+      path,
+    );
   }
 }
 
@@ -453,12 +509,12 @@ function safeChildPid(child: RigbenchChild): number | undefined {
 }
 
 /** Recovery path shared by every "the window is already destroyed but the run never actually
- *  started (or produced nothing trustworthy)" failure (buildArgs throwing or returning an argv that
- *  doesn't reference statusPath, spawn throwing synchronously, spawn settling with an 'error'
- *  instead of an 'exit') — restores the window (with retry), deletes whatever might be sitting at
- *  `statusPath` (fix round 2 — nothing should linger even on a failed attempt), clears the now-stale
- *  intent, and returns a 'failed' outcome carrying windowRestoreFailed if restoration itself still
- *  failed. */
+ *  started" failure (buildArgs throwing or returning an argv that doesn't correctly reference
+ *  statusPath, spawn throwing synchronously, spawn settling with an 'error' instead of an 'exit') —
+ *  restores the window (with retry), deletes whatever might be sitting at `statusPath` (this path
+ *  never read it, so there's nothing to have "decided isn't ours" — always safe to clear), clears
+ *  the now-stale intent, and returns a 'failed' outcome carrying windowRestoreFailed if restoration
+ *  itself still failed. */
 function recoverAfterFailedLaunch(deps: RunDeps, statusPath: string, message: string): BenchmarkOutcome {
   const restored = tryCreateWindow(deps);
   safeClearStatus(deps, statusPath);
@@ -472,6 +528,19 @@ function recoverAfterFailedLaunch(deps: RunDeps, statusPath: string, message: st
  *  a BenchmarkOutcome, including dependency failures at any step — every one of those fails toward
  *  'failed' or 'unknown', never toward fabricating a success. */
 export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Promise<BenchmarkOutcome> {
+  // Step 0 (fix round 3, Important 1): validate BEFORE touching anything — no status path
+  // generated, no intent written, no window destroyed. `target` can come from a blind-cast HTTP
+  // feed (targets.ts) with no field validation, and an intent written with an invalid recipeId is
+  // silently unrecoverable: JSON.stringify drops an undefined-valued key, so the on-disk file would
+  // have no recipeId at all, which round 2's own toRunIntent then rejects as "no intent" — hiding a
+  // genuinely live run from reattach(). Validating here, at the door, means this module can never
+  // again write an intent its own reader would reject.
+  const recipeId = asNonEmptyString(target.rigbenchRecipeId);
+  const targetSlug = asNonEmptyString(target.gameSlug);
+  if (recipeId === null || targetSlug === null) {
+    return failed('benchmark target is missing a valid game slug or rigbench recipe id — refusing to start');
+  }
+
   let statusPath: string;
   try {
     statusPath = uniqueStatusPath(deps.statusDir, deps.randomId());
@@ -483,7 +552,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
 
   safeClearStatus(deps, statusPath);
 
-  const baseIntent: RunIntent = { targetSlug: target.gameSlug, recipeId: target.rigbenchRecipeId, statusPath };
+  const baseIntent: RunIntent = { targetSlug, recipeId, statusPath };
   safeWriteIntent(deps, baseIntent);
 
   try {
@@ -504,13 +573,17 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   } catch (err) {
     return recoverAfterFailedLaunch(deps, statusPath, `could not build the rigbench command line: ${describeError(err)}`);
   }
-  if (!Array.isArray(args) || !args.includes(statusPath)) {
+  // Positional, not just "does this string appear anywhere in argv" (fix round 3, Minor) — the
+  // latter would pass for e.g. ['--status-file', '/elsewhere', '--recipe-dir', statusPath], where
+  // statusPath is some OTHER flag's value and --status-file points rigbench somewhere else entirely.
+  const statusFlagIndex = Array.isArray(args) ? args.indexOf('--status-file') : -1;
+  if (statusFlagIndex === -1 || args[statusFlagIndex + 1] !== statusPath) {
     // buildArgs must actually point rigbench at the status path WE generated and already cleared —
     // otherwise two of Critical-1's three defenses (uniqueStatusPath, clearStatus) silently do
     // nothing, leaving only the weaker recipe-id/timestamp check to catch a mismatch (fix round 2,
     // Important). Fail closed rather than spawn with an argv that doesn't even reference the path
     // we're about to read back.
-    return recoverAfterFailedLaunch(deps, statusPath, 'rigbench argv does not reference the status file path — refusing to spawn');
+    return recoverAfterFailedLaunch(deps, statusPath, "rigbench argv's --status-file does not point at the status path we generated — refusing to spawn");
   }
 
   let child: RigbenchChild;
@@ -544,8 +617,9 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
 
   const restored = tryCreateWindow(deps);
   const snapshot = safeReadStatus(deps, statusPath);
-  const outcome = safeDeriveTrustedOutcome(snapshot, target.rigbenchRecipeId, startedAt);
-  safeClearStatus(deps, statusPath); // fix round 2: status files must not leak forever
+  const trusted = safeIsTrustedSnapshot(snapshot, recipeId, startedAt);
+  const outcome = deriveOutcome(trusted ? snapshot : null);
+  clearTrustedStatus(deps, statusPath, trusted); // fix round 3: never delete a snapshot we just distrusted
   safeWriteIntent(deps, null);
   return withWindowRestoreFlag(outcome, restored);
 }
@@ -559,7 +633,8 @@ export interface ReattachDeps {
   writeIntent: (intent: RunIntent | null) => void;
   readStatus: (path: string) => StatusSnapshot | null;
   /** Same contract as RunDeps.clearStatus — used here to delete the status file once reattach has
-   *  derived an outcome from it (fix round 2, Important: status files must not leak forever). */
+   *  derived a TRUSTED outcome from it (fix round 2, Important: status files must not leak forever;
+   *  fix round 3, Important 2: never when the trust check rejected it). */
   clearStatus: (path: string) => void;
   /** The OS's own start time for `pid`, ms since epoch, or null when no such process exists.
    *  Production wiring is expected to read e.g. /proc/<pid>/stat on Linux (an equivalent exists on
@@ -629,8 +704,9 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
   }
 
   if (snapshot && snapshot.terminal) {
-    const outcome = safeDeriveTrustedOutcome(snapshot, intent.recipeId, intent.startedAt);
-    safeClearStatus(deps, intent.statusPath);
+    const trusted = safeIsTrustedSnapshot(snapshot, intent.recipeId, intent.startedAt);
+    const outcome = deriveOutcome(trusted ? snapshot : null);
+    clearTrustedStatus(deps, intent.statusPath, trusted); // fix round 3: never delete a distrusted snapshot
     safeWriteIntent(deps, null);
     return { status: 'resolved', outcome };
   }
@@ -642,7 +718,47 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
     return { status: 'in-progress' };
   }
 
+  // Abandoned: no result was ever derived FROM this snapshot's content (there is no terminal
+  // snapshot to distrust — see the branch above for the case where there is), so there is nothing
+  // Important-2-shaped to protect by leaving the file in place.
   safeClearStatus(deps, intent.statusPath);
   safeWriteIntent(deps, null);
   return { status: 'resolved', outcome: { kind: 'abandoned' } };
+}
+
+/** Best-effort cleanup of orphaned status files under `statusDir` (fix round 3, Minor). This closes
+ *  the ONE leak path startBenchmark/reattach's own cleanup structurally cannot reach: if the intent
+ *  file is unreadable or fails toRunIntent's validation, reattach() correctly returns
+ *  `{status:'none'}` (see toRunIntent's doc comment) rather than guessing at a statusPath to clean
+ *  up — but that means the one status file that run was using has no other route to deletion.
+ *
+ *  Deliberately NOT called from reattach() itself: reattach runs on every app start and must stay
+ *  fast and minimal-side-effect; a directory listing + sweep is a heavier, periodic-maintenance
+ *  operation better suited to an occasional caller (a later task) than every launch.
+ *
+ *  Safe to call at any time with no staleness/age check needed: by the time ANY caller invokes
+ *  this, every status file this module itself ever creates has ALREADY been consumed and deleted by
+ *  startBenchmark's or reattach's own cleanup (or deliberately left behind because it failed the
+ *  trust check — see Important 2 above, which this function does NOT touch, precisely because a
+ *  left-behind file was left behind ON PURPOSE for diagnosis, not orphaned). What legitimately
+ *  remains after all of that is, by definition, orphaned: a run whose intent file was never
+ *  readable at all. The `status-*.json` naming filter additionally ensures this only ever touches
+ *  files this module itself created. */
+export function sweepOrphanedStatusFiles(deps: {
+  statusDir: string;
+  listStatusFiles: () => string[];
+  clearStatus: (path: string) => void;
+}): void {
+  let names: string[];
+  try {
+    names = deps.listStatusFiles();
+  } catch (err) {
+    console.warn('[loadkit] failed to list status files for cleanup:', describeError(err));
+    return;
+  }
+  if (!Array.isArray(names)) return;
+  for (const name of names) {
+    if (typeof name !== 'string' || !/^status-[A-Za-z0-9._-]+\.json$/.test(name)) continue;
+    safeClearStatus(deps, join(deps.statusDir, name));
+  }
 }

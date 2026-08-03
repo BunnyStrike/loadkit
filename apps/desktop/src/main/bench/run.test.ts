@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { startBenchmark, reattach, intentFilePath, uniqueStatusPath } from './run';
+import { startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, sweepOrphanedStatusFiles } from './run';
 import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent } from './run';
 import type { BenchmarkTarget } from '../../shared/bench-types';
 import type { StatusSnapshot } from './status';
@@ -240,12 +240,59 @@ describe('startBenchmark — status-file semantics', () => {
     expect(out.kind).toBe('unknown');
   });
 
-  it('FIX ROUND 2 — a target.rigbenchRecipeId that is not a string (e.g. an unvalidated feed row) never throws and never yields a fabricated result', async () => {
+  it('FIX ROUND 2 — accepts a run_id timestamp within a realistic few-second skew, not just an exact match (the accept side of the tolerance)', async () => {
+    // Every other trust-passing fixture in this file uses an EXACT timestamp match, which would
+    // stay green even if RUN_ID_TIMESTAMP_TOLERANCE_MS were accidentally set to 0 — this pins the
+    // actual accept-side behavior of the tolerance window. NOW_MS is 1_000_000ms; 997s * 1000 =
+    // 997_000ms, a 3s skew (rigbench's own Go-runtime startup latency), well inside the 2-minute
+    // tolerance.
+    const out = await run(() => ({ ...TERMINAL_SUCCESS, runId: 'alien-isolation-997' }));
+    expect(out.kind).toBe('success');
+  });
+});
+
+describe('startBenchmark — validating the WRITE side, not just the read side (fix round 3, Important 1)', () => {
+  // Rounds 1-2 each tightened READING a persisted shape while leaving WRITING it unvalidated, which
+  // reopened the same bug through a new door: round 1 added `recipeId` unguarded on read, round 2's
+  // `toRunIntent` validator then rejected the very intents round 1's startBenchmark was still
+  // writing without validating `target.rigbenchRecipeId` first. These tests pin the fix: validate
+  // BEFORE anything else happens.
+
+  it('refuses to start — before destroyWindow, before writing any intent, before spawning — when rigbenchRecipeId is missing', async () => {
     const badTarget = { ...target, rigbenchRecipeId: undefined } as unknown as BenchmarkTarget;
-    const child = fakeChild();
-    const promise = startBenchmark(badTarget, fakeDeps({ spawn: vi.fn(() => child), readStatus: () => TERMINAL_SUCCESS }));
+    const destroyWindow = vi.fn();
+    const writeIntent = vi.fn();
+    const spawn = vi.fn();
+    const out = await startBenchmark(badTarget, fakeDeps({ destroyWindow, writeIntent, spawn }));
+    expect(destroyWindow).not.toHaveBeenCalled();
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+  });
+
+  it('refuses to start when gameSlug is missing', async () => {
+    const badTarget = { ...target, gameSlug: '' } as unknown as BenchmarkTarget;
+    const destroyWindow = vi.fn();
+    const writeIntent = vi.fn();
+    const spawn = vi.fn();
+    const out = await startBenchmark(badTarget, fakeDeps({ destroyWindow, writeIntent, spawn }));
+    expect(destroyWindow).not.toHaveBeenCalled();
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+  });
+
+  it('INVARIANT: every RunIntent object startBenchmark ever passes to writeIntent is itself accepted by toRunIntent — the read-side validator must never reject what the write side produces', async () => {
+    const writeIntent = vi.fn();
+    const child = fakeChild(4242);
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent, readStatus: () => TERMINAL_SUCCESS }));
     child.emit('exit', 0, null);
-    await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'unknown' }));
+    await promise;
+    const written = (writeIntent.mock.calls as Array<[RunIntent | null]>).map((c) => c[0]).filter((v): v is RunIntent => v !== null);
+    expect(written.length).toBeGreaterThan(0); // sanity: the run actually wrote something to check
+    for (const intent of written) {
+      expect(toRunIntent(intent)).toEqual(intent);
+    }
   });
 });
 
@@ -267,6 +314,18 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     const spawn = vi.fn();
     const out = await startBenchmark(target, fakeDeps({
       buildArgs: () => 'not an array' as unknown as string[],
+      spawn,
+    }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+  });
+
+  it("FIX ROUND 3 — the guard is positional, not `includes`: statusPath appearing as some OTHER flag's value (with --status-file pointing elsewhere) must still be refused", async () => {
+    const spawn = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({
+      // Would have passed a naive `args.includes(statusPath)` check — statusPath IS in the array,
+      // just not as --status-file's value.
+      buildArgs: (statusPath) => ['gamerun', '--status-file', '/elsewhere/status.json', '--recipe-dir', statusPath],
       spawn,
     }));
     expect(spawn).not.toHaveBeenCalled();
@@ -346,6 +405,38 @@ describe('startBenchmark — window restoration (Important 3)', () => {
     const out = await promise;
     expect(createWindow.mock.calls.length).toBeGreaterThan(1);
     expect(out).toEqual(expect.objectContaining({ kind: 'success', windowRestoreFailed: true }));
+  });
+});
+
+describe('startBenchmark — never deleting an untrusted status file (fix round 3, Important 2)', () => {
+  it('does NOT delete the status file when the trust check rejects the snapshot — only intent is cleared', async () => {
+    const clearStatus = vi.fn();
+    const writeIntent = vi.fn();
+    const child = fakeChild();
+    // FOREIGN_TERMINAL_SUCCESS fails the recipe-id prefix check entirely — the file at statusPath
+    // is left in place for diagnosis rather than erased.
+    const promise = startBenchmark(target, fakeDeps({
+      spawn: vi.fn(() => child), clearStatus, writeIntent, readStatus: () => FOREIGN_TERMINAL_SUCCESS,
+    }));
+    child.emit('exit', 0, null);
+    const out = await promise;
+    expect(out.kind).toBe('unknown');
+    // clearStatus was called once, pre-spawn, on the (then-empty) fresh path — NOT a second time
+    // after reading back an untrusted snapshot.
+    expect(clearStatus).toHaveBeenCalledTimes(1);
+    expect(clearStatus).toHaveBeenCalledWith(STATUS_PATH);
+    // The intent is still cleared regardless — reattach must not think this run is still pending.
+    expect(writeIntent).toHaveBeenLastCalledWith(null);
+  });
+
+  it('DOES delete the status file when the trust check passes', async () => {
+    const clearStatus = vi.fn();
+    const child = fakeChild();
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), clearStatus, readStatus: () => TERMINAL_SUCCESS }));
+    child.emit('exit', 0, null);
+    await promise;
+    // Pre-spawn clear, then the post-read cleanup clear — both on the same trusted path.
+    expect(clearStatus).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -534,6 +625,20 @@ describe('reattach', () => {
     expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
   });
 
+  it('FIX ROUND 3 — does NOT delete the status file when the trust check rejects it, but still clears the intent', async () => {
+    const clearStatus = vi.fn();
+    const writeIntent = vi.fn();
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => FOREIGN_TERMINAL_SUCCESS,
+      clearStatus,
+      writeIntent,
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
+    expect(clearStatus).not.toHaveBeenCalled();
+    expect(writeIntent).toHaveBeenCalledWith(null);
+  });
+
   it('FIX ROUND 2 — CRITICAL: a legacy intent file with no recipeId never throws (reattach must resolve before any window exists) and is treated as no intent', async () => {
     const legacyIntent = { targetSlug: 'alien-isolation', statusPath: STATUS_PATH, pid: 4242 }; // no recipeId at all
     await expect(reattach(fakeReattachDeps({ readIntent: () => legacyIntent as unknown as RunIntent }))).resolves.toEqual({ status: 'none' });
@@ -614,5 +719,56 @@ describe('reattach', () => {
       getProcessStartedAt: () => { throw new Error('/proc read failed'); },
     }));
     expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+  });
+});
+
+describe('sweepOrphanedStatusFiles (fix round 3, Minor)', () => {
+  it('deletes every status-*.json file it is told about', () => {
+    const clearStatus = vi.fn();
+    sweepOrphanedStatusFiles({
+      statusDir: STATUS_DIR,
+      listStatusFiles: () => ['status-abc123.json', 'status-def456.json'],
+      clearStatus,
+    });
+    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-abc123.json`);
+    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-def456.json`);
+    expect(clearStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('only touches files matching this module\'s own status-*.json naming convention, ignoring anything else in the directory', () => {
+    const clearStatus = vi.fn();
+    sweepOrphanedStatusFiles({
+      statusDir: STATUS_DIR,
+      listStatusFiles: () => ['status-abc123.json', 'in-progress.json', 'README.md', '../../etc/passwd'],
+      clearStatus,
+    });
+    expect(clearStatus).toHaveBeenCalledTimes(1);
+    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-abc123.json`);
+  });
+
+  it('never throws when listStatusFiles throws', () => {
+    const clearStatus = vi.fn();
+    expect(() => sweepOrphanedStatusFiles({
+      statusDir: STATUS_DIR,
+      listStatusFiles: () => { throw new Error('ENOENT'); },
+      clearStatus,
+    })).not.toThrow();
+    expect(clearStatus).not.toHaveBeenCalled();
+  });
+
+  it('never throws when an individual clearStatus call throws — keeps sweeping the rest', () => {
+    const clearStatus = vi.fn((p: string) => { if (p.includes('abc123')) throw new Error('EACCES'); });
+    expect(() => sweepOrphanedStatusFiles({
+      statusDir: STATUS_DIR,
+      listStatusFiles: () => ['status-abc123.json', 'status-def456.json'],
+      clearStatus,
+    })).not.toThrow();
+    expect(clearStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it('does nothing when listStatusFiles does not return an array', () => {
+    const clearStatus = vi.fn();
+    sweepOrphanedStatusFiles({ statusDir: STATUS_DIR, listStatusFiles: () => null as unknown as string[], clearStatus });
+    expect(clearStatus).not.toHaveBeenCalled();
   });
 });
