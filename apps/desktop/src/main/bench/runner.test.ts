@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ensureRunner, runnerCachePath, selectRunnerArtifact, fetchRunnerRelease } from './runner';
+import { ensureRunner, runnerCachePath, selectRunnerArtifact, fetchRunnerRelease, tempDownloadPath } from './runner';
 import type { RunnerDeps } from './runner';
 import type { RunnerArtifact, RunnerRelease } from '../../shared/bench-types';
 
@@ -77,6 +77,26 @@ describe('selectRunnerArtifact', () => {
   it('returns undefined (never throws) when the array contains a garbage entry', () => {
     const garbage = [null, undefined, 42, ARTIFACT] as unknown as RunnerArtifact[];
     expect(selectRunnerArtifact(garbage, 'linux', 'amd64')).toBe(ARTIFACT);
+  });
+});
+
+describe('tempDownloadPath', () => {
+  it('builds <path>.part.<sanitized id>, contained in the same directory as path', () => {
+    expect(tempDownloadPath(CACHE_PATH, 'r0')).toBe(TEMP_PATH);
+  });
+  it('sanitizes special characters in the id', () => {
+    const p = tempDownloadPath(CACHE_PATH, 'ab/cd ef');
+    expect(p).toBe(`${CACHE_PATH}.part.ab_cd_ef`);
+    expect(p.startsWith('/home/deck/loadkit/bench/')).toBe(true);
+  });
+  it('throws on an empty id', () => {
+    expect(() => tempDownloadPath(CACHE_PATH, '')).toThrow(/invalid temp download id/);
+  });
+  it('throws on an id that sanitizes down to a traversal-shaped string', () => {
+    // Same defense as runnerCachePath's version guard, applied to the per-call random token —
+    // closes the trust asymmetry the security review flagged: a bad/adversarial randomId() must
+    // not be able to write outside the cache directory just because nothing checked it.
+    expect(() => tempDownloadPath(CACHE_PATH, '../../etc/passwd')).toThrow(/invalid temp download id|path escape/);
   });
 });
 
@@ -307,6 +327,47 @@ describe('ensureRunner', () => {
     const deps = fakeDeps({ fetchRelease: vi.fn(async () => ({ version: '', artifacts: [] })) });
     const res = await ensureRunner(deps);
     expect(res.ok).toBe(false);
+  });
+
+  // Round 3: three injected calls were found sitting outside any try/catch — since ensureRunner
+  // is async, a throw at any of them rejects the returned promise instead of resolving
+  // {ok:false}, breaking the "never rejects" contract the rest of this file already assumes.
+  // `.resolves.toEqual(...)` is the meaningful assertion in each of these: it fails loudly if the
+  // promise rejects instead of resolving, which is exactly the bug being covered.
+
+  it('never rejects when deps.exists() throws during the reuse check — falls through to a download attempt', async () => {
+    const deps = fakeDeps({
+      exists: vi.fn(() => { throw new Error('fs blew up'); }),
+      // Also fail the fallback download so the outcome is deterministic: the point under test is
+      // that exists() throwing doesn't crash ensureRunner, not that the fallback succeeds.
+      fetch: vi.fn(async () => { throw new Error('network down'); }),
+    });
+    await expect(ensureRunner(deps)).resolves.toEqual({ ok: false, error: expect.any(String) });
+  });
+
+  it('never rejects when the reuse-hit chmod throws — does not trust the file, falls through to a download attempt', async () => {
+    const deps = fakeDeps({
+      exists: vi.fn(() => true),
+      readFile: vi.fn(() => new Uint8Array([1, 2, 3])),
+      createHash: vi.fn(() => fakeHasher(GOOD_SHA)), // cache-hit digest matches
+      chmod: vi.fn(() => { throw new Error('EPERM'); }), // the reuse-hit chmod itself throws
+      fetch: vi.fn(async () => { throw new Error('network down'); }), // deterministic outcome
+    });
+    await expect(ensureRunner(deps)).resolves.toEqual({ ok: false, error: expect.any(String) });
+  });
+
+  it('never rejects when deps.randomId() throws — returns ok:false directly, without attempting a download', async () => {
+    const deps = fakeDeps({ randomId: vi.fn(() => { throw new Error('crypto unavailable'); }) });
+    const res = await ensureRunner(deps);
+    expect(res.ok).toBe(false);
+    expect(deps.fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a randomId whose value sanitizes down to a traversal-shaped temp path, without attempting a download', async () => {
+    const deps = fakeDeps({ randomId: vi.fn(() => '../../etc/passwd') });
+    const res = await ensureRunner(deps);
+    expect(res.ok).toBe(false);
+    expect(deps.fetch).not.toHaveBeenCalled();
   });
 
   it('two concurrent ensureRunner calls for the same version each get their own temp path and both end up verified', async () => {

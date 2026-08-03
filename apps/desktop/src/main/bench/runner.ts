@@ -26,9 +26,12 @@ export interface RunnerDeps {
   // failure as non-fatal to the run that just succeeded — only a future offline call is affected.
   writeCachedRelease: (release: RunnerRelease) => void;
   // A token that is DIFFERENT on every call, used to build a per-call-unique temp download path
-  // (see tempPath below) — production wiring should combine process.pid with real randomness
-  // (e.g. `${process.pid}-${randomBytes(6).toString('hex')}`) so two ensureRunner calls, even
-  // across separate processes, can never collide.
+  // (see tempDownloadPath below) — production wiring should combine process.pid with real
+  // randomness (e.g. `${process.pid}-${randomBytes(6).toString('hex')}`) so two ensureRunner
+  // calls, even across separate processes, can never collide. May throw; ensureRunner wraps the
+  // call itself, so a throwing implementation still fails closed to ok:false rather than
+  // rejecting. Its return value is sanitized and containment-checked exactly like `version` is
+  // (see tempDownloadPath) before it ever reaches a filesystem call.
   randomId: () => string;
   fetch: (url: string) => Promise<FetchResult>;
   ensureDir: (dir: string) => void;
@@ -57,6 +60,26 @@ export function runnerCachePath(version: string, home: string): string {
   const full = resolve(join(base, `rigbench-${safe}`));
   if (full !== base + sep + `rigbench-${safe}` && !full.startsWith(base + sep)) {
     throw new Error('path escape');
+  }
+  return full;
+}
+
+// Same sanitize-then-contain discipline as runnerCachePath, applied to the per-call random token
+// that builds the temp download path — closes a trust asymmetry the security review flagged:
+// `version` was already defended against a hostile/malformed value this way, but `tempPath` was
+// built by raw string concatenation with no check at all. `randomId` is a trusted internal dep
+// today, not remote data, so this isn't exploitable in practice — but a bad implementation (or a
+// future caller that wires something less trustworthy) shouldn't be able to write outside the
+// cache directory just because nothing checked.
+export function tempDownloadPath(path: string, rawId: string): string {
+  const safeId = String(rawId).replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!safeId || safeId.startsWith('.') || safeId.includes('..')) {
+    throw new Error('invalid temp download id');
+  }
+  const dir = dirname(path);
+  const full = resolve(`${path}.part.${safeId}`);
+  if (!full.startsWith(dir + sep)) {
+    throw new Error('temp download path escape');
   }
   return full;
 }
@@ -125,6 +148,41 @@ function safeRemove(path: string, deps: RunnerDeps): void {
   }
 }
 
+/** The reuse-check branch, factored out so every injected call in it (`exists`, the reuse-hit
+ *  `chmod`) is guarded in one place rather than left bare in ensureRunner's body — a throw from
+ *  any of them must fall through to a fresh, verified download, never reject the whole function.
+ *  Returns true only once the file is confirmed present, hash-matching, AND successfully
+ *  chmod +x'd; any failure along the way returns false and ensureRunner proceeds to download. */
+function tryReuseCachedBinary(path: string, expectedSha256: string, release: RunnerRelease, deps: RunnerDeps): boolean {
+  let exists: boolean;
+  try {
+    exists = deps.exists(path);
+  } catch {
+    return false;
+  }
+  if (!exists) return false;
+
+  const cachedDigest = hashCachedFile(path, deps);
+  if (!cachedDigest || cachedDigest.toLowerCase() !== expectedSha256.toLowerCase()) return false;
+
+  try {
+    // Defensive re-chmod: recovers a file that reached disk complete-and-verified but was never
+    // made executable (e.g. a crash between write and chmod). Cheap and idempotent when the file
+    // is already 0755. If THIS throws, we cannot confirm the file is actually executable, so we
+    // do not trust it — falling through to a fresh download is always safe.
+    deps.chmod(path, 0o755);
+  } catch {
+    return false;
+  }
+  // Best-effort: also clear a stray un-suffixed "<path>.part" left behind by some other
+  // process/attempt. A uniquely-suffixed "<path>.part.<id>" leftover from an interrupted download
+  // under the current scheme can't be targeted here without a directory-listing dependency this
+  // module doesn't have — that residual is disk-leak-only, not correctness.
+  safeRemove(`${path}.part`, deps);
+  persistRelease(release, deps);
+  return true;
+}
+
 /** Ensure the rigbench binary for this platform/arch is present and verified at its cache path,
  *  downloading it if necessary. Guards against RCE via a malicious/tampered download exactly as
  *  appimage.ts's downloadAppImage does: https required (checked before AND after any redirect),
@@ -148,8 +206,14 @@ function safeRemove(path: string, deps: RunnerDeps): void {
  *  every call its own randomly-suffixed temp path removes the shared buffer entirely, so this
  *  can't happen regardless of interleaving.
  *
- *  The reuse-check branch below still chmods defensively on every hit — belt-and-braces for any
- *  file that reached disk complete-and-verified but was never made executable.
+ *  The reuse check (tryReuseCachedBinary) still chmods defensively on every hit — belt-and-braces
+ *  for any file that reached disk complete-and-verified but was never made executable.
+ *
+ *  This function's contract is that it NEVER rejects, only ever resolves ok:true or ok:false —
+ *  every injected dep call that can throw (fetchRelease, readCachedRelease, exists, both chmods,
+ *  randomId, remove, ...) is wrapped so a misbehaving dependency degrades to ok:false instead of
+ *  an unhandled rejection. tempPath itself goes through the same sanitize-then-contain check as
+ *  `path` (see tempDownloadPath) before it ever reaches a filesystem call.
  *
  *  macOS returns ok:false immediately, without consulting the release feed or attempting any
  *  network call — there is no rigbench darwin build and there will not be one. */
@@ -214,24 +278,17 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   }
 
   // A cached copy whose hash already matches is reused without re-downloading.
-  if (deps.exists(path)) {
-    const cachedDigest = hashCachedFile(path, deps);
-    if (cachedDigest && cachedDigest.toLowerCase() === artifact.sha256.toLowerCase()) {
-      // Defensive re-chmod: recovers a file that reached disk complete-and-verified but was
-      // never made executable (e.g. a crash between write and chmod). Cheap and idempotent when
-      // the file is already 0755.
-      deps.chmod(path, 0o755);
-      // Best-effort: also clear a stray un-suffixed "<path>.part" left behind by some other
-      // process/attempt. A uniquely-suffixed "<path>.part.<id>" leftover from an interrupted
-      // download under the current scheme can't be targeted here without a directory-listing
-      // dependency this module doesn't have — that residual is disk-leak-only, not correctness.
-      safeRemove(`${path}.part`, deps);
-      persistRelease(release, deps);
-      return { ok: true, path };
-    }
+  if (tryReuseCachedBinary(path, artifact.sha256, release, deps)) {
+    return { ok: true, path };
   }
 
-  const tempPath = `${path}.part.${deps.randomId()}`;
+  let tempPath: string;
+  try {
+    tempPath = tempDownloadPath(path, deps.randomId());
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+
   try {
     const res = await deps.fetch(artifact.url);
     if (!res.ok) {
