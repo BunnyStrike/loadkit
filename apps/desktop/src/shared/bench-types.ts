@@ -46,3 +46,51 @@ export interface RunnerRelease {
   version: string;
   artifacts: RunnerArtifact[];
 }
+
+// The desktop's copy of rigbench's `--status-file` JSON contract (rigbench's
+// internal/gamerun/status.go, Status/Event structs — see that file's header comment for why the
+// file is written temp+rename and why events[] is cumulative). Field names are translated from the
+// wire's snake_case (`run_id`) to this codebase's camelCase convention (`runId`) by status.ts's
+// parser; nothing here is serialized back out, so there is no round-trip concern.
+//
+// Lives here rather than status.ts alone because run.ts's BenchmarkOutcome (below) is exposed to
+// the renderer over IPC (Task 7), and bench-types.ts is the shared, Electron-free home for every
+// type that crosses that boundary — same reasoning as BenchmarkTarget/RunnerRelease above.
+export interface StatusEvent {
+  at: string;
+  kind: string;
+  detail?: string;
+}
+
+export interface StatusSnapshot {
+  runId: string;
+  phase: string;
+  terminal: boolean;
+  ok: boolean;
+  error?: string;
+  events: StatusEvent[];
+}
+
+// One sealed bundle produced by a run, as recovered from a terminal, ok:true status snapshot's
+// events[] (see status.ts's deriveOutcome / extractBundles). A single-pass run produces one; a
+// multi-pass ladder run (e.g. a standalone_benchmark's rungs) can produce several — the array
+// carries all of them rather than collapsing to "the last one", so a caller can tell "one pass" from
+// "several" (the honesty rule "one pass is not three" — see Task 7).
+//
+// runId here is the SEALED BUNDLE's own run id (import-<device>-<platform>-<workload>-p<N>-<hash>,
+// also the bundle's directory name and sqlite index key — rigbench's `pass_imported` event detail),
+// distinct from StatusSnapshot.runId, which names the whole gamerun invocation, not any one bundle.
+export interface SealedBundle {
+  runId: string;
+  bundleHash: string;
+}
+
+// What a benchmark run resolved to, once Loadkit's renderer is back and it has read the status file
+// exactly once. Deliberately only these four kinds — see the status-file semantics in run.ts's
+// header comment for why each case maps here and nowhere else. Every path a run can take fails
+// toward 'unknown' or 'abandoned' rather than toward fabricating a result.
+export type BenchmarkOutcome =
+  | { kind: 'unknown' }
+  | { kind: 'abandoned' }
+  | { kind: 'failed'; error: string; events: StatusEvent[] }
+  | { kind: 'success'; runId: string; bundles: SealedBundle[]; events: StatusEvent[] };
