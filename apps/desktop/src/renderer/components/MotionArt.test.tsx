@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MotionArt } from './MotionArt';
 
@@ -65,22 +65,37 @@ describe('MotionArt', () => {
   });
 
   it('plays when the battery is below the threshold but charging', async () => {
-    (navigator as any).getBattery = vi.fn().mockResolvedValue({
+    // The desired end state (video present) is identical to the initial default state
+    // (ok=true before getBattery() resolves), so simply asserting presence can pass by
+    // accident before the mocked promise ever settles. `addEventListener` is only called
+    // inside the `.then()` handler, AFTER `update()` has run — so waiting for it proves the
+    // real charging-exemption branch actually executed, not that we asserted too early.
+    const battery = {
       level: LOW_BATTERY_THRESHOLD - 0.1,
       charging: true,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),
-    });
+    };
+    (navigator as any).getBattery = vi.fn().mockResolvedValue(battery);
     render(<MotionArt name="Doom" kind="hero-wide" art={withMotion} active />);
-    await waitFor(() => expect(screen.getByTestId('motion')).toBeInTheDocument());
+    await waitFor(() => expect(battery.addEventListener).toHaveBeenCalled());
+    expect(screen.getByTestId('motion')).toBeInTheDocument();
   });
 
   it('stays permissive (plays) when getBattery rejects', async () => {
+    // Same "end state equals initial state" trap as above, but the reject path has no
+    // observable side effect to wait on (the .catch() body is a deliberate no-op) — so instead
+    // we flush the entire microtask queue via a macrotask boundary (setTimeout 0 always runs
+    // after every currently-queued microtask, however many .then()/.catch() hops are chained)
+    // before asserting. A single `await Promise.resolve()` is NOT enough here: it only
+    // advances one microtask tick, and this rejection passes through two chained handlers
+    // (`.then(onFulfilled).catch(onRejected)`) before `useBatteryOk` would (incorrectly) call
+    // setOk — verified by mutation, see task-9-report.md.
     (navigator as any).getBattery = vi.fn().mockRejectedValue(new Error('unsupported'));
     render(<MotionArt name="Doom" kind="hero-wide" art={withMotion} active />);
-    // No transition to wait for here — the point is it never flips to disabled — so give any
-    // pending microtask a turn, then assert the video is still there.
-    await Promise.resolve();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
     expect(screen.getByTestId('motion')).toBeInTheDocument();
   });
 });
