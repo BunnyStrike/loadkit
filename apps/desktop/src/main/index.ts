@@ -29,11 +29,10 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createEvdevGamepadReader } from './gamepad/index';
-import { readLibraryCache } from './steam/librarycache';
-import { resolveArtForEntry } from './art/resolve';
 import { walk } from './art/walk';
+import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
-import type { InstallProgress, LibraryData, LibraryGame } from '../shared/types';
+import type { InstallProgress, LibraryData } from '../shared/types';
 import type { QueuedWrite } from './library';
 
 const REMOTE_URL_RE = /^https?:\/\//i;
@@ -215,51 +214,13 @@ function artCacheDir(): string {
   return join(app.getPath('userData'), 'loadkit', 'art-cache');
 }
 
-/** Enrich each installed game's art with its local Steam library-cache art (see the precedence
- *  comment in art/resolve.ts). Only GameEntry carries a steamAppId — AppEntry (web shortcuts
- *  like Netflix) never does, so this is correctly a no-op for them; it never touches the
- *  separate getCatalog/AppEntry path at all. A missing Steam install, or an installed game with
- *  no catalog row or no steamAppId, is left exactly as joinLibrary produced it. */
-async function enrichLibraryArt(library: LibraryGame[], steamRoot: string | null): Promise<LibraryGame[]> {
-  if (!steamRoot) return library;
-  const cacheDir = join(steamRoot, 'appcache', 'librarycache');
-  const cacheDeps = { walk, mtime: (p: string) => statSync(p).mtimeMs };
-  // The community art source stays OFF until SteamGridDB's API terms have been read (see
-  // art/resolve.ts) — this is never actually called today. It throws rather than being
-  // omitted because ArtContext requires it, and resolveArtForEntry already treats a failed
-  // fetch as "this kind can't be resolved," never fatal.
-  const fetchToCache = async (): Promise<string> => {
-    throw new Error('community art source is not wired up yet');
-  };
-  return Promise.all(
-    library.map(async (entry) => {
-      const appId = entry.game?.steamAppId;
-      if (!entry.game || !appId) return entry;
-      // Per-entry isolation, not a try/catch around the whole Promise.all: Steam actively
-      // writes and replaces this exact directory while its client (and this app) may be
-      // running, so a file walk() just listed can vanish before readLibraryCache's later
-      // statSync reads its mtime — a real race, not a hypothetical. Left uncaught, that throw
-      // would reject this ONE array entry's promise, which Promise.all turns into a total
-      // failure for EVERY game, not just the one that raced. art/resolve.ts already states the
-      // house rule for this feature ("A failed art fetch is never fatal — the tile falls back
-      // to initials") — this is the same rule applied to the Steam-cache branch, which unlike
-      // the community-fetch branch had nothing catching its throw.
-      try {
-        const cache = readLibraryCache(cacheDir, appId, cacheDeps);
-        const art = await resolveArtForEntry(entry.game.art, {
-          steamAppId: appId,
-          cache,
-          fetchToCache,
-          communityEnabled: false,
-        });
-        return { ...entry, game: { ...entry.game, art } };
-      } catch (err) {
-        console.warn(`[loadkit] steam-cache art lookup failed for "${entry.game.name}" (${appId})`, err);
-        return entry;
-      }
-    }),
-  );
-}
+// The community art source stays OFF until SteamGridDB's API terms have been read (see
+// art/resolve.ts) — this is never actually called today. It throws rather than being omitted
+// because ArtContext requires it, and resolveArtForEntry already treats a failed fetch as "this
+// kind can't be resolved," never fatal.
+const fetchToCache = async (): Promise<string> => {
+  throw new Error('community art source is not wired up yet');
+};
 
 // Must run before the app's `ready` event fires — Electron only accepts privileged-scheme
 // registration up to that point (see art/protocol.ts). This is a synchronous, side-effecting
@@ -300,7 +261,9 @@ else {
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
       const library = joinLibrary(installed, games, deviceClass);
-      return enrichLibraryArt(library, root);
+      if (!root) return library;
+      const cacheDir = join(root, 'appcache', 'librarycache');
+      return enrichLibraryArt(library, cacheDir, { walk, mtime: (p) => statSync(p).mtimeMs, fetchToCache });
     });
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));

@@ -37,24 +37,40 @@ describe('resolvePathForUrl', () => {
     expect(resolvePathForUrl('file:///etc/passwd', ['/steam/librarycache'])).toBeNull();
   });
 
-  // Multiple leading slashes ('////etc/passwd') is a classic path-vs-authority confusion:
-  // some parsers treat the extra slash as introducing an authority (host) component and only
-  // check the remainder against the allowlist. Here the WHATWG URL parser leaves the host
-  // empty (no authority was actually present) and folds the doubled slash into the pathname
-  // ('//etc/passwd'), which `normalize()` then collapses to '/etc/passwd' before the root
-  // check runs — so it's rejected the same as any other out-of-root path, not smuggled through.
+  // Multiple leading slashes ('////etc/passwd') is a classic path-vs-authority confusion in
+  // some URL-consuming code: the extra slash gets misread as introducing an authority (host)
+  // component, and only the remainder after it gets checked against the allowlist — sometimes
+  // opening a bypass if that remainder is then treated as relative to something unexpected.
+  // Traced in a Node REPL: here the WHATWG URL parser reads the run of leading slashes as an
+  // (empty) authority marker and folds everything else into the pathname as-is — no host is
+  // introduced, and nothing is stripped or reinterpreted relative to a new root. The resulting
+  // decoded path ('//etc/passwd') simply never starts with the allowed root, exactly like the
+  // plain out-of-root case above — `normalize()`'s collapsing of the doubled slash is NOT what
+  // decides this one; the plain root-prefix check already fails on the un-normalized value.
+  // This test exists to confirm multiple leading slashes are not a distinct bypass route of
+  // their own, not because any specific line of the guard has to work harder to stop it.
   it('REFUSES multi-slash traversal ("////etc/passwd")', () => {
     expect(resolvePathForUrl('loadkit-art:////etc/passwd', ['/steam/librarycache'])).toBeNull();
   });
 
   // A non-empty host/authority component ('loadkit-art://evil-host/...') is attacker-controlled
   // and never checked against anything — if it were silently ignored and only the pathname
-  // compared, this would be a free bypass. It isn't: resolvePathForUrl reconstructs a `file:`
-  // URL from the parsed href (including whatever host was present) before calling
+  // compared, this would be a free bypass. The pathname here MUST be one that would otherwise
+  // pass (i.e. sits under the allowed root) — pairing a spoofed host with an already-out-of-root
+  // path (e.g. '/etc/passwd') would pass for a reason unrelated to host handling, since a
+  // pathname-only implementation that ignores the host entirely would ALSO reject it, and the
+  // test would keep passing even if host validation were deleted. Confirmed the contrapositive
+  // in a Node REPL: a stripped-down guard that reads only `parsed.pathname` (never touching
+  // `.host`) correctly rejects `loadkit-art://evil-host/etc/passwd` (out of root either way) but
+  // WRONGLY SERVES `loadkit-art://evil-host/steam/librarycache/620/logo.png` (in-root pathname,
+  // spoofed host ignored) — that second URL is the one that actually exercises host handling,
+  // so it's the one pinned here. The real guard rejects it because resolvePathForUrl
+  // reconstructs a `file:` URL from the parsed href (host included) before calling
   // `fileURLToPath`, and `file:` URLs are only valid with an empty or 'localhost' host — Node
-  // throws `ERR_INVALID_FILE_URL_HOST` for anything else, which is caught and rejected here.
-  it('REFUSES a URL with a non-empty host/authority component', () => {
-    expect(resolvePathForUrl('loadkit-art://evil-host/etc/passwd', ['/steam/librarycache'])).toBeNull();
+  // throws `ERR_INVALID_FILE_URL_HOST` for anything else, caught and rejected here.
+  it('REFUSES a spoofed host paired with an otherwise-valid in-root pathname', () => {
+    expect(resolvePathForUrl('loadkit-art://evil-host/steam/librarycache/620/logo.png',
+      ['/steam/librarycache'])).toBeNull();
   });
 
   // Backslashes are NOT a path separator to the WHATWG URL parser for an arbitrary scheme —
