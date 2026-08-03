@@ -1,5 +1,22 @@
-import { describe, expect, it } from 'vitest';
-import { LOADKIT_ART_SCHEME, artUrlFor, resolvePathForUrl, resolveRealPathForUrl } from './protocol';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  LOADKIT_ART_SCHEME, artUrlFor, registerArtProtocol, resolvePathForUrl, resolveRealPathForUrl,
+} from './protocol';
+
+// Electron is not loadable in a plain vitest process; only `protocol.handle` and `net.fetch` are
+// touched, and the point of the wiring test below is WHICH guard the handler calls, so a
+// recording double is enough.
+const handlers = new Map<string, (req: { url: string }) => Response | Promise<Response>>();
+const netFetch = vi.fn(async (url: string) => new Response(`bytes of ${url}`, { status: 200 }));
+vi.mock('electron', () => ({
+  protocol: {
+    handle: (scheme: string, handler: (req: { url: string }) => Response | Promise<Response>) => {
+      handlers.set(scheme, handler);
+    },
+    registerSchemesAsPrivileged: vi.fn(),
+  },
+  net: { fetch: (url: string) => netFetch(url) },
+}));
 
 describe('resolvePathForUrl', () => {
   it('serves a file inside an allowed root', () => {
@@ -144,6 +161,45 @@ describe('resolveRealPathForUrl (symlink escape defense-in-depth)', () => {
       { realpath: () => { called = true; return '/etc/passwd'; } },
     )).toBeNull();
     expect(called).toBe(false);
+  });
+});
+
+// Test-integrity gap found by mutation on the whole-branch review: BOTH guards are exported and
+// both are exhaustively tested above, but nothing pinned which one the request handler actually
+// calls. Swapping the serving path to the lexical `resolvePathForUrl` drops the symlink-escape
+// defense — a file-disclosure regression — and left all 32 art tests green. These two tests pin
+// the wiring itself, by making the LEXICAL and REAL answers disagree: a path that is in-root
+// lexically but whose realpath escapes. Only a handler on the realpath-checking variant 404s it.
+describe('registerArtProtocol (the guard the handler actually serves through)', () => {
+  const ROOTS = ['/steam/librarycache'];
+  const IN_ROOT = 'loadkit-art:///steam/librarycache/620/logo.png';
+
+  beforeEach(() => {
+    handlers.clear();
+    netFetch.mockClear();
+  });
+
+  it('404s a symlink inside the root that resolves OUTSIDE it, and serves no bytes', async () => {
+    registerArtProtocol(ROOTS, { realpath: () => '/etc/passwd' });
+    const handler = handlers.get(LOADKIT_ART_SCHEME)!;
+    // Sanity: this URL passes the LEXICAL guard, so a 404 here can only come from the realpath
+    // re-check — otherwise the test would pass for the wrong reason (already out of root).
+    expect(resolvePathForUrl(IN_ROOT, ROOTS)).toBe('/steam/librarycache/620/logo.png');
+
+    const res = await handler({ url: IN_ROOT });
+    expect(res.status).toBe(404);
+    expect(netFetch).not.toHaveBeenCalled();
+  });
+
+  it('serves the REAL (symlink-resolved) path, not the requested one', async () => {
+    // The link resolves to a different, still-allowed file: the bytes fetched must be the
+    // resolved target, proving the handler serves what the realpath guard returned.
+    registerArtProtocol(ROOTS, { realpath: () => '/steam/librarycache/620/real.png' });
+    const handler = handlers.get(LOADKIT_ART_SCHEME)!;
+
+    const res = await handler({ url: IN_ROOT });
+    expect(res.status).toBe(200);
+    expect(netFetch).toHaveBeenCalledWith('file:///steam/librarycache/620/real.png');
   });
 });
 

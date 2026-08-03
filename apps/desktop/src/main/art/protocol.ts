@@ -106,10 +106,21 @@ export function registerArtProtocolScheme(): void {
 
 /** Must run after the app is ready. Serves a resolved path via `net.fetch` on its `file://`
  *  form (Electron's documented pattern — correct content-type/streaming for free) and returns a
- *  plain 404 `Response` for anything the guard rejects, never throwing out of the handler. */
-export function registerArtProtocol(allowedRoots: string[]): void {
+ *  plain 404 `Response` for anything the guard rejects, never throwing out of the handler.
+ *
+ *  WHICH guard this calls is the security decision, not an implementation detail: the guards
+ *  below are both exported and both thoroughly tested, but only `resolveRealPathForUrl` follows
+ *  symlinks, and it is this wiring that decides which one actually serves bytes. Downgrading
+ *  this line to the lexical `resolvePathForUrl` drops the symlink-escape defense entirely while
+ *  every guard unit test stays green — so `registerArtProtocol` itself is tested, with `realpath`
+ *  injectable purely so that test can drive a symlink escape without touching a real filesystem.
+ *  Production callers pass nothing and get `fs.realpathSync`. */
+export function registerArtProtocol(
+  allowedRoots: string[],
+  deps: { realpath: (p: string) => string } = { realpath: (p) => realpathSync(p) },
+): void {
   protocol.handle(LOADKIT_ART_SCHEME, (request) => {
-    const path = resolveRealPathForUrl(request.url, allowedRoots);
+    const path = resolveRealPathForUrl(request.url, allowedRoots, deps);
     if (!path) return new Response('Not Found', { status: 404 });
     return net.fetch(pathToFileURL(path).toString());
   });
