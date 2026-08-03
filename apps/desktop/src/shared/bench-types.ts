@@ -24,3 +24,25 @@ export interface BenchmarkTarget {
   verifiedBuildLabel?: string;
   buildMismatchPolicy: 'refuse' | 'warn';
 }
+
+// The desktop's copy of the wire shape served by GET /api/v1/runner-release (loadkit-catalog's
+// Task 2 route, RunnerReleaseResponse in that file). Re-declared rather than imported across apps
+// — same convention and same reasons as BenchmarkTarget above.
+//
+// `platform` is deliberately 'linux' | 'windows' only — no 'darwin'. There is no rigbench darwin
+// build and there never will be; runner.ts's ensureRunner returns ok:false on macOS before this
+// feed is ever consulted, so the enum simply has no macOS value to offer.
+export type RunnerPlatform = 'linux' | 'windows';
+export type RunnerArch = 'amd64' | 'arm64';
+
+export interface RunnerArtifact {
+  platform: RunnerPlatform;
+  arch: RunnerArch;
+  url: string;
+  sha256: string;
+}
+
+export interface RunnerRelease {
+  version: string;
+  artifacts: RunnerArtifact[];
+}
