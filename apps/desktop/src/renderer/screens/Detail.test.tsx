@@ -161,7 +161,7 @@ describe('Detail', () => {
     expect(screen.queryByTestId('detail-hero-logo')).toBeNull();
   });
 
-  it('renders the hero banner and honors the logo anchor', () => {
+  it('renders the hero banner with the logo image wired up', () => {
     const heroEntry = {
       id: 'doom', name: 'Doom', url: 'x', category: 'Games',
       art: {
@@ -177,19 +177,27 @@ describe('Detail', () => {
     };
     render(<Detail entry={heroEntry as any} onBack={() => {}} />);
     expect(screen.getByTestId('detail-hero')).toBeInTheDocument();
-    const logo = screen.getByTestId('detail-hero-logo');
-    expect(logo).toHaveAttribute('src', 'https://cdn/logo.png');
-    expect(logo.parentElement?.className).toContain('items-start');
-    expect(logo.parentElement?.className).toContain('justify-start');
+    expect(screen.getByTestId('detail-hero-logo')).toHaveAttribute('src', 'https://cdn/logo.png');
   });
 
-  it('defaults the logo anchor to bottom-left when the asset has none', () => {
+  // The anchor is load-bearing by design: Steam caches a *trimmed* logo whose height varies per
+  // title (measured 640×360, 640×191, 640×74 for different games — not a fixed canvas), so a
+  // silently wrong mapping here would misplace logos with nothing to catch it. Covers all 5 real
+  // Payload enum values (apps/loadkit-catalog's enum_assets_anchor) plus the absent-anchor default.
+  it.each([
+    ['UpperLeft', 'items-start', 'justify-start'],
+    ['CenterCenter', 'items-center', 'justify-center'],
+    ['UpperCenter', 'items-start', 'justify-center'],
+    ['BottomCenter', 'items-end', 'justify-center'],
+    ['BottomLeft', 'items-end', 'justify-start'],
+    [undefined, 'items-end', 'justify-start'], // absent anchor defaults to BottomLeft
+  ])('positions the logo for anchor=%s', (anchor, expectedVertical, expectedHorizontal) => {
     const heroEntry = {
       id: 'doom', name: 'Doom', url: 'x', category: 'Games',
       art: {
         'cover-2:3': { url: 'c' },
         'hero-wide': { url: 'https://cdn/h.jpg' },
-        'logo-transparent': { url: 'https://cdn/logo.png' },
+        'logo-transparent': { url: 'https://cdn/logo.png', ...(anchor ? { anchor } : {}) },
       },
     };
     (window as any).loadkit = {
@@ -199,7 +207,7 @@ describe('Detail', () => {
     };
     render(<Detail entry={heroEntry as any} onBack={() => {}} />);
     const logo = screen.getByTestId('detail-hero-logo');
-    expect(logo.parentElement?.className).toContain('items-end');
-    expect(logo.parentElement?.className).toContain('justify-start');
+    expect(logo.parentElement?.className).toContain(expectedVertical);
+    expect(logo.parentElement?.className).toContain(expectedHorizontal);
   });
 });
