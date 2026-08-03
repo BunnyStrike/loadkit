@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { startBenchmark, reattach, intentFilePath } from './run';
+import { startBenchmark, reattach, intentFilePath, uniqueStatusPath } from './run';
 import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent } from './run';
 import type { BenchmarkTarget } from '../../shared/bench-types';
 import type { StatusSnapshot } from './status';
@@ -15,11 +15,15 @@ const target: BenchmarkTarget = {
   buildMismatchPolicy: 'warn',
 };
 
-/** A fake spawned child: a real EventEmitter (so `.on('exit', ...)` / `.emit('exit', ...)` behave
- *  exactly like node's ChildProcess) plus the pid/unref surface RigbenchChild declares. */
-// `pid: null` (as opposed to omitted/undefined, which triggers the default) means "this fake child
-// reports no pid at all" — used by the one test that needs a child indistinguishable from a spawn
-// whose ChildProcess.pid comes back undefined.
+const STATUS_DIR = '/home/deck/loadkit/bench/status';
+// fakeDeps' default randomId always returns 'r0', so this is the deterministic default status path.
+const STATUS_PATH = uniqueStatusPath(STATUS_DIR, 'r0');
+
+/** A fake spawned child: a real EventEmitter (so `.on('exit'|'error', ...)` / `.emit(...)` behave
+ *  exactly like node's ChildProcess) plus the pid/unref surface RigbenchChild declares.
+ *  `pid: null` (as opposed to omitted/undefined, which triggers the default) means "this fake child
+ *  reports no pid at all" — used by the tests that need a child indistinguishable from a spawn
+ *  whose ChildProcess.pid comes back undefined. */
 function fakeChild(pid: number | null = 4242): RigbenchChild & { emit: EventEmitter['emit'] } {
   const ee = new EventEmitter() as unknown as RigbenchChild & EventEmitter;
   if (pid !== null) ee.pid = pid;
@@ -28,7 +32,7 @@ function fakeChild(pid: number | null = 4242): RigbenchChild & { emit: EventEmit
 }
 
 const TERMINAL_SUCCESS: StatusSnapshot = {
-  runId: 'gamerun-1',
+  runId: 'alien-isolation-1700000000',
   phase: 'done',
   terminal: true,
   ok: true,
@@ -38,17 +42,27 @@ const TERMINAL_SUCCESS: StatusSnapshot = {
   ],
 };
 
+// Same shape as TERMINAL_SUCCESS but for a DIFFERENT game's invocation — used to prove a stale/
+// foreign snapshot is never trusted, no matter how it ended up at the path we read.
+const FOREIGN_TERMINAL_SUCCESS: StatusSnapshot = {
+  ...TERMINAL_SUCCESS,
+  runId: 'some-other-game-1699999999',
+};
+
 function fakeDeps(over: Partial<RunDeps> = {}): RunDeps {
   return {
     destroyWindow: vi.fn(),
     createWindow: vi.fn(),
     spawn: vi.fn(() => fakeChild()),
     readStatus: vi.fn(() => null),
+    clearStatus: vi.fn(),
     readIntent: vi.fn(() => null),
     writeIntent: vi.fn(),
+    now: vi.fn(() => 1_000_000),
+    randomId: vi.fn(() => 'r0'),
     command: '/home/deck/loadkit/bench/rigbench-0.4.2',
-    args: ['gamerun', '--status-file', '/home/deck/loadkit/bench/status.json'],
-    statusPath: '/home/deck/loadkit/bench/status.json',
+    buildArgs: vi.fn((statusPath: string) => ['gamerun', '--status-file', statusPath]),
+    statusDir: STATUS_DIR,
     ...over,
   };
 }
@@ -59,6 +73,23 @@ describe('intentFilePath', () => {
   });
 });
 
+describe('uniqueStatusPath', () => {
+  it('builds <statusDir>/status-<id>.json, contained under statusDir', () => {
+    expect(uniqueStatusPath(STATUS_DIR, 'abc123')).toBe(`${STATUS_DIR}/status-abc123.json`);
+  });
+  it('sanitizes special characters in the id', () => {
+    const p = uniqueStatusPath(STATUS_DIR, 'ab/cd ef');
+    expect(p).toBe(`${STATUS_DIR}/status-ab_cd_ef.json`);
+    expect(p.startsWith(`${STATUS_DIR}/`)).toBe(true);
+  });
+  it('throws on an empty id', () => {
+    expect(() => uniqueStatusPath(STATUS_DIR, '')).toThrow(/invalid status file id/);
+  });
+  it('throws on an id that sanitizes down to a traversal-shaped string', () => {
+    expect(() => uniqueStatusPath(STATUS_DIR, '../../etc/passwd')).toThrow(/invalid status file id|status path escape/);
+  });
+});
+
 describe('startBenchmark — sequencing', () => {
   it('destroys the window BEFORE spawning', async () => {
     const order: string[] = [];
@@ -66,26 +97,36 @@ describe('startBenchmark — sequencing', () => {
       destroyWindow: () => { order.push('destroy'); },
       spawn: vi.fn((..._args) => { order.push('spawn'); return fakeChild(); }),
     });
-    const child = deps.spawn as ReturnType<typeof vi.fn>;
+    const spawnMock = deps.spawn as ReturnType<typeof vi.fn>;
     const promise = startBenchmark(target, deps);
-    // startBenchmark runs synchronously up to its first await (waitForExit), so by now spawn has
+    // startBenchmark runs synchronously up to its first await (waitForChild), so by now spawn has
     // already been called and we can resolve the child to let the promise finish.
-    (child.mock.results[0].value as RigbenchChild & EventEmitter).emit('exit', 0, null);
+    (spawnMock.mock.results[0].value as RigbenchChild & EventEmitter).emit('exit', 0, null);
     await promise;
     expect(order).toEqual(['destroy', 'spawn']);
   });
 
-  it('spawns detached with ignored stdio, and unrefs the child', async () => {
+  it('clears any stale file at the fresh status path BEFORE spawning', async () => {
+    const order: string[] = [];
+    const clearStatus = vi.fn((p: string) => { order.push(`clear:${p}`); });
+    const spawn = vi.fn(() => { order.push('spawn'); return fakeChild(); });
+    const promise = startBenchmark(target, fakeDeps({ clearStatus, spawn }));
+    (spawn.mock.results[0].value as RigbenchChild & EventEmitter).emit('exit', 0, null);
+    await promise;
+    expect(order).toEqual([`clear:${STATUS_PATH}`, 'spawn']);
+  });
+
+  it('spawns detached with ignored stdio, using the fresh status path from buildArgs, and unrefs the child', async () => {
     const child = fakeChild();
     const spawn = vi.fn(() => child);
     const promise = startBenchmark(target, fakeDeps({ spawn }));
-    expect(spawn).toHaveBeenCalledWith(expect.any(String), expect.any(Array), { detached: true, stdio: 'ignore' });
+    expect(spawn).toHaveBeenCalledWith('/home/deck/loadkit/bench/rigbench-0.4.2', ['gamerun', '--status-file', STATUS_PATH], { detached: true, stdio: 'ignore' });
     expect(child.unref).toHaveBeenCalled();
     child.emit('exit', 0, null);
     await promise;
   });
 
-  it('never polls while the run is in flight: no setTimeout/setInterval between spawn and child exit', async () => {
+  it('never polls while the run is in flight: no setTimeout/setInterval between spawn and the child settling', async () => {
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
     const child = fakeChild();
@@ -125,7 +166,7 @@ describe('startBenchmark — status-file semantics', () => {
   });
 
   it('treats terminal:false as abandoned', async () => {
-    const out = await run(() => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }));
+    const out = await run(() => ({ runId: 'alien-isolation-x', phase: 'capture_window', terminal: false, ok: false, events: [] }));
     expect(out.kind).toBe('abandoned');
   });
 
@@ -138,7 +179,7 @@ describe('startBenchmark — status-file semantics', () => {
     const out = await run(() => TERMINAL_SUCCESS);
     expect(out).toEqual({
       kind: 'success',
-      runId: 'gamerun-1',
+      runId: 'alien-isolation-1700000000',
       bundles: [{ runId: 'bundle-1', bundleHash: 'h'.repeat(64) }],
       events: TERMINAL_SUCCESS.events,
     });
@@ -146,7 +187,7 @@ describe('startBenchmark — status-file semantics', () => {
 
   it('surfaces the error and events tail on a terminal failure', async () => {
     const out = await run(() => ({
-      runId: 'x', phase: 'failed', terminal: true, ok: false, error: 'launcher never cleared',
+      runId: 'alien-isolation-x', phase: 'failed', terminal: true, ok: false, error: 'launcher never cleared',
       events: [{ at: 't', kind: 'error', detail: 'launcher never cleared' }],
     }));
     expect(out).toEqual({
@@ -155,24 +196,31 @@ describe('startBenchmark — status-file semantics', () => {
       events: [{ at: 't', kind: 'error', detail: 'launcher never cleared' }],
     });
   });
+
+  it("CRITICAL 1 — a stale/foreign snapshot (run_id from a different invocation) is never accepted as this run's result, even terminal:true ok:true", async () => {
+    const out = await run(() => FOREIGN_TERMINAL_SUCCESS);
+    expect(out.kind).toBe('unknown');
+  });
 });
 
 describe('startBenchmark — run intent', () => {
-  it('persists intent (target slug + status path) before destroying the window, then clears it after reading the status file', async () => {
+  it('persists intent (target slug + recipe id + fresh status path) before destroying the window, then updates it with pid+startedAt, then clears it after reading the status file', async () => {
     const writeIntent = vi.fn();
     const child = fakeChild(4242);
     const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent, readStatus: () => TERMINAL_SUCCESS }));
     // First call: written before spawn, pid not yet known.
-    expect(writeIntent).toHaveBeenNthCalledWith(1, { targetSlug: 'alien-isolation', statusPath: '/home/deck/loadkit/bench/status.json' });
-    // Second call: updated with the child's pid once spawn returns.
-    expect(writeIntent).toHaveBeenNthCalledWith(2, { targetSlug: 'alien-isolation', statusPath: '/home/deck/loadkit/bench/status.json', pid: 4242 });
+    expect(writeIntent).toHaveBeenNthCalledWith(1, { targetSlug: 'alien-isolation', recipeId: 'alien-isolation', statusPath: STATUS_PATH });
+    // Second call: updated with the child's pid + a start-time stamp once spawn returns.
+    expect(writeIntent).toHaveBeenNthCalledWith(2, {
+      targetSlug: 'alien-isolation', recipeId: 'alien-isolation', statusPath: STATUS_PATH, pid: 4242, startedAt: 1_000_000,
+    });
     child.emit('exit', 0, null);
     await promise;
     // Final call: cleared once the run is resolved.
     expect(writeIntent).toHaveBeenLastCalledWith(null);
   });
 
-  it('does not write a pid update when the spawned child reports no pid', async () => {
+  it('does not write a pid/startedAt update when the spawned child reports no pid', async () => {
     const writeIntent = vi.fn();
     const child = fakeChild(null);
     const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent }));
@@ -180,6 +228,68 @@ describe('startBenchmark — run intent', () => {
     child.emit('exit', 0, null);
     await promise;
     expect(writeIntent).toHaveBeenLastCalledWith(null);
+  });
+
+  it('does not write a pid update when child.pid is a throwing getter (guarded, never crashes)', async () => {
+    const writeIntent = vi.fn();
+    const child = fakeChild(null);
+    Object.defineProperty(child, 'pid', { get() { throw new Error('pid getter blew up'); } });
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent }));
+    expect(writeIntent).toHaveBeenCalledTimes(1);
+    child.emit('exit', 0, null);
+    await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'unknown' }));
+    expect(writeIntent).toHaveBeenLastCalledWith(null);
+  });
+});
+
+describe('startBenchmark — window restoration (Important 3)', () => {
+  it('retries createWindow and succeeds without flagging windowRestoreFailed', async () => {
+    const child = fakeChild();
+    let attempts = 0;
+    const createWindow = vi.fn(() => {
+      attempts += 1;
+      if (attempts < 2) throw new Error('transient Electron hiccup');
+    });
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), createWindow, readStatus: () => TERMINAL_SUCCESS }));
+    child.emit('exit', 0, null);
+    const out = await promise;
+    expect(createWindow).toHaveBeenCalledTimes(2);
+    expect(out.windowRestoreFailed).toBeUndefined();
+    expect(out.kind).toBe('success');
+  });
+
+  it('surfaces windowRestoreFailed when every retry still throws, and still resolves (never rejects)', async () => {
+    const child = fakeChild();
+    const createWindow = vi.fn(() => { throw new Error('display gone'); });
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), createWindow, readStatus: () => TERMINAL_SUCCESS }));
+    child.emit('exit', 0, null);
+    const out = await promise;
+    expect(createWindow.mock.calls.length).toBeGreaterThan(1);
+    expect(out).toEqual(expect.objectContaining({ kind: 'success', windowRestoreFailed: true }));
+  });
+});
+
+describe('startBenchmark — async spawn failure (Critical 2)', () => {
+  it('an asynchronous "error" event (EACCES/EAGAIN/ENOMEM-style) settles the wait, recreates the window, clears intent, and resolves failed — never hangs', async () => {
+    const child = fakeChild();
+    const createWindow = vi.fn();
+    const writeIntent = vi.fn();
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), createWindow, writeIntent }));
+    child.emit('error', new Error('EACCES'));
+    const out = await promise;
+    expect(out.kind).toBe('failed');
+    expect(out.kind === 'failed' && out.error).toMatch(/EACCES/);
+    expect(createWindow).toHaveBeenCalledTimes(1);
+    expect(writeIntent).toHaveBeenLastCalledWith(null);
+  });
+
+  it('does not read the status file when the child reports "error" instead of "exit"', async () => {
+    const child = fakeChild();
+    const readStatus = vi.fn(() => TERMINAL_SUCCESS);
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), readStatus }));
+    child.emit('error', new Error('EACCES'));
+    await promise;
+    expect(readStatus).not.toHaveBeenCalled();
   });
 });
 
@@ -194,7 +304,20 @@ describe('startBenchmark — never rejects, even when injected deps throw', () =
     expect(out.kind).toBe('failed');
   });
 
-  it('recreates the window and returns failed when spawn throws', async () => {
+  it('recreates the window and returns failed when buildArgs throws, without ever spawning', async () => {
+    const createWindow = vi.fn();
+    const spawn = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({
+      buildArgs: () => { throw new Error('could not resolve recipe dir'); },
+      createWindow,
+      spawn,
+    }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(createWindow).toHaveBeenCalledTimes(1);
+    expect(out.kind).toBe('failed');
+  });
+
+  it('recreates the window and returns failed when spawn throws synchronously', async () => {
     const createWindow = vi.fn();
     const out = await startBenchmark(target, fakeDeps({
       spawn: () => { throw new Error('ENOENT: rigbench binary missing'); },
@@ -215,21 +338,12 @@ describe('startBenchmark — never rejects, even when injected deps throw', () =
     await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'success' }));
   });
 
-  it('never rejects when createWindow throws after the child exits', async () => {
-    const child = fakeChild();
-    const promise = startBenchmark(target, fakeDeps({
-      spawn: vi.fn(() => child),
-      createWindow: () => { throw new Error('display gone'); },
-      readStatus: () => TERMINAL_SUCCESS,
-    }));
-    child.emit('exit', 0, null);
-    await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'success' }));
-  });
-
-  it('never hangs when the spawned child.on throws instead of registering a listener', async () => {
+  it('never hangs when the spawned child.on throws instead of registering a listener — resolves failed, window restored', async () => {
+    const createWindow = vi.fn();
     const badChild = { pid: 1, unref: vi.fn(), on: () => { throw new Error('not an emitter'); } } as unknown as RigbenchChild;
-    const out = await startBenchmark(target, fakeDeps({ spawn: vi.fn(() => badChild) }));
-    expect(out.kind).toBe('unknown');
+    const out = await startBenchmark(target, fakeDeps({ spawn: vi.fn(() => badChild), createWindow }));
+    expect(out.kind).toBe('failed');
+    expect(createWindow).toHaveBeenCalledTimes(1);
   });
 
   it('never rejects when child.unref throws', async () => {
@@ -239,6 +353,32 @@ describe('startBenchmark — never rejects, even when injected deps throw', () =
     child.emit('exit', 0, null);
     await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'success' }));
   });
+
+  it('never rejects when clearStatus throws', async () => {
+    const child = fakeChild();
+    const promise = startBenchmark(target, fakeDeps({
+      spawn: vi.fn(() => child),
+      clearStatus: () => { throw new Error('EACCES'); },
+      readStatus: () => TERMINAL_SUCCESS,
+    }));
+    child.emit('exit', 0, null);
+    await expect(promise).resolves.toEqual(expect.objectContaining({ kind: 'success' }));
+  });
+
+  it('never rejects when deps.now() throws — falls back to Date.now() so startedAt is still recorded', async () => {
+    const child = fakeChild(4242);
+    const writeIntent = vi.fn();
+    const promise = startBenchmark(target, fakeDeps({
+      spawn: vi.fn(() => child),
+      now: () => { throw new Error('clock unavailable'); },
+      writeIntent,
+      readStatus: () => TERMINAL_SUCCESS,
+    }));
+    child.emit('exit', 0, null);
+    await promise;
+    const pidWrite = (writeIntent.mock.calls as Array<[RunIntent | null]>).find((c) => c[0]?.pid === 4242);
+    expect(pidWrite?.[0]?.startedAt).toEqual(expect.any(Number));
+  });
 });
 
 function fakeReattachDeps(over: Partial<ReattachDeps> = {}): ReattachDeps {
@@ -246,17 +386,23 @@ function fakeReattachDeps(over: Partial<ReattachDeps> = {}): ReattachDeps {
     readIntent: vi.fn(() => null),
     writeIntent: vi.fn(),
     readStatus: vi.fn(() => null),
-    isAlive: vi.fn(() => false),
+    getProcessStartedAt: vi.fn(() => null),
     ...over,
   };
 }
 
-const STALE_INTENT: RunIntent = { targetSlug: 'alien-isolation', statusPath: '/home/deck/loadkit/bench/status.json', pid: 4242 };
+const STALE_INTENT: RunIntent = {
+  targetSlug: 'alien-isolation',
+  recipeId: 'alien-isolation',
+  statusPath: STATUS_PATH,
+  pid: 4242,
+  startedAt: 1_000_000,
+};
 
 describe('reattach', () => {
-  it('returns null when there is no in-progress run', async () => {
+  it('returns {status: "none"} when there is no in-progress run', async () => {
     const out = await reattach(fakeReattachDeps());
-    expect(out).toBeNull();
+    expect(out).toEqual({ status: 'none' });
   });
 
   it('finds an in-progress run after a restart: a terminal status resolves and clears the intent', async () => {
@@ -266,59 +412,85 @@ describe('reattach', () => {
       readStatus: () => TERMINAL_SUCCESS,
       writeIntent,
     }));
-    expect(out).toEqual(expect.objectContaining({ kind: 'success' }));
+    expect(out).toEqual({ status: 'resolved', outcome: expect.objectContaining({ kind: 'success' }) });
     expect(writeIntent).toHaveBeenCalledWith(null);
   });
 
-  it('reports abandoned when the pid is gone and the status is non-terminal, and clears the intent', async () => {
+  it('rejects a stale/foreign terminal snapshot the same way startBenchmark does — resolved but unknown, never a fabricated result', async () => {
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => FOREIGN_TERMINAL_SUCCESS,
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
+  });
+
+  it('reports {status:"in-progress"} (never null/nothing-to-do) when the recorded process is genuinely still alive, and leaves the intent in place', async () => {
+    const writeIntent = vi.fn();
+    const getProcessStartedAt = vi.fn(() => 1_000_000); // matches STALE_INTENT.startedAt exactly
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
+      getProcessStartedAt,
+      writeIntent,
+    }));
+    expect(out).toEqual({ status: 'in-progress' });
+    expect(writeIntent).not.toHaveBeenCalled();
+  });
+
+  it('IMPORTANT 5 — a pid whose current start time does NOT match the recorded one (recycled pid) is treated as gone, resolving abandoned', async () => {
+    const writeIntent = vi.fn();
+    // Some unrelated process now happens to hold pid 4242, started long after the benchmark's own
+    // process did.
+    const getProcessStartedAt = vi.fn(() => 9_999_999);
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
+      getProcessStartedAt,
+      writeIntent,
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(writeIntent).toHaveBeenCalledWith(null);
+  });
+
+  it('reports abandoned when the pid is gone (getProcessStartedAt -> null) and the status is non-terminal, and clears the intent', async () => {
     const writeIntent = vi.fn();
     const out = await reattach(fakeReattachDeps({
       readIntent: () => STALE_INTENT,
       readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
-      isAlive: () => false,
+      getProcessStartedAt: () => null,
       writeIntent,
     }));
-    expect(out).toEqual({ kind: 'abandoned' });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
     expect(writeIntent).toHaveBeenCalledWith(null);
   });
 
   it('reports abandoned when the pid is gone and no status file was ever written', async () => {
-    const out = await reattach(fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => null, isAlive: () => false }));
-    expect(out).toEqual({ kind: 'abandoned' });
+    const out = await reattach(fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => null, getProcessStartedAt: () => null }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
   });
 
-  it('returns null (still unresolved) when the recorded pid is still alive and the run has not reached a terminal state — leaves the intent in place', async () => {
-    const writeIntent = vi.fn();
+  it('treats an intent with no recorded pid/startedAt (crash before spawn ever returned) as gone, never calling getProcessStartedAt', async () => {
+    const getProcessStartedAt = vi.fn(() => { throw new Error('should not be called with no pid'); });
     const out = await reattach(fakeReattachDeps({
-      readIntent: () => STALE_INTENT,
-      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
-      isAlive: () => true,
-      writeIntent,
-    }));
-    expect(out).toBeNull();
-    expect(writeIntent).not.toHaveBeenCalled();
-  });
-
-  it('treats an intent with no recorded pid (crash before spawn ever returned) as gone, never as alive', async () => {
-    const out = await reattach(fakeReattachDeps({
-      readIntent: () => ({ targetSlug: 'alien-isolation', statusPath: '/x/status.json' }),
+      readIntent: () => ({ targetSlug: 'alien-isolation', recipeId: 'alien-isolation', statusPath: '/x/status.json' }),
       readStatus: () => null,
-      isAlive: () => { throw new Error('should not be called with no pid'); },
+      getProcessStartedAt,
     }));
-    expect(out).toEqual({ kind: 'abandoned' });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(getProcessStartedAt).not.toHaveBeenCalled();
   });
 
   it('never rejects when readIntent throws', async () => {
     const out = await reattach(fakeReattachDeps({ readIntent: () => { throw new Error('corrupt intent file'); } }));
-    expect(out).toBeNull();
+    expect(out).toEqual({ status: 'none' });
   });
 
-  it('never rejects when isAlive throws — fails toward abandoned, not toward a stuck phantom run', async () => {
+  it('never rejects when getProcessStartedAt throws — fails toward abandoned, not toward a stuck phantom run', async () => {
     const out = await reattach(fakeReattachDeps({
       readIntent: () => STALE_INTENT,
       readStatus: () => null,
-      isAlive: () => { throw new Error('kill(pid, 0) blew up'); },
+      getProcessStartedAt: () => { throw new Error('/proc read failed'); },
     }));
-    expect(out).toEqual({ kind: 'abandoned' });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
   });
 });

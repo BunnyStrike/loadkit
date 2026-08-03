@@ -89,8 +89,32 @@ export interface SealedBundle {
 // exactly once. Deliberately only these four kinds — see the status-file semantics in run.ts's
 // header comment for why each case maps here and nowhere else. Every path a run can take fails
 // toward 'unknown' or 'abandoned' rather than toward fabricating a result.
-export type BenchmarkOutcome =
+//
+// `windowRestoreFailed` is an ADDITIVE, orthogonal signal (fix round 1 — Important 3): recreating
+// the window after a run is best-effort-with-retries (see run.ts's tryCreateWindow), and if every
+// attempt still fails, the caller (Task 7) needs to know Loadkit is headless even though the
+// benchmark itself may have produced a perfectly good result — it is not a fifth outcome kind, just
+// a flag any of the four can carry. Absent (not merely `false`) means restoration succeeded or was
+// never needed to be reported as failed.
+export type BenchmarkOutcome = (
   | { kind: 'unknown' }
   | { kind: 'abandoned' }
   | { kind: 'failed'; error: string; events: StatusEvent[] }
-  | { kind: 'success'; runId: string; bundles: SealedBundle[]; events: StatusEvent[] };
+  | { kind: 'success'; runId: string; bundles: SealedBundle[]; events: StatusEvent[] }
+) & { windowRestoreFailed?: boolean };
+
+// reattach()'s result (fix round 1 — Important 4). A bare `BenchmarkOutcome | null` return let a
+// caller's natural `if (!outcome) showNormalUI()` treat "still running" the same as "nothing to
+// reattach", which is exactly the two-agents-driving-the-same-game hazard the spec's rigbench
+// hardware notes warn about (bogus timeouts, phantom bundles). The three cases are NOT
+// interchangeable:
+//   'none'        - no in-progress run at all; show normal UI, a new benchmark may start freely.
+//   'in-progress' - a run is still genuinely alive; the caller MUST NOT start a new benchmark for
+//                   this or any target (rigbench only tolerates one driver at a time on a box).
+//   'resolved'    - the run reached a terminal state (or was confirmed abandoned); `outcome` is
+//                   exactly what startBenchmark would have returned, and the intent has already
+//                   been cleared.
+export type ReattachResult =
+  | { status: 'none' }
+  | { status: 'in-progress' }
+  | { status: 'resolved'; outcome: BenchmarkOutcome };
