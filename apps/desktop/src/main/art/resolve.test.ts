@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resolveArtForEntry } from './resolve';
+import { artUrlFor } from './protocol';
 
 const ctx = {
   steamAppId: '620',
@@ -16,8 +17,11 @@ describe('resolveArtForEntry', () => {
 
   it('falls back to the local Steam cache when we host nothing', async () => {
     const art = await resolveArtForEntry({}, ctx);
-    expect(art['cover-2:3']?.url).toBe('file:///cache/620/library_600x900.jpg');
-    expect(art['capsule-wide']?.url).toBe('file:///cache/620/header.jpg');
+    // Not a literal 'file://...' string — that was flagged in Task 8's review as an unstable
+    // contract. The stable contract is "whatever artUrlFor produces for this cache path",
+    // served over the guarded loadkit-art:// scheme (see art/protocol.ts).
+    expect(art['cover-2:3']?.url).toBe(artUrlFor('/cache/620/library_600x900.jpg'));
+    expect(art['capsule-wide']?.url).toBe(artUrlFor('/cache/620/header.jpg'));
   });
 
   // The community source stays OFF until SteamGridDB's API terms have been read. The enum

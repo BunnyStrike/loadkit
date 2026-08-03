@@ -1,6 +1,6 @@
-import { pathToFileURL } from 'node:url';
 import { ASSET_KINDS, type AssetKind, type ResolvedAsset } from '../../shared/types';
 import type { ArtMap } from '../steam/artwork';
+import { artUrlFor } from './protocol';
 
 export interface ArtContext {
   steamAppId?: string;
@@ -30,7 +30,10 @@ export async function resolveArtForEntry(art: ArtMap, ctx: ArtContext): Promise<
     if (asset?.url) { out[kind] = asset; continue; }
 
     const cached = ctx.cache[kind];
-    if (cached) { out[kind] = { ...asset, url: pathToFileURL(cached).href, source: 'steam-cache' }; continue; }
+    // Served over the loadkit-art:// custom protocol (see art/protocol.ts), NOT file:// —
+    // Chromium blocks file:// subresources from the http:// origin the renderer loads in dev,
+    // and the custom-scheme handler enforces its own path-allowlist guard besides.
+    if (cached) { out[kind] = { ...asset, url: artUrlFor(cached), source: 'steam-cache' }; continue; }
 
     if (asset?.ref && ctx.communityEnabled) {
       try {

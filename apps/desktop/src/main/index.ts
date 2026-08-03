@@ -9,6 +9,7 @@ import {
   rmSync,
   appendFileSync,
   chmodSync,
+  statSync,
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -28,7 +29,11 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createEvdevGamepadReader } from './gamepad/index';
-import type { InstallProgress, LibraryData } from '../shared/types';
+import { readLibraryCache } from './steam/librarycache';
+import { resolveArtForEntry } from './art/resolve';
+import { walk } from './art/walk';
+import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
+import type { InstallProgress, LibraryData, LibraryGame } from '../shared/types';
 import type { QueuedWrite } from './library';
 
 const REMOTE_URL_RE = /^https?:\/\//i;
@@ -206,6 +211,47 @@ function createWindow(): void {
   }
 }
 
+function artCacheDir(): string {
+  return join(app.getPath('userData'), 'loadkit', 'art-cache');
+}
+
+/** Enrich each installed game's art with its local Steam library-cache art (see the precedence
+ *  comment in art/resolve.ts). Only GameEntry carries a steamAppId — AppEntry (web shortcuts
+ *  like Netflix) never does, so this is correctly a no-op for them; it never touches the
+ *  separate getCatalog/AppEntry path at all. A missing Steam install, or an installed game with
+ *  no catalog row or no steamAppId, is left exactly as joinLibrary produced it. */
+async function enrichLibraryArt(library: LibraryGame[], steamRoot: string | null): Promise<LibraryGame[]> {
+  if (!steamRoot) return library;
+  const cacheDir = join(steamRoot, 'appcache', 'librarycache');
+  const cacheDeps = { walk, mtime: (p: string) => statSync(p).mtimeMs };
+  // The community art source stays OFF until SteamGridDB's API terms have been read (see
+  // art/resolve.ts) — this is never actually called today. It throws rather than being
+  // omitted because ArtContext requires it, and resolveArtForEntry already treats a failed
+  // fetch as "this kind can't be resolved," never fatal.
+  const fetchToCache = async (): Promise<string> => {
+    throw new Error('community art source is not wired up yet');
+  };
+  return Promise.all(
+    library.map(async (entry) => {
+      const appId = entry.game?.steamAppId;
+      if (!entry.game || !appId) return entry;
+      const cache = readLibraryCache(cacheDir, appId, cacheDeps);
+      const art = await resolveArtForEntry(entry.game.art, {
+        steamAppId: appId,
+        cache,
+        fetchToCache,
+        communityEnabled: false,
+      });
+      return { ...entry, game: { ...entry.game, art } };
+    }),
+  );
+}
+
+// Must run before the app's `ready` event fires — Electron only accepts privileged-scheme
+// registration up to that point (see art/protocol.ts). This is a synchronous, side-effecting
+// module-load-time call, not something to unit test directly.
+registerArtProtocolScheme();
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
@@ -215,6 +261,16 @@ else {
     // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
     // The app's own UI provides navigation and Escape/Back is already handled in the renderer.
     Menu.setApplicationMenu(null);
+    // Allowed roots for the loadkit-art:// handler: Steam's own library-cache art (only if a
+    // Steam install was actually found on this machine) and our own art-cache directory (not
+    // written to by anything yet — the community source is off — but allowlisted now so
+    // turning it on later is additive, not another wiring task). Registered once, before the
+    // window loads, per art/protocol.ts's own contract (must run after app-ready).
+    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    registerArtProtocol([
+      ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
+      artCacheDir(),
+    ]);
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
@@ -229,7 +285,8 @@ else {
         : [];
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      return joinLibrary(installed, games, deviceClass);
+      const library = joinLibrary(installed, games, deviceClass);
+      return enrichLibraryArt(library, root);
     });
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
