@@ -1,0 +1,284 @@
+import { useEffect, useState } from 'react';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import type { BenchmarkOutcome, BenchmarkTarget, StatusEvent } from '@shared/bench-types';
+import type { OSPlatform } from '@shared/types';
+import { FocusProvider } from '../lib/FocusProvider';
+
+// Same "no themed token for this" idiom RecipeView.tsx already uses.
+const WARN = 'text-[color:var(--danger,#ff5f6d)]';
+const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
+
+// couchrig's provenance gate requires at least this many sealed passes before a result is
+// approved (see the plan's "One pass is not three" honesty rule) — a local run under this count
+// must never read as authoritative.
+const AUTHORITATIVE_PASS_COUNT = 3;
+
+// rigbench's real, hardware-verified `events[]` kind vocabulary (see bench-types.ts's
+// StatusEvent comment and the design spec's "rigbench changes" section) does not yet include a
+// frame-cap event — the cap detector that exists today runs at bundle-seal time and records
+// `frame_cap_hz` on the SEALED BUNDLE's manifest (apps/couchrig/lib/rigbench/bundle.ts's
+// RigAggregate.frame_cap_hz), which Loadkit's local run never reads (out of scope for Layer 1 —
+// it only ever reads the status file, once, per run.ts's module header). StatusEvent.kind is
+// deliberately typed as a bare `string`, not an enum, precisely so a future rigbench build can
+// start emitting a `frame_cap_detected` event (detail: the capped Hz) without any Loadkit release
+// — this checks for exactly that kind, forward-compatible but INERT until rigbench actually
+// emits it. Until then this UI rule has no live data to act on; see the task report for why that
+// is a recorded, deliberate gap rather than a silent one.
+function isFrameCapped(events: StatusEvent[]): { capped: boolean; hz?: string } {
+  const ev = events.find((e) => e.kind === 'frame_cap_detected');
+  return ev ? { capped: true, hz: ev.detail } : { capped: false };
+}
+
+function StartButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring rounded-sm2 bg-accent px-5 py-2.5 font-display text-[0.82em] font-semibold
+        uppercase tracking-wide text-accent-ink shadow-[0_0_20px_-4px_var(--accent-glow)]
+        transition hover:brightness-110 ${focused ? 'is-focused' : ''}`}>
+      {label}
+    </button>
+  );
+}
+
+function BackButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring mt-8 rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Back
+    </button>
+  );
+}
+
+/** ONE cohesive "Benchmark" affordance: fetches the target for `gameSlug` and renders a start
+ *  button ONLY when one exists and the OS has a rigbench build. Renders `null` — not a disabled
+ *  button — for every other case, per the honesty rule: "a dead button is a worse lie than no
+ *  button." The data-fetching/OS-gating effect lives entirely in this OUTER component so the
+ *  inner button (StartButton, above) can call useFocusable unconditionally on every one of ITS
+ *  OWN renders — it only ever mounts once a target is known to exist, so React's rules of hooks
+ *  are never at odds with "absent, not disabled". */
+export function BenchmarkAffordance({
+  gameSlug, os, onStart,
+}: { gameSlug: string; os: OSPlatform; onStart: (target: BenchmarkTarget) => void }) {
+  const [target, setTarget] = useState<BenchmarkTarget | null>(null);
+
+  useEffect(() => {
+    setTarget(null);
+    // No darwin rigbench build and there will not be one (see runner.ts's toRunnerPlatform) —
+    // skip the IPC round-trip entirely rather than fetch a target we already know cannot run.
+    if (os === 'macos' || !window.loadkit?.benchmark) return;
+    let live = true;
+    window.loadkit.benchmark.getTarget(gameSlug).then((t) => { if (live) setTarget(t); }).catch(() => {});
+    return () => { live = false; };
+  }, [gameSlug, os]);
+
+  if (os === 'macos' || !target) return null;
+  return <StartButton label="Benchmark" onPress={() => onStart(target)} />;
+}
+
+type Phase =
+  | { kind: 'checking' }
+  | { kind: 'in-progress' }
+  | { kind: 'not-permitted' }
+  | { kind: 'no-target' }
+  | { kind: 'idle' }
+  | { kind: 'starting' }
+  | { kind: 'refused'; detail: string }
+  | { kind: 'error'; message: string }
+  | { kind: 'result'; outcome: BenchmarkOutcome; unverified?: boolean };
+
+/** One actionable sentence per PreflightReason (preflight.ts already produces exactly this text —
+ *  session-mode's own detail literally says "switch to ... Mode", build-mismatch's says "verified
+ *  against a different build" in different words). Rendering `detail` directly is deliberate: it
+ *  is already the actionable sentence the brief requires, never a stack trace. */
+function RefusedView({ detail }: { detail: string }) {
+  return (
+    <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+      {detail}
+    </p>
+  );
+}
+
+function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unverified?: boolean }) {
+  return (
+    <div className="space-y-3">
+      {/* windowRestoreFailed is additive to every outcome kind (see bench-types.ts's comment) —
+          surfaced first and unconditionally so it can never be swallowed by a kind-specific
+          branch below. */}
+      {outcome.windowRestoreFailed ? (
+        <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+          Loadkit could not recreate its window after this run. Restart Loadkit to get your UI back.
+        </p>
+      ) : null}
+
+      {outcome.kind === 'unknown' ? (
+        <p className="text-[0.9em] text-muted">
+          No result could be determined — the status file was missing or unreadable. This is not a
+          failed run; it means Loadkit couldn&apos;t observe what happened.
+        </p>
+      ) : null}
+
+      {outcome.kind === 'abandoned' ? (
+        <p className="text-[0.9em] text-muted">The run did not finish. No result was produced.</p>
+      ) : null}
+
+      {outcome.kind === 'failed' ? (
+        <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+          Run failed: {outcome.error}
+        </p>
+      ) : null}
+
+      {outcome.kind === 'success' ? (
+        <>
+          {unverified ? (
+            <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+              This result was captured against an unverified installed build — treat it with
+              caution.
+            </p>
+          ) : null}
+
+          {/* Frame-cap is prominent, not buried — see isFrameCapped's comment for why this branch
+              currently has no rigbench build to ever actually satisfy it. */}
+          {isFrameCapped(outcome.events).capped ? (
+            <p role="alert" className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.9em] font-semibold ${WARN}`}>
+              FRAME-CAPPED{isFrameCapped(outcome.events).hz ? ` at ${isFrameCapped(outcome.events).hz} Hz` : ''} — this
+              is not a throughput number. The panel refresh rate limited the capture; treat this
+              result as pacing/stutter evidence only.
+            </p>
+          ) : null}
+
+          {outcome.bundles.length < AUTHORITATIVE_PASS_COUNT ? (
+            <p className="text-[0.82em] text-muted-2">
+              {outcome.bundles.length === 1 ? 'Single pass' : `${outcome.bundles.length} passes`} —
+              not yet authoritative. couchrig requires at least {AUTHORITATIVE_PASS_COUNT} passes
+              before a result is approved.
+            </p>
+          ) : null}
+
+          <div>
+            <h2 className="font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">
+              Bundle hash
+            </h2>
+            {outcome.bundles.length > 0 ? (
+              <ul className="mt-1.5 space-y-1">
+                {outcome.bundles.map((b) => (
+                  <li key={b.runId} className="w-fit rounded-sm2 bg-surface-2 px-2 py-1 font-mono text-[0.82em] text-fg">
+                    {b.bundleHash}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              // No sealed bundle to attribute a hash to — per "no number without its bundle
+              // hash", this must never be dressed up as a result.
+              <p className="mt-1.5 text-[0.85em] text-muted">No sealed bundle was recorded for this run.</p>
+            )}
+          </div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** The Benchmark run/result screen. On mount, checks reattach() BEFORE ever offering to start —
+ *  ReattachResult's 'in-progress' means a detached rigbench run from a previous Loadkit session
+ *  is still driving THIS game right now; starting a second one produces bogus timeouts and
+ *  phantom bundles (see bench-types.ts's ReattachResult comment), so that state must suppress the
+ *  start affordance entirely, not merely disable it. */
+export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarget; gameName: string; onBack: () => void }) {
+  const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
+
+  const { ref, focusKey } = useFocusable({
+    focusKey: 'benchmark-root', trackChildren: true, saveLastFocusedChild: true,
+  });
+  useEffect(() => { setFocus(focusKey); }, [focusKey]);
+
+  useEffect(() => {
+    if (!window.loadkit?.benchmark) { setPhase({ kind: 'error', message: 'Benchmarking is not available.' }); return; }
+    let live = true;
+    window.loadkit.benchmark.reattach().then((r) => {
+      if (!live) return;
+      if (r.status === 'in-progress') setPhase({ kind: 'in-progress' });
+      else if (r.status === 'resolved') setPhase({ kind: 'result', outcome: r.outcome });
+      else setPhase({ kind: 'idle' });
+    }).catch(() => { if (live) setPhase({ kind: 'idle' }); });
+    return () => { live = false; };
+    // Only ever re-checked on mount — this is a one-shot "was something already running"
+    // question, not something to poll (see run.ts's "no polling while a run is in flight" rule).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  function start() {
+    if (!window.loadkit?.benchmark) return;
+    setPhase({ kind: 'starting' });
+    window.loadkit.benchmark.start(target.gameSlug).then((r) => {
+      if (r.status === 'no-target') setPhase({ kind: 'no-target' });
+      else if (r.status === 'not-permitted') setPhase({ kind: 'not-permitted' });
+      else if (r.status === 'in-progress') setPhase({ kind: 'in-progress' });
+      else if (r.status === 'refused') setPhase({ kind: 'refused', detail: r.detail });
+      else setPhase({ kind: 'result', outcome: r.outcome, unverified: r.unverified });
+    }).catch(() => {
+      // A real run destroys and recreates Loadkit's own window mid-flight (see run.ts's module
+      // header) — THIS renderer instance is torn down before the IPC promise could ever settle,
+      // so a rejection here only happens for a genuinely unexpected failure, never for the
+      // ordinary "the benchmark is running" case.
+      setPhase({ kind: 'error', message: 'Something went wrong starting the benchmark.' });
+    });
+  }
+
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
+        <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Benchmark</h1>
+        <p className="mt-2 text-[0.9em] text-muted">{gameName}</p>
+
+        <div className="mt-6">
+          {phase.kind === 'checking' ? <p className="text-[0.9em] text-muted">Checking for a run already in progress…</p> : null}
+
+          {phase.kind === 'in-progress' ? (
+            <p className="text-[0.9em] text-muted">
+              A benchmark is already running. Wait for it to finish before starting another.
+            </p>
+          ) : null}
+
+          {phase.kind === 'not-permitted' ? (
+            <RefusedView detail="Benchmarking is not permitted on this account." />
+          ) : null}
+
+          {phase.kind === 'no-target' ? (
+            <RefusedView detail="No benchmark is published for this game anymore." />
+          ) : null}
+
+          {phase.kind === 'error' ? <RefusedView detail={phase.message} /> : null}
+
+          {phase.kind === 'refused' ? <RefusedView detail={phase.detail} /> : null}
+
+          {phase.kind === 'idle' ? (
+            <>
+              <p className="text-[0.9em] text-muted">
+                Starting a benchmark closes Loadkit&apos;s own window for the duration of the
+                capture — a live launcher UI would otherwise compete for the same GPU/CPU budget
+                being measured. Loadkit reopens automatically once the run finishes.
+              </p>
+              <div className="mt-5">
+                <StartButton label="Start Benchmark" onPress={start} />
+              </div>
+            </>
+          ) : null}
+
+          {phase.kind === 'starting' ? (
+            <p className="text-[0.9em] text-muted">
+              Starting the benchmark — your screen will go dark for a few minutes while it
+              captures. Do not close Loadkit.
+            </p>
+          ) : null}
+
+          {phase.kind === 'result' ? <ResultView outcome={phase.outcome} unverified={phase.unverified} /> : null}
+        </div>
+
+        <BackButton onPress={onBack} />
+      </div>
+    </FocusProvider>
+  );
+}

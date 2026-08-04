@@ -1,0 +1,162 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { init } from '@noriginmedia/norigin-spatial-navigation';
+import type { BenchmarkOutcome, BenchmarkTarget } from '@shared/bench-types';
+import { BenchmarkAffordance, Benchmark } from './Benchmark';
+
+init({ debug: false, visualDebug: false });
+
+const TARGET: BenchmarkTarget = {
+  id: 't1',
+  gameSlug: 'alien-isolation',
+  steamAppId: '214490',
+  rigbenchRecipeId: 'alien-isolation',
+  recipeBody: 'recipe body',
+  appliesTo: ['steam-machine'],
+  requiresSession: 'any',
+  buildMismatchPolicy: 'warn',
+};
+
+function mockLoadkitBenchmark(overrides: Partial<{
+  getTarget: (slug: string) => Promise<BenchmarkTarget | null>;
+  start: (slug: string) => Promise<unknown>;
+  reattach: () => Promise<unknown>;
+}> = {}) {
+  (window as any).loadkit = {
+    benchmark: {
+      getTarget: overrides.getTarget ?? vi.fn(async () => null),
+      start: overrides.start ?? vi.fn(async () => ({ status: 'ran', unverified: false, outcome: { kind: 'unknown' } })),
+      reattach: overrides.reattach ?? vi.fn(async () => ({ status: 'none' })),
+    },
+  };
+}
+
+beforeEach(() => {
+  delete (window as any).loadkit;
+});
+
+describe('BenchmarkAffordance', () => {
+  it('renders no Benchmark affordance when no target exists', async () => {
+    mockLoadkitBenchmark({ getTarget: vi.fn(async () => null) });
+    render(<BenchmarkAffordance gameSlug="no-such-game" os="linux" onStart={vi.fn()} />);
+    await waitFor(() => expect((window as any).loadkit.benchmark.getTarget).toHaveBeenCalledWith('no-such-game'));
+    expect(screen.queryByRole('button', { name: /benchmark/i })).toBeNull();
+  });
+
+  it('renders no Benchmark affordance on macOS', async () => {
+    const getTarget = vi.fn(async () => TARGET);
+    mockLoadkitBenchmark({ getTarget });
+    render(<BenchmarkAffordance gameSlug="alien-isolation" os="macos" onStart={vi.fn()} />);
+    // Never even asks for a target — there is no rigbench darwin build to run one against.
+    await new Promise((r) => setTimeout(r, 0));
+    expect(getTarget).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: /benchmark/i })).toBeNull();
+  });
+
+  it('renders the affordance and calls onStart with the resolved target when one exists', async () => {
+    mockLoadkitBenchmark({ getTarget: vi.fn(async () => TARGET) });
+    const onStart = vi.fn();
+    render(<BenchmarkAffordance gameSlug="alien-isolation" os="linux" onStart={onStart} />);
+    const btn = await screen.findByRole('button', { name: /benchmark/i });
+    fireEvent.click(btn);
+    expect(onStart).toHaveBeenCalledWith(TARGET);
+  });
+});
+
+describe('Benchmark', () => {
+  it('shows the bundle hash with a successful result', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1',
+      bundles: [{ runId: 'p1', bundleHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }, { runId: 'p2', bundleHash: 'bbbb' }, { runId: 'p3', bundleHash: 'cccc' }],
+      events: [],
+    };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/)).toBeTruthy();
+    expect(screen.getByText('bbbb')).toBeTruthy();
+    expect(screen.getByText('cccc')).toBeTruthy();
+    // Three passes clears couchrig's authoritative bar — no "not yet authoritative" label.
+    expect(screen.queryByText(/not yet authoritative/i)).toBeNull();
+  });
+
+  it('shows a prominent frame-cap notice when the run was capped', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1',
+      bundles: [{ runId: 'p1', bundleHash: 'hash1' }, { runId: 'p2', bundleHash: 'hash2' }, { runId: 'p3', bundleHash: 'hash3' }],
+      events: [{ at: '2026-08-03T00:00:00Z', kind: 'frame_cap_detected', detail: '60' }],
+    };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    const notice = await screen.findByRole('alert');
+    expect(notice.textContent).toMatch(/frame-capped/i);
+    expect(notice.textContent).toMatch(/60/);
+  });
+
+  it('labels a single-pass result as not yet authoritative', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1',
+      bundles: [{ runId: 'p1', bundleHash: 'onlyhash' }],
+      events: [],
+    };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/not yet authoritative/i)).toBeTruthy();
+    expect(screen.getByText('onlyhash')).toBeTruthy();
+  });
+
+  it('renders an actionable message for a session-mode refusal, never a stack trace', async () => {
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'none' })),
+      start: vi.fn(async () => ({ status: 'refused', reason: 'session-mode', detail: 'switch to Desktop Mode to run this benchmark' })),
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    const startBtn = await screen.findByRole('button', { name: /start benchmark/i });
+    fireEvent.click(startBtn);
+    expect(await screen.findByText(/Desktop Mode/i)).toBeTruthy();
+    expect(screen.queryByText(/at Object|at Module|\.tsx:\d+/)).toBeNull();
+  });
+
+  it('shows no number for an unknown outcome', async () => {
+    const outcome: BenchmarkOutcome = { kind: 'unknown' };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    await screen.findByText(/no result could be determined/i);
+    expect(screen.queryByText(/bundle hash/i)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows no number for an abandoned outcome', async () => {
+    const outcome: BenchmarkOutcome = { kind: 'abandoned' };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    await screen.findByText(/did not finish/i);
+    expect(screen.queryByText(/bundle hash/i)).toBeNull();
+  });
+
+  it('does not offer to start a new benchmark when one is already in progress', async () => {
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'in-progress' })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    await screen.findByText(/already running/i);
+    expect(screen.queryByRole('button', { name: /start benchmark/i })).toBeNull();
+  });
+
+  it('surfaces windowRestoreFailed instead of swallowing it', async () => {
+    const outcome: BenchmarkOutcome = { kind: 'unknown', windowRestoreFailed: true };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/could not recreate its window/i)).toBeTruthy();
+  });
+
+  it('labels an unverified successful result rather than presenting it as confirmed', async () => {
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'none' })),
+      start: vi.fn(async () => ({
+        status: 'ran', unverified: true,
+        outcome: { kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [] },
+      })),
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /start benchmark/i }));
+    expect(await screen.findByText(/unverified installed build/i)).toBeTruthy();
+  });
+});

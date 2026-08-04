@@ -1,8 +1,15 @@
 import { useEffect, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
+import type { BenchmarkTarget } from '@shared/bench-types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { CoverArt } from '../components/CoverArt';
+import { platformAtom } from '../input/inputMode';
+// Benchmark affordance (Task 7) — see BenchmarkAffordance's own doc comment for why "no target,
+// or macOS" renders as ABSENT rather than a disabled button, and why its data-fetching lives
+// entirely inside that component rather than here.
+import { BenchmarkAffordance, Benchmark } from './Benchmark';
 
 function Action({ label, disabled, onPress, variant = 'secondary' }: {
   label: string; disabled?: boolean; onPress?: () => void; variant?: 'primary' | 'secondary';
@@ -50,6 +57,17 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
   const [percent, setPercent] = useState<number | null>(null);
   const installing = percent !== null;
   const isInstallable = entry.runnerType === 'flatpak' || entry.runnerType === 'appimage';
+
+  // Benchmark affordance (Task 7). `entry.id` doubles as the game's slug (AppEntry.id and
+  // GameEntry.id are both `doc.slug` on the backend — see targets.ts's findTargetForSlug doc
+  // comment), which is what BenchmarkTarget.gameSlug matches against; Detail never needs a Steam
+  // app id itself. `benchTarget` is set once BenchmarkAffordance resolves one to exist. The
+  // conditional screen-swap this powers happens at the very end of this component (after every
+  // hook below has been called unconditionally on every render — see the comment down there for
+  // why it can't happen here instead).
+  const platformOs = useAtomValue(platformAtom).os;
+  const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
+  const [benchmarking, setBenchmarking] = useState(false);
 
   useEffect(() => {
     if (!window.loadkit) return;
@@ -146,6 +164,14 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
     }
   }
 
+  // Screen-swap, not a route change (App.tsx owns no benchmark route — see Benchmark.tsx's own
+  // doc comment) — placed after every hook above has run unconditionally on every render, so
+  // this conditional early return can never change the number/order of hooks this component
+  // calls between renders.
+  if (benchmarking && benchTarget) {
+    return <Benchmark target={benchTarget} gameName={entry.name} onBack={() => setBenchmarking(false)} />;
+  }
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell relative min-h-full">
@@ -201,6 +227,8 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
                   <Action label="Back" onPress={onBack} />
                 </>
               )}
+              <BenchmarkAffordance gameSlug={entry.id} os={platformOs}
+                onStart={(t) => { setBenchTarget(t); setBenchmarking(true); }} />
             </div>
 
             {isInstallable && installing && (

@@ -118,3 +118,32 @@ export type ReattachResult =
   | { status: 'none' }
   | { status: 'in-progress' }
   | { status: 'resolved'; outcome: BenchmarkOutcome };
+
+// Mirrors preflight.ts's PreflightReason literal-for-literal rather than importing it: shared/
+// is the Electron-free boundary every IPC payload crosses (see this file's own header), and
+// preflight.ts lives under main/ — importing it here would let a renderer-reachable module pull
+// in main-process code. The two unions are kept in lockstep by hand; preflight.ts is the
+// definitive source if this list ever changes.
+export type BenchmarkRefusalReason =
+  | 'unsupported-os'
+  | 'device-class'
+  | 'session-mode'
+  | 'build-mismatch'
+  | 'build-unknown'
+  | 'runner-unavailable'
+  | 'doctor-failed';
+
+/** window.loadkit.benchmark.start()'s result (Task 7). Wraps preflight's own ok:true/ok:false
+ *  split (see preflight.ts's PreflightResult) plus the two states preflight itself cannot see:
+ *  no matching target at all, and "another run is still driving the game right now" (mirrors
+ *  ReattachResult's 'in-progress' — the caller must never offer a second start in that state,
+ *  see reattach()'s doc comment for why two drivers on one box produce bogus timeouts and
+ *  phantom bundles). `not-permitted` is the seam license.ts documents; Layer 1's
+ *  checkBenchmarkPermitted() never actually returns false, but the branch exists now so a future
+ *  paid tier is a change to that one function's body, not a scavenger hunt through every caller. */
+export type BenchmarkStartResult =
+  | { status: 'no-target' }
+  | { status: 'not-permitted' }
+  | { status: 'in-progress' }
+  | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
+  | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };

@@ -64,3 +64,15 @@ export async function loadBenchmarkTargets(
 export function findTargetForAppId(targets: BenchmarkTarget[], appId: string): BenchmarkTarget | undefined {
   return targets.find((t) => t.steamAppId === appId);
 }
+
+/** Match a catalog entry (AppEntry.id / GameEntry.id, both `doc.slug` on the backend — see
+ *  catalog-entry.ts's and game-entry.ts's identical `const id = trimmed(doc.slug)`) to its
+ *  benchmark target by `gameSlug`, if any. This is the match the renderer's Detail screen (Task
+ *  7) actually uses: Detail only ever has an AppEntry, which carries no Steam app id, and
+ *  BenchmarkTarget.gameSlug exists precisely so a target can be looked up before its game even
+ *  has one filled in (see that field's own comment). steamAppId-based matching
+ *  (findTargetForAppId, above) is used later, inside the main process, once a target is already
+ *  resolved and the run needs to read the installed Steam build id. */
+export function findTargetForSlug(targets: BenchmarkTarget[], gameSlug: string): BenchmarkTarget | undefined {
+  return targets.find((t) => t.gameSlug === gameSlug);
+}
