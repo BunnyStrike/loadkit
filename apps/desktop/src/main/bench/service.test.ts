@@ -132,6 +132,84 @@ describe('createBenchmarkService', () => {
         expect(writeLastResult).toHaveBeenCalledWith({ gameSlug: 'control', outcome, unverified: true });
       });
 
+      it('THE READ-FIRST PROOF (fix round 3, Critical): a pending result for game B survives a mismatched crash-recovery reattach from game A, and B still receives it afterwards', async () => {
+        // The exact reachable sequence the round-3 review traced: B benchmarked successfully and
+        // its result is sitting in the single-slot mailbox, unclaimed. The user then starts A, and
+        // Loadkit (or the machine) dies mid-run, leaving A's intent behind. On restart the user
+        // opens B's OWN screen — reattach('control') — and run.ts's crash-recovery reattach()
+        // reports A's abandoned run (gameSlug 'alien-isolation'), a mismatch against 'control'.
+        // Round 2's fix wrote A's result into the slot unconditionally at this point, destroying
+        // B's still-pending success with no way to recover it. This test inspects the STORE'S
+        // ACTUAL CONTENTS after the call — not merely whether writeLastResult was invoked — which
+        // is precisely the gap the round-3 review found: asserting a call happened is not the same
+        // as asserting the state stayed correct.
+        const controlSuccess: BenchmarkOutcome = {
+          kind: 'success', runId: 'control-1', bundles: [{ runId: 'control-1-p1', bundleHash: 'control-hash' }], events: [],
+        };
+        const alienAbandoned: BenchmarkOutcome = { kind: 'abandoned' };
+        const store = makeLastResultStore();
+        store.writeLastResult({ gameSlug: 'control', outcome: controlSuccess, unverified: false }); // B's pending result, already there
+        const writeLastResult = vi.fn(store.writeLastResult);
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome: alienAbandoned, gameSlug: 'alien-isolation' }), // A's crash recovery
+          readLastResult: store.readLastResult,
+          writeLastResult,
+        }));
+
+        // B's own screen asks — must receive B's OWN result, not 'none', and A's mismatched
+        // result must not have been allowed to clobber it first.
+        expect(await svc.reattach('control')).toEqual({
+          status: 'resolved', outcome: controlSuccess, unverified: false, gameSlug: 'control',
+        });
+
+        // The write door was never even called with A's data — the slot belonged to a DIFFERENT
+        // game (control) than the crash-recovered one (alien-isolation), which is exactly the
+        // "never overwrite a result belonging to the game currently asking" case the fix closes.
+        expect(writeLastResult).not.toHaveBeenCalled();
+
+        // Inspecting the store directly (not through the service) proves the ACTUAL PERSISTED
+        // STATE is untouched, not merely that some assertion about a call passed.
+        expect(store.readLastResult()).toEqual({ gameSlug: 'control', outcome: controlSuccess, unverified: false });
+
+        // And B's own screen can ask again later and still get exactly the same result — proving
+        // this isn't a one-shot accident of call ordering.
+        expect(await svc.reattach('control')).toEqual({
+          status: 'resolved', outcome: controlSuccess, unverified: false, gameSlug: 'control',
+        });
+      });
+
+      it('a pending result for a THIRD game also survives a mismatched crash-recovery reattach, even when neither the asker nor the crash-recovered run owns it', async () => {
+        const thirdGameOutcome: BenchmarkOutcome = { kind: 'success', runId: 'metro-1', bundles: [{ runId: 'metro-1-p1', bundleHash: 'metro-hash' }], events: [] };
+        const store = makeLastResultStore();
+        store.writeLastResult({ gameSlug: 'metro-exodus', outcome: thirdGameOutcome, unverified: false });
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome: { kind: 'abandoned' as const }, gameSlug: 'alien-isolation' }),
+          readLastResult: store.readLastResult,
+          writeLastResult: store.writeLastResult,
+        }));
+        // control asks — gets nothing (correct: nothing was ever persisted for control).
+        expect(await svc.reattach('control')).toEqual({ status: 'none' });
+        // The third game's own pending result must still be exactly where it was.
+        expect(store.readLastResult()).toEqual({ gameSlug: 'metro-exodus', outcome: thirdGameOutcome, unverified: false });
+        expect(await svc.reattach('metro-exodus')).toMatchObject({ status: 'resolved', outcome: thirdGameOutcome });
+      });
+
+      it('DOES overwrite the slot when it already belongs to the SAME game as the mismatched crash-recovered result (a safe self-update, not a clobber)', async () => {
+        const olderOutcome: BenchmarkOutcome = { kind: 'failed', error: 'earlier attempt', events: [] };
+        const newerOutcome: BenchmarkOutcome = { kind: 'abandoned' };
+        const store = makeLastResultStore();
+        store.writeLastResult({ gameSlug: 'alien-isolation', outcome: olderOutcome, unverified: false });
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome: newerOutcome, gameSlug: 'alien-isolation' }),
+          readLastResult: store.readLastResult,
+          writeLastResult: store.writeLastResult,
+        }));
+        // control asks (mismatch) — the slot already belongs to alien-isolation, same as `r`, so
+        // it's safe (and correct) to update it to the newer crash-recovered outcome.
+        expect(await svc.reattach('control')).toEqual({ status: 'none' });
+        expect(store.readLastResult()).toEqual({ gameSlug: 'alien-isolation', outcome: newerOutcome, unverified: true });
+      });
+
       it('a matching crash-recovered result IS delivered directly, without ever touching the persisted-result store', async () => {
         const outcome: BenchmarkOutcome = { kind: 'abandoned' };
         const readLastResult = vi.fn();

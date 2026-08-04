@@ -155,8 +155,8 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
   }
 
   /** Whether a benchmark is still running, or a result is waiting to be shown FOR THE GAME BEING
-   *  ASKED ABOUT (fix round 1 Critical / fix round 2 Critical). run.ts's own reattach() is checked
-   *  FIRST:
+   *  ASKED ABOUT (fix round 1 Critical / fix round 2 Critical / fix round 3 Critical). run.ts's
+   *  own reattach() is checked FIRST:
    *    - 'in-progress' wins outright, unscoped — a run for ANY game blocks starting ANY new one
    *      (rigbench only tolerates one driver at a time on a box), so this is never gated on
    *      `gameSlug` and a persisted result is never even consulted in this branch.
@@ -165,12 +165,34 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
    *      DIFFERENT game's crash-recovered result — this must never be handed to the caller (that
    *      is precisely the misattribution bug fix round 2 closed for the routine path; the
    *      crash-recovery path had the identical shape, just on a rarer trigger). Rather than
-   *      silently discard it, it is persisted under its OWN game's slug so that game's own future
-   *      call can still find it — never lose it, never misattribute it.
-   *  Only once run.ts's reattach() has nothing THIS caller can use does this fall through to the
-   *  persisted-result channel (fix round 1) that exists specifically because a successful run
-   *  destroys the very renderer that started it — claimed only when `readLastResult().gameSlug`
-   *  matches `gameSlug`.
+   *      silently discard it, it is (conditionally — see below) persisted under its OWN game's
+   *      slug so that game's own future call can still find it — never lose it, never
+   *      misattribute it.
+   *
+   *  READ BEFORE WRITE, always (fix round 3, Critical): Loadkit has exactly ONE slot for "the
+   *  last result", shared across every game. Round 2's fix wrote a mismatched crash-recovered
+   *  result into that slot with no regard for what was already sitting there — if the game
+   *  actually asking (or any THIRD game) already had its own genuine result waiting, that write
+   *  silently destroyed it, permanently, reopening round 1's own Critical through the exact code
+   *  written to prevent data loss. `existing` is read on every path that could possibly write —
+   *  every path EXCEPT the direct-match fast return just above, which never touches the slot at
+   *  all — and is what both decisions below are made from:
+   *    1. The mismatched result from `r` is written into the slot ONLY when doing so cannot
+   *       destroy anything real — i.e. the slot is EMPTY, or it already holds an EARLIER result
+   *       for `r`'s OWN game (a safe self-update, not a clobber). Any other occupant — most
+   *       importantly a result belonging to the game actually asking right now — is left
+   *       completely untouched. `r.gameSlug` and `gameSlug` can never be equal in this branch (the
+   *       function already returned early above when they matched), so this write, when it does
+   *       happen, can never be "for" the asking caller — meaning `existing`, captured before the
+   *       write, remains valid for deciding what THIS caller receives; no re-read is needed or
+   *       correct here.
+   *    2. What is returned to the caller is always whatever `existing` says about `gameSlug`
+   *       specifically — 'none' if it's empty or belongs to any other game, resolved otherwise.
+   *  This is also what makes the persisted-result channel (fix round 1) itself no longer dead code
+   *  the way round 2's version was (confirmed by the round-3 review's probe: writing before
+   *  reading meant the read afterward could only ever see what was JUST written, i.e. never the
+   *  asking game's own data) — `existing` is now the single source of truth for both what gets
+   *  preserved and what gets served.
    *
    *  NOT cleared once served (fix round 2, Important 1 — reversing round 1's own choice): clearing
    *  the file as part of COMPUTING this return value, before the caller has actually received it,
@@ -184,9 +206,17 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
   async function reattachWithLastResult(gameSlug: string): Promise<ReattachResult> {
     const r = await deps.reattach();
     if (r.status === 'in-progress') return r;
+    if (r.status === 'resolved' && r.gameSlug === gameSlug) return r; // direct match — the persisted slot is never touched, read or written, for this fast path
+
+    // Read BEFORE any write — see the doc comment above for why this ordering is the entire fix.
+    // Deferred to here (not read unconditionally above) so the common case — a direct match, the
+    // path every ordinary crash-recovery-for-the-right-game takes — never touches the persisted
+    // slot at all, matching the "no result ever went through the persisted-result mailbox for
+    // this call" expectation that path's own tests assert.
+    const existing = safeReadLastResult(deps);
+
     if (r.status === 'resolved') {
-      if (r.gameSlug === gameSlug) return r;
-      if (r.gameSlug) {
+      if (r.gameSlug && (!existing || existing.gameSlug === r.gameSlug)) {
         // `unverified` defaults to the honest "uncertain" value here: run.ts's crash-recovery
         // path has no channel to carry preflight's own flag (RunIntent never recorded it, and
         // never should — it is computed one layer up, here, from a fresh preflight() call this
@@ -195,12 +225,13 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
         // data — it is that same honest admission, made one layer earlier.
         safeWriteLastResult(deps, { gameSlug: r.gameSlug, outcome: r.outcome, unverified: r.unverified ?? true });
       }
-      // Fall through: a DIFFERENT, already-persisted result may be waiting specifically for the
-      // game actually being asked about right now — unrelated to what `r` just reported.
+      // Whether or not the write above happened, `existing` — read before it — is still the
+      // correct thing to consult for what THIS caller (`gameSlug`) should see: the write, when it
+      // happens, is always for `r.gameSlug`, which by construction cannot equal `gameSlug` here.
     }
-    const last = safeReadLastResult(deps);
-    if (!last || last.gameSlug !== gameSlug) return { status: 'none' };
-    return { status: 'resolved', outcome: last.outcome, unverified: last.unverified, gameSlug: last.gameSlug };
+
+    if (!existing || existing.gameSlug !== gameSlug) return { status: 'none' };
+    return { status: 'resolved', outcome: existing.outcome, unverified: existing.unverified, gameSlug: existing.gameSlug };
   }
 
   return {
