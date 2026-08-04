@@ -31,6 +31,10 @@ export interface PreflightContext {
 }
 
 export type PreflightReason =
+  // The served target's own shape is unusable — see the guard at the top of preflight() below
+  // (final review, Important 4). Mirrored in bench-types.ts's BenchmarkRefusalReason, which this
+  // file is the definitive source for.
+  | 'target-invalid'
   | 'unsupported-os'
   | 'device-class'
   | 'session-mode'
@@ -55,6 +59,22 @@ export type PreflightResult =
  *  then device class, then session mode, then installed build, then the two checks that required
  *  actual I/O upstream (runner download, `doctor --json`). */
 export function preflight(target: BenchmarkTarget, ctx: PreflightContext): PreflightResult {
+  // Cheapest check of all, and the only one that defends the FUNCTION rather than the run (final
+  // review, Important 4). `target` is typed as a BenchmarkTarget but arrives from targets.ts, which
+  // reads an HTTP feed — every element is now validated at that boundary, but this function is the
+  // one that would CRASH on a bad one (`target.appliesTo.includes(...)` throws a TypeError on a
+  // missing/non-array value), and it crashed straight out of an IPC handler, so the user saw a
+  // generic "Something went wrong" instead of a refusal they could act on. Failing closed here
+  // means a malformed recipe can only ever cost a benchmark, never the call.
+  const shape = target as unknown as { appliesTo?: unknown } | null | undefined;
+  if (!shape || typeof shape !== 'object' || !Array.isArray(shape.appliesTo)) {
+    return {
+      ok: false,
+      reason: 'target-invalid',
+      detail: 'this benchmark recipe is malformed and cannot be run — refusing rather than guessing',
+    };
+  }
+
   if (!SUPPORTED_OS.has(ctx.os)) {
     return { ok: false, reason: 'unsupported-os', detail: `rigbench has no build for ${ctx.os}` };
   }

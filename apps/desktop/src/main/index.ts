@@ -39,6 +39,7 @@ import {
 } from './bench/run';
 import { readStatusFile } from './bench/status';
 import { createBenchmarkService } from './bench/service';
+import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import type { InstallProgress, LibraryData } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
@@ -454,12 +455,28 @@ function reattachBenchmark() {
   });
 }
 
+/** Keeps the app alive while a run has deliberately destroyed every window (final review,
+ *  Critical 1). Consulted by the `window-all-closed` handler at the bottom of this file and held
+ *  for the whole of runBenchmark below — see bench/quit-guard.ts for the full reasoning, including
+ *  why it is released on every exit path. */
+const benchmarkQuitGuard = createBenchmarkQuitGuard({
+  platform: process.platform,
+  getWindowCount: () => BrowserWindow.getAllWindows().length,
+  quit: () => app.quit(),
+});
+
 /** run.ts's startBenchmark, fully wired: destroying/recreating the ACTUAL BrowserWindow (never
  *  hide/minimize — see run.ts's module header for why), spawning the ACTUAL rigbench binary
  *  detached, and pointing it at the materialized recipe/route directories and a fresh status
  *  path under benchRootDir. `createWindow` reuses the exact same window-creation function the
  *  app's normal startup path uses, so a recreated window gets identical fullscreen/focus/gamepad
- *  wiring — not a second, divergent code path. */
+ *  wiring — not a second, divergent code path.
+ *
+ *  Wrapped in benchmarkQuitGuard.guardRun (final review, Critical 1): `destroyWindow` below closes
+ *  every BrowserWindow, which is exactly what `window-all-closed` fires on — without this, Electron
+ *  quit on the next turn of the event loop and NO UI-triggered run ever completed the sequence
+ *  above (no status read, no persisted result, no window restored). The guard suppresses only that
+ *  one quit, only for the duration of the run. */
 function runBenchmark(
   target: BenchmarkTarget,
   binaryPath: string,
@@ -486,7 +503,7 @@ function runBenchmark(
     },
     statusDir: join(benchRootDir(), 'status'),
   };
-  return startBenchmark(target, runDeps);
+  return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
 }
 
 function buildBenchmarkService() {
@@ -640,6 +657,11 @@ else {
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
     ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string) => benchmark.start(gameSlug));
     ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
+    // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally
+    // makes writeLastResultFile's `result === null` branch (above) live code rather than a dead
+    // one — nothing in the app had ever cleared the mailbox, which is exactly why a served result
+    // was permanent.
+    ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
@@ -654,5 +676,10 @@ else {
     app.on('before-quit', stopGamepadReader);
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  // Deliberately NOT the stock `if (process.platform !== 'darwin') app.quit()` (final review,
+  // Critical 1): a benchmark run destroys every window ON PURPOSE for the duration of the capture,
+  // which fires this event and used to quit the app mid-run. The guard makes exactly the same
+  // decision as the stock handler in every other case — including once a run ends without having
+  // been able to restore its window. See bench/quit-guard.ts.
+  app.on('window-all-closed', () => benchmarkQuitGuard.onWindowAllClosed());
 }

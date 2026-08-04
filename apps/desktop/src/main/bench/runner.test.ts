@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ensureRunner, runnerCachePath, selectRunnerArtifact, fetchRunnerRelease, tempDownloadPath } from './runner';
+import { ensureRunner, runnerCachePath, selectRunnerArtifact, fetchRunnerRelease, resolveReleaseUrl, tempDownloadPath } from './runner';
 import type { RunnerDeps } from './runner';
 import type { RunnerArtifact, RunnerRelease } from '../../shared/bench-types';
 
@@ -401,6 +401,33 @@ describe('ensureRunner', () => {
       expect(to).toBe(CACHE_PATH);
     }
   });
+});
+
+describe('resolveReleaseUrl (final review, Important 3)', () => {
+  const PROD = 'https://api.getloadkit.com/api/v1/runner-release';
+
+  it('uses the baked-in https feed when the override is unset or blank', () => {
+    expect(resolveReleaseUrl(undefined)).toBe(PROD);
+    expect(resolveReleaseUrl('   ')).toBe(PROD);
+  });
+
+  it('honours an https override', () => {
+    expect(resolveReleaseUrl('https://staging.example/api/v1/runner-release')).toBe('https://staging.example/api/v1/runner-release');
+  });
+
+  it('THE ATTACK IT CLOSES: a plaintext http override is refused, not used', () => {
+    // This feed is the ONE env override that terminates in chmod +x. Over http, an on-path
+    // attacker supplies BOTH halves of the trust decision — an https artifact URL they control
+    // AND its sha256 — so every downstream defence (https per redirect hop, digest verified
+    // before chmod) still passes while executing the attacker's binary, because it was verified
+    // against the attacker's own hash.
+    expect(resolveReleaseUrl('http://evil.test/runner-release')).toBe(PROD);
+  });
+
+  it.each(['http://localhost:3000/api/v1/runner-release', 'ftp://x/release', 'file:///tmp/release.json', 'not a url', 'javascript:alert(1)'])(
+    'refuses %s and falls back to the trusted default',
+    (bad) => { expect(resolveReleaseUrl(bad)).toBe(PROD); },
+  );
 });
 
 describe('fetchRunnerRelease', () => {

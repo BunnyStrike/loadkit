@@ -92,6 +92,36 @@ describe('preflight', () => {
     expect(r.ok === false && r.reason).toBe('doctor-failed');
   });
 
+  describe('a malformed target refuses instead of crashing (final review, Important 4)', () => {
+    it.each<[string, unknown]>([
+      ['no appliesTo at all', { ...makeTarget(), appliesTo: undefined }],
+      ['appliesTo as a bare string', { ...makeTarget(), appliesTo: 'steam-machine' }],
+      ['appliesTo as an object', { ...makeTarget(), appliesTo: { 0: 'steam-machine' } }],
+      ['null', null],
+      ['a string instead of a target', 'not-a-target'],
+    ])('refuses with target-invalid rather than throwing on %s', (_label, bad) => {
+      // `target.appliesTo.includes(...)` used to throw a TypeError here, straight out of the
+      // benchmark:start IPC handler — the user saw a generic "Something went wrong" instead of a
+      // sentence they could act on.
+      const r = preflight(bad as BenchmarkTarget, base);
+      expect(r.ok).toBe(false);
+      expect(r.ok === false && r.reason).toBe('target-invalid');
+      expect(r.ok === false && r.detail).toMatch(/malformed/i);
+    });
+
+    it('is the FIRST check — a malformed target is refused as malformed even on an unsupported OS', () => {
+      const bad = { ...makeTarget(), appliesTo: undefined } as unknown as BenchmarkTarget;
+      // Cheapest and most fundamental: nothing else can be meaningfully decided about a target
+      // whose shape does not describe a benchmark.
+      expect(preflight(bad, { ...base, os: 'macos' })).toMatchObject({ ok: false, reason: 'target-invalid' });
+    });
+
+    it('an EMPTY appliesTo is still a well-formed target — refused as device-class, which says something useful', () => {
+      const r = preflight(makeTarget({ appliesTo: [] }), base);
+      expect(r.ok === false && r.reason).toBe('device-class');
+    });
+  });
+
   it('checks build/session/device-class before runner and doctor', () => {
     // device-class mismatch should win even if runner/doctor also look unavailable — earlier,
     // cheaper checks short-circuit later, I/O-derived ones.

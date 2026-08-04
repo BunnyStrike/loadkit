@@ -106,10 +106,16 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
     <div className="space-y-3">
       {/* windowRestoreFailed is additive to every outcome kind (see bench-types.ts's comment) —
           surfaced first and unconditionally so it can never be swallowed by a kind-specific
-          branch below. */}
+          branch below.
+          Wording follows from the quit guard (final review, Critical 1): this flag is only ever
+          set by run.ts's startBenchmark (reattach never touches the window), and a run that ends
+          with no window now quits rather than leaving a headless process holding the
+          single-instance lock — so by the time anyone can READ this line, they have already
+          reopened Loadkit themselves. The old copy told them to do the thing they had just done. */}
       {outcome.windowRestoreFailed ? (
         <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
-          Loadkit could not recreate its window after this run. Restart Loadkit to get your UI back.
+          Loadkit could not recreate its window after this run and had to be reopened. The result
+          below is unaffected — nothing about the measurement depends on the window coming back.
         </p>
       ) : null}
 
@@ -237,6 +243,29 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Back to 'idle', the ONLY phase that renders a start affordance (final review, Critical 2).
+   *
+   *  Without this, a served result was terminal: the persisted mailbox is deliberately never
+   *  cleared by being read (see bench/service.ts's reattachWithLastResult for why that idempotence
+   *  is right), so re-entering this screen re-read the same result forever and the start button —
+   *  which only renders from 'idle' — was gone for good. One successful run permanently ended
+   *  benchmarking for that game, and the hardware acceptance gate for repeat runs could not be
+   *  executed at all.
+   *
+   *  Deliberately returns to 'idle' rather than starting a run directly: 'idle' is where the
+   *  screen explains that Loadkit's own window closes for the duration of the capture, and a
+   *  second run deserves that warning exactly as much as the first did.
+   *
+   *  The dismiss IPC is fire-and-forget, and the phase change does not wait on it: the mailbox is
+   *  a convenience for redisplay, not the source of truth for whether a run may start (start()
+   *  re-checks reattach() at the trust boundary and overwrites the slot itself). Optional-called
+   *  because a renderer can outlive a preload from an older build. */
+  function dismissAndReset() {
+    const api = window.loadkit?.benchmark;
+    if (api?.dismissResult) void api.dismissResult(target.gameSlug).catch(() => {});
+    setPhase({ kind: 'idle' });
+  }
+
   function start() {
     if (!window.loadkit?.benchmark) return;
     setPhase({ kind: 'starting' });
@@ -302,7 +331,16 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
             </p>
           ) : null}
 
-          {phase.kind === 'result' ? <ResultView outcome={phase.outcome} unverified={phase.unverified} /> : null}
+          {phase.kind === 'result' ? (
+            <>
+              <ResultView outcome={phase.outcome} unverified={phase.unverified} />
+              {/* The way back to a startable state — see dismissAndReset. A result with no way
+                  past it is a dead end, not a result. */}
+              <div className="mt-5">
+                <StartButton label="Run again" onPress={dismissAndReset} />
+              </div>
+            </>
+          ) : null}
         </div>
 
         <BackButton onPress={onBack} />

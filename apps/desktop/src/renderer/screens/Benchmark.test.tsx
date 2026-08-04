@@ -21,12 +21,14 @@ function mockLoadkitBenchmark(overrides: Partial<{
   getTarget: (slug: string) => Promise<BenchmarkTarget | null>;
   start: (slug: string) => Promise<unknown>;
   reattach: (slug: string) => Promise<unknown>;
+  dismissResult: (slug: string) => Promise<void>;
 }> = {}) {
   (window as any).loadkit = {
     benchmark: {
       getTarget: overrides.getTarget ?? vi.fn(async () => null),
       start: overrides.start ?? vi.fn(async () => ({ status: 'ran', unverified: false, outcome: { kind: 'unknown' } })),
       reattach: overrides.reattach ?? vi.fn(async () => ({ status: 'none' })),
+      dismissResult: overrides.dismissResult ?? vi.fn(async () => undefined),
     },
   };
 }
@@ -224,6 +226,75 @@ describe('Benchmark', () => {
     });
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
     expect(await screen.findByText(/unverified \(or unconfirmable\) installed build/i)).toBeTruthy();
+  });
+
+  describe('a result is never a dead end (final review, Critical 2)', () => {
+    const RESULT: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [],
+    };
+
+    it('THE PROOF: a start affordance is offered again after a result has been shown', async () => {
+      // Before this fix, the mailbox served the same result on every mount and the start button
+      // only ever rendered from 'idle' — so a single-game user could never benchmark again, and
+      // the acceptance gate for repeat runs against an SSH baseline was impossible to execute.
+      mockLoadkitBenchmark({
+        reattach: vi.fn(async () => ({ status: 'resolved', outcome: RESULT, unverified: false, gameSlug: 'alien-isolation' })),
+      });
+      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+
+      // The result really is showing, and there is no start affordance while it does.
+      await screen.findByText('h1');
+      expect(screen.queryByRole('button', { name: /start benchmark/i })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: /run again/i }));
+
+      expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeTruthy();
+      // ...and it actually starts a run, rather than being a button back into the same result.
+      fireEvent.click(screen.getByRole('button', { name: /start benchmark/i }));
+      await waitFor(() => expect((window as any).loadkit.benchmark.start).toHaveBeenCalledWith('alien-isolation'));
+    });
+
+    it('clears the persisted mailbox for THIS game so a later mount is not re-pinned to the same result', async () => {
+      const dismissResult = vi.fn(async () => undefined);
+      mockLoadkitBenchmark({
+        reattach: vi.fn(async () => ({ status: 'resolved', outcome: RESULT, unverified: false, gameSlug: 'alien-isolation' })),
+        dismissResult,
+      });
+      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: /run again/i }));
+      // Scoped to this game — one mailbox is shared across every game, so an unscoped clear would
+      // throw away another game's waiting evidence.
+      expect(dismissResult).toHaveBeenCalledWith('alien-isolation');
+    });
+
+    it('still returns to a startable state when the dismiss IPC rejects — the mailbox is a convenience, not the gate', async () => {
+      mockLoadkitBenchmark({
+        reattach: vi.fn(async () => ({ status: 'resolved', outcome: RESULT, unverified: false, gameSlug: 'alien-isolation' })),
+        dismissResult: vi.fn(async () => { throw new Error('EACCES'); }),
+      });
+      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: /run again/i }));
+      expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeTruthy();
+    });
+
+    it('offers Run again on a non-success result too — an unknown outcome must not strand the user either', async () => {
+      mockLoadkitBenchmark({
+        reattach: vi.fn(async () => ({ status: 'resolved', outcome: { kind: 'unknown' }, gameSlug: 'alien-isolation' })),
+      });
+      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+      await screen.findByText(/no result could be determined/i);
+      expect(screen.getByRole('button', { name: /run again/i })).toBeTruthy();
+    });
+
+    it('survives a preload with no dismissResult at all (an older build) rather than throwing', async () => {
+      mockLoadkitBenchmark({
+        reattach: vi.fn(async () => ({ status: 'resolved', outcome: RESULT, gameSlug: 'alien-isolation' })),
+      });
+      delete (window as any).loadkit.benchmark.dismissResult;
+      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+      fireEvent.click(await screen.findByRole('button', { name: /run again/i }));
+      expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeTruthy();
+    });
   });
 
   it('only an EXPLICIT unverified:false suppresses the uncertainty notice', async () => {

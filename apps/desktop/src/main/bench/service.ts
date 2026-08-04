@@ -1,6 +1,6 @@
 import type { BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
-import { preflight, type PreflightContext } from './preflight';
+import { preflight, type PreflightContext, type PreflightResult } from './preflight';
 import { findTargetForSlug } from './targets';
 // Type-only: a `type` import erases entirely at compile time, so this does NOT pull run.ts's
 // actual logic (or Electron) into this module's runtime/tests — only its shape. Importing the
@@ -104,6 +104,14 @@ export interface BenchmarkService {
    *  fallback — ONLY when it belongs to the game being asked about. See reattachWithLastResult's
    *  own doc comment for the full reasoning; 'in-progress' remains unscoped/global by design. */
   reattach(gameSlug: string): Promise<ReattachResult>;
+  /** Clear the persisted last-result mailbox for `gameSlug`, so the very next reattach(gameSlug)
+   *  reports 'none' and the screen can offer a fresh run (final review, Critical 2). See
+   *  BenchmarkApi.dismissResult in bench-types.ts for why this operation has to exist at all — the
+   *  short version is that a served result otherwise pinned the screen out of its only startable
+   *  state permanently, which also made the hardware acceptance gate for repeat runs impossible to
+   *  execute. Scoped by game and read-before-write, exactly like reattachWithLastResult: dismissing
+   *  from one game's screen must never discard another game's waiting evidence. Never rejects. */
+  dismissResult(gameSlug: string): Promise<void>;
 }
 
 function toPreflightContext(platform: PlatformSnapshot, installedBuildId: string | null): PreflightContext {
@@ -200,9 +208,18 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
    *  unmounted by the time the promise resolved (e.g. the user pressed Back), its own "ignore a
    *  late result" guard discards the value locally while this was the only other copy, and it had
    *  already been deleted. Leaving the file in place makes this call idempotent — safe to call any
-   *  number of times, always re-serving the same result — and it is naturally superseded the next
-   *  time THIS SAME game's own run completes (start(), below, always overwrites whatever was
-   *  there). */
+   *  number of times, always re-serving the same result.
+   *
+   *  Cleared EXPLICITLY, by dismissResult() (final review, Critical 2 — correcting this comment's
+   *  own previous claim). What used to stand here was "naturally superseded the next time THIS
+   *  SAME game's own run completes (start(), below, always overwrites whatever was there)". That
+   *  escape hatch was circular and, against the only UI that exists, simply unreachable: the
+   *  Benchmark screen maps a resolved result to its result phase and renders the start affordance
+   *  only from idle, so the run that was supposed to supersede this mailbox could never be started.
+   *  A single-game user was permanently locked out after their first result, and the hardware
+   *  acceptance gate for repeat runs against an SSH baseline could not be executed at all.
+   *  Not-clearing-on-read is still right — the loss window above is real — but it needs a
+   *  deliberate, user-driven counterpart, which is what dismissResult() is. */
   async function reattachWithLastResult(gameSlug: string): Promise<ReattachResult> {
     const r = await deps.reattach();
     if (r.status === 'in-progress') return r;
@@ -251,9 +268,41 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     return { status: 'resolved', outcome: existing.outcome, unverified: existing.unverified, gameSlug: existing.gameSlug };
   }
 
+  /** Final review, Important 4: `preflight` was called bare, and it reads `target.appliesTo`
+   *  with `.includes(...)` on a value that came from targets.ts's blind-cast HTTP feed. A feed
+   *  element with no `appliesTo` at all threw a TypeError straight out of the IPC handler, which
+   *  the renderer can only render as a generic "Something went wrong" — not the actionable refusal
+   *  this whole surface is built to give. preflight itself now fails closed on an unusable target
+   *  (see its own 'target-invalid' branch) and targets.ts drops malformed feed elements at the
+   *  door, so this should be unreachable; it is here so that "unreachable" is enforced rather than
+   *  assumed, exactly like safeReadLastResult/safeWriteLastResult above. */
+  function safePreflight(target: BenchmarkTarget, ctx: PreflightContext): PreflightResult {
+    try {
+      return preflight(target, ctx);
+    } catch (err) {
+      return {
+        ok: false,
+        reason: 'target-invalid',
+        detail: `this benchmark recipe is malformed and cannot be run: ${describeError(err)}`,
+      };
+    }
+  }
+
   return {
     getTarget,
     reattach: reattachWithLastResult,
+
+    async dismissResult(gameSlug: string): Promise<void> {
+      // Read before write, for the same reason reattachWithLastResult does it: ONE mailbox is
+      // shared across every game, so "dismiss the result I am looking at" must never clear a
+      // different game's waiting evidence. A crash-recovered result that never went through the
+      // mailbox at all (reattachWithLastResult's direct-match fast path) leaves nothing here to
+      // clear — correctly a no-op, since run.ts already cleared that run's intent, so the next
+      // reattach reports 'none' anyway.
+      const existing = safeReadLastResult(deps);
+      if (!existing || existing.gameSlug !== gameSlug) return;
+      safeWriteLastResult(deps, null);
+    },
 
     async start(gameSlug: string): Promise<BenchmarkStartResult> {
       // license.ts is the single permission check-point every run entry point passes through
@@ -281,12 +330,39 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       // "passing", see PreflightContext's comment), so a refusal on any of these five reasons is
       // caught BEFORE ensureRunner potentially downloads a multi-hundred-MB binary for a game
       // that was never going to run here anyway (e.g. the wrong device class).
-      const cheapCheck = preflight(target, baseCtx);
+      const cheapCheck = safePreflight(target, baseCtx);
       if (!cheapCheck.ok) return { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail };
 
-      const ensureResult = await deps.ensureRunner();
-      const doctorOk = ensureResult.ok ? deps.runDoctor(ensureResult.path) : undefined;
-      const pf = preflight(target, { ...baseCtx, runnerAvailable: ensureResult.ok, doctorOk });
+      // ensureRunner documents that it never rejects, and goes to real lengths to keep that
+      // promise — but it is an INJECTED dependency here, and this module has already learned once
+      // (fix round 2, Important 1) that "never rejects" has to be a promise this layer keeps for
+      // itself, not one it borrows from the layer below. A rejection escaping here reaches the
+      // renderer as a generic "Something went wrong" instead of the runner-unavailable refusal
+      // preflight would have produced from the same fact (final review, Important 4).
+      let ensureResult: { ok: true; path: string } | { ok: false; error: string };
+      try {
+        ensureResult = await deps.ensureRunner();
+      } catch (err) {
+        return {
+          status: 'refused',
+          reason: 'runner-unavailable',
+          detail: `the rigbench runner could not be downloaded or verified: ${describeError(err)}`,
+        };
+      }
+
+      // `undefined` is doctorOk's documented "couldn't check at all" value (see the dep's own
+      // comment), which preflight treats as passing — so a throwing runDoctor degrading to
+      // undefined is exactly right: it must never be reported as a FAILING check, which is a
+      // stronger claim than "we couldn't check".
+      let doctorOk: boolean | undefined;
+      try {
+        doctorOk = ensureResult.ok ? deps.runDoctor(ensureResult.path) : undefined;
+      } catch (err) {
+        console.warn('[loadkit] rigbench doctor could not be run:', describeError(err));
+        doctorOk = undefined;
+      }
+
+      const pf = safePreflight(target, { ...baseCtx, runnerAvailable: ensureResult.ok, doctorOk });
       if (!pf.ok) return { status: 'refused', reason: pf.reason, detail: pf.detail };
       if (!ensureResult.ok) {
         // Structurally unreachable: preflight's own runner-unavailable check (above) already
@@ -306,7 +382,11 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
         return {
           status: 'ran',
           unverified: pf.unverified,
-          outcome: { kind: 'failed', error: `could not prepare the recipe: ${String(err)}`, events: [] },
+          // describeError, not String(err) (final review, Important 4): `err` here can be an
+          // arbitrary value from an injected dep, and String() on an object with a throwing
+          // toString() would turn this very guard into the unhandled rejection it exists to
+          // prevent.
+          outcome: { kind: 'failed', error: `could not prepare the recipe: ${describeError(err)}`, events: [] },
         };
       }
 

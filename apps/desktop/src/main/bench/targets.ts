@@ -8,8 +8,83 @@ const DEFAULT_URL = process.env.LOADKIT_BENCH_TARGETS_URL ?? 'https://api.getloa
 export const TTL_MS = 30 * 60 * 1000; // 30 min
 const TIMEOUT_MS = 4000;
 
+const SESSIONS = new Set(['game', 'desktop', 'any']);
+const POLICIES = new Set(['refuse', 'warn']);
+
+function nonEmptyString(v: unknown): string | null {
+  return typeof v === 'string' && v.trim().length > 0 ? v : null;
+}
+
+function optionalString(v: unknown): string | undefined {
+  return typeof v === 'string' && v.trim().length > 0 ? v : undefined;
+}
+
+/** Validate one target row from the wire feed, or drop it (final review, Important 4).
+ *
+ *  This function is the fix for a blind `targets as BenchmarkTarget[]` cast that let ANY JSON
+ *  through under a type that promised otherwise. The concrete cost: preflight.ts's
+ *  `target.appliesTo.includes(...)` threw a TypeError on an element with no `appliesTo`, straight
+ *  out of the `benchmark:start` IPC handler, and the user got a generic "Something went wrong"
+ *  instead of an actionable refusal. Downstream code is defended too (preflight now fails closed,
+ *  service.ts guards the call), but a value that cannot possibly describe a runnable benchmark has
+ *  no business reaching those layers in the first place.
+ *
+ *  Per-element, not per-feed — mirroring runner.ts's toValidatedArtifact deliberately: one bad row
+ *  must not take out every OTHER game's perfectly good target. Optional fields (steamAppId,
+ *  routeBody, minRigbenchVersion, verifiedBuild*) are carried through when present and simply
+ *  omitted when not; only the fields the run genuinely cannot proceed without are required.
+ *  `appliesTo` is required to be an array but MAY be empty — preflight already refuses that with
+ *  its own device-class reason, which is a better message than dropping the target and claiming
+ *  nothing is published. */
+export function toValidatedTarget(t: unknown): BenchmarkTarget | null {
+  if (!t || typeof t !== 'object') return null;
+  const r = t as Record<string, unknown>;
+
+  const id = nonEmptyString(r.id);
+  const gameSlug = nonEmptyString(r.gameSlug);
+  const rigbenchRecipeId = nonEmptyString(r.rigbenchRecipeId);
+  const recipeBody = nonEmptyString(r.recipeBody);
+  if (id === null || gameSlug === null || rigbenchRecipeId === null || recipeBody === null) return null;
+
+  if (!Array.isArray(r.appliesTo)) return null;
+  // A non-string element inside appliesTo is dropped rather than failing the whole target: it can
+  // only ever fail to match a device class, never falsely match one.
+  const appliesTo = r.appliesTo.filter((c): c is string => typeof c === 'string');
+
+  const requiresSession = r.requiresSession;
+  if (typeof requiresSession !== 'string' || !SESSIONS.has(requiresSession)) return null;
+  const buildMismatchPolicy = r.buildMismatchPolicy;
+  // Deliberately NOT defaulted: 'refuse' and 'warn' mean opposite things about whether an
+  // unverified build may produce a number at all, and guessing which one an operator meant is
+  // exactly the kind of silent assumption this feature refuses to make elsewhere.
+  if (typeof buildMismatchPolicy !== 'string' || !POLICIES.has(buildMismatchPolicy)) return null;
+
+  const steamAppId = optionalString(r.steamAppId);
+  const routeBody = optionalString(r.routeBody);
+  const minRigbenchVersion = optionalString(r.minRigbenchVersion);
+  const verifiedBuildId = optionalString(r.verifiedBuildId);
+  const verifiedBuildLabel = optionalString(r.verifiedBuildLabel);
+
+  return {
+    id,
+    gameSlug,
+    rigbenchRecipeId,
+    recipeBody,
+    appliesTo,
+    requiresSession: requiresSession as BenchmarkTarget['requiresSession'],
+    buildMismatchPolicy: buildMismatchPolicy as BenchmarkTarget['buildMismatchPolicy'],
+    ...(steamAppId ? { steamAppId } : {}),
+    ...(routeBody ? { routeBody } : {}),
+    ...(minRigbenchVersion ? { minRigbenchVersion } : {}),
+    ...(verifiedBuildId ? { verifiedBuildId } : {}),
+    ...(verifiedBuildLabel ? { verifiedBuildLabel } : {}),
+  };
+}
+
 /** Fetch the live benchmark-targets feed. Throws on non-200, timeout, or a malformed body — the
- *  caller (loadBenchmarkTargets) turns any throw into []. */
+ *  caller (loadBenchmarkTargets) turns any throw into []. Every element is validated here, at the
+ *  boundary where untrusted JSON enters (see toValidatedTarget); malformed rows are dropped, not
+ *  cast into a lie. */
 export async function fetchLiveTargets(
   url: string,
   deps: { fetchImpl?: typeof fetch; timeoutMs?: number } = {},
@@ -20,7 +95,7 @@ export async function fetchLiveTargets(
   const body: unknown = await res.json();
   const targets = (body as { targets?: unknown })?.targets;
   if (!Array.isArray(targets)) throw new Error('loadkit benchmark-targets: no targets array');
-  return targets as BenchmarkTarget[];
+  return targets.map(toValidatedTarget).filter((t): t is BenchmarkTarget => t !== null);
 }
 
 let cache: { at: number; targets: BenchmarkTarget[] } | null = null;

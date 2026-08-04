@@ -150,7 +150,12 @@ export type BenchmarkRefusalReason =
   | 'build-mismatch'
   | 'build-unknown'
   | 'runner-unavailable'
-  | 'doctor-failed';
+  | 'doctor-failed'
+  // A served target whose own shape is unusable — e.g. a feed element with no `appliesTo` array at
+  // all (final review, Important 4). Distinct from 'no-target' (nothing is published for this
+  // game) because something IS published, it just cannot be run; and a refusal rather than a
+  // crash, so the user gets an actionable sentence instead of a generic "Something went wrong".
+  | 'target-invalid';
 
 /** window.loadkit.benchmark.start()'s result (Task 7). Wraps preflight's own ok:true/ok:false
  *  split (see preflight.ts's PreflightResult) plus the two states preflight itself cannot see:
@@ -196,4 +201,20 @@ export interface BenchmarkApi {
    *  whatever game it happened to be looking at. 'in-progress' remains unscoped/global: a run for
    *  any game still correctly blocks starting a new one for any other. */
   reattach(gameSlug: string): Promise<ReattachResult>;
+  /** Clear the persisted "last result" mailbox for THIS game, so the next reattach() reports
+   *  'none' and the screen can offer to start a new run (final review, Critical 2).
+   *
+   *  Without this there was no way back to a startable state at all: the mailbox is deliberately
+   *  never cleared as a side effect of being read (see bench/service.ts's reattachWithLastResult
+   *  for why that idempotence matters), the screen maps a resolved result to its result phase, and
+   *  the start affordance only renders from idle — so after ONE successful run a game could never
+   *  be benchmarked again. The documented escape hatch ("superseded the next time this same game's
+   *  own run completes") was circular: that run could only start from the state the result had
+   *  just made unreachable.
+   *
+   *  Scoped by `gameSlug` for the same reason reattach() is: there is one mailbox shared across
+   *  every game, and dismissing "the result" from one game's screen must never throw away a
+   *  DIFFERENT game's waiting evidence. A no-op when the slot is empty or holds another game's
+   *  result. Never rejects. */
+  dismissResult(gameSlug: string): Promise<void>;
 }

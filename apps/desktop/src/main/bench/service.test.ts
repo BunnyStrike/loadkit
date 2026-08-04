@@ -283,6 +283,71 @@ describe('createBenchmarkService', () => {
     });
   });
 
+  describe('dismissResult (final review, Critical 2)', () => {
+    it('THE LOCKOUT PROOF: after a completed run, dismissing frees the game to be benchmarked again', async () => {
+      // The reachable, single-game sequence that used to be terminal: run -> result served
+      // forever. reattach() reporting 'none' is what lets the screen return to its only startable
+      // phase; nothing else in the app could ever produce that transition.
+      const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'h1' }], events: [] };
+      const svc = createBenchmarkService(baseDeps({ runBenchmark: async () => outcome }));
+
+      await svc.start('alien-isolation');
+      expect(await svc.reattach('alien-isolation')).toMatchObject({ status: 'resolved', outcome });
+
+      await svc.dismissResult('alien-isolation');
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+
+      // ...and a second run for the same game genuinely works afterwards — the acceptance gate
+      // for repeat runs against an SSH baseline needs exactly this.
+      const second: BenchmarkOutcome = { kind: 'success', runId: 'r2', bundles: [{ runId: 'r2-p1', bundleHash: 'h2' }], events: [] };
+      const deps = baseDeps({ runBenchmark: async () => outcome });
+      const svc2 = createBenchmarkService(deps);
+      await svc2.start('alien-isolation');
+      await svc2.dismissResult('alien-isolation');
+      deps.runBenchmark = vi.fn(async () => second);
+      await svc2.start('alien-isolation');
+      expect(await svc2.reattach('alien-isolation')).toMatchObject({ status: 'resolved', outcome: second });
+    });
+
+    it('clears the slot through writeLastResult(null) — the branch main/index.ts already had and nothing ever reached', async () => {
+      const store = makeLastResultStore();
+      store.writeLastResult({ gameSlug: 'alien-isolation', outcome: { kind: 'unknown' }, unverified: true });
+      const writeLastResult = vi.fn(store.writeLastResult);
+      const svc = createBenchmarkService(baseDeps({ readLastResult: store.readLastResult, writeLastResult }));
+      await svc.dismissResult('alien-isolation');
+      expect(writeLastResult).toHaveBeenCalledWith(null);
+      expect(store.readLastResult()).toBeNull();
+    });
+
+    it('NEVER discards a different game\'s waiting result — one mailbox is shared across every game', async () => {
+      const controlResult: PersistedResult = {
+        gameSlug: 'control',
+        outcome: { kind: 'success', runId: 'c1', bundles: [{ runId: 'c1-p1', bundleHash: 'control-hash' }], events: [] },
+        unverified: false,
+      };
+      const store = makeLastResultStore();
+      store.writeLastResult(controlResult);
+      const writeLastResult = vi.fn(store.writeLastResult);
+      const svc = createBenchmarkService(baseDeps({ readLastResult: store.readLastResult, writeLastResult }));
+
+      await svc.dismissResult('alien-isolation'); // a different game's screen dismissing
+      expect(writeLastResult).not.toHaveBeenCalled();
+      expect(store.readLastResult()).toEqual(controlResult);
+      expect(await svc.reattach('control')).toMatchObject({ status: 'resolved', outcome: controlResult.outcome });
+    });
+
+    it('is a no-op on an empty mailbox, and never rejects when the store throws', async () => {
+      const empty = createBenchmarkService(baseDeps({ readLastResult: () => null, writeLastResult: vi.fn() }));
+      await expect(empty.dismissResult('alien-isolation')).resolves.toBeUndefined();
+
+      const hostile = createBenchmarkService(baseDeps({
+        readLastResult: () => { throw new Error('EACCES'); },
+        writeLastResult: () => { throw new Error('ENOSPC'); },
+      }));
+      await expect(hostile.dismissResult('alien-isolation')).resolves.toBeUndefined();
+    });
+  });
+
   describe('start', () => {
     it('refuses with not-permitted before touching anything else', async () => {
       const loadTargets = vi.fn();
@@ -482,6 +547,68 @@ describe('createBenchmarkService', () => {
       await svc.start('control');
       expect(await svc.reattach('control')).toMatchObject({ status: 'resolved', outcome: controlOutcome });
       expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+    });
+  });
+
+  describe('start() never lets a throw escape as a rejected IPC call (final review, Important 4)', () => {
+    it('a feed target with no appliesTo is REFUSED with an actionable reason, not a TypeError out of the IPC handler', async () => {
+      // targets.ts blind-cast its HTTP feed, so this shape really could reach preflight, where
+      // `target.appliesTo.includes(...)` threw — and the renderer can only render a rejected
+      // invoke() as a generic "Something went wrong".
+      const malformed = { ...TARGET, appliesTo: undefined } as unknown as BenchmarkTarget;
+      const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [malformed] }));
+      const r = await svc.start('alien-isolation');
+      expect(r).toMatchObject({ status: 'refused', reason: 'target-invalid' });
+      expect((r as { detail: string }).detail).toMatch(/malformed/i);
+    });
+
+    it('never spawns a run for a malformed target', async () => {
+      const runBenchmark = vi.fn();
+      const malformed = { ...TARGET, appliesTo: 'steam-machine' } as unknown as BenchmarkTarget;
+      const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [malformed], runBenchmark }));
+      expect(await svc.start('alien-isolation')).toMatchObject({ status: 'refused', reason: 'target-invalid' });
+      expect(runBenchmark).not.toHaveBeenCalled();
+    });
+
+    it('a preflight that throws outright still resolves as a refusal, with a hostile error value that String() itself would choke on', async () => {
+      // A target whose appliesTo LOOKS like an array but explodes on use — the belt-and-braces
+      // case safePreflight exists for, carrying an error whose toString() throws.
+      const hostileError = { toString() { throw new Error('nope'); } };
+      const hostile = {
+        ...TARGET,
+        appliesTo: new Proxy([] as string[], { get(t, k) { if (k === 'includes') throw hostileError; return Reflect.get(t, k); } }),
+      } as unknown as BenchmarkTarget;
+      const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [hostile] }));
+      await expect(svc.start('alien-isolation')).resolves.toMatchObject({ status: 'refused', reason: 'target-invalid' });
+    });
+
+    it('an ensureRunner that REJECTS (rather than resolving ok:false) becomes a runner-unavailable refusal', async () => {
+      const svc = createBenchmarkService(baseDeps({
+        ensureRunner: async () => { throw new Error('ENETDOWN'); },
+      }));
+      const r = await svc.start('alien-isolation');
+      expect(r).toMatchObject({ status: 'refused', reason: 'runner-unavailable' });
+      expect((r as { detail: string }).detail).toMatch(/ENETDOWN/);
+    });
+
+    it('a throwing runDoctor degrades to "could not check", never to a reported failing check', async () => {
+      const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [], events: [] };
+      const svc = createBenchmarkService(baseDeps({
+        runDoctor: () => { throw new Error('spawn EACCES'); },
+        runBenchmark: async () => outcome,
+      }));
+      // "we couldn't check" must never be dressed up as "we checked and it failed" — the run
+      // proceeds, exactly as PreflightContext.doctorOk's undefined default prescribes.
+      expect(await svc.start('alien-isolation')).toEqual({ status: 'ran', unverified: false, outcome });
+    });
+
+    it('materializeRecipe failing with a hostile error value still reports a failed run, not a rejection', async () => {
+      const svc = createBenchmarkService(baseDeps({
+        materializeRecipe: () => { throw { toString() { throw new Error('nope'); } }; },
+      }));
+      const r = await svc.start('alien-isolation');
+      expect(r).toMatchObject({ status: 'ran' });
+      expect((r as { outcome: { kind: string; error: string } }).outcome).toMatchObject({ kind: 'failed' });
     });
   });
 });

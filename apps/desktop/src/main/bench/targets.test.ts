@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fetchLiveTargets, loadBenchmarkTargets, findTargetForAppId, __resetTargetsCache, TTL_MS } from './targets';
+import { fetchLiveTargets, loadBenchmarkTargets, findTargetForAppId, toValidatedTarget, __resetTargetsCache, TTL_MS } from './targets';
 import type { BenchmarkTarget } from '../../shared/bench-types';
 
 const TARGETS: BenchmarkTarget[] = [
@@ -81,6 +81,54 @@ describe('loadBenchmarkTargets', () => {
     __resetTargetsCache();
     const fetchImpl = vi.fn().mockResolvedValue(res({ nope: 1 }));
     await expect(loadBenchmarkTargets({ fetchImpl, url: 'https://x', now: () => 0 })).resolves.toEqual([]);
+  });
+});
+
+describe('toValidatedTarget (final review, Important 4)', () => {
+  it('passes a well-formed target through unchanged, optional fields and all', () => {
+    const full = { ...TARGETS[0], routeBody: 'route', minRigbenchVersion: '0.4.0', verifiedBuildId: '123', verifiedBuildLabel: 'Aug patch' };
+    expect(toValidatedTarget(full)).toEqual(full);
+  });
+
+  it.each<[string, unknown]>([
+    ['no appliesTo (the exact shape that threw a TypeError out of preflight)', { ...TARGETS[0], appliesTo: undefined }],
+    ['appliesTo as a string', { ...TARGETS[0], appliesTo: 'steamdeck-lcd' }],
+    ['no gameSlug', { ...TARGETS[0], gameSlug: '' }],
+    ['no rigbenchRecipeId', { ...TARGETS[0], rigbenchRecipeId: undefined }],
+    ['no recipeBody', { ...TARGETS[0], recipeBody: '' }],
+    ['no id', { ...TARGETS[0], id: null }],
+    ['an unknown requiresSession', { ...TARGETS[0], requiresSession: 'kiosk' }],
+    ['an unknown buildMismatchPolicy', { ...TARGETS[0], buildMismatchPolicy: 'ignore' }],
+    ['a bare string', 'nope'],
+    ['null', null],
+  ])('drops a target with %s', (_label, bad) => {
+    expect(toValidatedTarget(bad)).toBeNull();
+  });
+
+  it('does NOT default buildMismatchPolicy — refuse and warn mean opposite things about unverified builds', () => {
+    expect(toValidatedTarget({ ...TARGETS[0], buildMismatchPolicy: undefined })).toBeNull();
+  });
+
+  it('keeps an EMPTY appliesTo — preflight refuses that with a better message than "nothing is published"', () => {
+    expect(toValidatedTarget({ ...TARGETS[0], appliesTo: [] })).toMatchObject({ appliesTo: [] });
+  });
+
+  it('drops non-string device classes inside appliesTo without failing the whole target', () => {
+    expect(toValidatedTarget({ ...TARGETS[0], appliesTo: ['steamdeck-lcd', 7, null] })).toMatchObject({ appliesTo: ['steamdeck-lcd'] });
+  });
+});
+
+describe('fetchLiveTargets validates every feed element (final review, Important 4)', () => {
+  it('drops malformed rows and serves the valid ones — one bad target must not take out every other game', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(
+      res({ targets: [{ ...TARGETS[0], appliesTo: undefined }, TARGETS[0], null, 'garbage'] }),
+    );
+    await expect(fetchLiveTargets('https://x', { fetchImpl })).resolves.toEqual([TARGETS[0]]);
+  });
+
+  it('yields [] rather than a blind-cast array when every row is malformed', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(res({ targets: [{ nope: 1 }, 42] }));
+    await expect(fetchLiveTargets('https://x', { fetchImpl })).resolves.toEqual([]);
   });
 });
 

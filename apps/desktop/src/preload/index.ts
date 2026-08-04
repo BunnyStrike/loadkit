@@ -2,7 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
 
-// window.loadkit.benchmark.{getTarget, start, reattach} (Task 7). Typed against the ONE
+// window.loadkit.benchmark.{getTarget, start, reattach, dismissResult} (Task 7). Typed against the ONE
 // `BenchmarkApi` interface (bench-types.ts) that window.d.ts's ambient declaration also
 // references (fix round 1, Minor) — a rename on either side is now a single type error, not a
 // silent drift that only surfaces as a runtime `undefined is not a function`.
@@ -19,6 +19,7 @@ const benchmarkApi: BenchmarkApi = {
   getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
   start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
   reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
+  dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
 };
 
 const baseApi: LoadkitApi = {

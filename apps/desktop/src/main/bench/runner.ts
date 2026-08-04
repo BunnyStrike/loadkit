@@ -48,6 +48,19 @@ export interface RunnerDeps {
 
 export type EnsureRunnerResult = { ok: true; path: string } | { ok: false; error: string };
 
+/** String(err) can itself throw for an object with a throwing toString() — mirrors run.ts's and
+ *  service.ts's identical helper, applied here for the same reason (final review, Important 4):
+ *  every `String(err)` on this module's failure paths sat INSIDE a catch block whose whole purpose
+ *  was to keep ensureRunner's "never rejects" contract, and a hostile/broken error value could
+ *  turn that guard into the unhandled rejection it exists to prevent. */
+function describeError(err: unknown): string {
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
 // Guards against path traversal from a version string that ultimately comes from operator-edited
 // CMS data (loadkit-catalog's runner-release collection): sanitize to a safe character set, then
 // verify containment under <home>/loadkit/bench, exactly as appImagePath does for app names.
@@ -240,7 +253,7 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
       cached = null;
     }
     if (!cached) {
-      return { ok: false, error: `failed to fetch runner-release feed: ${String(err)}` };
+      return { ok: false, error: `failed to fetch runner-release feed: ${describeError(err)}` };
     }
     release = cached;
   }
@@ -274,7 +287,7 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   try {
     path = runnerCachePath(release.version, deps.home);
   } catch (err) {
-    return { ok: false, error: String(err) };
+    return { ok: false, error: describeError(err) };
   }
 
   // A cached copy whose hash already matches is reused without re-downloading.
@@ -286,7 +299,7 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
   try {
     tempPath = tempDownloadPath(path, deps.randomId());
   } catch (err) {
-    return { ok: false, error: String(err) };
+    return { ok: false, error: describeError(err) };
   }
 
   try {
@@ -326,13 +339,46 @@ export async function ensureRunner(deps: RunnerDeps): Promise<EnsureRunnerResult
     return { ok: true, path };
   } catch (err) {
     safeRemove(tempPath, deps);
-    return { ok: false, error: String(err) };
+    return { ok: false, error: describeError(err) };
   }
 }
 
 // Baked into every shipped binary — installed clients keep calling it forever, so this stays on
 // the brand-owned domain, not the fleet's internal one. Mirrors catalog.ts's/targets.ts's DEFAULT_URL.
-const DEFAULT_RELEASE_URL = process.env.LOADKIT_RUNNER_RELEASE_URL ?? 'https://api.getloadkit.com/api/v1/runner-release';
+const FALLBACK_RELEASE_URL = 'https://api.getloadkit.com/api/v1/runner-release';
+
+/** Resolve the runner-release feed URL, refusing any override that isn't https (final review,
+ *  Important 3).
+ *
+ *  This is the one env override in Loadkit whose value terminates in `chmod +x` — everything the
+ *  feed says decides which binary gets downloaded AND which sha256 it is verified against. Over
+ *  plaintext http, an on-path attacker rewrites the feed to supply BOTH halves: an https artifact
+ *  URL they control and the matching hash. ensureRunner then does everything right — https
+ *  enforced per hop, digest verified before chmod — and still executes the attacker's binary,
+ *  because it verified it against the attacker's own hash. Every other defence in this module is
+ *  downstream of trusting this document, so the channel it arrives over has to be authenticated.
+ *
+ *  A bad override is IGNORED (with a warning) rather than fatal: the baked-in https default is a
+ *  safe, working value, and taking the whole app down over a mis-set env var would be a worse
+ *  failure than quietly declining to honour it. This does mean a local `http://localhost:...`
+ *  dev feed no longer works — that is the intended cost; point dev at https. */
+export function resolveReleaseUrl(raw: string | undefined): string {
+  if (raw === undefined || raw.trim() === '') return FALLBACK_RELEASE_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    console.warn('[loadkit] ignoring LOADKIT_RUNNER_RELEASE_URL: not a valid URL');
+    return FALLBACK_RELEASE_URL;
+  }
+  if (parsed.protocol !== 'https:') {
+    console.warn(`[loadkit] ignoring LOADKIT_RUNNER_RELEASE_URL: ${parsed.protocol}// is not https`);
+    return FALLBACK_RELEASE_URL;
+  }
+  return raw;
+}
+
+const DEFAULT_RELEASE_URL = resolveReleaseUrl(process.env.LOADKIT_RUNNER_RELEASE_URL);
 const RELEASE_TIMEOUT_MS = 4000;
 
 const RUNNER_PLATFORMS = new Set(['linux', 'windows']);
