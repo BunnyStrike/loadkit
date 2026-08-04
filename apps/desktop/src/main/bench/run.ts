@@ -1,7 +1,7 @@
 import { join, resolve, sep } from 'node:path';
 import type { BenchmarkTarget, BenchmarkOutcome, ReattachResult } from '../../shared/bench-types';
 import { deriveOutcome } from './status';
-import type { StatusSnapshot } from './status';
+import type { StatusEvent, StatusSnapshot } from './status';
 
 // This is the load-bearing file of the whole loadkit-rigbench-bench feature. Read the spec's
 // "Renderer suspension" section (docs/superpowers/specs/2026-08-02-loadkit-rigbench-local-benchmark-
@@ -115,7 +115,54 @@ import type { StatusSnapshot } from './status';
 //     EXACT timestamp match, so the tolerance's accept path was unexercised). Added
 //     `sweepOrphanedStatusFiles`, an opt-in utility (not wired into reattach's hot path) for a later
 //     task to invoke occasionally, covering the one leak path reattach() itself structurally cannot
-//     close: an unreadable/malformed intent file never reveals a statusPath to clean up.
+//     close: an unreadable/malformed intent file never reveals a statusPath to clean up. (That
+//     utility is REMOVED in round 4 — see the note where it used to live, at the end of this file.)
+//
+// FIX ROUND 4 (review not-approved: 1 critical + 2 important + 3 minor) — READ THIS BEFORE EDITING.
+// Four consecutive rounds have now failed to close ONE class of bug, each fix reopening it through
+// a new door. The class, stated once:
+//
+//     A value crosses a boundary — disk, JSON, or an injected dependency's return — and ONE side of
+//     that boundary is validated while the other is left to drift. The two sides then disagree, and
+//     the disagreement is silent: a live run becomes invisible, or a rejection escapes reattach()
+//     and leaves Loadkit windowless.
+//
+// Round 1 wrote `recipeId` and read it unguarded. Round 2 validated the READ side (toRunIntent) and
+// left the WRITE side open, so we wrote intents our own validator rejected. Round 3 validated the
+// write side FIELD BY FIELD — and missed `startedAt`, whose `NaN` is a `number` in memory and
+// `null` on disk, so the round-trip invariant test round 3 added to prove the class closed passed
+// while the bug shipped: that test compared IN-MEMORY objects and never serialized, which is
+// exactly the mechanism the class turns on. Meanwhile round 3's own refactor narrowed the try/catch
+// that used to wrap `deriveOutcome` down to `looksLikeThisRun`, putting a bare `deriveOutcome` on
+// reattach's escape path again.
+//
+// The rule this round adopts, which replaces "remember to validate the new field":
+//
+//     EVERY boundary gets a `to*` validator, and BOTH sides of the boundary go through it. Nothing
+//     is written that its own reader would not accept back UNCHANGED AFTER ACTUAL SERIALIZATION,
+//     and nothing that comes back across is touched field-by-field before the validator has run.
+//
+// Concretely: `isPersistableIntent` (the write door) is defined AS `toRunIntent(JSON.parse(
+// JSON.stringify(x)))` deep-equalling `x`, over a GENERIC key comparison rather than a hand-written
+// field list — so a field added later is covered without anyone remembering to cover it, and
+// `intentFieldsMatch` refuses outright on any shape it cannot compare. `toValidatedSnapshot` (the
+// status-snapshot read door) is the exact analogue of `toRunIntent` for the OTHER persisted shape
+// this module consumes, which until now was validated on disk by status.ts but never as it entered
+// this module through an injected `readStatus`. Individually closed this round:
+//   - CRITICAL: bare `deriveOutcome(...)` in both entry points — a snapshot missing `events` made
+//     `extractBundles` do `events.length` and threw a TypeError out of `reattach`, the one promise
+//     that must resolve before a window exists (round 2's windowless hang, third door). Closed at
+//     the root by toValidatedSnapshot, and again by safeDeriveOutcome.
+//   - IMPORTANT: `startedAt` had NO write-door validation (the field round 3 left out). A
+//     `now()` returning NaN wrote an intent that serialized to `startedAt: null`, which toRunIntent
+//     dropped, which made isRecordedProcessAlive report a LIVE detached run as abandoned and delete
+//     its status file. safeNow now falls back to the real clock on a non-finite value exactly as it
+//     does on a throw; safeChildPid applies the same discipline to `pid`.
+//   - IMPORTANT: `sweepOrphanedStatusFiles` could delete a live run's status file, and its own
+//     safety argument was false — removed, with the reasoning kept at the end of this file.
+//   - MINOR: the `abandoned` branch deleted the status file with no trust check (the "delete without
+//     judging" shape round 3 fixed everywhere else); `args.indexOf` and `snapshot.terminal` were
+//     property accesses on injected values sitting OUTSIDE their try blocks.
 
 /** Where run intent is persisted: `<userData>/loadkit/bench/in-progress.json`, exactly as specced.
  *  A pure path-builder (like runner.ts's runnerCachePath) so the real fs-backed readIntent/
@@ -192,6 +239,15 @@ function asNonEmptyString(v: unknown): string | null {
   return typeof v === 'string' && v.length > 0 ? v : null;
 }
 
+/** A number that actually SURVIVES a JSON round trip. `typeof v === 'number'` does not imply that:
+ *  `JSON.stringify({a: NaN})` is `'{"a":null}'`, and the same is true of ±Infinity. Fix round 4's
+ *  fourth instance of the recurring class was exactly this — a `NaN` startedAt satisfied
+ *  `typeof === 'number'` on both sides of an in-memory comparison, so the round-trip invariant test
+ *  passed, while the value that actually reached disk was `null` and got dropped by toRunIntent. */
+function asFiniteNumber(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
 /** Validates whatever `readIntent()` returns before trusting it as a RunIntent — mirrors
  *  status.ts's toStatusSnapshot rigor, and for the same reason: this crosses an untrusted boundary
  *  (on-disk JSON that could be hand-edited, truncated, or — the case that actually broke reattach
@@ -212,9 +268,87 @@ export function toRunIntent(v: unknown): RunIntent | null {
   const recipeId = asNonEmptyString(r.recipeId);
   const statusPath = asNonEmptyString(r.statusPath);
   if (targetSlug === null || recipeId === null || statusPath === null) return null;
-  const pid = typeof r.pid === 'number' ? r.pid : undefined;
-  const startedAt = typeof r.startedAt === 'number' ? r.startedAt : undefined;
-  return { targetSlug, recipeId, statusPath, pid, startedAt };
+  return { targetSlug, recipeId, statusPath, pid: asFiniteNumber(r.pid), startedAt: asFiniteNumber(r.startedAt) };
+}
+
+/** Field-by-field equality for two flat RunIntent-shaped records, treating an absent key and an
+ *  `undefined` value as the same thing (toRunIntent always materializes `pid`/`startedAt`, the
+ *  first write never does).
+ *
+ *  Deliberately GENERIC over the union of both objects' keys rather than a hand-written list of the
+ *  five fields RunIntent has today — that is what makes isPersistableIntent close the CLASS instead
+ *  of its current instances. Add a sixth field to RunIntent and forget to teach toRunIntent about
+ *  it, and this mismatches immediately and loudly (the write is refused and the invariant test
+ *  fails) instead of silently persisting a field the reader drops. A non-null object value returns
+ *  false for the same reason: RunIntent is flat and primitive today, and a future nested field must
+ *  be given a deliberate deep check here rather than passing on reference identity. */
+function intentFieldsMatch(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
+  for (const key of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const av = a[key];
+    const bv = b[key];
+    if (av === undefined && bv === undefined) continue;
+    if ((typeof av === 'object' && av !== null) || (typeof bv === 'object' && bv !== null)) return false;
+    if (av !== bv) return false;
+  }
+  return true;
+}
+
+/** THE WRITE DOOR (fix round 4). Whether `intent` would still be `intent` after actually being
+ *  persisted and read back — i.e. `toRunIntent(JSON.parse(JSON.stringify(intent)))` deep-equals it.
+ *
+ *  Rounds 1-3 each tightened one side of a persisted shape and left the other side to drift, and
+ *  round 3's own round-trip invariant test could not catch the drift because it compared IN-MEMORY
+ *  objects and never serialized — which is precisely the mechanism this class of bug turns on
+ *  (`NaN` is a `number` in memory and `null` on disk). Serializing for real is the whole point: this
+ *  is not a validation of the fields we happen to remember, it is a proof that the exact bytes this
+ *  module hands to `writeIntent` are the bytes its own reader accepts unchanged. Every persisted
+ *  field is covered by construction, including ones added later. */
+export function isPersistableIntent(intent: RunIntent): boolean {
+  let roundTripped: unknown;
+  try {
+    // JSON.stringify itself can throw (a circular value, a throwing toJSON, a BigInt) — a shape we
+    // cannot even serialize is by definition not persistable.
+    roundTripped = JSON.parse(JSON.stringify(intent));
+  } catch {
+    return false;
+  }
+  const readBack = toRunIntent(roundTripped);
+  if (readBack === null) return false;
+  return intentFieldsMatch(intent as unknown as Record<string, unknown>, readBack as unknown as Record<string, unknown>);
+}
+
+function toValidatedEvent(v: unknown): StatusEvent | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (typeof r.at !== 'string' || typeof r.kind !== 'string') return null;
+  return { at: r.at, kind: r.kind, detail: typeof r.detail === 'string' ? r.detail : undefined };
+}
+
+/** THE READ DOOR for status snapshots (fix round 4), and the exact analogue of `toRunIntent`.
+ *
+ *  `RunDeps.readStatus`/`ReattachDeps.readStatus` are DECLARED to return `StatusSnapshot | null`,
+ *  but that is this module's aspiration for its wiring, not a runtime guarantee — the same
+ *  aspiration `ReattachDeps.readIntent` makes, which round 2's Critical finding proved is worth
+ *  nothing when the value actually crosses a process/disk/injection boundary. Production wires this
+ *  to status.ts's `readStatusFile`, which validates the on-DISK snake_case JSON; nothing validated
+ *  the camelCase object as it entered THIS module, so a snapshot missing `events` reached
+ *  `deriveOutcome` -> `extractBundles` -> `events.length` and threw a TypeError straight out of
+ *  `reattach` — the windowless hang again, through yet another door.
+ *
+ *  Normalization matches status.ts's `toStatusSnapshot` field for field (fail-closed on the
+ *  load-bearing `terminal`/`ok`, fail-per-element within `events`) so the two doors cannot disagree
+ *  about what a valid snapshot is. */
+function toValidatedSnapshot(v: unknown): StatusSnapshot | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const runId = asNonEmptyString(r.runId);
+  const phase = typeof r.phase === 'string' ? r.phase : null;
+  if (runId === null || phase === null) return null;
+  if (typeof r.terminal !== 'boolean' || typeof r.ok !== 'boolean') return null;
+  const events = Array.isArray(r.events)
+    ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null)
+    : [];
+  return { runId, phase, terminal: r.terminal, ok: r.ok, error: typeof r.error === 'string' ? r.error : undefined, events };
 }
 
 /** The subset of a spawned child process startBenchmark actually uses. Deliberately its own small
@@ -255,7 +389,9 @@ export interface RunDeps {
   spawn: SpawnFn;
   /** Read+parse the status file at `path` (typically `readStatusFile` from status.ts, composed with
    *  a real fs.readFileSync by the production wiring) — returns null for absent/unreadable/
-   *  unparseable/malformed, exactly as status.ts documents. */
+   *  unparseable/malformed, exactly as status.ts documents. That is this module's ASPIRATION for its
+   *  wiring, not a runtime guarantee, so whatever comes back is re-validated by toValidatedSnapshot
+   *  before any field of it is touched — see that function (fix round 4). */
   readStatus: (path: string) => StatusSnapshot | null;
   /** Removal of any file at `path`. Called on the FRESH per-run status path before spawn (fix round
    *  1, Critical 1 — belt-and-braces alongside uniqueStatusPath and looksLikeThisRun), and again
@@ -275,9 +411,10 @@ export interface RunDeps {
   writeIntent: (intent: RunIntent | null) => void;
   /** Current time, ms since epoch — used only to stamp RunIntent.startedAt (fix round 1,
    *  Important 5). Injected instead of calling Date.now() directly for the same testability reason
-   *  as targets.ts's `now`; if this itself throws, startBenchmark falls back to the real Date.now()
-   *  rather than leaving startedAt unset (see safeNow), because an unset startedAt would make every
-   *  future reattach() call for this run fail closed to "not alive" even while it is. */
+   *  as targets.ts's `now`; if this throws OR returns a non-finite number, startBenchmark falls back
+   *  to the real Date.now() rather than leaving startedAt unset or unwritable (see safeNow), because
+   *  an unset startedAt would make every future reattach() call for this run fail closed to "not
+   *  alive" even while it is — and a NaN one produces the same result via JSON (fix round 4). */
   now: () => number;
   /** A token that is DIFFERENT on every call — see runner.ts's identical `randomId` doc — used to
    *  build a per-run-unique status file name (uniqueStatusPath) so two runs, even back to back for
@@ -381,7 +518,20 @@ function safeIsTrustedSnapshot(snapshot: StatusSnapshot | null, recipeId: string
 /** Every one of these best-effort wrappers exists for the same reason: an injected dependency call
  *  can throw, and neither startBenchmark nor reattach may ever let that become an unhandled
  *  rejection — see the module header's "never rejects" note. */
+/** The ONLY call site of `deps.writeIntent` in this module — deliberately, so that every persisted
+ *  intent passes isPersistableIntent first (fix round 4). Writing a shape this module's own reader
+ *  would reject is not a degraded write, it is an INVISIBLE LIVE RUN: reattach reads it back, gets
+ *  `null` from toRunIntent, reports `{status:'none'}`, and the still-running detached rigbench child
+ *  is never accounted for (round 3's Important 1, reopened by round 3 itself through `startedAt`).
+ *  Refusing to write is the lesser evil of the two and, unlike writing garbage, it is LOUD. */
 function safeWriteIntent(deps: Pick<RunDeps, 'writeIntent'>, intent: RunIntent | null): void {
+  if (intent !== null && !isPersistableIntent(intent)) {
+    console.error(
+      '[loadkit] refusing to persist a run intent that this module\'s own reader would not accept back unchanged — a field did not survive JSON serialization:',
+      Object.keys(intent).join(','),
+    );
+    return;
+  }
   try {
     deps.writeIntent(intent);
   } catch (err) {
@@ -410,23 +560,55 @@ function clearTrustedStatus(deps: Pick<RunDeps, 'clearStatus'>, path: string, tr
   }
 }
 
+/** Read the status file once and re-validate what comes back (toValidatedSnapshot) before ANY other
+ *  code in this module touches a field of it. The try covers the validation too, not just the dep
+ *  call: a hostile/broken snapshot object can throw from a property getter, and a throw here is
+ *  indistinguishable from "no snapshot" — deriveOutcome(null) is 'unknown', which is exactly right:
+ *  we don't know what happened, so we must not guess. */
 function safeReadStatus(deps: Pick<RunDeps, 'readStatus'>, path: string): StatusSnapshot | null {
   try {
-    return deps.readStatus(path);
+    return toValidatedSnapshot(deps.readStatus(path));
   } catch {
-    // A throwing readStatus is indistinguishable from "no snapshot" — deriveOutcome(null) is
-    // 'unknown', which is exactly right: we don't know what happened, so we must not guess.
     return null;
   }
 }
 
-function safeNow(deps: Pick<RunDeps, 'now'>): number {
+/** Second, structural line of defense behind toValidatedSnapshot (fix round 4). `deriveOutcome` is
+ *  a pure function over a VALIDATED snapshot and should no longer be reachable with a shape that
+ *  makes it throw — but round 3 narrowed the try/catch that used to wrap it down to
+ *  `looksLikeThisRun` alone, and the bare calls that left behind put a TypeError on the escape path
+ *  of both `startBenchmark` and, fatally, `reattach`, which runs at app start BEFORE a window
+ *  exists: a rejection there leaves Loadkit alive with zero windows and no way to get one. This
+ *  wrapper is cheap; the failure it prevents is unrecoverable. */
+function safeDeriveOutcome(snapshot: StatusSnapshot | null): BenchmarkOutcome {
   try {
-    return deps.now();
+    return deriveOutcome(snapshot);
+  } catch (err) {
+    console.error('[loadkit] deriveOutcome threw unexpectedly — reporting no result:', describeError(err));
+    return { kind: 'unknown' };
+  }
+}
+
+/** `startedAt`'s write door (fix round 4 — the one field round 3's write-side validation left out).
+ *  Falls back to the real clock BOTH when `deps.now()` throws AND when it returns something that
+ *  isn't a finite number: `NaN`/`Infinity` are `typeof 'number'`, so they pass every in-memory
+ *  check, but `JSON.stringify` writes them as `null` and toRunIntent then drops the field — which
+ *  makes isRecordedProcessAlive report a genuinely LIVE detached run as abandoned and delete its
+ *  status file. An unset/unusable startedAt is not a survivable degradation here (see RunDeps.now),
+ *  so this returns a usable timestamp or nothing at all. */
+function safeNow(deps: Pick<RunDeps, 'now'>): number {
+  let value: number;
+  try {
+    value = deps.now();
   } catch (err) {
     console.warn('[loadkit] deps.now() threw, falling back to Date.now():', describeError(err));
     return Date.now();
   }
+  if (!Number.isFinite(value)) {
+    console.warn('[loadkit] deps.now() returned a non-finite value, falling back to Date.now():', String(value));
+    return Date.now();
+  }
+  return value;
 }
 
 const WINDOW_RESTORE_ATTEMPTS = 3;
@@ -498,13 +680,40 @@ function safeUnref(child: RigbenchChild): void {
   }
 }
 
-/** Guarded read of `child.pid` — the last unwrapped injected-dep touch flagged in fix round 1
- *  (minor): even a property access can throw if the injected child object has a throwing getter. */
+/** `pid`'s write door. Guarded read of `child.pid` — the last unwrapped injected-dep touch flagged
+ *  in fix round 1 (minor): even a property access can throw if the injected child object has a
+ *  throwing getter. Fix round 4 additionally requires a real pid (a positive integer) rather than
+ *  merely `typeof 'number'`: a `NaN`/`Infinity`/fractional pid cannot survive JSON (see
+ *  asFiniteNumber) and is not a pid any OS would hand back. Unlike `startedAt` there is nothing to
+ *  fall back to, so an unusable pid is simply not recorded — an intent with neither pid nor
+ *  startedAt is a valid intent that isRecordedProcessAlive correctly reads as "gone". */
 function safeChildPid(child: RigbenchChild): number | undefined {
+  let pid: unknown;
   try {
-    return typeof child.pid === 'number' ? child.pid : undefined;
+    pid = child.pid;
   } catch {
     return undefined;
+  }
+  return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? pid : undefined;
+}
+
+/** Whether `args` actually points rigbench's `--status-file` at the path we generated and cleared.
+ *  Positional, not `args.includes(statusPath)` (fix round 3, Minor) — the latter would pass for e.g.
+ *  `['--status-file', '/elsewhere', '--recipe-dir', statusPath]`, where statusPath is some OTHER
+ *  flag's value and --status-file sends rigbench somewhere else entirely.
+ *
+ *  Fully guarded (fix round 4): `args` comes from an injected `buildArgs`, and neither the
+ *  `Array.isArray` check nor the `indexOf` call is safe on an exotic array-like (a Proxy, a subclass
+ *  with an overridden `indexOf`) — this ran OUTSIDE buildArgs's own try/catch, so a throw here
+ *  escaped startBenchmark with the window already destroyed. Fails closed to "does not match". */
+function argvTargetsStatusPath(args: unknown, statusPath: string): boolean {
+  try {
+    if (!Array.isArray(args)) return false;
+    const flagIndex = args.indexOf('--status-file');
+    return flagIndex !== -1 && args[flagIndex + 1] === statusPath;
+  } catch (err) {
+    console.error('[loadkit] could not inspect the rigbench argv:', describeError(err));
+    return false;
   }
 }
 
@@ -553,6 +762,14 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   safeClearStatus(deps, statusPath);
 
   const baseIntent: RunIntent = { targetSlug, recipeId, statusPath };
+  // Fix round 4: prove the intent is persistable BEFORE the window is destroyed and a detached
+  // child is spawned. safeWriteIntent would refuse to write an unpersistable intent anyway, but
+  // refusing after the spawn would leave a live, detached rigbench run with no breadcrumb at all —
+  // exactly the state reattach() exists to prevent. Step 0's validation should make this
+  // unreachable; it is here so that "unreachable" is enforced rather than assumed.
+  if (!isPersistableIntent(baseIntent)) {
+    return failed('run intent would not survive being written and read back — refusing to start a run reattach could never find');
+  }
   safeWriteIntent(deps, baseIntent);
 
   try {
@@ -573,11 +790,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   } catch (err) {
     return recoverAfterFailedLaunch(deps, statusPath, `could not build the rigbench command line: ${describeError(err)}`);
   }
-  // Positional, not just "does this string appear anywhere in argv" (fix round 3, Minor) — the
-  // latter would pass for e.g. ['--status-file', '/elsewhere', '--recipe-dir', statusPath], where
-  // statusPath is some OTHER flag's value and --status-file points rigbench somewhere else entirely.
-  const statusFlagIndex = Array.isArray(args) ? args.indexOf('--status-file') : -1;
-  if (statusFlagIndex === -1 || args[statusFlagIndex + 1] !== statusPath) {
+  if (!argvTargetsStatusPath(args, statusPath)) {
     // buildArgs must actually point rigbench at the status path WE generated and already cleared —
     // otherwise two of Critical-1's three defenses (uniqueStatusPath, clearStatus) silently do
     // nothing, leaving only the weaker recipe-id/timestamp check to catch a mismatch (fix round 2,
@@ -618,7 +831,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   const restored = tryCreateWindow(deps);
   const snapshot = safeReadStatus(deps, statusPath);
   const trusted = safeIsTrustedSnapshot(snapshot, recipeId, startedAt);
-  const outcome = deriveOutcome(trusted ? snapshot : null);
+  const outcome = safeDeriveOutcome(trusted ? snapshot : null);
   clearTrustedStatus(deps, statusPath, trusted); // fix round 3: never delete a snapshot we just distrusted
   safeWriteIntent(deps, null);
   return withWindowRestoreFlag(outcome, restored);
@@ -696,16 +909,14 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
   const intent = safeReadIntent(deps);
   if (!intent) return { status: 'none' };
 
-  let snapshot: StatusSnapshot | null;
-  try {
-    snapshot = deps.readStatus(intent.statusPath);
-  } catch {
-    snapshot = null;
-  }
+  // safeReadStatus, not a bare deps.readStatus in a try (fix round 4): `snapshot.terminal` below is
+  // a property access on a value an injected dep produced, and it sat OUTSIDE that try. Reading it
+  // through the validator means every field touched from here on is a real, checked primitive.
+  const snapshot = safeReadStatus(deps, intent.statusPath);
+  const trusted = safeIsTrustedSnapshot(snapshot, intent.recipeId, intent.startedAt);
 
   if (snapshot && snapshot.terminal) {
-    const trusted = safeIsTrustedSnapshot(snapshot, intent.recipeId, intent.startedAt);
-    const outcome = deriveOutcome(trusted ? snapshot : null);
+    const outcome = safeDeriveOutcome(trusted ? snapshot : null);
     clearTrustedStatus(deps, intent.statusPath, trusted); // fix round 3: never delete a distrusted snapshot
     safeWriteIntent(deps, null);
     return { status: 'resolved', outcome };
@@ -718,47 +929,43 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
     return { status: 'in-progress' };
   }
 
-  // Abandoned: no result was ever derived FROM this snapshot's content (there is no terminal
-  // snapshot to distrust — see the branch above for the case where there is), so there is nothing
-  // Important-2-shaped to protect by leaving the file in place.
-  safeClearStatus(deps, intent.statusPath);
+  // Abandoned. No result is derived from this snapshot's content — but "we derived nothing from it"
+  // is not a licence to DELETE it (fix round 4). A non-terminal snapshot that fails the trust check
+  // is a file some OTHER run is plausibly still writing (a second Loadkit instance, or a detached
+  // child of ours whose intent got rewritten): deleting it destroys a live run's only channel for
+  // reporting a result. Same rule as every other delete site — judge first, then delete (round 3,
+  // Important 2). `snapshot === null` is trivially trusted, so the ordinary "we crashed before
+  // rigbench wrote anything" case still cleans up.
+  clearTrustedStatus(deps, intent.statusPath, trusted);
   safeWriteIntent(deps, null);
   return { status: 'resolved', outcome: { kind: 'abandoned' } };
 }
 
-/** Best-effort cleanup of orphaned status files under `statusDir` (fix round 3, Minor). This closes
- *  the ONE leak path startBenchmark/reattach's own cleanup structurally cannot reach: if the intent
- *  file is unreadable or fails toRunIntent's validation, reattach() correctly returns
- *  `{status:'none'}` (see toRunIntent's doc comment) rather than guessing at a statusPath to clean
- *  up — but that means the one status file that run was using has no other route to deletion.
- *
- *  Deliberately NOT called from reattach() itself: reattach runs on every app start and must stay
- *  fast and minimal-side-effect; a directory listing + sweep is a heavier, periodic-maintenance
- *  operation better suited to an occasional caller (a later task) than every launch.
- *
- *  Safe to call at any time with no staleness/age check needed: by the time ANY caller invokes
- *  this, every status file this module itself ever creates has ALREADY been consumed and deleted by
- *  startBenchmark's or reattach's own cleanup (or deliberately left behind because it failed the
- *  trust check — see Important 2 above, which this function does NOT touch, precisely because a
- *  left-behind file was left behind ON PURPOSE for diagnosis, not orphaned). What legitimately
- *  remains after all of that is, by definition, orphaned: a run whose intent file was never
- *  readable at all. The `status-*.json` naming filter additionally ensures this only ever touches
- *  files this module itself created. */
-export function sweepOrphanedStatusFiles(deps: {
-  statusDir: string;
-  listStatusFiles: () => string[];
-  clearStatus: (path: string) => void;
-}): void {
-  let names: string[];
-  try {
-    names = deps.listStatusFiles();
-  } catch (err) {
-    console.warn('[loadkit] failed to list status files for cleanup:', describeError(err));
-    return;
-  }
-  if (!Array.isArray(names)) return;
-  for (const name of names) {
-    if (typeof name !== 'string' || !/^status-[A-Za-z0-9._-]+\.json$/.test(name)) continue;
-    safeClearStatus(deps, join(deps.statusDir, name));
-  }
-}
+// REMOVED IN FIX ROUND 4: `sweepOrphanedStatusFiles`. Recorded here rather than silently deleted,
+// because the leak it was written for (round 3, Minor) is real and someone will want it back.
+//
+// It was introduced with the claim that it needs no age or staleness heuristic, because "by the
+// time ANY caller invokes this, every status file this module creates has ALREADY been consumed."
+// That is false for the central case this module is built around. startBenchmark CREATES the status
+// path and rigbench writes to it for the entire duration of the run — minutes — and runs are
+// detached specifically so they survive Loadkit's death. So an existing status file routinely means
+// "a benchmark is running right now", and the wiring round 3 itself suggested (app start, after
+// reattach()) is the worst possible moment to sweep: reattach has just reported `in-progress` for a
+// live detached run, and the sweep then deletes the file that run will write its result into. A
+// second Loadkit instance sweeps the first one's live run the same way. The `status-*.json` filter
+// does not help — it is this module's own naming convention, so it matches precisely the live files,
+// and it also matches the untrusted files round 3 had just decided to PRESERVE for diagnosis
+// (Important 2), undoing that fix from inside the same commit.
+//
+// Weighed against that: the leak is one small JSON file, in the single case where the intent file
+// was unreadable. Losing a benchmark result — the thing this whole module exists to protect — to a
+// speculative cleanup with no caller is not a trade worth making, and the tests it shipped with only
+// pinned the name filter and never-throws, so they blessed the dangerous behavior rather than
+// constraining it. Deleted until a caller actually exists.
+//
+// A future implementation must, at minimum: exclude the statusPath of the current intent; require
+// an mtime older than a threshold longer than the longest plausible run (rigbench does not rewrite
+// the file continuously, so "recently modified" is NOT a proxy for "alive"); hold something like a
+// per-directory lock so a concurrent Loadkit instance cannot be swept; and skip files a trust check
+// deliberately kept. Given all four, wiring it to an explicit user-initiated "clean up" action is
+// far safer than any automatic call.

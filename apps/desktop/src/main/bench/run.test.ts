@@ -1,6 +1,6 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, sweepOrphanedStatusFiles } from './run';
+import { startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, isPersistableIntent } from './run';
 import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent } from './run';
 import type { BenchmarkTarget } from '../../shared/bench-types';
 import type { StatusSnapshot } from './status';
@@ -282,7 +282,12 @@ describe('startBenchmark — validating the WRITE side, not just the read side (
     expect(out.kind).toBe('failed');
   });
 
-  it('INVARIANT: every RunIntent object startBenchmark ever passes to writeIntent is itself accepted by toRunIntent — the read-side validator must never reject what the write side produces', async () => {
+  it('INVARIANT: every RunIntent startBenchmark passes to writeIntent survives ACTUAL SERIALIZATION and is accepted back unchanged by toRunIntent', async () => {
+    // FIX ROUND 4 — this test used to compare in-memory objects (`toRunIntent(intent)`), and that is
+    // precisely why it stayed green while round 3's own `startedAt` hole shipped: NaN is `typeof
+    // 'number'`, so the in-memory round trip preserved it, while JSON.stringify writes it as `null`
+    // and toRunIntent then drops the field. Serializing for real is the whole point of the
+    // invariant — see the NaN test below for the bug this now catches.
     const writeIntent = vi.fn();
     const child = fakeChild(4242);
     const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent, readStatus: () => TERMINAL_SUCCESS }));
@@ -291,8 +296,80 @@ describe('startBenchmark — validating the WRITE side, not just the read side (
     const written = (writeIntent.mock.calls as Array<[RunIntent | null]>).map((c) => c[0]).filter((v): v is RunIntent => v !== null);
     expect(written.length).toBeGreaterThan(0); // sanity: the run actually wrote something to check
     for (const intent of written) {
-      expect(toRunIntent(intent)).toEqual(intent);
+      expect(toRunIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
     }
+  });
+
+  it('FIX ROUND 4 — a now() returning NaN never produces an intent that serializes into an unfindable run: the live run is still reattachable', async () => {
+    // The fourth instance of the class, end to end. `startedAt` was the ONE field round 3's
+    // write-door validation left out. A NaN startedAt round-trips to `null`, toRunIntent drops it,
+    // isRecordedProcessAlive returns false, and reattach reports a genuinely LIVE detached run as
+    // abandoned — deleting the status file it was about to write its result into.
+    const writeIntent = vi.fn();
+    const child = fakeChild(4242);
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent, now: () => NaN }));
+
+    const pidIntent = (writeIntent.mock.calls as Array<[RunIntent | null]>).map((c) => c[0]).find((v) => v?.pid === 4242);
+    expect(pidIntent).toBeDefined();
+    expect(Number.isFinite(pidIntent!.startedAt)).toBe(true);
+
+    // The real proof: take the bytes that would hit disk, hand them to reattach as a NEW Loadkit
+    // process would read them, and confirm the run is still recognized as in-progress.
+    const onDisk = JSON.parse(JSON.stringify(pidIntent));
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => onDisk as RunIntent,
+      readStatus: () => null,
+      getProcessStartedAt: () => pidIntent!.startedAt!,
+    }));
+    expect(out).toEqual({ status: 'in-progress' });
+
+    child.emit('exit', 0, null);
+    await promise;
+  });
+
+  it('FIX ROUND 4 — a child reporting a NaN pid records no pid at all rather than an unpersistable one, and the intent it does write is still valid', async () => {
+    const writeIntent = vi.fn();
+    const child = fakeChild(null);
+    Object.defineProperty(child, 'pid', { value: NaN, configurable: true });
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), writeIntent }));
+    child.emit('exit', 0, null);
+    await promise;
+    const written = (writeIntent.mock.calls as Array<[RunIntent | null]>).map((c) => c[0]).filter((v): v is RunIntent => v !== null);
+    expect(written).toEqual([{ targetSlug: 'alien-isolation', recipeId: 'alien-isolation', statusPath: STATUS_PATH }]);
+    expect(toRunIntent(JSON.parse(JSON.stringify(written[0])))).toEqual(written[0]);
+  });
+});
+
+describe('isPersistableIntent — the write door (fix round 4)', () => {
+  const valid: RunIntent = { targetSlug: 'alien-isolation', recipeId: 'alien-isolation', statusPath: STATUS_PATH };
+
+  it('accepts an intent with and without the optional pid/startedAt', () => {
+    expect(isPersistableIntent(valid)).toBe(true);
+    expect(isPersistableIntent({ ...valid, pid: 4242, startedAt: NOW_MS })).toBe(true);
+  });
+
+  it('rejects values that are `number` in memory but `null` on disk — the exact hole round 3 left', () => {
+    expect(isPersistableIntent({ ...valid, pid: 4242, startedAt: NaN })).toBe(false);
+    expect(isPersistableIntent({ ...valid, pid: 4242, startedAt: Infinity })).toBe(false);
+    expect(isPersistableIntent({ ...valid, pid: NaN, startedAt: NOW_MS })).toBe(false);
+  });
+
+  it('rejects an intent whose required fields the reader would drop', () => {
+    expect(isPersistableIntent({ ...valid, recipeId: '' })).toBe(false);
+    expect(isPersistableIntent({ ...valid, statusPath: undefined } as unknown as RunIntent)).toBe(false);
+  });
+
+  it('rejects a shape that cannot be serialized at all, rather than throwing', () => {
+    const circular = { ...valid } as unknown as Record<string, unknown>;
+    circular.self = circular;
+    expect(isPersistableIntent(circular as unknown as RunIntent)).toBe(false);
+  });
+
+  it('CLASS CLOSURE: rejects an unknown extra field the reader would silently drop, so a future RunIntent field cannot repeat this bug unnoticed', () => {
+    // The comparison is generic over both objects' keys rather than a hand-written field list —
+    // add a field to RunIntent and forget to teach toRunIntent about it and this fails loudly here,
+    // at the write door, instead of silently persisting something the reader throws away.
+    expect(isPersistableIntent({ ...valid, someFutureField: 'x' } as unknown as RunIntent)).toBe(false);
   });
 });
 
@@ -330,6 +407,50 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     }));
     expect(spawn).not.toHaveBeenCalled();
     expect(out.kind).toBe('failed');
+  });
+
+  it('FIX ROUND 4 — an argv whose own indexOf throws is refused, not propagated: the inspection sat OUTSIDE buildArgs\'s try, with the window already destroyed', async () => {
+    const spawn = vi.fn();
+    const createWindow = vi.fn();
+    const hostileArgs = ['gamerun'] as string[];
+    Object.defineProperty(hostileArgs, 'indexOf', { value: () => { throw new Error('exotic array-like'); } });
+    const out = await startBenchmark(target, fakeDeps({ buildArgs: () => hostileArgs, spawn, createWindow }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(createWindow).toHaveBeenCalledTimes(1); // the window is given back, not stranded
+    expect(out.kind).toBe('failed');
+  });
+});
+
+describe('startBenchmark — a snapshot shape deriveOutcome cannot survive (fix round 4, Critical)', () => {
+  // `readStatus` is DECLARED to return StatusSnapshot | null, but that is an aspiration about the
+  // wiring, not a runtime guarantee — the same aspiration readIntent makes, which round 2 proved is
+  // worth nothing across an injection boundary. A trusted-LOOKING snapshot with no `events` array
+  // reached deriveOutcome -> extractBundles -> `events.length` and threw a TypeError out of both
+  // entry points. Two layers now stop it: toValidatedSnapshot at the read door, safeDeriveOutcome
+  // behind it. These tests pin the PROPERTY (resolves, never fabricates), which either layer alone
+  // would satisfy — so neither can be removed without the other still holding the line.
+  async function run(readStatus: RunDeps['readStatus']) {
+    const child = fakeChild();
+    const promise = startBenchmark(target, fakeDeps({ spawn: vi.fn(() => child), readStatus }));
+    child.emit('exit', 0, null);
+    return promise;
+  }
+
+  it('resolves instead of rejecting when the snapshot has no events array at all', async () => {
+    const out = await run(() => ({ runId: 'alien-isolation-1000', phase: 'done', terminal: true, ok: true } as unknown as StatusSnapshot));
+    expect(out).toEqual({ kind: 'success', runId: 'alien-isolation-1000', bundles: [], events: [] });
+  });
+
+  it('resolves unknown when reading a field of the snapshot itself throws', async () => {
+    const hostile = { runId: 'alien-isolation-1000', phase: 'done', terminal: true, ok: true };
+    Object.defineProperty(hostile, 'events', { get() { throw new Error('hostile getter'); }, enumerable: true });
+    const out = await run(() => hostile as unknown as StatusSnapshot);
+    expect(out.kind).toBe('unknown');
+  });
+
+  it('never treats a snapshot with a non-boolean terminal/ok as a result', async () => {
+    const out = await run(() => ({ runId: 'alien-isolation-1000', phase: 'done', terminal: 'true', ok: 1, events: [] } as unknown as StatusSnapshot));
+    expect(out.kind).toBe('unknown');
   });
 });
 
@@ -589,6 +710,16 @@ function fakeReattachDeps(over: Partial<ReattachDeps> = {}): ReattachDeps {
   };
 }
 
+// A non-terminal snapshot that DOES pass the trust check for STALE_INTENT (same recipe, run_id
+// timestamp agreeing with its startedAt) — i.e. this run's own, still-unfinished status file.
+// Fix round 4 made the abandoned branch judge before deleting, so "is this snapshot ours" is now
+// load-bearing on that path too, and these fixtures have to say which case they mean.
+const NON_TERMINAL_THIS_RUN: StatusSnapshot = {
+  runId: 'alien-isolation-1000', phase: 'capture_window', terminal: false, ok: false, events: [],
+};
+// ...and the same thing from a DIFFERENT run, which must never be deleted out from under it.
+const NON_TERMINAL_FOREIGN: StatusSnapshot = { ...NON_TERMINAL_THIS_RUN, runId: 'some-other-game-1699999999' };
+
 const STALE_INTENT: RunIntent = {
   targetSlug: 'alien-isolation',
   recipeId: 'alien-isolation',
@@ -653,7 +784,7 @@ describe('reattach', () => {
     const getProcessStartedAt = vi.fn(() => NOW_MS); // matches STALE_INTENT.startedAt exactly
     const out = await reattach(fakeReattachDeps({
       readIntent: () => STALE_INTENT,
-      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
+      readStatus: () => NON_TERMINAL_THIS_RUN,
       getProcessStartedAt,
       writeIntent,
     }));
@@ -668,7 +799,7 @@ describe('reattach', () => {
     const getProcessStartedAt = vi.fn(() => 9_999_999);
     const out = await reattach(fakeReattachDeps({
       readIntent: () => STALE_INTENT,
-      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
+      readStatus: () => NON_TERMINAL_THIS_RUN,
       getProcessStartedAt,
       writeIntent,
     }));
@@ -681,7 +812,7 @@ describe('reattach', () => {
     const clearStatus = vi.fn();
     const out = await reattach(fakeReattachDeps({
       readIntent: () => STALE_INTENT,
-      readStatus: () => ({ runId: 'x', phase: 'capture_window', terminal: false, ok: false, events: [] }),
+      readStatus: () => NON_TERMINAL_THIS_RUN,
       getProcessStartedAt: () => null,
       writeIntent,
       clearStatus,
@@ -689,6 +820,44 @@ describe('reattach', () => {
     expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
     expect(writeIntent).toHaveBeenCalledWith(null);
     expect(clearStatus).toHaveBeenCalledWith(STATUS_PATH);
+  });
+
+  it('FIX ROUND 4 — the abandoned branch judges before deleting too: a non-terminal snapshot that is NOT ours is left in place, not erased', async () => {
+    // The last "delete without judging" site. A non-terminal status file that fails the trust check
+    // is plausibly a DIFFERENT, still-running benchmark's only channel for reporting its result —
+    // a second Loadkit instance, or our own detached child after the intent was rewritten. Deleting
+    // it destroys a live run's result, which is the one thing this module exists to prevent.
+    const clearStatus = vi.fn();
+    const writeIntent = vi.fn();
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => NON_TERMINAL_FOREIGN,
+      getProcessStartedAt: () => null,
+      clearStatus,
+      writeIntent,
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(clearStatus).not.toHaveBeenCalled();
+    expect(writeIntent).toHaveBeenCalledWith(null); // the intent is still cleared either way
+  });
+
+  it('FIX ROUND 4 — CRITICAL: a snapshot missing its events array never rejects out of reattach (there is no window to fall back to at app start)', async () => {
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => ({ runId: 'alien-isolation-1000', phase: 'done', terminal: true, ok: true } as unknown as StatusSnapshot),
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'success', runId: 'alien-isolation-1000', bundles: [], events: [] } });
+  });
+
+  it('FIX ROUND 4 — a snapshot whose `terminal` is a throwing getter never rejects: that property access sat outside the try', async () => {
+    const hostile = { runId: 'alien-isolation-1000', phase: 'done', ok: true, events: [] };
+    Object.defineProperty(hostile, 'terminal', { get() { throw new Error('hostile getter'); }, enumerable: true });
+    const out = await reattach(fakeReattachDeps({
+      readIntent: () => STALE_INTENT,
+      readStatus: () => hostile as unknown as StatusSnapshot,
+      getProcessStartedAt: () => null,
+    }));
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
   });
 
   it('reports abandoned when the pid is gone and no status file was ever written', async () => {
@@ -722,53 +891,139 @@ describe('reattach', () => {
   });
 });
 
-describe('sweepOrphanedStatusFiles (fix round 3, Minor)', () => {
-  it('deletes every status-*.json file it is told about', () => {
-    const clearStatus = vi.fn();
-    sweepOrphanedStatusFiles({
-      statusDir: STATUS_DIR,
-      listStatusFiles: () => ['status-abc123.json', 'status-def456.json'],
-      clearStatus,
-    });
-    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-abc123.json`);
-    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-def456.json`);
-    expect(clearStatus).toHaveBeenCalledTimes(2);
+describe('CLASS CLOSURE (fix round 4) — the invariant over EVERY persisted field, not the four bugs that were found', () => {
+  // Four rounds have each closed one INSTANCE of "one side of a persistence boundary is validated
+  // and the other drifts", and each fix reopened the class through a new door — most recently
+  // `startedAt`, the single field round 3's field-by-field write-door validation left out. Auditing
+  // today's five fields by hand is what round 3 did, and it is what failed. So this block asserts
+  // the PROPERTY over the whole cross product of adversarial values for every injected input that
+  // feeds a persisted field, and it asserts it after ACTUAL SERIALIZATION:
+  //
+  //     whatever startBenchmark hands to writeIntent, toRunIntent(JSON.parse(JSON.stringify(it)))
+  //     equals it — and if a pid was recorded, the serialized bytes still identify the live run.
+  //
+  // A future field added to RunIntent is covered by construction: it will be written by this same
+  // path and checked by this same assertion, with no one having to remember to extend a list.
+
+  let warn: ReturnType<typeof vi.spyOn>;
+  let error: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => { warn.mockRestore(); error.mockRestore(); });
+
+  // Everything an injected dependency could hand back where a number is expected, including the
+  // three shapes that are `typeof 'number'` but do NOT survive JSON: NaN and ±Infinity.
+  const NOW_VALUES: Array<[string, () => number]> = [
+    ['NaN', () => NaN],
+    ['Infinity', () => Infinity],
+    ['-Infinity', () => -Infinity],
+    ['zero', () => 0],
+    ['negative', () => -1],
+    ['fractional', () => 1.5],
+    ['MAX_SAFE_INTEGER', () => Number.MAX_SAFE_INTEGER],
+    ['a numeric string', () => '1000' as unknown as number],
+    ['null', () => null as unknown as number],
+    ['undefined', () => undefined as unknown as number],
+    ['an object', () => ({}) as unknown as number],
+    ['a throw', () => { throw new Error('clock gone'); }],
+  ];
+  const PID_VALUES: Array<[string, unknown]> = [
+    ['NaN', NaN], ['Infinity', Infinity], ['zero', 0], ['negative', -1], ['fractional', 1.5],
+    ['a real pid', 4242], ['MAX_SAFE_INTEGER', Number.MAX_SAFE_INTEGER],
+    ['undefined', undefined], ['null', null], ['a numeric string', '4242'], ['an object', {}],
+  ];
+  const ID_VALUES = ['r0', 'a.b-c_d', 'weird/id with spaces', 'x'.repeat(200), '..hidden'];
+
+  function childWithPid(pid: unknown): RigbenchChild & { emit: EventEmitter['emit'] } {
+    const ee = new EventEmitter() as unknown as RigbenchChild & EventEmitter & { emit: EventEmitter['emit'] };
+    Object.defineProperty(ee, 'pid', { value: pid, configurable: true, enumerable: true });
+    ee.unref = vi.fn();
+    return ee;
+  }
+
+  /** Did safeWriteIntent's last-resort refusal fire? It exists to catch a FUTURE RunIntent field
+   *  whose write-door guard someone forgot — so in the present it must stay dormant. If it starts
+   *  firing for values the per-field guards are supposed to handle (a NaN pid, a NaN clock), the
+   *  field guard has silently regressed and the backstop is quietly papering over it, which is the
+   *  exact "two layers, one rotted, nobody notices" shape this whole file keeps getting bitten by. */
+  function refusalFired(): boolean {
+    return error.mock.calls.some((c) => typeof c[0] === 'string' && c[0].includes('refusing to persist a run intent'));
+  }
+
+  async function intentsWrittenBy(over: Partial<RunDeps>, pid: unknown): Promise<RunIntent[]> {
+    error.mockClear();
+    const writeIntent = vi.fn();
+    const child = childWithPid(pid);
+    const promise = startBenchmark(target, fakeDeps({ ...over, spawn: vi.fn(() => child), writeIntent }));
+    child.emit('exit', 0, null);
+    await promise;
+    return (writeIntent.mock.calls as Array<[RunIntent | null]>).map((c) => c[0]).filter((v): v is RunIntent => v !== null);
+  }
+
+  it('every intent written under any combination of a hostile clock and a hostile pid survives serialization unchanged', async () => {
+    for (const [nowLabel, now] of NOW_VALUES) {
+      for (const [pidLabel, pid] of PID_VALUES) {
+        const written = await intentsWrittenBy({ now }, pid);
+        expect(written.length, `${nowLabel} / ${pidLabel}: nothing was persisted at all`).toBeGreaterThan(0);
+        // Each field is made persistable AT ITS OWN DOOR (safeNow's clock fallback, safeChildPid's
+        // integer check) — the write-door backstop must not be the thing rescuing us here, or the
+        // per-field guard has regressed behind it unnoticed.
+        expect(refusalFired(), `now=${nowLabel} pid=${pidLabel}: the write-door backstop fired, meaning a per-field guard did not do its job`).toBe(false);
+        for (const intent of written) {
+          expect(
+            toRunIntent(JSON.parse(JSON.stringify(intent))),
+            `now=${nowLabel} pid=${pidLabel} did not survive serialization`,
+          ).toEqual(intent);
+        }
+      }
+    }
   });
 
-  it('only touches files matching this module\'s own status-*.json naming convention, ignoring anything else in the directory', () => {
-    const clearStatus = vi.fn();
-    sweepOrphanedStatusFiles({
-      statusDir: STATUS_DIR,
-      listStatusFiles: () => ['status-abc123.json', 'in-progress.json', 'README.md', '../../etc/passwd'],
-      clearStatus,
-    });
-    expect(clearStatus).toHaveBeenCalledTimes(1);
-    expect(clearStatus).toHaveBeenCalledWith(`${STATUS_DIR}/status-abc123.json`);
+  it('whenever a pid IS recorded, the serialized bytes still identify the run as live — a live run is never reported abandoned', async () => {
+    // This is the consequence the class actually produces, and the one that costs a result: an
+    // intent that fails to round-trip makes isRecordedProcessAlive say "gone", which reports a
+    // running detached benchmark as abandoned AND deletes the status file it is writing into.
+    for (const [nowLabel, now] of NOW_VALUES) {
+      for (const [pidLabel, pid] of PID_VALUES) {
+        const recorded = (await intentsWrittenBy({ now }, pid)).find((i) => i.pid !== undefined);
+        if (!recorded) continue; // an unusable pid is legitimately not recorded at all
+        const onDisk = JSON.parse(JSON.stringify(recorded));
+        const out = await reattach(fakeReattachDeps({
+          readIntent: () => onDisk as RunIntent,
+          readStatus: () => null,
+          getProcessStartedAt: () => recorded.startedAt!,
+        }));
+        expect(out, `now=${nowLabel} pid=${pidLabel}: a live run was not findable after serialization`).toEqual({ status: 'in-progress' });
+      }
+    }
   });
 
-  it('never throws when listStatusFiles throws', () => {
-    const clearStatus = vi.fn();
-    expect(() => sweepOrphanedStatusFiles({
-      statusDir: STATUS_DIR,
-      listStatusFiles: () => { throw new Error('ENOENT'); },
-      clearStatus,
-    })).not.toThrow();
-    expect(clearStatus).not.toHaveBeenCalled();
+  it('the status path is the other persisted field: every id that yields a path yields one that round-trips', async () => {
+    for (const id of ID_VALUES) {
+      const written = await intentsWrittenBy({ randomId: () => id }, 4242);
+      for (const intent of written) {
+        expect(typeof intent.statusPath, `id=${id}`).toBe('string');
+        expect(toRunIntent(JSON.parse(JSON.stringify(intent))), `id=${id}`).toEqual(intent);
+      }
+    }
   });
 
-  it('never throws when an individual clearStatus call throws — keeps sweeping the rest', () => {
-    const clearStatus = vi.fn((p: string) => { if (p.includes('abc123')) throw new Error('EACCES'); });
-    expect(() => sweepOrphanedStatusFiles({
-      statusDir: STATUS_DIR,
-      listStatusFiles: () => ['status-abc123.json', 'status-def456.json'],
-      clearStatus,
-    })).not.toThrow();
-    expect(clearStatus).toHaveBeenCalledTimes(2);
-  });
-
-  it('does nothing when listStatusFiles does not return an array', () => {
-    const clearStatus = vi.fn();
-    sweepOrphanedStatusFiles({ statusDir: STATUS_DIR, listStatusFiles: () => null as unknown as string[], clearStatus });
-    expect(clearStatus).not.toHaveBeenCalled();
+  it('an invalid target persists NOTHING — the only other way a bad field could reach the intent file', async () => {
+    for (const bad of [{ rigbenchRecipeId: undefined }, { rigbenchRecipeId: '' }, { gameSlug: undefined }, { gameSlug: '' }, { rigbenchRecipeId: 42 }, { gameSlug: {} }]) {
+      const writeIntent = vi.fn();
+      const spawn = vi.fn();
+      const out = await startBenchmark({ ...target, ...bad } as unknown as BenchmarkTarget, fakeDeps({ writeIntent, spawn }));
+      expect(out.kind, JSON.stringify(bad)).toBe('failed');
+      expect(writeIntent, JSON.stringify(bad)).not.toHaveBeenCalled();
+      expect(spawn).not.toHaveBeenCalled();
+    }
   });
 });
+
+// FIX ROUND 4: the `sweepOrphanedStatusFiles` describe block that lived here is removed along with
+// the function. Its 5 tests only pinned the `status-*.json` name filter and never-throws — they
+// blessed the dangerous behavior (deleting a LIVE detached run's status file, and the untrusted
+// files round 3 deliberately preserved) rather than constraining it. See the note at the end of
+// run.ts for the full reasoning and for what a safe implementation would have to do.
