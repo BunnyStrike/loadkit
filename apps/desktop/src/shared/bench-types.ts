@@ -114,10 +114,20 @@ export type BenchmarkOutcome = (
 //   'resolved'    - the run reached a terminal state (or was confirmed abandoned); `outcome` is
 //                   exactly what startBenchmark would have returned, and the intent has already
 //                   been cleared.
+// `unverified` on 'resolved' is OPTIONAL and additive (fix round 1, Critical/Important 2): run.ts's
+// own reattach() (the crash-recovery path) never sets it — an intent file has nowhere to carry
+// preflight's unverified flag, which is computed one layer up, in bench/service.ts, from
+// preflight's own ok:true.unverified (see PreflightResult's comment). bench/service.ts's IPC-facing
+// reattach() DOES set it when the 'resolved' case comes from a persisted last-result rather than
+// run.ts's own crash-recovery path — see PersistedResult in run.ts for why that persistence exists
+// at all (a successful run destroys the very renderer that asked for it, so its own IPC response
+// can never be delivered; the last outcome is persisted to disk so a LATER renderer mount can still
+// show it, and unverified must ride along or a warn-policy unconfirmed-build pass would render
+// identically to a confirmed one).
 export type ReattachResult =
   | { status: 'none' }
   | { status: 'in-progress' }
-  | { status: 'resolved'; outcome: BenchmarkOutcome };
+  | { status: 'resolved'; outcome: BenchmarkOutcome; unverified?: boolean };
 
 // Mirrors preflight.ts's PreflightReason literal-for-literal rather than importing it: shared/
 // is the Electron-free boundary every IPC payload crosses (see this file's own header), and
@@ -147,3 +157,27 @@ export type BenchmarkStartResult =
   | { status: 'in-progress' }
   | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
   | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };
+
+// The one true shape of window.loadkit.benchmark (fix round 1, Minor). Previously hand-typed
+// identically in BOTH preload/index.ts (the runtime implementation) and renderer/window.d.ts (the
+// ambient declaration the renderer typechecks against), with nothing checking the two against each
+// other — a rename in one would silently drift from the other and surface as a runtime
+// `undefined is not a function` rather than a type error. Declared here rather than folded into
+// shared/types.ts's LoadkitApi (which lane/loadkit-assets owns concurrently — see window.d.ts's own
+// comment on why this is added via a `declare module` augmentation instead of an edit to that
+// file); both preload/index.ts and window.d.ts reference THIS interface now, so a rename anywhere
+// is a single type error, not a silent split.
+export interface BenchmarkApi {
+  /** BenchmarkTarget for the game's slug (AppEntry.id / GameEntry.id — both `doc.slug` on the
+   *  backend), or null if none is published. Never rejects. */
+  getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
+  /** Preflight + run a benchmark for the game's slug. See BenchmarkStartResult for the full
+   *  discriminated result — in particular, 'in-progress' means a run is ALREADY driving the game
+   *  and no new one was started. */
+  start(gameSlug: string): Promise<BenchmarkStartResult>;
+  /** Whether a benchmark left running (or just-finished-but-undelivered — see ReattachResult's
+   *  own comment) by a previous renderer is still in flight or has a result waiting. Call this
+   *  before ever offering to start a new run — see ReattachResult's doc comment for why
+   *  'in-progress' and 'none' must never be treated the same. */
+  reattach(): Promise<ReattachResult>;
+}

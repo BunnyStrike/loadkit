@@ -139,15 +139,25 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
             </p>
           ) : null}
 
-          {/* Frame-cap is prominent, not buried — see isFrameCapped's comment for why this branch
-              currently has no rigbench build to ever actually satisfy it. */}
+          {/* Frame-cap is prominent, not buried — and "prominent" has to mean something even when
+              isFrameCapped has no data (fix round 1, Important 1): most users' FIRST result on a
+              60 Hz panel IS capped, so silence here would read as "confirmed not capped", which is
+              a claim Loadkit cannot actually make (see isFrameCapped's own comment — there is
+              currently no live data source for this at all). Rendering nothing until real data
+              exists was honest in the code; it was not honest in the pixels. So every success
+              renders EXACTLY ONE of these two lines — never neither. */}
           {isFrameCapped(outcome.events).capped ? (
             <p role="alert" className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.9em] font-semibold ${WARN}`}>
               FRAME-CAPPED{isFrameCapped(outcome.events).hz ? ` at ${isFrameCapped(outcome.events).hz} Hz` : ''} — this
               is not a throughput number. The panel refresh rate limited the capture; treat this
               result as pacing/stutter evidence only.
             </p>
-          ) : null}
+          ) : (
+            <p className="text-[0.82em] text-muted-2">
+              Loadkit cannot determine whether this run was frame-capped. Most first results on a
+              60 Hz panel are — do not treat this number as confirmed throughput.
+            </p>
+          )}
 
           {outcome.bundles.length < AUTHORITATIVE_PASS_COUNT ? (
             <p className="text-[0.82em] text-muted-2">
@@ -200,7 +210,12 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
     window.loadkit.benchmark.reattach().then((r) => {
       if (!live) return;
       if (r.status === 'in-progress') setPhase({ kind: 'in-progress' });
-      else if (r.status === 'resolved') setPhase({ kind: 'result', outcome: r.outcome });
+      // r.unverified (fix round 1, Important 2): a persisted result recovered via reattach()
+      // carries its own unverified flag (see bench/service.ts's reattachWithLastResult) — dropped
+      // here, a warn-policy unconfirmed-build pass would render identically to a confirmed one on
+      // exactly the path that actually fires for a real, successful run (see ReattachResult's own
+      // comment on why this field exists on 'resolved' at all).
+      else if (r.status === 'resolved') setPhase({ kind: 'result', outcome: r.outcome, unverified: r.unverified });
       else setPhase({ kind: 'idle' });
     }).catch(() => { if (live) setPhase({ kind: 'idle' }); });
     return () => { live = false; };

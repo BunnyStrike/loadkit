@@ -33,7 +33,10 @@ import { loadBenchmarkTargets } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
-import { startBenchmark, reattach, intentFilePath, type RunDeps, type RunIntent, type RigbenchChild } from './bench/run';
+import {
+  startBenchmark, reattach, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
+  type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
+} from './bench/run';
 import { readStatusFile } from './bench/status';
 import { createBenchmarkService } from './bench/service';
 import type { InstallProgress, LibraryData } from '../shared/types';
@@ -378,6 +381,55 @@ function getProcessStartedAt(pid: number): number | null {
   }
 }
 
+function lastResultPath(): string {
+  return lastResultFilePath(app.getPath('userData'));
+}
+
+/** bench/service.ts's `writeLastResult` (fix round 1, Critical). A successful run destroys the
+ *  exact renderer that asked for it (see runBenchmark's own destroyWindow call, below), so its
+ *  return value can never be delivered over that IPC channel — this file is the only channel that
+ *  survives the destroy/recreate cycle, which is the entire reason it exists. Plain
+ *  JSON.stringify, no replacer — same round-trip-invariant discipline as writeIntentFile/
+ *  writeCachedRelease. Written 0600, same as the release doc and for the same reason (a local
+ *  process with userData write access should not be able to plant/tamper with what the next
+ *  renderer mount will trust as "the result of the run that just happened"); `mode` on
+ *  writeFileSync only applies when the file is CREATED, so the explicit chmodSync afterward
+ *  guarantees 0600 on overwrite too. */
+function writeLastResultFile(result: PersistedResult | null): void {
+  const p = lastResultPath();
+  if (result === null) {
+    rmSync(p, { force: true });
+    return;
+  }
+  if (!isPersistableResult(result)) {
+    // Should be unreachable — `result` is always built from run.ts's own well-typed
+    // BenchmarkOutcome, never blind-cast external data — but refusing a write the reader
+    // wouldn't accept back is strictly better than silently persisting something that reads as
+    // "no result", exactly `safeWriteIntent`'s (run.ts) reasoning for the same guard.
+    console.error('[loadkit] refusing to persist a benchmark result that would not survive JSON round-trip');
+    return;
+  }
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(result), { mode: 0o600 });
+  chmodSync(p, 0o600);
+}
+
+/** bench/service.ts's `readLastResult`. Unlike readIntentFile (which returns raw JSON and leaves
+ *  validation to run.ts's own toRunIntent, called from inside run.ts by the code that consumes
+ *  it), bench/service.ts has no dependency on run.ts at all — it is deliberately Electron- AND
+ *  run.ts-decoupled, wired together only here. So this function validates through
+ *  run.ts's toPersistedResult itself, at the point untrusted disk JSON is read, mirroring
+ *  status.ts's readStatusFile (which validates internally before ever returning) rather than
+ *  readIntentFile's defer-to-the-caller pattern — there is no later call site in this codebase
+ *  that would do it otherwise. Fails closed to null on anything that doesn't shape up. */
+function readLastResultFile(): PersistedResult | null {
+  try {
+    return toPersistedResult(JSON.parse(readFileSync(lastResultPath(), 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
 function reattachBenchmark() {
   return reattach({
     readIntent: readIntentFile,
@@ -437,6 +489,8 @@ function buildBenchmarkService() {
     runDoctor,
     materializeRecipe,
     runBenchmark,
+    readLastResult: readLastResultFile,
+    writeLastResult: writeLastResultFile,
   });
 }
 

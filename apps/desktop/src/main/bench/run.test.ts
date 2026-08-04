@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, isPersistableIntent } from './run';
-import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent } from './run';
-import type { BenchmarkTarget } from '../../shared/bench-types';
+import {
+  startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, isPersistableIntent,
+  lastResultFilePath, toPersistedResult, isPersistableResult,
+} from './run';
+import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent, PersistedResult } from './run';
+import type { BenchmarkTarget, BenchmarkOutcome } from '../../shared/bench-types';
 import type { StatusSnapshot } from './status';
 
 const target: BenchmarkTarget = {
@@ -370,6 +373,98 @@ describe('isPersistableIntent — the write door (fix round 4)', () => {
     // add a field to RunIntent and forget to teach toRunIntent about it and this fails loudly here,
     // at the write door, instead of silently persisting something the reader throws away.
     expect(isPersistableIntent({ ...valid, someFutureField: 'x' } as unknown as RunIntent)).toBe(false);
+  });
+});
+
+describe('lastResultFilePath', () => {
+  it('is a sibling of the intent file, under the same bench dir', () => {
+    expect(lastResultFilePath('/home/deck')).toBe('/home/deck/loadkit/bench/last-result.json');
+    expect(intentFilePath('/home/deck')).toBe('/home/deck/loadkit/bench/in-progress.json');
+  });
+});
+
+describe('PersistedResult — the write door a real destroy/recreate cycle depends on (fix round 1, Critical)', () => {
+  const success: BenchmarkOutcome = {
+    kind: 'success', runId: 'alien-isolation-1000',
+    bundles: [{ runId: 'alien-isolation-1000-p1', bundleHash: 'a'.repeat(64) }],
+    events: [{ at: 't', kind: 'bundle_sealed', detail: 'a'.repeat(64) }],
+  };
+
+  it('round-trips every BenchmarkOutcome kind through JSON.stringify -> toPersistedResult unchanged', () => {
+    const cases: PersistedResult[] = [
+      { outcome: { kind: 'unknown' }, unverified: false },
+      { outcome: { kind: 'abandoned' }, unverified: false },
+      { outcome: { kind: 'failed', error: 'boom', events: [{ at: 't', kind: 'error', detail: 'boom' }] }, unverified: true },
+      { outcome: success, unverified: true },
+      // windowRestoreFailed must survive too — the whole point of Task 7's own "never swallow it" rule.
+      { outcome: { ...success, windowRestoreFailed: true }, unverified: false },
+    ];
+    for (const c of cases) {
+      const roundTripped = toPersistedResult(JSON.parse(JSON.stringify(c)));
+      expect(roundTripped).toEqual(c);
+    }
+  });
+
+  it('THE END-TO-END PROOF: a result survives a full destroy/recreate cycle — write via JSON.stringify, "restart" (a brand-new read with no shared state), read back exactly', () => {
+    // Simulates exactly what main/index.ts's writeLastResult/readLastResult do around a real
+    // destroy() + createWindow() cycle: the ONLY channel between the process that computed the
+    // outcome and the process (new renderer) that displays it is this file, written and re-parsed
+    // from scratch — no in-memory reference is shared across the "restart".
+    const persisted: PersistedResult = { outcome: success, unverified: true };
+    expect(isPersistableResult(persisted)).toBe(true);
+
+    const diskBytes = JSON.stringify(persisted); // what a real writeFileSync would write
+    const freshlyReadJson: unknown = JSON.parse(diskBytes); // a brand-new process's readFileSync + JSON.parse
+    const recovered = toPersistedResult(freshlyReadJson);
+
+    expect(recovered).toEqual(persisted);
+    // The exact fields a "no number without its bundle hash" / "unverified must never be silently
+    // dropped" review would check by hand:
+    expect(recovered?.outcome.kind).toBe('success');
+    expect(recovered?.unverified).toBe(true);
+    expect((recovered?.outcome as { bundles: { bundleHash: string }[] }).bundles[0].bundleHash).toBe('a'.repeat(64));
+  });
+
+  it('rejects a shape the reader would not accept back unchanged', () => {
+    expect(isPersistableResult({ outcome: { kind: 'success' } as unknown as BenchmarkOutcome, unverified: false })).toBe(false);
+    expect(isPersistableResult({ outcome: success, unverified: 'yes' as unknown as boolean })).toBe(false);
+  });
+
+  it('rejects a shape that cannot be serialized at all, rather than throwing', () => {
+    const circular = { outcome: success } as unknown as Record<string, unknown>;
+    circular.self = circular;
+    expect(isPersistableResult({ outcome: success, ...circular } as unknown as PersistedResult)).toBe(false);
+  });
+
+  it('toPersistedResult fails closed to null on garbage, never throws', () => {
+    expect(toPersistedResult(null)).toBeNull();
+    expect(toPersistedResult('a string')).toBeNull();
+    expect(toPersistedResult({})).toBeNull();
+    expect(toPersistedResult({ outcome: { kind: 'unknown' } })).toBeNull(); // missing `unverified`
+    expect(toPersistedResult({ outcome: { kind: 'made-up-fifth-kind' }, unverified: false })).toBeNull();
+    expect(toPersistedResult({ outcome: { kind: 'success' }, unverified: false })).toBeNull(); // missing runId
+  });
+
+  it('drops a single garbled bundle/event rather than failing the whole outcome, mirroring toValidatedSnapshot', () => {
+    const recovered = toPersistedResult({
+      outcome: {
+        kind: 'success', runId: 'x-1',
+        bundles: [{ runId: 'x-1-p1', bundleHash: 'ok' }, { runId: 'not-a-bundle' }],
+        events: [{ at: 't', kind: 'k' }, { at: 't' }],
+      },
+      unverified: false,
+    });
+    expect(recovered?.outcome).toMatchObject({
+      kind: 'success',
+      bundles: [{ runId: 'x-1-p1', bundleHash: 'ok' }],
+      events: [{ at: 't', kind: 'k', detail: undefined }],
+    });
+  });
+
+  it('a windowRestoreFailed that is not actually a boolean is dropped, never coerced to a confident false', () => {
+    const recovered = toPersistedResult({ outcome: { kind: 'unknown', windowRestoreFailed: 'yes' }, unverified: false });
+    expect(recovered?.outcome).toEqual({ kind: 'unknown' });
+    expect(recovered?.outcome).not.toHaveProperty('windowRestoreFailed');
   });
 });
 

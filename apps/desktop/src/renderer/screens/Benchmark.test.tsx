@@ -92,6 +92,19 @@ describe('Benchmark', () => {
     expect(notice.textContent).toMatch(/60/);
   });
 
+  it('honestly says it cannot tell whether an uncapped-looking result was actually capped (fix round 1, Important 1)', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1',
+      bundles: [{ runId: 'p1', bundleHash: 'hash1' }, { runId: 'p2', bundleHash: 'hash2' }, { runId: 'p3', bundleHash: 'hash3' }],
+      events: [], // no frame_cap_detected event — must NOT be read as "confirmed not capped"
+    };
+    mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/cannot determine whether this run was frame-capped/i)).toBeTruthy();
+    // Silence would read as "not capped" — the fix is that this line is never absent on success.
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('labels a single-pass result as not yet authoritative', async () => {
     const outcome: BenchmarkOutcome = {
       kind: 'success', runId: 'r1',
@@ -158,5 +171,37 @@ describe('Benchmark', () => {
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: /start benchmark/i }));
     expect(await screen.findByText(/unverified installed build/i)).toBeTruthy();
+  });
+
+  it('labels an unverified result recovered via reattach() too — the path that actually fires for a real, successful run (fix round 1, Important 2)', async () => {
+    // This is the scenario the fix round exists for: a REAL run destroys the renderer that
+    // called start(), so a real result only ever reaches the UI through reattach() on the NEXT
+    // mount — never through start()'s own return value. unverified must survive that path.
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [],
+    };
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'resolved', outcome, unverified: true })),
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/unverified installed build/i)).toBeTruthy();
+  });
+
+  it('THE CRITICAL PROOF: a result delivered only via reattach() (start()\'s own IPC response never arriving, exactly as happens after a real destroy/recreate cycle) still shows the bundle hash', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'alien-isolation-1000',
+      bundles: [{ runId: 'alien-isolation-1000-p1', bundleHash: 'f'.repeat(64) }],
+      events: [],
+    };
+    // start() is deliberately given a promise that NEVER settles — modeling the real production
+    // behavior exactly: destroyWindow() tears down the calling renderer, so its own
+    // ipcRenderer.invoke('loadkit:benchmark:start', ...) promise never resolves either. The ONLY
+    // way this outcome can ever reach a screen is through a later mount's reattach() call.
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'resolved', outcome, unverified: false })),
+      start: vi.fn(() => new Promise(() => {})),
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText('f'.repeat(64))).toBeTruthy();
   });
 });

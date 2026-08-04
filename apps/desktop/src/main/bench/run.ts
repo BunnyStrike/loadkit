@@ -1,5 +1,5 @@
 import { join, resolve, sep } from 'node:path';
-import type { BenchmarkTarget, BenchmarkOutcome, ReattachResult } from '../../shared/bench-types';
+import type { BenchmarkTarget, BenchmarkOutcome, ReattachResult, SealedBundle } from '../../shared/bench-types';
 import { deriveOutcome } from './status';
 import type { StatusEvent, StatusSnapshot } from './status';
 
@@ -349,6 +349,133 @@ function toValidatedSnapshot(v: unknown): StatusSnapshot | null {
     ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null)
     : [];
   return { runId, phase, terminal: r.terminal, ok: r.ok, error: typeof r.error === 'string' ? r.error : undefined, events };
+}
+
+// --- PersistedResult (fix round 1 — Critical). ---------------------------------------------
+//
+// startBenchmark's return value is only ever DELIVERED when the caller's IPC channel is still
+// alive to receive it. On the success path it never is: destroyWindow() (step 2 of this module's
+// own sequence, above) tears down the exact BrowserWindow/webContents whose renderer issued the
+// `benchmark.start` call that led here, so that `ipcRenderer.invoke` promise can never settle —
+// there is no bug in the promise chain, the channel itself is gone. `reattach()` alone does not
+// cover this: it answers "is a run still in flight, or did Loadkit ITSELF die mid-run", and by the
+// time a NEW renderer mounts and calls it, this module's own intent has already been cleared and
+// the outcome already computed and handed back into the void — reattach() correctly, but
+// unhelpfully, reports `{status:'none'}`. The bundle hash, pass count, and `unverified` flag were
+// simply discarded on the one path (a clean, successful run) that matters most.
+//
+// The fix: persist the outcome — a SIBLING of the intent file, not folded into RunIntent itself,
+// because an intent describes a run that MAY still be in flight while a PersistedResult describes
+// one that has already finished and is waiting for a renderer to collect it — and have the next
+// renderer mount pick it up. bench/service.ts's IPC-facing reattach() is what actually merges this
+// in (see that module): if run.ts's own reattach() says 'none', it then checks for a persisted
+// result and, if present, returns it as `{status:'resolved', outcome, unverified}` and clears the
+// file — exactly mirroring how an intent is cleared once its outcome has been delivered.
+//
+// Same discipline as RunIntent throughout: a `to*` validator at the boundary (toPersistedResult),
+// and a round-trip proof against ACTUAL serialization (isPersistableResult) rather than an
+// in-memory shape check — see isPersistableIntent's doc comment for why round 4 insists on this
+// specifically (a value can look valid in memory and still not survive JSON, e.g. NaN -> null).
+
+/** Where the last completed run's outcome is persisted — `<userData>/loadkit/bench/
+ *  last-result.json`, a sibling of intentFilePath's `in-progress.json` in the same directory. */
+export function lastResultFilePath(userDataDir: string): string {
+  return join(userDataDir, 'loadkit', 'bench', 'last-result.json');
+}
+
+/** What gets persisted once an outcome has been derived but before it's handed back to a caller
+ *  that may already be gone. `unverified` rides alongside the outcome because it is computed one
+ *  layer up (bench/service.ts, from preflight's own `ok:true.unverified`) and this module has no
+ *  other channel to carry it across the same destroy/recreate boundary — see
+ *  bench-types.ts's PreflightResult comment for why an unverified pass must never render
+ *  identically to a build-confirmed one. */
+export interface PersistedResult {
+  outcome: BenchmarkOutcome;
+  unverified: boolean;
+}
+
+function toValidatedBundle(v: unknown): SealedBundle | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const runId = asNonEmptyString(r.runId);
+  const bundleHash = asNonEmptyString(r.bundleHash);
+  if (runId === null || bundleHash === null) return null;
+  return { runId, bundleHash };
+}
+
+/** THE READ DOOR for a persisted BenchmarkOutcome — the exact analogue of toValidatedSnapshot, for
+ *  the same reason: `PersistedResultDeps`-typed readers are this module's ASPIRATION for what
+ *  comes back off disk, not a runtime guarantee, and `deriveOutcome`'s own four kinds are never
+ *  reconstructed from untrusted JSON anywhere else in this codebase. Fails closed to null on
+ *  anything that doesn't shape up, INCLUDING a `kind` outside the four this module ever produces —
+ *  never guess at a fifth. `windowRestoreFailed` is read back only when it actually survived as a
+ *  boolean; a bare `Boolean(r.windowRestoreFailed)` would silently turn a corrupted non-boolean
+ *  value into `false` (a confident, wrong claim that window restoration succeeded) instead of the
+ *  honest "we don't know, so don't say" the rest of this field's design goes to lengths for. */
+function toValidatedOutcome(v: unknown): BenchmarkOutcome | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  const windowRestoreFailed = typeof r.windowRestoreFailed === 'boolean' ? { windowRestoreFailed: r.windowRestoreFailed } : {};
+  if (r.kind === 'unknown') return { kind: 'unknown', ...windowRestoreFailed };
+  if (r.kind === 'abandoned') return { kind: 'abandoned', ...windowRestoreFailed };
+  if (r.kind === 'failed') {
+    if (typeof r.error !== 'string') return null;
+    const events = Array.isArray(r.events) ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null) : [];
+    return { kind: 'failed', error: r.error, events, ...windowRestoreFailed };
+  }
+  if (r.kind === 'success') {
+    const runId = asNonEmptyString(r.runId);
+    if (runId === null) return null;
+    const bundles = Array.isArray(r.bundles) ? r.bundles.map(toValidatedBundle).filter((b): b is SealedBundle => b !== null) : [];
+    const events = Array.isArray(r.events) ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null) : [];
+    return { kind: 'success', runId, bundles, events, ...windowRestoreFailed };
+  }
+  return null;
+}
+
+/** THE READ DOOR for PersistedResult as a whole. Exported so bench/service.ts's wiring (the
+ *  caller that actually reads whatever JSON is on disk) never trusts it un-normalized — same
+ *  reasoning as toRunIntent. */
+export function toPersistedResult(v: unknown): PersistedResult | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (typeof r.unverified !== 'boolean') return null;
+  const outcome = toValidatedOutcome(r.outcome);
+  if (outcome === null) return null;
+  return { outcome, unverified: r.unverified };
+}
+
+/** THE WRITE DOOR for PersistedResult (mirrors isPersistableIntent exactly): whether `result`
+ *  would still be `result` after actually being persisted and read back. Proven here by comparing
+ *  the SERIALIZED form of the round-tripped, re-validated value against the original serialization
+ *  — a simpler but equally rigorous proof than isPersistableIntent's field-by-field comparison,
+ *  appropriate for a nested shape (bundles[], events[]) where a hand-written field list would be
+ *  one more thing to keep in sync by hand. Exported so the write side is directly unit-testable
+ *  against this same invariant, and so a full destroy/recreate cycle can be proven end to end: a
+ *  PersistedResult that passes this, written via JSON.stringify and read back via toPersistedResult,
+ *  is guaranteed to reconstruct byte-for-byte. */
+export function isPersistableResult(result: PersistedResult): boolean {
+  let json: string;
+  try {
+    // JSON.stringify itself can throw (a circular value, a throwing toJSON, a BigInt) — a shape
+    // we cannot even serialize is by definition not persistable.
+    json = JSON.stringify(result);
+  } catch {
+    return false;
+  }
+  let roundTripped: unknown;
+  try {
+    roundTripped = JSON.parse(json);
+  } catch {
+    return false;
+  }
+  const validated = toPersistedResult(roundTripped);
+  if (validated === null) return false;
+  try {
+    return JSON.stringify(validated) === json;
+  } catch {
+    return false;
+  }
 }
 
 /** The subset of a spawned child process startBenchmark actually uses. Deliberately its own small

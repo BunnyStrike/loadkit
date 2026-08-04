@@ -55,12 +55,32 @@ export interface BenchmarkServiceDeps {
   materializeRecipe: (target: BenchmarkTarget) => { recipesDir: string; routesDir?: string };
   /** Spawns rigbench detached, destroys/recreates the window, and reads the status file once —
    *  run.ts's startBenchmark, pre-bound to the target's materialized recipe location and the
-   *  verified binary path. Never rejects (see run.ts's own "never rejects" contract). */
+   *  verified binary path. Never rejects (see run.ts's own "never rejects" contract).
+   *
+   *  CRITICAL (fix round 1): this call destroys the exact BrowserWindow/webContents whose
+   *  renderer issued the `benchmark.start` IPC call that led here — so once this resolves,
+   *  RETURNING its outcome up the call stack does NOT mean the original caller will ever receive
+   *  it. That channel is gone, permanently, on every successful run. `writeLastResult` (below) is
+   *  what actually gets the result to the user; the return value from `start()` is best-effort
+   *  only, for the (fast, no-window-destruction) refusal paths where the same renderer really is
+   *  still there to receive it. */
   runBenchmark: (
     target: BenchmarkTarget,
     binaryPath: string,
     materialized: { recipesDir: string; routesDir?: string },
   ) => Promise<BenchmarkOutcome>;
+  /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
+   *  waiting. Consulted by reattach() ONLY when run.ts's own reattach() says 'none' — see that
+   *  method's doc comment for why a persisted result and an in-progress/crash-recovered run are
+   *  deliberately checked in that order and never conflated. */
+  readLastResult: () => { outcome: BenchmarkOutcome; unverified: boolean } | null;
+  /** Persists (or, passed null, clears) the last completed run's outcome — run.ts's
+   *  PersistedResult, written wherever main/index.ts's wiring puts it (a sibling of the intent
+   *  file). Called unconditionally after EVERY runBenchmark() call, success or not, since
+   *  runBenchmark's return value may never reach any renderer (see that field's own comment) —
+   *  and cleared by reattach() the moment a result has actually been delivered, so a later mount
+   *  doesn't show the same result forever. */
+  writeLastResult: (result: { outcome: BenchmarkOutcome; unverified: boolean } | null) => void;
 }
 
 export interface BenchmarkService {
@@ -81,9 +101,31 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     return findTargetForSlug(targets, gameSlug) ?? null;
   }
 
+  /** Whether a benchmark is still running, or a result is waiting to be shown (fix round 1,
+   *  Critical). run.ts's own reattach() is checked FIRST and, if it reports anything other than
+   *  'none' (a genuinely in-progress run, or its own crash-recovery 'resolved'), that answer wins
+   *  outright — a persisted result must never be allowed to mask "a run is still driving the
+   *  game right now". Only when run.ts's reattach() has nothing to say does this fall through to
+   *  the persisted-result channel that exists SPECIFICALLY because a successful run destroys the
+   *  very renderer that asked for it (see runBenchmark's doc comment) — reattach() alone cannot
+   *  see that case, because by the time a new renderer calls it, the intent is already cleared
+   *  and the outcome already (uselessly) returned into a dead IPC channel. `unverified` rides
+   *  along on the SAME record so a warn-policy unconfirmed-build pass never renders identically
+   *  to a confirmed one on this path either (fix round 1, Important 2). The result is consumed
+   *  (cleared) the moment it's read, exactly like an intent is cleared once delivered — a second
+   *  mount must not see the same result forever. */
+  async function reattachWithLastResult(): Promise<ReattachResult> {
+    const r = await deps.reattach();
+    if (r.status !== 'none') return r;
+    const last = deps.readLastResult();
+    if (!last) return r;
+    deps.writeLastResult(null);
+    return { status: 'resolved', outcome: last.outcome, unverified: last.unverified };
+  }
+
   return {
     getTarget,
-    reattach: () => deps.reattach(),
+    reattach: reattachWithLastResult,
 
     async start(gameSlug: string): Promise<BenchmarkStartResult> {
       // license.ts is the single permission check-point every run entry point passes through
@@ -139,6 +181,12 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       }
 
       const outcome = await deps.runBenchmark(target, ensureResult.path, materialized);
+      // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
+      // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
+      // success path) tears down the renderer that issued this very IPC call, so the `{status:
+      // 'ran', ...}` below has nowhere reliable to go. This is the one and only place a
+      // PersistedResult is ever written — reattachWithLastResult() is the one place it's read.
+      deps.writeLastResult({ outcome, unverified: pf.unverified });
       return { status: 'ran', unverified: pf.unverified, outcome };
     },
   };

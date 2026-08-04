@@ -1,22 +1,24 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent } from '../shared/types';
-import type { BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../shared/bench-types';
+import type { BenchmarkApi } from '../shared/bench-types';
 
-// window.loadkit.benchmark.{getTarget, start, reattach} (Task 7). Kept as a SEPARATE object
-// spread onto `baseApi` below, rather than a field on the `: LoadkitApi`-typed literal directly:
-// this file is compiled under tsconfig.node.json, which does NOT include
-// src/renderer/window.d.ts's `declare module '@shared/types'` augmentation (that file is only
-// part of tsconfig.json's, i.e. the renderer program's, file set) — so within THIS program,
-// `LoadkitApi` still has no `benchmark` field, and assigning an object literal with an extra key
-// straight to a `: LoadkitApi`-typed const would fail TypeScript's excess-property check. Merging
-// via a plain (un-annotated) `api` object sidesteps that without touching shared/types.ts, which
-// lane/loadkit-assets owns concurrently.
-const benchmarkApi = {
-  getTarget: (gameSlug: string): Promise<BenchmarkTarget | null> =>
-    ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
-  start: (gameSlug: string): Promise<BenchmarkStartResult> =>
-    ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
-  reattach: (): Promise<ReattachResult> => ipcRenderer.invoke('loadkit:benchmark:reattach'),
+// window.loadkit.benchmark.{getTarget, start, reattach} (Task 7). Typed against the ONE
+// `BenchmarkApi` interface (bench-types.ts) that window.d.ts's ambient declaration also
+// references (fix round 1, Minor) — a rename on either side is now a single type error, not a
+// silent drift that only surfaces as a runtime `undefined is not a function`.
+//
+// Kept as a SEPARATE object spread onto `baseApi` below, rather than a field on the
+// `: LoadkitApi`-typed literal directly: this file is compiled under tsconfig.node.json, which
+// does NOT include src/renderer/window.d.ts's `declare module '@shared/types'` augmentation (that
+// file is only part of tsconfig.json's, i.e. the renderer program's, file set) — so within THIS
+// program, `LoadkitApi` still has no `benchmark` field, and assigning an object literal with an
+// extra key straight to a `: LoadkitApi`-typed const would fail TypeScript's excess-property
+// check. Merging via a plain (un-annotated) `api` object sidesteps that without touching
+// shared/types.ts, which lane/loadkit-assets owns concurrently.
+const benchmarkApi: BenchmarkApi = {
+  getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
+  start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
+  reattach: () => ipcRenderer.invoke('loadkit:benchmark:reattach'),
 };
 
 const baseApi: LoadkitApi = {
