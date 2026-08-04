@@ -164,10 +164,10 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
    *      RunIntent.targetSlug). If it matches, deliver it directly. If it does NOT match — a
    *      DIFFERENT game's crash-recovered result — this must never be handed to the caller (that
    *      is precisely the misattribution bug fix round 2 closed for the routine path; the
-   *      crash-recovery path had the identical shape, just on a rarer trigger). Rather than
-   *      silently discard it, it is (conditionally — see below) persisted under its OWN game's
-   *      slug so that game's own future call can still find it — never lose it, never
-   *      misattribute it.
+   *      crash-recovery path had the identical shape, just on a rarer trigger). It is persisted
+   *      under its OWN game's slug WHEN that can be done safely (see the write-site comment below
+   *      for exactly when, and — importantly — when it is instead deliberately, irreversibly
+   *      dropped rather than "never lost").
    *
    *  READ BEFORE WRITE, always (fix round 3, Critical): Loadkit has exactly ONE slot for "the
    *  last result", shared across every game. Round 2's fix wrote a mismatched crash-recovered
@@ -228,6 +228,23 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       // Whether or not the write above happened, `existing` — read before it — is still the
       // correct thing to consult for what THIS caller (`gameSlug`) should see: the write, when it
       // happens, is always for `r.gameSlug`, which by construction cannot equal `gameSlug` here.
+      //
+      // fix round 4 (comment-only correction): when the condition above is FALSE — the slot is
+      // occupied by a THIRD game, neither `gameSlug` nor `r.gameSlug` — `r`'s outcome is dropped
+      // here, deliberately and IRREVERSIBLY, not merely "not yet persisted". By the time `r`
+      // reached this function, run.ts's own reattach() had already called
+      // safeWriteIntent(deps, null) before returning it (see run.ts's reattach — the intent for
+      // `r.gameSlug` is cleared unconditionally on every 'resolved' return, terminal or
+      // abandoned). There is no second chance: the next reattach() call for `r.gameSlug` will find
+      // no intent and no persisted result, and report 'none'. The dropped outcome can be a real
+      // terminal success carrying sealed bundles (run.ts's reattach, the `snapshot.terminal`
+      // branch), not merely an 'abandoned' with nothing at stake. The earlier doc comment's "never
+      // lose it" describes only the branch where the write proceeds; it does not hold here. This
+      // is accepted anyway — protecting the incumbent result the CURRENT caller is actively
+      // waiting on over a rarely-consulted crash-recovered one for a game nobody is looking at
+      // right now is the right trade, per fix round 3's own report — but it is a real, permanent
+      // loss on this path, not a deferred delivery, and this comment exists so the next reader
+      // does not have to re-derive that from the code.
     }
 
     if (!existing || existing.gameSlug !== gameSlug) return { status: 'none' };
