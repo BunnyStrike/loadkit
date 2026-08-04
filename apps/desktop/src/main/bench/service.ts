@@ -2,6 +2,13 @@ import type { BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachR
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
 import { preflight, type PreflightContext } from './preflight';
 import { findTargetForSlug } from './targets';
+// Type-only: a `type` import erases entirely at compile time, so this does NOT pull run.ts's
+// actual logic (or Electron) into this module's runtime/tests — only its shape. Importing the
+// ONE canonical PersistedResult (rather than re-declaring an equivalent-looking object type here,
+// as round 1 originally did) is exactly the lesson round 1's own Minor finding was about: two
+// hand-typed shapes that are SUPPOSED to match drift silently the moment one of them gains a
+// field and the other doesn't, and round 2 needed to add `gameSlug` to this exact shape.
+import type { PersistedResult } from './run';
 
 // Orchestrates Tasks 3-6 (targets/runner/preflight/license/run) into the three operations Task 7
 // exposes over IPC (see main/index.ts's createBenchmarkService() call and preload/index.ts).
@@ -37,7 +44,10 @@ export interface BenchmarkServiceDeps {
   /** run.ts's reattach(), pre-bound to real fs/process deps. Called at the START of start() too
    *  (not only by the renderer's own on-mount check) so a second, independent call site cannot
    *  race past a genuinely in-progress run — see ReattachResult's doc comment for why two drivers
-   *  on one box produce bogus timeouts and phantom bundles. */
+   *  on one box produce bogus timeouts and phantom bundles. UNSCOPED by game — 'in-progress'
+   *  correctly blocks starting ANY new run while ANY run is live, regardless of which game either
+   *  one is for (rigbench only tolerates one driver at a time on a box); only 'resolved' needs
+   *  game-scoping, which reattachWithLastResult (below) applies on top of this raw signal. */
   reattach: () => Promise<ReattachResult>;
   /** runner.ts's ensureRunner(), pre-bound to real fetch/fs deps for this platform/arch. */
   ensureRunner: () => Promise<{ ok: true; path: string } | { ok: false; error: string }>;
@@ -70,27 +80,70 @@ export interface BenchmarkServiceDeps {
     materialized: { recipesDir: string; routesDir?: string },
   ) => Promise<BenchmarkOutcome>;
   /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
-   *  waiting. Consulted by reattach() ONLY when run.ts's own reattach() says 'none' — see that
-   *  method's doc comment for why a persisted result and an in-progress/crash-recovered run are
-   *  deliberately checked in that order and never conflated. */
-  readLastResult: () => { outcome: BenchmarkOutcome; unverified: boolean } | null;
+   *  waiting. Consulted by reattach(gameSlug) ONLY when run.ts's own reattach() says 'none' — see
+   *  that method's doc comment for why a persisted result and an in-progress/crash-recovered run
+   *  are deliberately checked in that order and never conflated. MAY THROW — this module never
+   *  calls it bare (see safeReadLastResult); production wiring (main/index.ts) is also expected to
+   *  guard its own fs calls, but this module does not rely on that alone (fix round 2,
+   *  Important 1 — "never rejects" is a promise this LAYER makes, not only the layer below it). */
+  readLastResult: () => PersistedResult | null;
   /** Persists (or, passed null, clears) the last completed run's outcome — run.ts's
    *  PersistedResult, written wherever main/index.ts's wiring puts it (a sibling of the intent
    *  file). Called unconditionally after EVERY runBenchmark() call, success or not, since
-   *  runBenchmark's return value may never reach any renderer (see that field's own comment) —
-   *  and cleared by reattach() the moment a result has actually been delivered, so a later mount
-   *  doesn't show the same result forever. */
-  writeLastResult: (result: { outcome: BenchmarkOutcome; unverified: boolean } | null) => void;
+   *  runBenchmark's return value may never reach any renderer (see that field's own comment). MAY
+   *  THROW — always called through safeWriteLastResult (fix round 2, Important 1), for the same
+   *  reason as readLastResult above. */
+  writeLastResult: (result: PersistedResult | null) => void;
 }
 
 export interface BenchmarkService {
   getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
   start(gameSlug: string): Promise<BenchmarkStartResult>;
-  reattach(): Promise<ReattachResult>;
+  /** `gameSlug` (fix round 2, Critical) scopes the 'resolved' case: this module claims a pending
+   *  result — from either run.ts's own crash-recovery reattach() or the persisted-result
+   *  fallback — ONLY when it belongs to the game being asked about. See reattachWithLastResult's
+   *  own doc comment for the full reasoning; 'in-progress' remains unscoped/global by design. */
+  reattach(gameSlug: string): Promise<ReattachResult>;
 }
 
 function toPreflightContext(platform: PlatformSnapshot, installedBuildId: string | null): PreflightContext {
   return { os: platform.os, deviceClass: platform.deviceClass, session: platform.session, installedBuildId };
+}
+
+function describeError(err: unknown): string {
+  // String(err) can itself throw for an object with a throwing toString() — mirrors run.ts's
+  // identical describeError, applied here for the same reason (a hostile/broken error value must
+  // never turn a guarded call into an unhandled rejection).
+  try {
+    return String(err);
+  } catch {
+    return 'unknown error';
+  }
+}
+
+/** Fix round 2, Important 1: `deps.readLastResult`/`deps.writeLastResult` are documented as
+ *  "may throw" (main/index.ts's real fs-backed implementation can hit EACCES/EBUSY/ENOSPC/etc. —
+ *  `rmSync(p,{force:true})` in particular still throws on EPERM/EBUSY/EISDIR, `force` only
+ *  suppresses "already doesn't exist"). Without a guard, ANY such failure propagated straight out
+ *  of start()/reattach() as a rejection — breaking the "never rejects" contract this whole feature
+ *  otherwise goes to lengths to keep, on exactly the calls fix round 1 just added. Mirrors run.ts's
+ *  safeWriteIntent/safeReadStatus: a failed persist degrades to "best effort didn't happen", never
+ *  an unhandled rejection reaching the renderer. */
+function safeReadLastResult(deps: Pick<BenchmarkServiceDeps, 'readLastResult'>): PersistedResult | null {
+  try {
+    return deps.readLastResult();
+  } catch (err) {
+    console.warn('[loadkit] failed to read the persisted benchmark result:', describeError(err));
+    return null;
+  }
+}
+
+function safeWriteLastResult(deps: Pick<BenchmarkServiceDeps, 'writeLastResult'>, result: PersistedResult | null): void {
+  try {
+    deps.writeLastResult(result);
+  } catch (err) {
+    console.warn('[loadkit] failed to persist the benchmark result:', describeError(err));
+  }
 }
 
 /** Wire Tasks 3-6 into the three operations the renderer calls. See BenchmarkServiceDeps for what
@@ -101,26 +154,53 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     return findTargetForSlug(targets, gameSlug) ?? null;
   }
 
-  /** Whether a benchmark is still running, or a result is waiting to be shown (fix round 1,
-   *  Critical). run.ts's own reattach() is checked FIRST and, if it reports anything other than
-   *  'none' (a genuinely in-progress run, or its own crash-recovery 'resolved'), that answer wins
-   *  outright — a persisted result must never be allowed to mask "a run is still driving the
-   *  game right now". Only when run.ts's reattach() has nothing to say does this fall through to
-   *  the persisted-result channel that exists SPECIFICALLY because a successful run destroys the
-   *  very renderer that asked for it (see runBenchmark's doc comment) — reattach() alone cannot
-   *  see that case, because by the time a new renderer calls it, the intent is already cleared
-   *  and the outcome already (uselessly) returned into a dead IPC channel. `unverified` rides
-   *  along on the SAME record so a warn-policy unconfirmed-build pass never renders identically
-   *  to a confirmed one on this path either (fix round 1, Important 2). The result is consumed
-   *  (cleared) the moment it's read, exactly like an intent is cleared once delivered — a second
-   *  mount must not see the same result forever. */
-  async function reattachWithLastResult(): Promise<ReattachResult> {
+  /** Whether a benchmark is still running, or a result is waiting to be shown FOR THE GAME BEING
+   *  ASKED ABOUT (fix round 1 Critical / fix round 2 Critical). run.ts's own reattach() is checked
+   *  FIRST:
+   *    - 'in-progress' wins outright, unscoped — a run for ANY game blocks starting ANY new one
+   *      (rigbench only tolerates one driver at a time on a box), so this is never gated on
+   *      `gameSlug` and a persisted result is never even consulted in this branch.
+   *    - 'resolved' (run.ts's own crash-recovery path) now carries `gameSlug` too (stamped from
+   *      RunIntent.targetSlug). If it matches, deliver it directly. If it does NOT match — a
+   *      DIFFERENT game's crash-recovered result — this must never be handed to the caller (that
+   *      is precisely the misattribution bug fix round 2 closed for the routine path; the
+   *      crash-recovery path had the identical shape, just on a rarer trigger). Rather than
+   *      silently discard it, it is persisted under its OWN game's slug so that game's own future
+   *      call can still find it — never lose it, never misattribute it.
+   *  Only once run.ts's reattach() has nothing THIS caller can use does this fall through to the
+   *  persisted-result channel (fix round 1) that exists specifically because a successful run
+   *  destroys the very renderer that started it — claimed only when `readLastResult().gameSlug`
+   *  matches `gameSlug`.
+   *
+   *  NOT cleared once served (fix round 2, Important 1 — reversing round 1's own choice): clearing
+   *  the file as part of COMPUTING this return value, before the caller has actually received it,
+   *  created a real loss window — if the React component awaiting this IPC call had already
+   *  unmounted by the time the promise resolved (e.g. the user pressed Back), its own "ignore a
+   *  late result" guard discards the value locally while this was the only other copy, and it had
+   *  already been deleted. Leaving the file in place makes this call idempotent — safe to call any
+   *  number of times, always re-serving the same result — and it is naturally superseded the next
+   *  time THIS SAME game's own run completes (start(), below, always overwrites whatever was
+   *  there). */
+  async function reattachWithLastResult(gameSlug: string): Promise<ReattachResult> {
     const r = await deps.reattach();
-    if (r.status !== 'none') return r;
-    const last = deps.readLastResult();
-    if (!last) return r;
-    deps.writeLastResult(null);
-    return { status: 'resolved', outcome: last.outcome, unverified: last.unverified };
+    if (r.status === 'in-progress') return r;
+    if (r.status === 'resolved') {
+      if (r.gameSlug === gameSlug) return r;
+      if (r.gameSlug) {
+        // `unverified` defaults to the honest "uncertain" value here: run.ts's crash-recovery
+        // path has no channel to carry preflight's own flag (RunIntent never recorded it, and
+        // never should — it is computed one layer up, here, from a fresh preflight() call this
+        // recovered run never got to make). Fix round 1, Important 2 already established that
+        // "uncertain" and "true" must render identically, so this is not a guess dressed up as
+        // data — it is that same honest admission, made one layer earlier.
+        safeWriteLastResult(deps, { gameSlug: r.gameSlug, outcome: r.outcome, unverified: r.unverified ?? true });
+      }
+      // Fall through: a DIFFERENT, already-persisted result may be waiting specifically for the
+      // game actually being asked about right now — unrelated to what `r` just reported.
+    }
+    const last = safeReadLastResult(deps);
+    if (!last || last.gameSlug !== gameSlug) return { status: 'none' };
+    return { status: 'resolved', outcome: last.outcome, unverified: last.unverified, gameSlug: last.gameSlug };
   }
 
   return {
@@ -136,6 +216,8 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       // renderer's own guard (Task 7's UI) can be stale by the time the user presses Start, and
       // two rigbench processes driving the same game at once produces bogus timeouts and phantom
       // bundles (see ReattachResult's doc comment). This is the trust boundary; validate at it.
+      // Deliberately the RAW, unscoped deps.reattach() — see that field's own doc comment for why
+      // 'in-progress' must block a new start regardless of which game either run is for.
       const reattachResult = await deps.reattach();
       if (reattachResult.status === 'in-progress') return { status: 'in-progress' };
 
@@ -184,9 +266,11 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
       // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
       // success path) tears down the renderer that issued this very IPC call, so the `{status:
-      // 'ran', ...}` below has nowhere reliable to go. This is the one and only place a
-      // PersistedResult is ever written — reattachWithLastResult() is the one place it's read.
-      deps.writeLastResult({ outcome, unverified: pf.unverified });
+      // 'ran', ...}` below has nowhere reliable to go. Stamped with `target.gameSlug` (fix round
+      // 2, Critical) so only THIS game's own future reattach(gameSlug) call can ever claim it.
+      // Guarded (fix round 2, Important 1): a write failure here must degrade to "the result
+      // wasn't persisted", never reject this whole call and lose the outcome a second way.
+      safeWriteLastResult(deps, { gameSlug: target.gameSlug, outcome, unverified: pf.unverified });
       return { status: 'ran', unverified: pf.unverified, outcome };
     },
   };

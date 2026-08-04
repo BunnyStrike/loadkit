@@ -132,10 +132,19 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
 
       {outcome.kind === 'success' ? (
         <>
-          {unverified ? (
+          {/* `unverified !== false`, not a bare truthiness check on `unverified` (fix round 2,
+              Important 2): `undefined` and `true` must render IDENTICALLY as uncertain. A result
+              recovered via reattach() for a crash-recovered run (run.ts's own path, not the
+              routine persisted-result one) has no channel to carry preflight's `unverified` flag
+              at all — RunIntent never recorded it — so it arrives here as `undefined`, not
+              `false`. Treating absence as "confirmed verified" is exactly the silence-reads-as-
+              confirmation defect Important 1 just fixed for frame-cap, left unapplied to this
+              field; only an EXPLICIT `false` (a real preflight() call actually confirmed the
+              build) may suppress this notice. */}
+          {unverified !== false ? (
             <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
-              This result was captured against an unverified installed build — treat it with
-              caution.
+              This result was captured against an unverified (or unconfirmable) installed build —
+              treat it with caution.
             </p>
           ) : null}
 
@@ -207,7 +216,11 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
   useEffect(() => {
     if (!window.loadkit?.benchmark) { setPhase({ kind: 'error', message: 'Benchmarking is not available.' }); return; }
     let live = true;
-    window.loadkit.benchmark.reattach().then((r) => {
+    // Scoped to THIS game's slug (fix round 2, Critical) — reattach() claims a pending result
+    // only when it belongs to `target.gameSlug`; a different game's result is never delivered
+    // here, so this screen can never display evidence measured for a different game under this
+    // game's name.
+    window.loadkit.benchmark.reattach(target.gameSlug).then((r) => {
       if (!live) return;
       if (r.status === 'in-progress') setPhase({ kind: 'in-progress' });
       // r.unverified (fix round 1, Important 2): a persisted result recovered via reattach()

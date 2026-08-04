@@ -394,24 +394,38 @@ function lastResultPath(): string {
  *  process with userData write access should not be able to plant/tamper with what the next
  *  renderer mount will trust as "the result of the run that just happened"); `mode` on
  *  writeFileSync only applies when the file is CREATED, so the explicit chmodSync afterward
- *  guarantees 0600 on overwrite too. */
+ *  guarantees 0600 on overwrite too.
+ *
+ *  Fully guarded (fix round 2, Important 1): every one of rmSync/mkdirSync/writeFileSync/
+ *  chmodSync was previously unguarded here — `rmSync(p,{force:true})` in particular still throws
+ *  on EPERM/EBUSY/EISDIR (`force` only silences "already doesn't exist"), and any of these
+ *  throwing propagated straight out of bench/service.ts's start()/reattach() as an unhandled
+ *  rejection, breaking the "never rejects" contract the whole feature otherwise keeps. Now
+ *  degrades to a logged warning on any failure — bench/service.ts's own safeWriteLastResult is a
+ *  second, independent guard at the call site (belt and braces, matching run.ts's established
+ *  double-guard discipline for writeIntent), so this function not throwing is a genuine
+ *  redundancy, not the only thing standing between a bad write and a crash. */
 function writeLastResultFile(result: PersistedResult | null): void {
-  const p = lastResultPath();
-  if (result === null) {
-    rmSync(p, { force: true });
-    return;
+  try {
+    const p = lastResultPath();
+    if (result === null) {
+      rmSync(p, { force: true });
+      return;
+    }
+    if (!isPersistableResult(result)) {
+      // Should be unreachable — `result` is always built from run.ts's own well-typed
+      // BenchmarkOutcome, never blind-cast external data — but refusing a write the reader
+      // wouldn't accept back is strictly better than silently persisting something that reads as
+      // "no result", exactly `safeWriteIntent`'s (run.ts) reasoning for the same guard.
+      console.error('[loadkit] refusing to persist a benchmark result that would not survive JSON round-trip');
+      return;
+    }
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify(result), { mode: 0o600 });
+    chmodSync(p, 0o600);
+  } catch (err) {
+    console.warn('[loadkit] failed to persist the benchmark result:', err);
   }
-  if (!isPersistableResult(result)) {
-    // Should be unreachable — `result` is always built from run.ts's own well-typed
-    // BenchmarkOutcome, never blind-cast external data — but refusing a write the reader
-    // wouldn't accept back is strictly better than silently persisting something that reads as
-    // "no result", exactly `safeWriteIntent`'s (run.ts) reasoning for the same guard.
-    console.error('[loadkit] refusing to persist a benchmark result that would not survive JSON round-trip');
-    return;
-  }
-  mkdirSync(dirname(p), { recursive: true });
-  writeFileSync(p, JSON.stringify(result), { mode: 0o600 });
-  chmodSync(p, 0o600);
 }
 
 /** bench/service.ts's `readLastResult`. Unlike readIntentFile (which returns raw JSON and leaves
@@ -625,7 +639,7 @@ else {
     const benchmark = buildBenchmarkService();
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
     ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string) => benchmark.start(gameSlug));
-    ipcMain.handle('loadkit:benchmark:reattach', () => benchmark.reattach());
+    ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
     createWindow();
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see

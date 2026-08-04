@@ -124,10 +124,19 @@ export type BenchmarkOutcome = (
 // can never be delivered; the last outcome is persisted to disk so a LATER renderer mount can still
 // show it, and unverified must ride along or a warn-policy unconfirmed-build pass would render
 // identically to a confirmed one).
+// `gameSlug` on 'resolved' is likewise OPTIONAL and additive (fix round 2, Critical). Both run.ts's
+// own reattach() (the crash-recovery path, stamped from RunIntent.targetSlug — always present, see
+// toRunIntent) and bench/service.ts's IPC-facing reattach() (stamped from PersistedResult.gameSlug)
+// set it now, precisely so a caller asking about game B can never be handed game A's result —
+// misattributing measured evidence to the wrong game is strictly worse than losing it, and is
+// exactly the class of failure the bundle-hash provenance discipline exists to prevent. Optional
+// rather than required because window.loadkit.benchmark.reattach()'s own contract predates this
+// field; a caller that doesn't check it is no worse off than before this field existed, but every
+// caller in THIS codebase (bench/service.ts) does check it.
 export type ReattachResult =
   | { status: 'none' }
   | { status: 'in-progress' }
-  | { status: 'resolved'; outcome: BenchmarkOutcome; unverified?: boolean };
+  | { status: 'resolved'; outcome: BenchmarkOutcome; unverified?: boolean; gameSlug?: string };
 
 // Mirrors preflight.ts's PreflightReason literal-for-literal rather than importing it: shared/
 // is the Electron-free boundary every IPC payload crosses (see this file's own header), and
@@ -176,8 +185,15 @@ export interface BenchmarkApi {
    *  and no new one was started. */
   start(gameSlug: string): Promise<BenchmarkStartResult>;
   /** Whether a benchmark left running (or just-finished-but-undelivered — see ReattachResult's
-   *  own comment) by a previous renderer is still in flight or has a result waiting. Call this
-   *  before ever offering to start a new run — see ReattachResult's doc comment for why
-   *  'in-progress' and 'none' must never be treated the same. */
-  reattach(): Promise<ReattachResult>;
+   *  own comment) by a previous renderer is still in flight or has a result waiting FOR THIS
+   *  GAME. Call this before ever offering to start a new run — see ReattachResult's doc comment
+   *  for why 'in-progress' and 'none' must never be treated the same.
+   *
+   *  `gameSlug` (fix round 2, Critical) scopes the 'resolved' case: a result belonging to a
+   *  DIFFERENT game must never be delivered here — Loadkit has one in-flight run and one
+   *  single-slot "last result" mailbox at a time, shared across every game, so without this the
+   *  first screen to call reattach() after ANY run finishes would display THAT run's result under
+   *  whatever game it happened to be looking at. 'in-progress' remains unscoped/global: a run for
+   *  any game still correctly blocks starting a new one for any other. */
+  reattach(gameSlug: string): Promise<ReattachResult>;
 }

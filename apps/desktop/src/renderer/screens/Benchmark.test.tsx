@@ -20,7 +20,7 @@ const TARGET: BenchmarkTarget = {
 function mockLoadkitBenchmark(overrides: Partial<{
   getTarget: (slug: string) => Promise<BenchmarkTarget | null>;
   start: (slug: string) => Promise<unknown>;
-  reattach: () => Promise<unknown>;
+  reattach: (slug: string) => Promise<unknown>;
 }> = {}) {
   (window as any).loadkit = {
     benchmark: {
@@ -170,7 +170,7 @@ describe('Benchmark', () => {
     });
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: /start benchmark/i }));
-    expect(await screen.findByText(/unverified installed build/i)).toBeTruthy();
+    expect(await screen.findByText(/unverified \(or unconfirmable\) installed build/i)).toBeTruthy();
   });
 
   it('labels an unverified result recovered via reattach() too — the path that actually fires for a real, successful run (fix round 1, Important 2)', async () => {
@@ -184,7 +184,7 @@ describe('Benchmark', () => {
       reattach: vi.fn(async () => ({ status: 'resolved', outcome, unverified: true })),
     });
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
-    expect(await screen.findByText(/unverified installed build/i)).toBeTruthy();
+    expect(await screen.findByText(/unverified \(or unconfirmable\) installed build/i)).toBeTruthy();
   });
 
   it('THE CRITICAL PROOF: a result delivered only via reattach() (start()\'s own IPC response never arriving, exactly as happens after a real destroy/recreate cycle) still shows the bundle hash', async () => {
@@ -203,5 +203,38 @@ describe('Benchmark', () => {
     });
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
     expect(await screen.findByText('f'.repeat(64))).toBeTruthy();
+  });
+
+  it('calls reattach() scoped to THIS game\'s slug, not unscoped (fix round 2, Critical)', async () => {
+    const reattach = vi.fn(async () => ({ status: 'none' }));
+    mockLoadkitBenchmark({ reattach });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    await waitFor(() => expect(reattach).toHaveBeenCalledWith('alien-isolation'));
+  });
+
+  it('treats an absent unverified flag the same as true — never as a confirmed build (fix round 2, Important 2)', async () => {
+    // Exactly the crash-recovery shape: run.ts's own reattach() (not the routine
+    // persisted-result path) has no channel to carry preflight's unverified flag at all, so it
+    // arrives as `undefined`, not `false`. Silence must not read as "confirmed".
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [],
+    };
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'resolved', outcome, gameSlug: 'alien-isolation' })), // no `unverified` field at all
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    expect(await screen.findByText(/unverified \(or unconfirmable\) installed build/i)).toBeTruthy();
+  });
+
+  it('only an EXPLICIT unverified:false suppresses the uncertainty notice', async () => {
+    const outcome: BenchmarkOutcome = {
+      kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [],
+    };
+    mockLoadkitBenchmark({
+      reattach: vi.fn(async () => ({ status: 'resolved', outcome, unverified: false, gameSlug: 'alien-isolation' })),
+    });
+    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+    await screen.findByText('h1');
+    expect(screen.queryByText(/unverified/i)).toBeNull();
   });
 });

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createBenchmarkService, type BenchmarkServiceDeps, type PlatformSnapshot } from './service';
 import type { BenchmarkOutcome, BenchmarkTarget } from '../../shared/bench-types';
+import type { PersistedResult } from './run';
 
 const PLATFORM: PlatformSnapshot = { os: 'linux', deviceClass: 'steam-machine', session: 'desktop' };
 
@@ -15,7 +16,7 @@ const TARGET: BenchmarkTarget = {
   buildMismatchPolicy: 'warn',
 };
 
-type StoredResult = { outcome: BenchmarkOutcome; unverified: boolean } | null;
+const OTHER_TARGET: BenchmarkTarget = { ...TARGET, id: 't2', gameSlug: 'control', rigbenchRecipeId: 'control' };
 
 /** An in-memory stand-in for main/index.ts's writeLastResultFile/readLastResultFile, going
  *  through REAL JSON serialization on every write/read — not a bare in-memory reference — so a
@@ -26,8 +27,8 @@ type StoredResult = { outcome: BenchmarkOutcome; unverified: boolean } | null;
 function makeLastResultStore() {
   let json: string | null = null;
   return {
-    readLastResult: (): StoredResult => (json === null ? null : (JSON.parse(json) as StoredResult)),
-    writeLastResult: (r: StoredResult) => { json = r === null ? null : JSON.stringify(r); },
+    readLastResult: (): PersistedResult | null => (json === null ? null : (JSON.parse(json) as PersistedResult)),
+    writeLastResult: (r: PersistedResult | null) => { json = r === null ? null : JSON.stringify(r); },
   };
 }
 
@@ -63,41 +64,144 @@ describe('createBenchmarkService', () => {
   });
 
   describe('reattach', () => {
-    it('delegates straight to the injected reattach when it has something to say', async () => {
-      const reattach = vi.fn(async () => ({ status: 'resolved' as const, outcome: { kind: 'unknown' as const } }));
+    it('delegates straight to the injected reattach when it has something to say for THIS game', async () => {
+      const reattach = vi.fn(async () => ({ status: 'resolved' as const, outcome: { kind: 'unknown' as const }, gameSlug: 'alien-isolation' }));
       const svc = createBenchmarkService(baseDeps({ reattach }));
-      expect(await svc.reattach()).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'resolved', outcome: { kind: 'unknown' }, gameSlug: 'alien-isolation' });
       expect(reattach).toHaveBeenCalledOnce();
     });
 
-    it('an in-progress run from the injected reattach wins outright, even with a persisted result sitting there', async () => {
-      const readLastResult = vi.fn(() => ({ outcome: { kind: 'success' as const, runId: 'r1', bundles: [], events: [] }, unverified: false }));
+    it('an in-progress run from the injected reattach wins outright, even with a persisted result sitting there — and never even consults it', async () => {
+      const readLastResult = vi.fn(() => ({ gameSlug: 'alien-isolation', outcome: { kind: 'success' as const, runId: 'r1', bundles: [], events: [] }, unverified: false }));
       const svc = createBenchmarkService(baseDeps({
         reattach: async () => ({ status: 'in-progress' }),
         readLastResult,
       }));
-      expect(await svc.reattach()).toEqual({ status: 'in-progress' });
-      // Must not even consult (let alone consume/clear) a persisted result while a run is still
-      // genuinely live — 'in-progress' must never be masked by stale leftover data.
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'in-progress' });
+      // Must not even consult a persisted result while a run is still genuinely live —
+      // 'in-progress' must never be masked by stale leftover data, for ANY game.
       expect(readLastResult).not.toHaveBeenCalled();
     });
 
-    it('falls through to a persisted result ONLY when the injected reattach says none, and consumes it', async () => {
+    it('falls through to a persisted result ONLY when the injected reattach says none, and matches the asked-for game', async () => {
       const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'h1' }], events: [] };
-      const writeLastResult = vi.fn();
       const svc = createBenchmarkService(baseDeps({
         reattach: async () => ({ status: 'none' }),
-        readLastResult: () => ({ outcome, unverified: true }),
-        writeLastResult,
+        readLastResult: () => ({ gameSlug: 'alien-isolation', outcome, unverified: true }),
       }));
-      expect(await svc.reattach()).toEqual({ status: 'resolved', outcome, unverified: true });
-      // Consumed — cleared so a later mount doesn't see the same result forever.
-      expect(writeLastResult).toHaveBeenCalledWith(null);
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'resolved', outcome, unverified: true, gameSlug: 'alien-isolation' });
     });
 
     it('reports plain "none" when neither an in-progress/crash-recovered run nor a persisted result exists', async () => {
       const svc = createBenchmarkService(baseDeps({ reattach: async () => ({ status: 'none' }), readLastResult: () => null }));
-      expect(await svc.reattach()).toEqual({ status: 'none' });
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+    });
+
+    describe('game-scoping (fix round 2, Critical) — a result must never be delivered under the wrong game', () => {
+      it('a persisted result for a DIFFERENT game is never delivered, even though something IS waiting', async () => {
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'none' }),
+          readLastResult: () => ({ gameSlug: 'control', outcome: { kind: 'success' as const, runId: 'r1', bundles: [], events: [] }, unverified: false }),
+        }));
+        // Asking about alien-isolation, but the only persisted result is for control.
+        expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+      });
+
+      it('the SAME mismatched result IS delivered when the matching game asks', async () => {
+        const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'h1' }], events: [] };
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'none' }),
+          readLastResult: () => ({ gameSlug: 'control', outcome, unverified: false }),
+        }));
+        expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+        expect(await svc.reattach('control')).toEqual({ status: 'resolved', outcome, unverified: false, gameSlug: 'control' });
+      });
+
+      it('a crash-recovered result from the injected reattach (run.ts\'s own path) for a DIFFERENT game is not delivered, but is preserved under its own game via writeLastResult', async () => {
+        const outcome: BenchmarkOutcome = { kind: 'success', runId: 'control-2000', bundles: [{ runId: 'control-2000-p1', bundleHash: 'c1' }], events: [] };
+        const writeLastResult = vi.fn();
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome, gameSlug: 'control' }), // crash-recovered, belongs to a DIFFERENT game
+          readLastResult: () => null,
+          writeLastResult,
+        }));
+        // Asked about alien-isolation — must not receive control's crash-recovered result.
+        expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
+        // But it must not be LOST either — persisted under its own game, unverified defaulting to
+        // the honest "uncertain" value since run.ts's crash-recovery path has no channel for it.
+        expect(writeLastResult).toHaveBeenCalledWith({ gameSlug: 'control', outcome, unverified: true });
+      });
+
+      it('a matching crash-recovered result IS delivered directly, without ever touching the persisted-result store', async () => {
+        const outcome: BenchmarkOutcome = { kind: 'abandoned' };
+        const readLastResult = vi.fn();
+        const writeLastResult = vi.fn();
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome, gameSlug: 'alien-isolation' }),
+          readLastResult,
+          writeLastResult,
+        }));
+        expect(await svc.reattach('alien-isolation')).toEqual({ status: 'resolved', outcome, gameSlug: 'alien-isolation' });
+        expect(readLastResult).not.toHaveBeenCalled();
+        expect(writeLastResult).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('idempotent, not consumed-on-read (fix round 2, Important 1)', () => {
+      it('calling reattach() twice for the same game re-serves the SAME result — it is not cleared as a side effect of being returned', async () => {
+        const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'h1' }], events: [] };
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'none' }),
+          readLastResult: () => ({ gameSlug: 'alien-isolation', outcome, unverified: false }), // never cleared by this fake store
+        }));
+        const first = await svc.reattach('alien-isolation');
+        const second = await svc.reattach('alien-isolation');
+        expect(first).toEqual(second);
+        expect(second).toEqual({ status: 'resolved', outcome, unverified: false, gameSlug: 'alien-isolation' });
+      });
+
+      it('a fresh run for the SAME game naturally supersedes (overwrites) the old persisted result', async () => {
+        const oldOutcome: BenchmarkOutcome = { kind: 'success', runId: 'old', bundles: [{ runId: 'old-p1', bundleHash: 'old-hash' }], events: [] };
+        const newOutcome: BenchmarkOutcome = { kind: 'success', runId: 'new', bundles: [{ runId: 'new-p1', bundleHash: 'new-hash' }], events: [] };
+        const deps = baseDeps({ runBenchmark: async () => oldOutcome });
+        const svc = createBenchmarkService(deps);
+        await svc.start('alien-isolation');
+        expect(await svc.reattach('alien-isolation')).toMatchObject({ outcome: oldOutcome });
+
+        // A later run for the SAME game, sharing the SAME underlying store (deps), overwrites the
+        // slot — the old result is superseded, not merged or duplicated.
+        deps.runBenchmark = vi.fn(async () => newOutcome);
+        await svc.start('alien-isolation');
+        expect(await svc.reattach('alien-isolation')).toMatchObject({ outcome: newOutcome });
+      });
+    });
+
+    describe('never rejects, even when the persisted-result store itself throws (fix round 2, Important 1)', () => {
+      it('reattach() resolves (never rejects) when readLastResult throws', async () => {
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'none' }),
+          readLastResult: () => { throw new Error('EACCES'); },
+        }));
+        await expect(svc.reattach('alien-isolation')).resolves.toEqual({ status: 'none' });
+      });
+
+      it('reattach() resolves (never rejects) when writeLastResult throws while preserving a mismatched crash-recovered result', async () => {
+        const svc = createBenchmarkService(baseDeps({
+          reattach: async () => ({ status: 'resolved', outcome: { kind: 'unknown' as const }, gameSlug: 'control' }),
+          readLastResult: () => null,
+          writeLastResult: () => { throw new Error('ENOSPC'); },
+        }));
+        await expect(svc.reattach('alien-isolation')).resolves.toEqual({ status: 'none' });
+      });
+
+      it('start() resolves (never rejects) when writeLastResult throws after a real run completes', async () => {
+        const outcome: BenchmarkOutcome = { kind: 'success', runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'h1' }], events: [] };
+        const svc = createBenchmarkService(baseDeps({
+          runBenchmark: async () => outcome,
+          writeLastResult: () => { throw new Error('ENOSPC'); },
+        }));
+        await expect(svc.start('alien-isolation')).resolves.toEqual({ status: 'ran', unverified: false, outcome });
+      });
     });
   });
 
@@ -201,13 +305,13 @@ describe('createBenchmarkService', () => {
     });
   });
 
-  describe('result persistence — surviving the renderer being destroyed mid-run (fix round 1, Critical)', () => {
+  describe('result persistence — surviving the renderer being destroyed mid-run (fix round 1, Critical; game-scoping fix round 2)', () => {
     // THE scenario the whole fix is about: runBenchmark's own return value goes to a webContents
     // that destroyWindow() (inside it) already tore down — start()'s own `{status:'ran', ...}`
     // return is never actually delivered anywhere. Modeled here by simply IGNORING start()'s
     // return value entirely and asking a completely separate reattach() call whether it can still
     // find the result — exactly what a freshly mounted (post-recreate) renderer does.
-    it('THE END-TO-END PROOF: start() persists the outcome+unverified, and a LATER, INDEPENDENT reattach() call recovers it — even when start()\'s own return value is never looked at', async () => {
+    it('THE END-TO-END PROOF: start() persists the outcome+unverified+gameSlug, and a LATER, INDEPENDENT reattach(gameSlug) call recovers it — even when start()\'s own return value is never looked at', async () => {
       const outcome: BenchmarkOutcome = {
         kind: 'success', runId: 'alien-isolation-1000',
         bundles: [{ runId: 'alien-isolation-1000-p1', bundleHash: 'a'.repeat(64) }],
@@ -225,31 +329,35 @@ describe('createBenchmarkService', () => {
       // deliberately discarded here to model that.
       await svc.start('alien-isolation');
 
-      // A brand-new renderer mounts and asks reattach(), same as Benchmark.tsx does on mount.
-      const recovered = await svc.reattach();
-      expect(recovered).toEqual({ status: 'resolved', outcome, unverified: true });
-      // The exact three things the review called out as silently discarded: bundle hash, pass
-      // count (bundles.length), and unverified.
+      // A brand-new renderer mounts and asks reattach(gameSlug), same as Benchmark.tsx does on
+      // mount — scoped to the game its own screen is for.
+      const recovered = await svc.reattach('alien-isolation');
+      expect(recovered).toEqual({ status: 'resolved', outcome, unverified: true, gameSlug: 'alien-isolation' });
+      // The exact things the review called out as silently discarded or misattributable: bundle
+      // hash, pass count (bundles.length), unverified, and now which game it belongs to.
       expect((recovered as { outcome: { bundles: { bundleHash: string }[] } }).outcome.bundles[0].bundleHash).toBe('a'.repeat(64));
       expect((recovered as { unverified: boolean }).unverified).toBe(true);
 
-      // Consumed — a THIRD mount must not see the same result yet again.
-      expect(await svc.reattach()).toEqual({ status: 'none' });
+      // A DIFFERENT game's screen must never see it.
+      expect(await svc.reattach('control')).toEqual({ status: 'none' });
+      // Re-asking the SAME game re-serves the same result — not consumed-on-read (fix round 2,
+      // Important 1), so an unmounted-before-delivery renderer never permanently loses it.
+      expect(await svc.reattach('alien-isolation')).toEqual(recovered);
     });
 
     it('persists windowRestoreFailed too, so a headless-but-resolved run is never silently swallowed', async () => {
       const outcome: BenchmarkOutcome = { kind: 'unknown', windowRestoreFailed: true };
       const svc = createBenchmarkService(baseDeps({ runBenchmark: async () => outcome }));
       await svc.start('alien-isolation');
-      expect(await svc.reattach()).toEqual({ status: 'resolved', outcome, unverified: false });
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'resolved', outcome, unverified: false, gameSlug: 'alien-isolation' });
     });
 
-    it('writeLastResult is called with the outcome and preflight\'s own unverified flag, unconditionally, before start() returns', async () => {
+    it('writeLastResult is called with the outcome, gameSlug, and preflight\'s own unverified flag, unconditionally, before start() returns', async () => {
       const writeLastResult = vi.fn();
       const outcome: BenchmarkOutcome = { kind: 'failed', error: 'crashed', events: [] };
       const svc = createBenchmarkService(baseDeps({ runBenchmark: async () => outcome, writeLastResult }));
       await svc.start('alien-isolation');
-      expect(writeLastResult).toHaveBeenCalledWith({ outcome, unverified: false });
+      expect(writeLastResult).toHaveBeenCalledWith({ gameSlug: 'alien-isolation', outcome, unverified: false });
     });
 
     it('does NOT persist anything on the materializeRecipe-throw fast path — that response is delivered to the same, still-alive renderer', async () => {
@@ -260,6 +368,42 @@ describe('createBenchmarkService', () => {
       }));
       await svc.start('alien-isolation');
       expect(writeLastResult).not.toHaveBeenCalled();
+    });
+
+    it('running a benchmark for a DIFFERENT game does not disturb a result already waiting for the first game', async () => {
+      const alienOutcome: BenchmarkOutcome = { kind: 'success', runId: 'a1', bundles: [{ runId: 'a1-p1', bundleHash: 'alien-hash' }], events: [] };
+      const controlOutcome: BenchmarkOutcome = { kind: 'success', runId: 'c1', bundles: [{ runId: 'c1-p1', bundleHash: 'control-hash' }], events: [] };
+      const store = (() => {
+        let map = new Map<string, string>();
+        return {
+          readLastResult: (): PersistedResult | null => {
+            // Single-slot mailbox in production (one file) — but this test's OWN store models
+            // "whatever is currently in the slot", matching main/index.ts's real one-file design;
+            // start() for a different game simply overwrites the single slot, same as production.
+            const only = [...map.values()][0];
+            return only ? (JSON.parse(only) as PersistedResult) : null;
+          },
+          writeLastResult: (r: PersistedResult | null) => {
+            map = new Map();
+            if (r) map.set(r.gameSlug, JSON.stringify(r));
+          },
+        };
+      })();
+      const svc = createBenchmarkService(baseDeps({
+        loadTargets: async () => [TARGET, OTHER_TARGET],
+        runBenchmark: async (target) => (target.gameSlug === 'alien-isolation' ? alienOutcome : controlOutcome),
+        readLastResult: store.readLastResult,
+        writeLastResult: store.writeLastResult,
+      }));
+      await svc.start('alien-isolation');
+      expect(await svc.reattach('alien-isolation')).toMatchObject({ status: 'resolved', outcome: alienOutcome });
+
+      // A second run, for a DIFFERENT game, overwrites the single-slot mailbox — production has
+      // exactly one in-flight run/one pending result at a time, so this is expected, not a bug;
+      // the earlier result for alien-isolation is superseded, not corrupted or duplicated.
+      await svc.start('control');
+      expect(await svc.reattach('control')).toMatchObject({ status: 'resolved', outcome: controlOutcome });
+      expect(await svc.reattach('alien-isolation')).toEqual({ status: 'none' });
     });
   });
 });

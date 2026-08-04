@@ -383,7 +383,7 @@ describe('lastResultFilePath', () => {
   });
 });
 
-describe('PersistedResult — the write door a real destroy/recreate cycle depends on (fix round 1, Critical)', () => {
+describe('PersistedResult — the write door a real destroy/recreate cycle depends on (fix round 1, Critical; gameSlug/order-insensitivity fix round 2)', () => {
   const success: BenchmarkOutcome = {
     kind: 'success', runId: 'alien-isolation-1000',
     bundles: [{ runId: 'alien-isolation-1000-p1', bundleHash: 'a'.repeat(64) }],
@@ -392,12 +392,12 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
 
   it('round-trips every BenchmarkOutcome kind through JSON.stringify -> toPersistedResult unchanged', () => {
     const cases: PersistedResult[] = [
-      { outcome: { kind: 'unknown' }, unverified: false },
-      { outcome: { kind: 'abandoned' }, unverified: false },
-      { outcome: { kind: 'failed', error: 'boom', events: [{ at: 't', kind: 'error', detail: 'boom' }] }, unverified: true },
-      { outcome: success, unverified: true },
+      { gameSlug: 'alien-isolation', outcome: { kind: 'unknown' }, unverified: false },
+      { gameSlug: 'alien-isolation', outcome: { kind: 'abandoned' }, unverified: false },
+      { gameSlug: 'alien-isolation', outcome: { kind: 'failed', error: 'boom', events: [{ at: 't', kind: 'error', detail: 'boom' }] }, unverified: true },
+      { gameSlug: 'alien-isolation', outcome: success, unverified: true },
       // windowRestoreFailed must survive too — the whole point of Task 7's own "never swallow it" rule.
-      { outcome: { ...success, windowRestoreFailed: true }, unverified: false },
+      { gameSlug: 'alien-isolation', outcome: { ...success, windowRestoreFailed: true }, unverified: false },
     ];
     for (const c of cases) {
       const roundTripped = toPersistedResult(JSON.parse(JSON.stringify(c)));
@@ -405,12 +405,12 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
     }
   });
 
-  it('THE END-TO-END PROOF: a result survives a full destroy/recreate cycle — write via JSON.stringify, "restart" (a brand-new read with no shared state), read back exactly', () => {
+  it('THE END-TO-END PROOF: a result survives a full destroy/recreate cycle — write via JSON.stringify, "restart" (a brand-new read with no shared state), read back exactly, including which game it belongs to', () => {
     // Simulates exactly what main/index.ts's writeLastResult/readLastResult do around a real
     // destroy() + createWindow() cycle: the ONLY channel between the process that computed the
     // outcome and the process (new renderer) that displays it is this file, written and re-parsed
     // from scratch — no in-memory reference is shared across the "restart".
-    const persisted: PersistedResult = { outcome: success, unverified: true };
+    const persisted: PersistedResult = { gameSlug: 'alien-isolation', outcome: success, unverified: true };
     expect(isPersistableResult(persisted)).toBe(true);
 
     const diskBytes = JSON.stringify(persisted); // what a real writeFileSync would write
@@ -419,34 +419,43 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
 
     expect(recovered).toEqual(persisted);
     // The exact fields a "no number without its bundle hash" / "unverified must never be silently
-    // dropped" review would check by hand:
+    // dropped" / "never shown under the wrong game" review would check by hand:
+    expect(recovered?.gameSlug).toBe('alien-isolation');
     expect(recovered?.outcome.kind).toBe('success');
     expect(recovered?.unverified).toBe(true);
     expect((recovered?.outcome as { bundles: { bundleHash: string }[] }).bundles[0].bundleHash).toBe('a'.repeat(64));
   });
 
+  it('rejects a persisted result with no game identity — a result with nowhere to be delivered is not a legitimate result (fix round 2, Critical)', () => {
+    expect(toPersistedResult({ outcome: success, unverified: false })).toBeNull(); // missing gameSlug
+    expect(toPersistedResult({ gameSlug: '', outcome: success, unverified: false })).toBeNull(); // empty
+    expect(toPersistedResult({ gameSlug: 123, outcome: success, unverified: false })).toBeNull(); // non-string
+    expect(isPersistableResult({ gameSlug: '', outcome: success, unverified: false })).toBe(false);
+  });
+
   it('rejects a shape the reader would not accept back unchanged', () => {
-    expect(isPersistableResult({ outcome: { kind: 'success' } as unknown as BenchmarkOutcome, unverified: false })).toBe(false);
-    expect(isPersistableResult({ outcome: success, unverified: 'yes' as unknown as boolean })).toBe(false);
+    expect(isPersistableResult({ gameSlug: 'x', outcome: { kind: 'success' } as unknown as BenchmarkOutcome, unverified: false })).toBe(false);
+    expect(isPersistableResult({ gameSlug: 'x', outcome: success, unverified: 'yes' as unknown as boolean })).toBe(false);
   });
 
   it('rejects a shape that cannot be serialized at all, rather than throwing', () => {
-    const circular = { outcome: success } as unknown as Record<string, unknown>;
+    const circular = { gameSlug: 'x', outcome: success } as unknown as Record<string, unknown>;
     circular.self = circular;
-    expect(isPersistableResult({ outcome: success, ...circular } as unknown as PersistedResult)).toBe(false);
+    expect(isPersistableResult(circular as unknown as PersistedResult)).toBe(false);
   });
 
   it('toPersistedResult fails closed to null on garbage, never throws', () => {
     expect(toPersistedResult(null)).toBeNull();
     expect(toPersistedResult('a string')).toBeNull();
     expect(toPersistedResult({})).toBeNull();
-    expect(toPersistedResult({ outcome: { kind: 'unknown' } })).toBeNull(); // missing `unverified`
-    expect(toPersistedResult({ outcome: { kind: 'made-up-fifth-kind' }, unverified: false })).toBeNull();
-    expect(toPersistedResult({ outcome: { kind: 'success' }, unverified: false })).toBeNull(); // missing runId
+    expect(toPersistedResult({ gameSlug: 'x', outcome: { kind: 'unknown' } })).toBeNull(); // missing `unverified`
+    expect(toPersistedResult({ gameSlug: 'x', outcome: { kind: 'made-up-fifth-kind' }, unverified: false })).toBeNull();
+    expect(toPersistedResult({ gameSlug: 'x', outcome: { kind: 'success' }, unverified: false })).toBeNull(); // missing runId
   });
 
   it('drops a single garbled bundle/event rather than failing the whole outcome, mirroring toValidatedSnapshot', () => {
     const recovered = toPersistedResult({
+      gameSlug: 'x',
       outcome: {
         kind: 'success', runId: 'x-1',
         bundles: [{ runId: 'x-1-p1', bundleHash: 'ok' }, { runId: 'not-a-bundle' }],
@@ -462,9 +471,54 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
   });
 
   it('a windowRestoreFailed that is not actually a boolean is dropped, never coerced to a confident false', () => {
-    const recovered = toPersistedResult({ outcome: { kind: 'unknown', windowRestoreFailed: 'yes' }, unverified: false });
+    const recovered = toPersistedResult({ gameSlug: 'x', outcome: { kind: 'unknown', windowRestoreFailed: 'yes' }, unverified: false });
     expect(recovered?.outcome).toEqual({ kind: 'unknown' });
     expect(recovered?.outcome).not.toHaveProperty('windowRestoreFailed');
+  });
+
+  describe('isPersistableResult is order-insensitive (fix round 2, Important 3)', () => {
+    // THE PRODUCTION WRITE DOOR, exercised directly — the reviewer's note that service.test.ts's
+    // fake store bypassed this entirely. This IS the gate main/index.ts's writeLastResultFile
+    // calls before ever touching disk.
+    it('accepts a value whose object keys were written in a DIFFERENT order than toPersistedResult would construct, at every nesting level', () => {
+      // gameSlug/outcome/unverified reordered; kind/windowRestoreFailed reordered inside outcome;
+      // bundleHash/runId reordered inside a bundle element. None of this changes the VALUE, only
+      // the literal's key order — a purely cosmetic difference from how bench/service.ts happens
+      // to construct it today.
+      const reordered = {
+        unverified: true,
+        outcome: {
+          windowRestoreFailed: true,
+          bundles: [{ bundleHash: 'a'.repeat(64), runId: 'alien-isolation-1000-p1' }],
+          events: [{ detail: 'a'.repeat(64), kind: 'bundle_sealed', at: 't' }],
+          runId: 'alien-isolation-1000',
+          kind: 'success',
+        },
+        gameSlug: 'alien-isolation',
+      } as unknown as PersistedResult;
+      expect(isPersistableResult(reordered)).toBe(true);
+    });
+
+    it('THE BUG THIS CLOSES: the OLD implementation (JSON.stringify(validated) === JSON.stringify(result)) would have refused this exact reordered-but-equivalent value', () => {
+      const canonical: PersistedResult = { gameSlug: 'x', outcome: { kind: 'unknown' }, unverified: false };
+      const reordered = { outcome: { kind: 'unknown' }, unverified: false, gameSlug: 'x' } as unknown as PersistedResult;
+      // Both are accepted by the CURRENT (order-insensitive) implementation...
+      expect(isPersistableResult(canonical)).toBe(true);
+      expect(isPersistableResult(reordered)).toBe(true);
+      // ...proving the fix: a naive string-equality check on the two serializations would
+      // disagree here even though the values are identical, which is exactly what made the old
+      // implementation a latent total-loss switch on nothing more than literal formatting.
+      expect(JSON.stringify(canonical)).not.toBe(JSON.stringify(reordered));
+    });
+
+    it('still rejects a GENUINE mismatch, not just an order difference (deep-equal is not a no-op)', () => {
+      const result: PersistedResult = { gameSlug: 'x', outcome: { kind: 'unknown' }, unverified: false };
+      // toPersistedResult would silently drop an unknown extra field on `outcome`'s sibling
+      // object — but a field present in `result` and absent from what the reader reconstructs
+      // must still fail, mirroring isPersistableIntent's CLASS CLOSURE test.
+      const withExtraField = { ...result, someFutureField: 'x' } as unknown as PersistedResult;
+      expect(isPersistableResult(withExtraField)).toBe(false);
+    });
   });
 });
 
@@ -838,7 +892,7 @@ describe('reattach', () => {
       writeIntent,
       clearStatus,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: expect.objectContaining({ kind: 'success' }) });
+    expect(out).toEqual({ status: 'resolved', outcome: expect.objectContaining({ kind: 'success' }), gameSlug: 'alien-isolation' });
     expect(writeIntent).toHaveBeenCalledWith(null);
     expect(clearStatus).toHaveBeenCalledWith(STATUS_PATH);
   });
@@ -848,7 +902,7 @@ describe('reattach', () => {
       readIntent: () => STALE_INTENT,
       readStatus: () => FOREIGN_TERMINAL_SUCCESS,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' }, gameSlug: 'alien-isolation' });
   });
 
   it('FIX ROUND 3 — does NOT delete the status file when the trust check rejects it, but still clears the intent', async () => {
@@ -860,7 +914,7 @@ describe('reattach', () => {
       clearStatus,
       writeIntent,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'unknown' }, gameSlug: 'alien-isolation' });
     expect(clearStatus).not.toHaveBeenCalled();
     expect(writeIntent).toHaveBeenCalledWith(null);
   });
@@ -898,7 +952,7 @@ describe('reattach', () => {
       getProcessStartedAt,
       writeIntent,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
     expect(writeIntent).toHaveBeenCalledWith(null);
   });
 
@@ -912,7 +966,7 @@ describe('reattach', () => {
       writeIntent,
       clearStatus,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
     expect(writeIntent).toHaveBeenCalledWith(null);
     expect(clearStatus).toHaveBeenCalledWith(STATUS_PATH);
   });
@@ -931,7 +985,7 @@ describe('reattach', () => {
       clearStatus,
       writeIntent,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
     expect(clearStatus).not.toHaveBeenCalled();
     expect(writeIntent).toHaveBeenCalledWith(null); // the intent is still cleared either way
   });
@@ -941,7 +995,7 @@ describe('reattach', () => {
       readIntent: () => STALE_INTENT,
       readStatus: () => ({ runId: 'alien-isolation-1000', phase: 'done', terminal: true, ok: true } as unknown as StatusSnapshot),
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'success', runId: 'alien-isolation-1000', bundles: [], events: [] } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'success', runId: 'alien-isolation-1000', bundles: [], events: [] }, gameSlug: 'alien-isolation' });
   });
 
   it('FIX ROUND 4 — a snapshot whose `terminal` is a throwing getter never rejects: that property access sat outside the try', async () => {
@@ -952,12 +1006,12 @@ describe('reattach', () => {
       readStatus: () => hostile as unknown as StatusSnapshot,
       getProcessStartedAt: () => null,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
   });
 
   it('reports abandoned when the pid is gone and no status file was ever written', async () => {
     const out = await reattach(fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => null, getProcessStartedAt: () => null }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
   });
 
   it('treats an intent with no recorded pid/startedAt (crash before spawn ever returned) as gone, never calling getProcessStartedAt', async () => {
@@ -967,7 +1021,7 @@ describe('reattach', () => {
       readStatus: () => null,
       getProcessStartedAt,
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
     expect(getProcessStartedAt).not.toHaveBeenCalled();
   });
 
@@ -982,7 +1036,7 @@ describe('reattach', () => {
       readStatus: () => null,
       getProcessStartedAt: () => { throw new Error('/proc read failed'); },
     }));
-    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' } });
+    expect(out).toEqual({ status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: 'alien-isolation' });
   });
 });
 

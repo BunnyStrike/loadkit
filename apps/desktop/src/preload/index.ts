@@ -18,7 +18,7 @@ import type { BenchmarkApi } from '../shared/bench-types';
 const benchmarkApi: BenchmarkApi = {
   getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
   start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
-  reattach: () => ipcRenderer.invoke('loadkit:benchmark:reattach'),
+  reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
 };
 
 const baseApi: LoadkitApi = {

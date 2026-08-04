@@ -388,8 +388,19 @@ export function lastResultFilePath(userDataDir: string): string {
  *  layer up (bench/service.ts, from preflight's own `ok:true.unverified`) and this module has no
  *  other channel to carry it across the same destroy/recreate boundary — see
  *  bench-types.ts's PreflightResult comment for why an unverified pass must never render
- *  identically to a build-confirmed one. */
+ *  identically to a build-confirmed one.
+ *
+ *  `gameSlug` (fix round 2, Critical) is load-bearing, not decorative: without it, a result waits
+ *  here anonymously, and whoever next calls reattach() — for ANY game — would receive it,
+ *  regardless of which game it actually belongs to. Loadkit only ever has one window/one
+ *  in-flight run, so this file is a single-slot mailbox shared across every game; the slot itself
+ *  carries no identity unless this field puts one there. Misattributing measured evidence to the
+ *  wrong game is worse than losing it outright — it is exactly the class of failure the
+ *  bundle-hash provenance discipline exists to prevent (see the honesty rules in Task 7's brief).
+ *  Stamped from `target.gameSlug` in bench/service.ts's start(), and checked against the caller's
+ *  own asked-for slug before ever being delivered — see that module's reattach(). */
 export interface PersistedResult {
+  gameSlug: string;
   outcome: BenchmarkOutcome;
   unverified: boolean;
 }
@@ -435,47 +446,73 @@ function toValidatedOutcome(v: unknown): BenchmarkOutcome | null {
 
 /** THE READ DOOR for PersistedResult as a whole. Exported so bench/service.ts's wiring (the
  *  caller that actually reads whatever JSON is on disk) never trusts it un-normalized — same
- *  reasoning as toRunIntent. */
+ *  reasoning as toRunIntent. `gameSlug` is validated exactly like RunIntent.targetSlug
+ *  (asNonEmptyString) — a persisted result with no game identity is not a legitimate persisted
+ *  result at all (fix round 2, Critical) and must fail closed to "nothing here", never be
+ *  silently delivered to whichever caller happens to ask next. */
 export function toPersistedResult(v: unknown): PersistedResult | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
+  const gameSlug = asNonEmptyString(r.gameSlug);
+  if (gameSlug === null) return null;
   if (typeof r.unverified !== 'boolean') return null;
   const outcome = toValidatedOutcome(r.outcome);
   if (outcome === null) return null;
-  return { outcome, unverified: r.unverified };
+  return { gameSlug, outcome, unverified: r.unverified };
 }
 
-/** THE WRITE DOOR for PersistedResult (mirrors isPersistableIntent exactly): whether `result`
- *  would still be `result` after actually being persisted and read back. Proven here by comparing
- *  the SERIALIZED form of the round-tripped, re-validated value against the original serialization
- *  — a simpler but equally rigorous proof than isPersistableIntent's field-by-field comparison,
- *  appropriate for a nested shape (bundles[], events[]) where a hand-written field list would be
- *  one more thing to keep in sync by hand. Exported so the write side is directly unit-testable
- *  against this same invariant, and so a full destroy/recreate cycle can be proven end to end: a
- *  PersistedResult that passes this, written via JSON.stringify and read back via toPersistedResult,
- *  is guaranteed to reconstruct byte-for-byte. */
+/** Generic structural equality, recursing through plain objects and arrays, ignoring OBJECT KEY
+ *  ORDER at every level (fix round 2, Important 3 — see isPersistableResult's doc comment for why
+ *  this replaced a JSON-string comparison). Array ELEMENT order still matters and is compared
+ *  positionally: `events`/`bundles` are ordered sequences (arrival order, pass number), unlike an
+ *  object's own key order, which JSON never guarantees a reader cares about. Not a general-purpose
+ *  deep-equal — deliberately narrow to what PersistedResult can ever actually contain (no Dates,
+ *  Maps, Sets, or NaN/Infinity anywhere in BenchmarkOutcome's shape), so `a === b` correctly closes
+ *  out every primitive case without needing NaN-specific handling the way RunIntent's numeric
+ *  fields (pid/startedAt) do. */
+function deepEqualIgnoringKeyOrder(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((v, i) => deepEqualIgnoringKeyOrder(v, b[i]));
+  }
+  const ao = a as Record<string, unknown>;
+  const bo = b as Record<string, unknown>;
+  const keys = new Set([...Object.keys(ao), ...Object.keys(bo)]);
+  for (const k of keys) {
+    if (!deepEqualIgnoringKeyOrder(ao[k], bo[k])) return false;
+  }
+  return true;
+}
+
+/** THE WRITE DOOR for PersistedResult (mirrors isPersistableIntent's PURPOSE exactly: whether
+ *  `result` would still be `result` after actually being persisted and read back). Fix round 2,
+ *  Important 3: the previous implementation compared `JSON.stringify(validated) === json` — two
+ *  SERIALIZED strings — which is key-order sensitive. `toValidatedOutcome`/`toPersistedResult`
+ *  construct their return value with a FIXED key order that has nothing to do with whatever order
+ *  the caller happened to build `result` in; a value with the exact same fields in a different
+ *  literal order (e.g. `{unverified, outcome, gameSlug}` instead of `{gameSlug, outcome,
+ *  unverified}`, or `windowRestoreFailed` written before `kind` inside outcome) would produce a
+ *  different string and this would refuse to persist a perfectly good result — silently reopening
+ *  fix round 1's Critical the moment anyone reorders an object literal for readability. Compares
+ *  `result` (the ORIGINAL, pre-serialization value) against the round-tripped-and-revalidated
+ *  value with deepEqualIgnoringKeyOrder instead, exactly analogous to isPersistableIntent's
+ *  intentFieldsMatch but recursive — PersistedResult nests arrays (bundles[], events[]), unlike
+ *  RunIntent's flat shape, which is why intentFieldsMatch itself (deliberately non-recursive, see
+ *  its own doc comment) isn't reused here. */
 export function isPersistableResult(result: PersistedResult): boolean {
-  let json: string;
+  let roundTripped: unknown;
   try {
     // JSON.stringify itself can throw (a circular value, a throwing toJSON, a BigInt) — a shape
     // we cannot even serialize is by definition not persistable.
-    json = JSON.stringify(result);
-  } catch {
-    return false;
-  }
-  let roundTripped: unknown;
-  try {
-    roundTripped = JSON.parse(json);
+    roundTripped = JSON.parse(JSON.stringify(result));
   } catch {
     return false;
   }
   const validated = toPersistedResult(roundTripped);
   if (validated === null) return false;
-  try {
-    return JSON.stringify(validated) === json;
-  } catch {
-    return false;
-  }
+  return deepEqualIgnoringKeyOrder(result as unknown as Record<string, unknown>, validated as unknown as Record<string, unknown>);
 }
 
 /** The subset of a spawned child process startBenchmark actually uses. Deliberately its own small
@@ -1046,7 +1083,15 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
     const outcome = safeDeriveOutcome(trusted ? snapshot : null);
     clearTrustedStatus(deps, intent.statusPath, trusted); // fix round 3: never delete a distrusted snapshot
     safeWriteIntent(deps, null);
-    return { status: 'resolved', outcome };
+    // gameSlug (fix round 2, Critical): this crash-recovery path has EXACTLY the same
+    // misattribution shape bench/service.ts's PersistedResult mechanism was fixed for — a caller
+    // asking about game B must not receive game A's crash-recovered outcome. intent.targetSlug is
+    // always a validated non-empty string here (toRunIntent), so this is a plain field carry, not
+    // a guess. bench/service.ts's reattach(gameSlug) is what actually enforces the match; this
+    // function stays deliberately unscoped itself (it has no "which game is being asked about"
+    // parameter, and giving it one would duplicate the matching logic in two places) — it only
+    // ever reports what it found.
+    return { status: 'resolved', outcome, gameSlug: intent.targetSlug };
   }
 
   // Non-terminal (or no snapshot at all yet): whether this is "still legitimately running" or
@@ -1065,7 +1110,7 @@ export async function reattach(deps: ReattachDeps): Promise<ReattachResult> {
   // rigbench wrote anything" case still cleans up.
   clearTrustedStatus(deps, intent.statusPath, trusted);
   safeWriteIntent(deps, null);
-  return { status: 'resolved', outcome: { kind: 'abandoned' } };
+  return { status: 'resolved', outcome: { kind: 'abandoned' }, gameSlug: intent.targetSlug };
 }
 
 // REMOVED IN FIX ROUND 4: `sweepOrphanedStatusFiles`. Recorded here rather than silently deleted,
