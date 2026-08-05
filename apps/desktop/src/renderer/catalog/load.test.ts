@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { loadCatalogOnce } from './load';
 
-const RAW = [{ id: 'netflix', name: 'Netflix', url: 'https://x', coverUrl: 'c', category: 'E' }];
+const RAW = [{ id: 'netflix', name: 'Netflix', url: 'https://x', category: 'E' }];
 
 afterEach(() => { vi.useRealTimers(); });
 

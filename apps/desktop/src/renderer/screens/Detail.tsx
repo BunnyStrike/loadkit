@@ -10,6 +10,25 @@ import { platformAtom } from '../input/inputMode';
 // or macOS" renders as ABSENT rather than a disabled button, and why its data-fetching lives
 // entirely inside that component rather than here.
 import { BenchmarkAffordance, Benchmark } from './Benchmark';
+import { MotionArt } from '../components/MotionArt';
+
+/**
+ * Where the transparent logo sits over the hero. This cannot be derived from the image: Steam
+ * caches a trimmed logo whose height varies per title (measured 640×360, 640×191, 640×74 for
+ * different games, not a fixed canvas), so the same bottom-left CSS offset means something
+ * different for each one unless the source tells us the intended anchor. Unrecognized/absent
+ * values default to BottomLeft — the common case for Steam-style logo lockups.
+ */
+function logoAnchorClasses(anchor?: string): string {
+  switch (anchor) {
+    case 'UpperLeft': return 'items-start justify-start';
+    case 'CenterCenter': return 'items-center justify-center';
+    case 'UpperCenter': return 'items-start justify-center';
+    case 'BottomCenter': return 'items-end justify-center';
+    case 'BottomLeft':
+    default: return 'items-end justify-start';
+  }
+}
 
 function Action({ label, disabled, onPress, variant = 'secondary' }: {
   label: string; disabled?: boolean; onPress?: () => void; variant?: 'primary' | 'secondary';
@@ -164,6 +183,15 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
     }
   }
 
+  // Hero degradation is honest: without a real hero-wide still, no banner region renders at
+  // all — an all-gradient CoverArt fallback here would read as an empty, content-less band, not
+  // a "poster with no art yet". The cover-2:3-driven backdrop below is unconditional (it always
+  // has a fallback that reads as intentional) so the screen never regresses below what it
+  // rendered before this task.
+  const heroUrl = entry.art['hero-wide']?.url;
+  const logoUrl = entry.art['logo-transparent']?.url;
+  const logoAnchor = entry.art['logo-transparent']?.anchor;
+
   // Screen-swap, not a route change (App.tsx owns no benchmark route — see Benchmark.tsx's own
   // doc comment) — placed after every hook above has run unconditionally on every render, so
   // this conditional early return can never change the number/order of hooks this component
@@ -177,14 +205,28 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       <div ref={ref} className="app-shell relative min-h-full">
         {/* cinematic backdrop derived from the cover */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
-          <CoverArt name={entry.name} src={entry.coverUrl}
+          <CoverArt name={entry.name} art={entry.art} kind="cover-2:3"
             className="absolute -inset-[12%] scale-110 opacity-25 blur-3xl" />
           <div className="absolute inset-0 bg-gradient-to-t from-bg via-[rgba(11,13,17,0.86)] to-[rgba(11,13,17,0.55)]" />
         </div>
 
-        <div className="screen-in relative z-10 flex gap-10 px-shell pt-7">
+        {heroUrl && (
+          <div data-testid="detail-hero" className="screen-in relative z-10 mx-shell mt-7 overflow-hidden rounded-tile border border-line-strong"
+            style={{ aspectRatio: '21 / 9' }}>
+            <MotionArt name={entry.name} art={entry.art} kind="hero-wide" active className="absolute inset-0 h-full w-full" />
+            <div aria-hidden className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[rgba(11,13,17,0.85)] via-transparent to-transparent" />
+            {logoUrl && (
+              <div className={`pointer-events-none absolute inset-0 flex p-6 ${logoAnchorClasses(logoAnchor)}`}>
+                <img src={logoUrl} alt="" data-testid="detail-hero-logo"
+                  className="max-h-[38%] max-w-[48%] object-contain drop-shadow-[0_6px_22px_rgba(0,0,0,0.6)]" />
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className={`screen-in relative z-10 flex gap-10 px-shell pt-7 ${heroUrl ? 'mt-5' : ''}`}>
           <div className="shrink-0">
-            <CoverArt name={entry.name} src={entry.coverUrl}
+            <CoverArt name={entry.name} art={entry.art} kind="cover-2:3"
               className="aspect-[2/3] w-60 rounded-tile border border-line-strong shadow-[0_24px_60px_-16px_rgba(0,0,0,0.8)]" />
           </div>
 

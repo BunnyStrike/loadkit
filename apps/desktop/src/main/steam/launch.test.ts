@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { steamLaunchSpec, launchExternal, NotImplementedError } from './launch';
 
-const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: 'c', category: 'E' };
+const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
 
 describe('steamLaunchSpec', () => {
   it('linux → flatpak Chrome kiosk with the url', () => {

@@ -10,6 +10,7 @@ import {
   appendFileSync,
   chmodSync,
   renameSync,
+  statSync,
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -29,6 +30,9 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createEvdevGamepadReader } from './gamepad/index';
+import { walk } from './art/walk';
+import { enrichLibraryArt } from './art/enrich-library-art';
+import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
 import { readInstalledBuildId } from './bench/steam-build';
@@ -112,6 +116,7 @@ function buildSteamService() {
     ensureDir: (p) => mkdirSync(p, { recursive: true }),
     fetchBuf,
     toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),
+    toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
     writeImage: (p, b) => writeFileSync(p, b),
     imageExists: existsSync,
     removeImage: (p) => { if (existsSync(p)) rmSync(p); },
@@ -607,6 +612,23 @@ function createWindow(): void {
   }
 }
 
+function artCacheDir(): string {
+  return join(app.getPath('userData'), 'loadkit', 'art-cache');
+}
+
+// The community art source stays OFF until SteamGridDB's API terms have been read (see
+// art/resolve.ts) — this is never actually called today. It throws rather than being omitted
+// because ArtContext requires it, and resolveArtForEntry already treats a failed fetch as "this
+// kind can't be resolved," never fatal.
+const fetchToCache = async (): Promise<string> => {
+  throw new Error('community art source is not wired up yet');
+};
+
+// Must run before the app's `ready` event fires — Electron only accepts privileged-scheme
+// registration up to that point (see art/protocol.ts). This is a synchronous, side-effecting
+// module-load-time call, not something to unit test directly.
+registerArtProtocolScheme();
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
@@ -616,6 +638,16 @@ else {
     // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
     // The app's own UI provides navigation and Escape/Back is already handled in the renderer.
     Menu.setApplicationMenu(null);
+    // Allowed roots for the loadkit-art:// handler: Steam's own library-cache art (only if a
+    // Steam install was actually found on this machine) and our own art-cache directory (not
+    // written to by anything yet — the community source is off — but allowlisted now so
+    // turning it on later is additive, not another wiring task). Registered once, before the
+    // window loads, per art/protocol.ts's own contract (must run after app-ready).
+    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    registerArtProtocol([
+      ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
+      artCacheDir(),
+    ]);
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
@@ -630,7 +662,10 @@ else {
         : [];
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      return joinLibrary(installed, games, deviceClass);
+      const library = joinLibrary(installed, games, deviceClass);
+      if (!root) return library;
+      const cacheDir = join(root, 'appcache', 'librarycache');
+      return enrichLibraryArt(library, cacheDir, { walk, mtime: (p) => statSync(p).mtimeMs, fetchToCache });
     });
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
@@ -674,6 +709,20 @@ else {
       }
     });
     app.on('before-quit', stopGamepadReader);
+    // Background repair, not a user action: re-push corrected artwork (see ART_VERSION in
+    // steam/artwork.ts) for any shortcut already in shortcuts.vdf. loadCatalog() is the same
+    // live-then-seed loader the loadkit:getCatalog IPC handler uses, called directly here since
+    // this is the main process's own first point of catalog access — nothing to wait on from the
+    // renderer. refreshArtwork only reads shortcuts.vdf and never enrolls anything (see its
+    // comment in steam/index.ts). Never blocks startup or surfaces to the user: fire-and-forget,
+    // warnings logged only. Safe to run on every launch — pushArtwork's ART_VERSION stamp makes
+    // an already-current grid dir a no-op.
+    void loadCatalog()
+      .then((entries) => buildSteamService().refreshArtwork(entries))
+      .then((warnings) => {
+        if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
+      })
+      .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   // Deliberately NOT the stock `if (process.platform !== 'darwin') app.quit()` (final review,

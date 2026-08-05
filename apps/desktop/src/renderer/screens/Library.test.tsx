@@ -16,8 +16,8 @@ vi.mock('@noriginmedia/norigin-spatial-navigation', async (importOriginal) => {
 
 init({ debug: false });
 const entries = [
-  { id: 'netflix', name: 'Netflix', url: 'x', coverUrl: 'c', category: 'E' },
-  { id: 'spotify', name: 'Spotify', url: 'x', coverUrl: 'c', category: 'E' },
+  { id: 'netflix', name: 'Netflix', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' },
+  { id: 'spotify', name: 'Spotify', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' },
 ];
 
 beforeEach(() => { vi.mocked(setFocus).mockClear(); });
@@ -48,8 +48,8 @@ describe('Library', () => {
   });
   it('renders a My Library section for favorited entries', () => {
     const entries = [
-      { id: 'netflix', name: 'Netflix', url: '', coverUrl: '', category: 'Entertainment' },
-      { id: 'spotify', name: 'Spotify', url: '', coverUrl: '', category: 'Music' },
+      { id: 'netflix', name: 'Netflix', url: '', art: {}, category: 'Entertainment' },
+      { id: 'spotify', name: 'Spotify', url: '', art: {}, category: 'Music' },
     ];
     render(<Library entries={entries} loading={false} onOpen={() => {}} favorites={['spotify']} />);
     const section = screen.getByTestId('my-library');

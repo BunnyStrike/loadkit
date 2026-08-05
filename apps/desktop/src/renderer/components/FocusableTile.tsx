@@ -1,6 +1,6 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
-import { CoverArt } from './CoverArt';
+import { MotionArt } from './MotionArt';
 
 export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
   entry: AppEntry; onSelect: (e: AppEntry) => void; onFocus?: (e: AppEntry) => void; favorited?: boolean;
@@ -15,7 +15,12 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
       <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-        <CoverArt name={entry.name} src={entry.coverUrl} className="aspect-[2/3] w-full" />
+        {/* `active={focused}` is what makes "one decoder at a time" true: Norigin's
+            SpatialNavigation core tracks a single global current focus key (getCurrentFocusKey),
+            so at most one FocusableTile across the whole app — any grid, any screen — ever has
+            `focused === true` at once. This isn't "each tile usually only has one focused" by
+            convention; it's the one thing Norigin itself guarantees. */}
+        <MotionArt name={entry.name} art={entry.art} kind="cover-2:3" active={focused} className="aspect-[2/3] w-full" />
         {favorited && (
           <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
             className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-sm">

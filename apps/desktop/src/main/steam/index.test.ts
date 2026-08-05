@@ -1,11 +1,25 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
+import { gridAppId } from './appid';
+import { parse, serialize, type ShortcutsObject } from './vdf';
 
-const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: 'c', category: 'E' };
+// The same derivation index.ts uses (steamLaunchSpec(entry, 'linux').exe is the flatpak path for
+// every web entry) — computed, not hardcoded, so the fixtures can't drift from the real ids.
+const gidFor = (name: string) => gridAppId('/usr/bin/flatpak', name);
+
+const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
+
+// Pre-populates a user's shortcuts.vdf with an already-added shortcut, the way a real one
+// would look after a prior addToSteam — refreshArtwork only ever reads this, never writes it.
+function withExistingShortcut(d: ReturnType<typeof fakeDeps>, userId: string, name: string) {
+  const obj: ShortcutsObject = { shortcuts: [{ AppName: name, Exe: '/usr/bin/flatpak', LaunchOptions: '' }] };
+  d.files.set(`/steam/userdata/${userId}/config/shortcuts.vdf`, serialize(obj));
+}
 
 function fakeDeps() {
   const files = new Map<string, Buffer>(); // shortcutsVdf path -> buffer
   const written: string[] = [];
+  const images = new Set<string>(); // paths pushArtwork has actually written, backing imageExists
   return {
     platform: 'linux' as NodeJS.Platform,
     loadkitExe: '/opt/Loadkit',
@@ -15,15 +29,16 @@ function fakeDeps() {
       { id: '2', configDir: '/steam/userdata/2/config', shortcutsVdf: '/steam/userdata/2/config/shortcuts.vdf', gridDir: '/steam/userdata/2/config/grid' },
     ],
     chromePresent: true,
-    files, written,
+    files, written, images,
     readFile: (p: string) => files.get(p) ?? null,
     writeFile: (p: string, b: Buffer) => { files.set(p, b); },
     ensureDir: () => {},
     fetchBuf: async () => Buffer.from('img'),
     toJpeg: (b: Buffer) => b,
-    writeImage: (p: string) => { written.push(p); },
-    imageExists: () => false,
-    removeImage: () => {},
+    toPng: (b: Buffer) => b,
+    writeImage: (p: string) => { images.add(p); written.push(p); },
+    imageExists: (p: string) => images.has(p),
+    removeImage: (p: string) => { images.delete(p); },
   };
 }
 
@@ -31,7 +46,7 @@ describe('SteamService.addToSteam', () => {
   it('writes a shortcut + artwork to every user and flags restart', async () => {
     const d = fakeDeps();
     const svc = createSteamService(d);
-    const res = await svc.addToSteam({ ...entry, heroUrl: 'h', logoUrl: 'l' });
+    const res = await svc.addToSteam({ ...entry, art: { ...entry.art, 'hero-wide': { url: 'h' }, 'logo-transparent': { url: 'l' } } });
     expect(res.added).toBe(true);
     expect(res.needsSteamRestart).toBe(true);
     // one shortcuts.vdf written per user
@@ -56,6 +71,116 @@ describe('SteamService.addToSteam', () => {
     expect(res.added).toBe(true); // user 2 still succeeded
     expect(d.files.has('/steam/userdata/1/config/shortcuts.vdf')).toBe(false); // user 1 never written
     expect(d.files.has('/steam/userdata/2/config/shortcuts.vdf')).toBe(true);
+  });
+
+  // Steam reads shortcuts.vdf's `icon` field as a filesystem path. Pointing it at a file that
+  // doesn't exist just gives Steam a broken reference, so the path is only wired up once
+  // pushArtwork has actually put a file there.
+  it('wires the resolved icon into the shortcut icon field, once the file actually exists', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.addToSteam({ ...entry, art: { ...entry.art, icon: { url: 'i' } } });
+    const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!);
+    const iconField = obj.shortcuts[0].icon as string;
+    // Points at a real, actually-written file — not just a plausible-looking path.
+    expect(iconField).toMatch(/^\/steam\/userdata\/1\/config\/grid\/.+_icon\.png$/);
+    expect(d.images.has(iconField)).toBe(true);
+  });
+
+  it('leaves the shortcut icon field empty when no icon asset resolves', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.addToSteam(entry); // no icon in art
+    const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!);
+    expect(obj.shortcuts[0].icon).toBe('');
+  });
+});
+
+describe('SteamService.refreshArtwork', () => {
+  // The repair population: the shortcut already exists, so addToSteam is unreachable from the
+  // UI (Detail.tsx swaps in "Remove from Steam" once isAddedToSteam is true). This is the ONLY
+  // path that can fix art on a machine that added its shortcut before ART_VERSION 2.
+  it('re-pushes art for shortcuts ALREADY in shortcuts.vdf', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    withExistingShortcut(d, '2', 'Netflix');
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
+    expect(d.written.some((p) => /^\/steam\/userdata\/1\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
+    expect(d.written.some((p) => /^\/steam\/userdata\/2\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
+  });
+
+  // The rule that must not be broken: refreshArtwork repairs art for shortcuts the user already
+  // chose to add. It must NEVER enroll anything — no shortcut created, no art written for it.
+  it('does NOT add a shortcut, or write any art, for an entry that was never added', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Hulu' }]);
+    expect(d.files.has('/steam/userdata/1/config/shortcuts.vdf')).toBe(false);
+    expect(d.files.has('/steam/userdata/2/config/shortcuts.vdf')).toBe(false);
+    expect(d.written.length).toBe(0);
+  });
+
+  // Pins the same rule from the write side: even for an entry that DOES already have a
+  // shortcut, refreshArtwork must never call writeFile (shortcuts.vdf is read-only to it).
+  it('never writes shortcuts.vdf, even when repairing an existing shortcut', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    const writeFileSpy = vi.spyOn(d, 'writeFile');
+    const svc = createSteamService(d);
+    await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
+    expect(writeFileSpy).not.toHaveBeenCalled();
+  });
+
+  // CRITICAL finding (whole-branch review): every test above drives ONE entry, and that is what
+  // hid the bug. A Steam user has ONE grid dir for their entire library, so refreshArtwork loops
+  // N entries against the SAME directory. With a per-DIRECTORY version stamp, entry #1 repaired
+  // its slots and stamped the dir, and entries #2..n then hit `current === true` and skipped
+  // every slot whose file already existed — i.e. the wrong-ratio capsules and JPEG logos left by
+  // the OLD mapping, now permanently marked repaired. The branch's entire answer to "machines
+  // that already added shortcuts keep the broken art" would have fixed exactly one shortcut per
+  // machine. The pre-seeded `images` set below is the load-bearing part: this must run against
+  // ACCUMULATED on-disk state (a machine that added both shortcuts before the fix), not a fresh
+  // deps() per entry.
+  it('repairs EVERY existing shortcut, not just the first, against one shared grid dir', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    // Second shortcut in the SAME user's vdf, so both are repaired in one pass over one gridDir.
+    const obj: ShortcutsObject = { shortcuts: [
+      { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+      { AppName: 'Hulu', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+    ] };
+    d.files.set('/steam/userdata/1/config/shortcuts.vdf', serialize(obj));
+
+    // Both shortcuts' art is already on disk, written by the OLD (ART_VERSION 1) mapping: the
+    // hero in the 2.14:1 capsule slot, the logo flattened to JPEG. No stamp of any kind exists,
+    // exactly like a machine that added its shortcuts before this branch.
+    const grid = '/steam/userdata/1/config/grid';
+    const stale = [gidFor('Netflix'), gidFor('Hulu')].flatMap((g) => [`${grid}/${g}.jpg`, `${grid}/${g}p.jpg`]);
+    for (const p of stale) d.images.add(p);
+
+    const svc = createSteamService(d);
+    const art = { 'cover-2:3': { url: 'c' }, 'capsule-wide': { url: 'k' } };
+    await svc.refreshArtwork([
+      { ...entry, id: 'netflix', name: 'Netflix', art },
+      { ...entry, id: 'hulu', name: 'Hulu', art },
+    ]);
+
+    // EVERY stale file is rewritten — asserted per entry, so "the first one was repaired" is not
+    // enough to pass. The second entry is the one a per-directory stamp silently skips.
+    for (const p of stale) expect(d.written).toContain(p);
+  });
+
+  it('is a no-op on the second run (the ART_VERSION stamp is current)', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Netflix');
+    withExistingShortcut(d, '2', 'Netflix');
+    const svc = createSteamService(d);
+    const withArt = { ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } };
+    await svc.refreshArtwork([withArt]);
+    const first = d.written.length;
+    await svc.refreshArtwork([withArt]);
+    expect(d.written.length).toBe(first);
   });
 });
 

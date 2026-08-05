@@ -26,11 +26,9 @@ export interface AppEntry {
   id: string;
   name: string;
   url: string;
-  coverUrl: string;
   category: string;
   subCategory?: string;
-  heroUrl?: string;
-  logoUrl?: string;
+  art: Partial<Record<AssetKind, ResolvedAsset>>;
   runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
   installSource?: string;
   sha256?: string;
@@ -123,9 +121,22 @@ export interface InstalledGame {
   libraryPath?: string;
 }
 
-// Kept in lockstep with apps/loadkit-catalog/lib/game-entry.ts. Separate app, separate
-// deploy — deliberately re-declared rather than imported.
-export type AssetKind = 'cover-2:3' | 'hero-wide' | 'logo-transparent' | 'icon' | 'background';
+// Mirrors apps/loadkit-catalog/lib/asset-resolver.ts — separate app, separate deploy, so it is
+// deliberately re-declared rather than imported. Keep both in lockstep.
+export const ASSET_KINDS = [
+  'cover-2:3', 'capsule-wide', 'hero-wide', 'logo-transparent', 'icon', 'background',
+] as const;
+export type AssetKind = (typeof ASSET_KINDS)[number];
+
+/** One resolved asset. Either `url` (hosted or locally resolved) or `ref` (still to be fetched
+ *  on this machine), never both. */
+export interface ResolvedAsset {
+  url?: string;
+  ref?: string;
+  source?: string;
+  anchor?: string;
+  motionUrl?: string;
+}
 
 // The step kinds this build of the renderer knows how to display. This is NOT the wire type
 // for StepEntry.kind (see below) — it is what the renderer's switch statement branches on.
@@ -221,7 +232,7 @@ export interface GameEntry {
   epicId?: string;
   gogId?: string;
   summary?: string;
-  art: Partial<Record<AssetKind, string>>;
+  art: Partial<Record<AssetKind, ResolvedAsset>>;
   recipes: RecipeEntry[];
 }
 

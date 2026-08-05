@@ -5,7 +5,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { DisplayMode } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
-import { themeAtom, THEMES, type ThemeDef } from '../theme';
+import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
@@ -57,6 +57,25 @@ function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: bool
   );
 }
 
+function ToggleRow({ label, description, on, onPress }: {
+  label: string; description?: string; on: boolean; onPress: () => void;
+}) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} role="switch" aria-checked={on}
+      className={`focus-ring flex w-full items-center justify-between gap-4 rounded-sm2 border border-line
+        bg-surface px-4 py-3 text-left transition-colors hover:border-line-strong ${focused ? 'is-focused' : ''}`}>
+      <span>
+        <span className="block font-display text-[0.85em] font-medium text-fg">{label}</span>
+        {description && <span className="mt-0.5 block text-[0.78em] text-muted">{description}</span>}
+      </span>
+      <span aria-hidden className={`flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors ${on ? 'bg-accent' : 'bg-surface-2'}`}>
+        <span className={`h-5 w-5 rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : 'translate-x-0'}`} />
+      </span>
+    </button>
+  );
+}
+
 function Row({ label, value }: { label: string; value: ReactNode }) {
   return (
     <>
@@ -73,6 +92,7 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [manual, setManual] = useAtom(manualModeAtom);
   const [theme, setTheme] = useAtom(themeAtom);
+  const [motionEnabled, setMotionEnabled] = useAtom(motionEnabledAtom);
   const mode = useAtomValue(displayModeAtom);
   const modality = useAtomValue(modalityAtom);
   const platform = useAtomValue(platformAtom);
@@ -107,6 +127,15 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
             Currently showing:{' '}
             <span data-testid="detected-mode" className="font-display font-semibold text-accent">{mode}</span>
           </p>
+        </section>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Motion</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
+            Looping video art on the focused tile and the detail screen&rsquo;s hero. Always falls back to a still —
+            off saves battery, and reduced-motion / low battery are honored either way.
+          </p>
+          <ToggleRow label="Animated artwork" on={motionEnabled} onPress={() => setMotionEnabled((v) => !v)} />
         </section>
 
         <section className="mb-6 rounded-tile border border-line bg-surface/40 p-6">

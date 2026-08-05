@@ -4,7 +4,7 @@ import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Detail } from './Detail';
 
 init({ debug: false });
-const entry = { id: 'netflix', name: 'Netflix', url: 'x', coverUrl: 'c', category: 'Entertainment' };
+const entry = { id: 'netflix', name: 'Netflix', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'Entertainment' };
 
 describe('Detail', () => {
   it('shows the entry and renders the action buttons enabled', async () => {
@@ -89,7 +89,7 @@ describe('Detail', () => {
 
   it('installable entry shows Install; installing shows progress; then Launch + Uninstall', async () => {
     let progressCb: ((p: any) => void) | null = null;
-    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    const entry = { id: 'discord', name: 'Discord', url: '', art: { 'cover-2:3': { url: 'c' } }, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
     (window as any).loadkit = {
       getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
       isAddedToSteam: async () => false,
@@ -110,7 +110,7 @@ describe('Detail', () => {
   });
 
   it('shows a friendly error note when launchApp rejects, without crashing', async () => {
-    const entry = { id: 'discord', name: 'Discord', url: '', coverUrl: 'c', category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
+    const entry = { id: 'discord', name: 'Discord', url: '', art: { 'cover-2:3': { url: 'c' } }, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' };
     (window as any).loadkit = {
       getSteamStatus: async () => ({ steamInstalled: false, userCount: 0, chrome: 'n/a' }),
       isAddedToSteam: async () => false,
@@ -140,11 +140,74 @@ describe('Detail', () => {
       installChrome: vi.fn(),
       recordLaunch,
     };
-    const localEntry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', coverUrl: '', category: 'Entertainment', runnerType: 'web' as const };
+    const localEntry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: {}, category: 'Entertainment', runnerType: 'web' as const };
     render(<Detail entry={localEntry} onBack={() => {}} favorited={false} onToggleFavorite={onToggleFavorite} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Launch' }));
     await waitFor(() => expect(recordLaunch).toHaveBeenCalledWith('netflix'));
     fireEvent.click(screen.getByRole('button', { name: 'Favorite' }));
     expect(onToggleFavorite).toHaveBeenCalledWith(true);
+  });
+
+  // Hero degradation: a game with no hero-wide asset must not render an empty banner — the
+  // screen should look exactly like it did before this task (no hero region at all).
+  it('renders no hero banner when the entry has no hero-wide asset', () => {
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={entry} onBack={() => {}} />);
+    expect(screen.queryByTestId('detail-hero')).toBeNull();
+    expect(screen.queryByTestId('detail-hero-logo')).toBeNull();
+  });
+
+  it('renders the hero banner with the logo image wired up', () => {
+    const heroEntry = {
+      id: 'doom', name: 'Doom', url: 'x', category: 'Games',
+      art: {
+        'cover-2:3': { url: 'c' },
+        'hero-wide': { url: 'https://cdn/h.jpg' },
+        'logo-transparent': { url: 'https://cdn/logo.png', anchor: 'UpperLeft' },
+      },
+    };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={heroEntry as any} onBack={() => {}} />);
+    expect(screen.getByTestId('detail-hero')).toBeInTheDocument();
+    expect(screen.getByTestId('detail-hero-logo')).toHaveAttribute('src', 'https://cdn/logo.png');
+  });
+
+  // The anchor is load-bearing by design: Steam caches a *trimmed* logo whose height varies per
+  // title (measured 640×360, 640×191, 640×74 for different games — not a fixed canvas), so a
+  // silently wrong mapping here would misplace logos with nothing to catch it. Covers all 5 real
+  // Payload enum values (apps/loadkit-catalog's enum_assets_anchor) plus the absent-anchor default.
+  it.each([
+    ['UpperLeft', 'items-start', 'justify-start'],
+    ['CenterCenter', 'items-center', 'justify-center'],
+    ['UpperCenter', 'items-start', 'justify-center'],
+    ['BottomCenter', 'items-end', 'justify-center'],
+    ['BottomLeft', 'items-end', 'justify-start'],
+    [undefined, 'items-end', 'justify-start'], // absent anchor defaults to BottomLeft
+  ])('positions the logo for anchor=%s', (anchor, expectedVertical, expectedHorizontal) => {
+    const heroEntry = {
+      id: 'doom', name: 'Doom', url: 'x', category: 'Games',
+      art: {
+        'cover-2:3': { url: 'c' },
+        'hero-wide': { url: 'https://cdn/h.jpg' },
+        'logo-transparent': { url: 'https://cdn/logo.png', ...(anchor ? { anchor } : {}) },
+      },
+    };
+    (window as any).loadkit = {
+      getSteamStatus: async () => ({ steamInstalled: true, userCount: 1, chrome: 'present' }),
+      isAddedToSteam: async () => false,
+      addToSteam: vi.fn(), removeFromSteam: vi.fn(), launchExternal: vi.fn(), installChrome: vi.fn(),
+    };
+    render(<Detail entry={heroEntry as any} onBack={() => {}} />);
+    const logo = screen.getByTestId('detail-hero-logo');
+    expect(logo.parentElement?.className).toContain(expectedVertical);
+    expect(logo.parentElement?.className).toContain(expectedHorizontal);
   });
 });
