@@ -4,7 +4,11 @@ import type { AppImageDeps } from './appimage';
 
 export type InstallRunner = 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
 export class NotImplementedError extends Error {
-  constructor(what: string) { super(`Not implemented: ${what} (Linux Flatpak/AppImage only this slice)`); this.name = 'NotImplementedError'; }
+  // No platform is hardcoded in the message: the dispatcher (installer/index.ts) throws this
+  // for ANY runnerType the registry doesn't know, on ANY platform (e.g. a bad `winget` row
+  // on win32) — an operator debugging that must not be told "Linux only", which is exactly
+  // the claim this feature exists to make false.
+  constructor(what: string) { super(`Not implemented: ${what}`); this.name = 'NotImplementedError'; }
 }
 // A minimal streaming child handle (injected; production wraps child_process.spawn)
 export interface StreamProc {
