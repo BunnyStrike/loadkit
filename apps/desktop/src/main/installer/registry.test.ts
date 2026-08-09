@@ -21,9 +21,10 @@ describe('runner registry', () => {
   });
 
   it('never registers a runner for a platform it cannot serve', () => {
-    // winget and brew do not exist yet — Tasks 3 and 4 create them and add their own
-    // assertions here. Asserting them now would commit a red suite.
+    // brew does not exist yet — Task 4 creates it and adds its own assertion here.
+    // Asserting it now would commit a red suite.
     expect(getRunner('flatpak')?.platforms).toEqual(['linux']);
     expect(getRunner('appimage')?.platforms).toEqual(['linux']);
+    expect(getRunner('winget')?.platforms).toEqual(['win32']);
   });
 });
