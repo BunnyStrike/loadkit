@@ -1,5 +1,5 @@
 import type { InstallResult } from '../../shared/types';
-import type { InstallProgress, StreamProc, Runner, RunnerDeps } from './types';
+import type { InstallProgress, StreamProc, Runner, RunnerDeps, RunnerTarget } from './types';
 import { parseFlatpakProgress } from './progress';
 
 type Run = (cmd: string, args: string[]) => { status: number | null };
@@ -58,23 +58,25 @@ export function runFlatpak(id: string, spawn: Spawn): void {
   }
 }
 
+// flatpak only ever needs one value — the id — so every verb just reads `target.installSource`
+// and ignores the rest of RunnerTarget (sha256/launchTarget don't apply to a package manager).
 export const flatpakRunner: Runner = {
   platforms: ['linux'],
-  isInstalled(src: string, deps: RunnerDeps): boolean {
-    return isFlatpakInstalled(src, deps.run);
+  isInstalled(target: RunnerTarget, deps: RunnerDeps): boolean {
+    return isFlatpakInstalled(target.installSource, deps.run);
   },
-  install(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    return installFlatpak(src, deps.spawnStream, deps.onProgress);
+  install(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult> {
+    return installFlatpak(target.installSource, deps.spawnStream, deps.onProgress);
   },
-  uninstall(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    return Promise.resolve(uninstallFlatpak(src, deps.run));
+  uninstall(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult> {
+    return Promise.resolve(uninstallFlatpak(target.installSource, deps.run));
   },
-  update(src: string, deps: RunnerDeps): Promise<InstallResult> {
+  update(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult> {
     // Not `async`: assertFlatpakId (inside updateFlatpak) must throw synchronously on a
     // bad id, same as uninstall — an async fn would turn that into a rejected promise instead.
-    return Promise.resolve(updateFlatpak(src, deps.run));
+    return Promise.resolve(updateFlatpak(target.installSource, deps.run));
   },
-  launch(src: string, deps: RunnerDeps): void {
-    runFlatpak(src, deps.spawn);
+  launch(target: RunnerTarget, deps: RunnerDeps): void {
+    runFlatpak(target.installSource, deps.spawn);
   },
 };

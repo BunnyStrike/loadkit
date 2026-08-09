@@ -53,10 +53,13 @@ describe('flatpak', () => {
   });
 
   describe('flatpakRunner.update', () => {
+    // flatpak only ever needs `installSource` (the id); `name` is required by RunnerTarget
+    // but flatpakRunner ignores it.
     it('updates the user installation, with the -- separator', async () => {
       const calls: Array<[string, string[]]> = [];
       const run = (cmd: string, args: string[]) => { calls.push([cmd, args]); return { status: 0 }; };
-      await expect(flatpakRunner.update('org.prismlauncher.PrismLauncher', { run } as never)).resolves.toEqual({ ok: true });
+      const target = { installSource: 'org.prismlauncher.PrismLauncher', name: 'Prism Launcher' };
+      await expect(flatpakRunner.update(target, { run } as never)).resolves.toEqual({ ok: true });
       // --user matches install/uninstall: a system-scope update would need root and fail.
       // `--` stops a hostile id being read as a flag, same as every other flatpak call here.
       expect(calls[0]).toEqual(['flatpak', ['update', '--user', '-y', '--', 'org.prismlauncher.PrismLauncher']]);
@@ -64,12 +67,14 @@ describe('flatpak', () => {
 
     it('rejects an id that could be smuggled in as a flag', () => {
       const run = () => ({ status: 0 });
-      expect(() => flatpakRunner.update('--nefarious', { run } as never)).toThrow(/invalid flatpak id/);
+      const target = { installSource: '--nefarious', name: 'x' };
+      expect(() => flatpakRunner.update(target, { run } as never)).toThrow(/invalid flatpak id/);
     });
 
     it('reports the exit code when the update fails', async () => {
       const run = () => ({ status: 1 });
-      await expect(flatpakRunner.update('org.x.Y', { run } as never)).resolves.toEqual({
+      const target = { installSource: 'org.x.Y', name: 'x' };
+      await expect(flatpakRunner.update(target, { run } as never)).resolves.toEqual({
         ok: false,
         error: 'flatpak update exited 1',
       });

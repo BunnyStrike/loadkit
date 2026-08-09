@@ -1,5 +1,6 @@
 export type { InstallPhase, InstallProgress } from '../../shared/types';
 import type { InstallProgress, InstallResult } from '../../shared/types';
+import type { AppImageDeps } from './appimage';
 
 export type InstallRunner = 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
 export class NotImplementedError extends Error {
@@ -20,6 +21,19 @@ export interface RunnerDeps {
   spawn: (cmd: string, args: string[], opts: object) => unknown;
   home: string; // Used by appImage runner to resolve ~/Applications paths
   onProgress: (p: Omit<InstallProgress, 'id'>) => void;
+  appImage: AppImageDeps; // file ops the appimage runner needs (fetch/hash/chmod/etc);
+                           // same shape index.ts's InstallerDeps already injects.
+}
+
+/** Everything any runner needs about one install source. Package managers read
+ *  `installSource` and ignore the rest; appimage needs all three of installSource
+ *  (the URL), sha256 and name (to derive ~/Applications/<name>.AppImage); winget
+ *  needs launchTarget because winget has no launch verb at all. */
+export interface RunnerTarget {
+  installSource: string;
+  sha256?: string;
+  launchTarget?: string;
+  name: string;
 }
 
 /** One install mechanism. `platforms` is DATA, not a runtime `requireLinux()` check:
@@ -28,9 +42,9 @@ export interface RunnerDeps {
  *  an error thrown and caught. One declaration serves both the guard and the UI. */
 export interface Runner {
   platforms: NodeJS.Platform[];
-  isInstalled(src: string, deps: RunnerDeps): boolean;
-  install(src: string, deps: RunnerDeps): Promise<InstallResult>;
-  uninstall(src: string, deps: RunnerDeps): Promise<InstallResult>;
-  update(src: string, deps: RunnerDeps): Promise<InstallResult>;
-  launch(src: string, deps: RunnerDeps, launchTarget?: string): void;
+  isInstalled(target: RunnerTarget, deps: RunnerDeps): boolean;
+  install(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult>;
+  uninstall(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult>;
+  update(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult>;
+  launch(target: RunnerTarget, deps: RunnerDeps): void;
 }
