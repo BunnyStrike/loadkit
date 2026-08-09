@@ -22,6 +22,18 @@ export interface PlatformInfo {
   screen: { width: number; height: number };
 }
 
+/** One platform-specific way to get an app installed. `runnerType` is a string, not a
+ *  literal union: it is wire data keyed against the runner registry (installer/registry.ts)
+ *  at dispatch time, not validated by the type system — an unknown value is a data problem
+ *  (NotImplementedError), not a type error. */
+export interface AppSource {
+  platform: NodeJS.Platform;
+  runnerType: string;
+  installSource: string;
+  sha256?: string;
+  launchTarget?: string;
+}
+
 export interface AppEntry {
   id: string;
   name: string;
@@ -29,9 +41,12 @@ export interface AppEntry {
   category: string;
   subCategory?: string;
   art: Partial<Record<AssetKind, ResolvedAsset>>;
+  // Kept for now alongside `sources` — Task 7 removes these once the catalog stops emitting
+  // them. `resolveSource` in installer/index.ts reads `sources`, not these.
   runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
   installSource?: string;
   sha256?: string;
+  sources?: AppSource[];
 }
 
 export interface Session {
