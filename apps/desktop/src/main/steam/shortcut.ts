@@ -7,13 +7,14 @@ export function buildShortcutEntry(
   entry: AppEntry,
   _loadkitExe: string,
   platform: NodeJS.Platform,
+  home: string,
   opts: { iconPath?: string; lastPlayTime?: Date } = {},
 ): ShortcutEntry {
-  const { exe, launchOptions } = steamLaunchSpec(entry, platform);
+  const { exe, launchOptions, startDir } = steamLaunchSpec(entry, platform, home);
   return {
     AppName: entry.name,
     Exe: exe,
-    StartDir: '/usr/bin/',
+    StartDir: startDir,
     LaunchOptions: launchOptions,
     appid: shortcutId(exe, entry.name),
     icon: opts.iconPath ?? '',

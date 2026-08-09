@@ -66,7 +66,7 @@ function buildSteamService() {
     : [];
   const run = (cmd: string, args: string[]) => spawnSync(cmd, args);
   return createSteamService({
-    platform, loadkitExe: app.getPath('exe'), root, users,
+    platform, loadkitExe: app.getPath('exe'), home, root, users,
     chromePresent: platform === 'linux' ? detectChromeFlatpak(run) : false,
     readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
     writeFile: (p, b) => writeFileSync(p, b),

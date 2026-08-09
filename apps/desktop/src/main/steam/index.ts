@@ -8,6 +8,7 @@ import { resolveArt, pushArtwork, removeArtwork, iconGridPath } from './artwork'
 export interface SteamServiceDeps {
   platform: NodeJS.Platform;
   loadkitExe: string;
+  home: string;
   root: string | null;
   users: import('../../shared/types').SteamUser[];
   chromePresent: boolean;
@@ -27,7 +28,19 @@ export function createSteamService(deps: SteamServiceDeps) {
     fetchBuf: deps.fetchBuf, toJpeg: deps.toJpeg, toPng: deps.toPng,
     write: deps.writeImage, exists: deps.imageExists, remove: deps.removeImage,
   };
-  const exeFor = (entry: AppEntry) => steamLaunchSpec(entry, deps.platform).exe;
+  const exeFor = (entry: AppEntry) => steamLaunchSpec(entry, deps.platform, deps.home).exe;
+  // steamLaunchSpec fails closed on an entry it can't build a command for (e.g. a flatpak
+  // entry whose installSource the operator left blank — the catalog does not enforce it).
+  // Failing closed is right when ADDING, but the read-only paths must degrade instead:
+  // refreshArtwork runs over the whole catalog at startup, and removeFromSteam is the user's
+  // only way out of a broken shortcut.
+  const exeForOrNull = (entry: AppEntry): string | null => {
+    try {
+      return exeFor(entry);
+    } catch {
+      return null;
+    }
+  };
 
   function readUserShortcuts(path: string) {
     try {
@@ -67,7 +80,7 @@ export function createSteamService(deps: SteamServiceDeps) {
         // to hand to Steam once the file is actually on disk (see iconPath below).
         warnings.push(...await pushArtwork(u.gridDir, gid, resolveArt(entry), artDeps));
         const iconPath = iconGridPath(u.gridDir, gid);
-        const entryVdf = buildShortcutEntry(entry, deps.loadkitExe, deps.platform, {
+        const entryVdf = buildShortcutEntry(entry, deps.loadkitExe, deps.platform, deps.home, {
           iconPath: deps.imageExists(iconPath) ? iconPath : undefined,
         });
         deps.writeFile(u.shortcutsVdf, serialize(addEntry(obj, entryVdf)));
@@ -88,21 +101,28 @@ export function createSteamService(deps: SteamServiceDeps) {
         if (obj == null) { warnings.push(`user ${u.id}: corrupt shortcuts.vdf, skipped`); continue; }
         for (const entry of entries) {
           if (findByName(obj, entry.name) === -1) continue; // not an existing shortcut: skip, never enroll
+          const exe = exeForOrNull(entry);
+          if (exe == null) { warnings.push(`${entry.name}: no launch command, art not refreshed`); continue; }
           deps.ensureDir(u.gridDir);
-          const gid = gridAppId(exeFor(entry), entry.name);
+          const gid = gridAppId(exe, entry.name);
           warnings.push(...await pushArtwork(u.gridDir, gid, resolveArt(entry), artDeps));
         }
       }
       return warnings;
     },
     async removeFromSteam(entry: AppEntry): Promise<void> {
-      const gid = gridAppId(exeFor(entry), entry.name);
-      const bid = bigPictureAppId(exeFor(entry), entry.name);
+      // Removal keys off the AppName, so it works without a launch spec. Only the art
+      // cleanup needs the exe-derived ids; if they can't be computed we still remove the
+      // shortcut and leave the grid files behind, rather than stranding the user with an
+      // entry they cannot delete.
+      const exe = exeForOrNull(entry);
       for (const u of deps.users) {
         const obj = readUserShortcuts(u.shortcutsVdf);
         if (obj == null) continue;
         deps.writeFile(u.shortcutsVdf, serialize(removeEntry(obj, entry.name)));
-        removeArtwork(u.gridDir, gid, bid, artDeps);
+        if (exe != null) {
+          removeArtwork(u.gridDir, gridAppId(exe, entry.name), bigPictureAppId(exe, entry.name), artDeps);
+        }
       }
     },
   };
