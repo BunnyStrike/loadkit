@@ -1,6 +1,5 @@
 import type { InstallResult } from '../../shared/types';
 import type { InstallProgress, StreamProc, Runner, RunnerDeps } from './types';
-import { NotImplementedError } from './types';
 import { parseFlatpakProgress } from './progress';
 
 type Run = (cmd: string, args: string[]) => { status: number | null };
@@ -42,6 +41,12 @@ export function uninstallFlatpak(id: string, run: Run): InstallResult {
   return r.status === 0 ? { ok: true } : { ok: false, error: `flatpak uninstall exited ${r.status}` };
 }
 
+export function updateFlatpak(id: string, run: Run): InstallResult {
+  assertFlatpakId(id);
+  const r = run('flatpak', ['update', '--user', '-y', '--', id]);
+  return r.status === 0 ? { ok: true } : { ok: false, error: `flatpak update exited ${r.status}` };
+}
+
 export function runFlatpak(id: string, spawn: Spawn): void {
   assertFlatpakId(id);
   const child = spawn('flatpak', ['run', '--', id], { detached: true, stdio: 'ignore' });
@@ -64,8 +69,10 @@ export const flatpakRunner: Runner = {
   uninstall(src: string, deps: RunnerDeps): Promise<InstallResult> {
     return Promise.resolve(uninstallFlatpak(src, deps.run));
   },
-  async update(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    throw new NotImplementedError('flatpak update');
+  update(src: string, deps: RunnerDeps): Promise<InstallResult> {
+    // Not `async`: assertFlatpakId (inside updateFlatpak) must throw synchronously on a
+    // bad id, same as uninstall — an async fn would turn that into a rejected promise instead.
+    return Promise.resolve(updateFlatpak(src, deps.run));
   },
   launch(src: string, deps: RunnerDeps): void {
     runFlatpak(src, deps.spawn);

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { appImagePath, isAppImageInstalled, downloadAppImage, runAppImage, removeAppImage } from './appimage';
+import { appImagePath, isAppImageInstalled, downloadAppImage, runAppImage, removeAppImage, appImageRunner } from './appimage';
 import type { AppImageDeps } from './appimage';
+import { NotImplementedError } from './types';
 
 async function* body(chunks: Uint8Array[]) { for (const c of chunks) yield c; }
 const chunk = (n: number) => new Uint8Array(n);
@@ -124,5 +125,39 @@ describe('appimage', () => {
     const rm = vi.fn();
     removeAppImage('/p', rm);
     expect(rm).toHaveBeenCalledWith('/p');
+  });
+
+  describe('appImageRunner.launch', () => {
+    it('resolves the AppImage under ~/Applications from the app name (src) and spawns it', () => {
+      const child = { on: vi.fn(), unref: vi.fn() };
+      const spawn = vi.fn(() => child);
+      appImageRunner.launch('OBS Studio', { home: '/home/deck', spawn } as never);
+      expect(spawn).toHaveBeenCalledWith(
+        '/home/deck/Applications/OBS Studio.AppImage',
+        [],
+        { detached: true, stdio: 'ignore' },
+      );
+    });
+  });
+
+  // isInstalled/install/uninstall/update are NOT wireable to Runner's `(src: string, deps:
+  // RunnerDeps) shape without changing that shared interface — RunnerDeps has no `exists`/
+  // `remove`/`fetch`/`createHash`/etc, and install+update each need a download url AND a
+  // sha256 that have nowhere to travel alongside the single `src` string (which `launch`
+  // above already spends on the app name, for path resolution). See appimage.ts and
+  // task-2-report.md. These assertions pin the stubs so a future task can't silently no-op.
+  describe('appImageRunner — remaining verbs are blocked on RunnerDeps, not yet wireable', () => {
+    it('isInstalled still throws NotImplementedError', () => {
+      expect(() => appImageRunner.isInstalled('OBS Studio', {} as never)).toThrow(NotImplementedError);
+    });
+    it('install still throws NotImplementedError', async () => {
+      await expect(appImageRunner.install('OBS Studio', {} as never)).rejects.toThrow(NotImplementedError);
+    });
+    it('uninstall still throws NotImplementedError', async () => {
+      await expect(appImageRunner.uninstall('OBS Studio', {} as never)).rejects.toThrow(NotImplementedError);
+    });
+    it('update still throws NotImplementedError', async () => {
+      await expect(appImageRunner.update('OBS Studio', {} as never)).rejects.toThrow(NotImplementedError);
+    });
   });
 });

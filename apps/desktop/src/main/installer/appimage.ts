@@ -107,10 +107,20 @@ export function runAppImage(path: string, spawn: Spawn): void {
 }
 export function removeAppImage(path: string, rm: (p: string) => void): void { rm(path); }
 
+// NOTE on `src`: for appImageRunner, `src` is the app's catalog `name` (not a URL, not a
+// path) — the same value `RunnerDeps.home` is documented to combine with ("resolve
+// ~/Applications paths"). `launch` needs exactly that one value, so it delegates cleanly.
+//
+// isInstalled/install/uninstall/update do NOT: isInstalled/uninstall additionally need an
+// `exists`/`remove` function that RunnerDeps doesn't declare, and install/update need a
+// download URL *and* a sha256 — two more entry-specific values with no channel to travel
+// through, since `src` is already spent on the app name and RunnerDeps carries only host
+// capabilities (run/spawnStream/spawn/home/onProgress), not per-entry data. Wiring these
+// requires a decision that's out of this task's scope (extend RunnerDeps? change what `src`
+// means per verb?) — left as NotImplementedError stubs. See task-2-report.md.
 export const appImageRunner: Runner = {
   platforms: ['linux'],
   isInstalled(src: string, deps: RunnerDeps): boolean {
-    // src is the full path to the AppImage
     throw new NotImplementedError('appimage isInstalled');
   },
   async install(src: string, deps: RunnerDeps): Promise<InstallResult> {
@@ -123,6 +133,6 @@ export const appImageRunner: Runner = {
     throw new NotImplementedError('appimage update');
   },
   launch(src: string, deps: RunnerDeps): void {
-    throw new NotImplementedError('appimage launch');
+    runAppImage(appImagePath(src, deps.home), deps.spawn);
   },
 };
