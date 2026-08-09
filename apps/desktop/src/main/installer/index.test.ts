@@ -22,6 +22,7 @@ function deps(over = {}) {
       chmod: vi.fn(),
       remove: vi.fn(),
       exists: vi.fn(() => false),
+      rename: vi.fn(),
       createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => '') })),
     },
     emit: vi.fn(),
@@ -50,6 +51,7 @@ describe('installer', () => {
         chmod: vi.fn(),
         remove: vi.fn(),
         exists: vi.fn(() => false),
+        rename: vi.fn(),
         createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => 'abc123') })),
       },
     });
