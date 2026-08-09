@@ -27,4 +27,10 @@ describe('runner registry', () => {
     expect(getRunner('appimage')?.platforms).toEqual(['linux']);
     expect(getRunner('winget')?.platforms).toEqual(['win32']);
   });
+
+  it('registers brew for darwin only', () => {
+    // Task 4's own assertion — brew is macOS-only, the only platform this runner can
+    // actually be exercised on (it's the dev machine).
+    expect(getRunner('brew')?.platforms).toEqual(['darwin']);
+  });
 });
