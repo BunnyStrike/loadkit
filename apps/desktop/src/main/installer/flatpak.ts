@@ -1,5 +1,6 @@
 import type { InstallResult } from '../../shared/types';
 import type { InstallProgress, StreamProc, Runner, RunnerDeps } from './types';
+import { NotImplementedError } from './types';
 import { parseFlatpakProgress } from './progress';
 
 type Run = (cmd: string, args: string[]) => { status: number | null };
@@ -63,8 +64,8 @@ export const flatpakRunner: Runner = {
   uninstall(src: string, deps: RunnerDeps): Promise<InstallResult> {
     return Promise.resolve(uninstallFlatpak(src, deps.run));
   },
-  update(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    throw new Error('Not implemented: flatpak update');
+  async update(src: string, deps: RunnerDeps): Promise<InstallResult> {
+    throw new NotImplementedError('flatpak update');
   },
   launch(src: string, deps: RunnerDeps): void {
     runFlatpak(src, deps.spawn);

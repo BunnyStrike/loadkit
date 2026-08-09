@@ -1,6 +1,7 @@
 import { join, dirname, resolve, sep } from 'node:path';
 import type { InstallResult } from '../../shared/types';
 import type { InstallProgress, Runner, RunnerDeps } from './types';
+import { NotImplementedError } from './types';
 import { bytePercent } from './progress';
 
 export interface FetchResult {
@@ -110,18 +111,18 @@ export const appImageRunner: Runner = {
   platforms: ['linux'],
   isInstalled(src: string, deps: RunnerDeps): boolean {
     // src is the full path to the AppImage
-    throw new Error('Not implemented: appimage needs extended RunnerDeps');
+    throw new NotImplementedError('appimage isInstalled');
   },
   async install(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    throw new Error('Not implemented: appimage install needs AppImageDeps integration');
+    throw new NotImplementedError('appimage install');
   },
   async uninstall(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    throw new Error('Not implemented: appimage needs extended RunnerDeps');
+    throw new NotImplementedError('appimage uninstall');
   },
-  update(src: string, deps: RunnerDeps): Promise<InstallResult> {
-    throw new Error('Not implemented: appimage update');
+  async update(src: string, deps: RunnerDeps): Promise<InstallResult> {
+    throw new NotImplementedError('appimage update');
   },
   launch(src: string, deps: RunnerDeps): void {
-    throw new Error('Not implemented: appimage needs extended RunnerDeps');
+    throw new NotImplementedError('appimage launch');
   },
 };

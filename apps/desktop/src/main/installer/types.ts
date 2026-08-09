@@ -18,7 +18,7 @@ export interface RunnerDeps {
   run: (cmd: string, args: string[]) => { status: number | null };
   spawnStream: (cmd: string, args: string[]) => StreamProc;
   spawn: (cmd: string, args: string[], opts: object) => unknown;
-  home: string;
+  home: string; // Used by appImage runner to resolve ~/Applications paths
   onProgress: (p: Omit<InstallProgress, 'id'>) => void;
 }
 
