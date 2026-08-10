@@ -30,9 +30,9 @@
   { "id": "amazon-luna", "name": "Amazon Luna", "url": "https://luna.amazon.com",
     "art": { "cover-2:3": { "url": "covers/amazon-luna.png" } }, "category": "Cloud Games", "subCategory": "Cloud" },
   { "id": "discord", "name": "Discord", "url": "", "art": { "cover-2:3": { "url": "covers/discord.png" } },
-    "category": "Apps", "runnerType": "flatpak", "installSource": "com.discordapp.Discord" },
+    "category": "Apps", "sources": [{ "platform": "linux", "runnerType": "flatpak", "installSource": "com.discordapp.Discord" }] },
   { "id": "obs", "name": "OBS Studio", "url": "", "art": { "cover-2:3": { "url": "covers/obs.png" } },
-    "category": "Apps", "runnerType": "flatpak", "installSource": "com.obsproject.Studio" },
+    "category": "Apps", "sources": [{ "platform": "linux", "runnerType": "flatpak", "installSource": "com.obsproject.Studio" }] },
   { "id": "retroarch", "name": "RetroArch", "url": "", "art": { "cover-2:3": { "url": "covers/retroarch.png" } },
-    "category": "Apps", "runnerType": "flatpak", "installSource": "org.libretro.RetroArch" }
+    "category": "Apps", "sources": [{ "platform": "linux", "runnerType": "flatpak", "installSource": "org.libretro.RetroArch" }] }
 ]
