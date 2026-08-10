@@ -264,3 +264,15 @@ export interface LibraryGame {
   game: GameEntry | null;
   applicableRecipes: RecipeEntry[];
 }
+
+/** What the update system wants to say to the user, if anything. `idle` renders nothing.
+ *  There is deliberately no error variant - a failed check or download is logged and
+ *  otherwise invisible, because an offline device must look completely normal. */
+export type UpdateStatus =
+  | { kind: 'idle' }
+  | { kind: 'downloading'; version: string }
+  | { kind: 'ready'; version: string }
+  | { kind: 'just-updated'; version: string }
+  /** macOS only: a new version exists but cannot be applied to an unsigned build
+   *  (Squirrel.Mac verifies the code signature), so we point at the download page. */
+  | { kind: 'available-manual'; version: string };
