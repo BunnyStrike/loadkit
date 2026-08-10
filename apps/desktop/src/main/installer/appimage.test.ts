@@ -49,6 +49,7 @@ function fakeRunnerDeps(over: Partial<RunnerDeps> = {}, appImageOver: Partial<Ap
     spawnStream: vi.fn(),
     spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
     home: '/home/deck',
+    env: {},
     onProgress: vi.fn(),
     appImage: fakeDeps(appImageOver),
     ...over,

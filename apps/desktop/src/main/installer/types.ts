@@ -48,6 +48,10 @@ export interface RunnerDeps {
   spawnStream: (cmd: string, args: string[]) => StreamProc;
   spawn: (cmd: string, args: string[], opts: object) => unknown;
   home: string; // Used by appImage runner to resolve ~/Applications paths
+  env: NodeJS.ProcessEnv; // Used by the winget runner to expand `%VAR%` in a launchTarget —
+                          // a user-scoped Windows install has no path valid on two machines.
+                          // Required, not optional-with-a-process.env-fallback: a default here
+                          // would let a missing wire-up pass typecheck and fail only on Windows.
   onProgress: (p: Omit<InstallProgress, 'id'>) => void;
   appImage: AppImageDeps; // file ops the appimage runner needs (fetch/hash/chmod/etc);
                            // same shape index.ts's InstallerDeps already injects.

@@ -85,6 +85,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
   return createInstaller({
     platform: process.platform,
     home: os.homedir(),
+    env: process.env,
     run: (c, a) => spawnSync(c, a),
     spawnStream: (c, a) => {
       const child = spawn(c, a);

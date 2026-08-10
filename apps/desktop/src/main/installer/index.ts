@@ -8,6 +8,7 @@ import type { AppImageDeps } from './appimage';
 export interface InstallerDeps {
   platform: NodeJS.Platform;
   home: string;
+  env: NodeJS.ProcessEnv;
   run: RunFn;
   spawnStream: (cmd: string, args: string[]) => StreamProc;
   spawn: (cmd: string, args: string[], opts: object) => unknown;
@@ -31,6 +32,7 @@ export function createInstaller(deps: InstallerDeps) {
       spawnStream: deps.spawnStream,
       spawn: deps.spawn,
       home: deps.home,
+      env: deps.env,
       onProgress: emitFor(id),
       appImage: deps.appImage,
     };

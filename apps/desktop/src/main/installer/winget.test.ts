@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertLaunchTarget, assertWingetId, wingetRunner } from './winget';
+import { assertLaunchTarget, assertWingetId, expandWindowsVars, wingetRunner } from './winget';
 import type { RunResult, RunnerTarget } from './types';
 
 // What `child_process.spawnSync` ACTUALLY returns when the binary is missing — verified on
@@ -113,7 +113,7 @@ describe('wingetRunner', () => {
     // launchTarget is the only thing that can answer this, which is why the catalog gate
     // makes it required for win32+winget.
     const spawned: Array<[string, string[]]> = [];
-    const deps = { spawn: (cmd: string, args: string[]) => { spawned.push([cmd, args]); return {}; } } as never;
+    const deps = { spawn: (cmd: string, args: string[]) => { spawned.push([cmd, args]); return {}; }, env: {} } as never;
     wingetRunner.launch(target({ launchTarget: 'C:/Program Files/Mozilla Firefox/firefox.exe' }), deps);
     expect(spawned[0][0]).toBe('C:/Program Files/Mozilla Firefox/firefox.exe');
   });
@@ -123,14 +123,88 @@ describe('wingetRunner', () => {
     expect(() => wingetRunner.launch(target(), deps)).toThrow(/launchTarget/);
   });
 
+  it('spawns the EXPANDED path, never the literal %VAR% string', () => {
+    // The whole point: `spawn` here runs without a shell, so CreateProcess receives argv[0]
+    // verbatim and does no expansion of its own. Authoring Prism's Windows row is impossible
+    // without this — the install is user-scoped, so no absolute path is valid for every player.
+    const spawned: string[] = [];
+    const deps = {
+      spawn: (cmd: string) => { spawned.push(cmd); return {}; },
+      env: { LOCALAPPDATA: 'C:\\Users\\james\\AppData\\Local' },
+    } as never;
+    wingetRunner.launch(
+      target({ launchTarget: '%LocalAppData%\\Programs\\PrismLauncher\\prismlauncher.exe', name: 'Prism Launcher' }),
+      deps,
+    );
+    expect(spawned[0]).toBe('C:\\Users\\james\\AppData\\Local\\Programs\\PrismLauncher\\prismlauncher.exe');
+  });
+
+  it('applies the shape guard to the EXPANDED value, not the template', () => {
+    // Pins the ordering: `%WEIRD%` looks like a fine launchTarget, and only after expansion is
+    // it the flag-shaped `-x` that must never become argv[0]. Guarding before expanding would
+    // wave this through.
+    const spawn = () => { throw new Error('should not spawn'); };
+    expect(() => wingetRunner.launch(
+      target({ launchTarget: '%WEIRD%' }),
+      { spawn, env: { WEIRD: '-x' } } as never,
+    )).toThrow(/launchTarget/);
+  });
+
+  it('refuses to spawn when the launchTarget names a variable this machine does not set', () => {
+    const spawn = () => { throw new Error('should not spawn'); };
+    expect(() => wingetRunner.launch(
+      target({ launchTarget: '%NO_SUCH_VAR%\\x.exe' }),
+      { spawn, env: {} } as never,
+    )).toThrow(/NO_SUCH_VAR/);
+  });
+
   it('refuses a flag-shaped or blank launchTarget before spawning it', () => {
     // Every other catalog string reaching a CLI has a shape guard (assertWingetId,
     // assertFlatpakId, assertCaskToken); this one had none.
     const spawn = () => { throw new Error('should not spawn'); };
     for (const bad of ['-x', '   ']) {
-      expect(() => wingetRunner.launch(target({ launchTarget: bad }), { spawn } as never))
+      expect(() => wingetRunner.launch(target({ launchTarget: bad }), { spawn, env: {} } as never))
         .toThrow(/launchTarget/);
     }
+  });
+});
+
+describe('expandWindowsVars', () => {
+  // Prism's REAL winget manifest declares
+  //   InstallationMetadata.DefaultInstallLocation: '%LocalAppData%\Programs\PrismLauncher'
+  // (microsoft/winget-pkgs, manifests/p/PrismLauncher/PrismLauncher/11.0.3), and its binary
+  // is named `prismlauncher` (PrismLauncher's own CMakeLists.txt: Launcher_APP_BINARY_NAME).
+  // Scope is `user`, so the install path is per-user and the ONLY form authorable in a catalog
+  // shared by every player is the `%VAR%` one. CreateProcess does not expand it.
+  const env = { LOCALAPPDATA: 'C:\\Users\\james\\AppData\\Local' };
+
+  it('expands the %VAR% form winget itself publishes', () => {
+    expect(expandWindowsVars('%LocalAppData%\\Programs\\PrismLauncher\\prismlauncher.exe', env))
+      .toBe('C:\\Users\\james\\AppData\\Local\\Programs\\PrismLauncher\\prismlauncher.exe');
+  });
+
+  it('matches variable names case-insensitively, as Windows does', () => {
+    // winget writes `%LocalAppData%`, `set` prints `LOCALAPPDATA`, and cmd.exe treats them as
+    // the same variable. An exact-match lookup would resolve one authored spelling and not the
+    // other, which is a silent per-row failure.
+    for (const spelling of ['%LocalAppData%', '%localappdata%', '%LOCALAPPDATA%']) {
+      expect(expandWindowsVars(`${spelling}\\x.exe`, env)).toBe('C:\\Users\\james\\AppData\\Local\\x.exe');
+    }
+  });
+
+  it('leaves a path with no variables untouched', () => {
+    expect(expandWindowsVars('C:\\Program Files\\Mozilla Firefox\\firefox.exe', env))
+      .toBe('C:\\Program Files\\Mozilla Firefox\\firefox.exe');
+  });
+
+  it('refuses an unset variable instead of spawning a half-expanded path', () => {
+    // Spawning `%NOPE%\x.exe` literally fails with a path nobody can debug from the message.
+    expect(() => expandWindowsVars('%NOPE%\\x.exe', env)).toThrow(/NOPE/);
+  });
+
+  it('does not re-expand a value that itself contains a percent sign', () => {
+    // One pass only: an env value is data, not a template.
+    expect(expandWindowsVars('%A%', { A: '%LOCALAPPDATA%', LOCALAPPDATA: 'C:\\nope' })).toBe('%LOCALAPPDATA%');
   });
 });
 

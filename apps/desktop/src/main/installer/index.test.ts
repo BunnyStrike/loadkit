@@ -38,6 +38,7 @@ describe('installer dispatch', () => {
   const deps = {
     platform: 'win32' as NodeJS.Platform,
     home: '/home/x',
+    env: { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' },
     run: (cmd: string, args: string[]) => { calls.push([cmd, args]); return { status: 0 }; },
     spawnStream: () => ({ onStdout() {}, onClose(cb: (c: number | null) => void) { cb(0); } }),
     spawn: () => ({}),

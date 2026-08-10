@@ -90,6 +90,34 @@ export function assertLaunchTarget(value: string, name: string): void {
   if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid launchTarget for "${name}": control character`);
 }
 
+// winget publishes install locations in Windows' own `%VAR%` form — Prism's manifest declares
+// `InstallationMetadata.DefaultInstallLocation: '%LocalAppData%\Programs\PrismLauncher'` — and for
+// a `Scope: user` package that is the ONLY form a shared catalog can author: the absolute path
+// contains the player's own username, so no literal string is correct for two machines.
+//
+// Nothing expands it for us. `spawn` below runs WITHOUT a shell, so the value becomes argv[0] and
+// reaches CreateProcess verbatim; cmd.exe is what normally does this substitution and cmd.exe is
+// not in the picture. Without this function, authoring a Windows row is impossible: the catalog
+// gate requires a launchTarget, and every authorable launchTarget would fail to spawn.
+//
+// Lookup is case-insensitive because Windows environment variables are: winget's manifests write
+// `%LocalAppData%`, `set` prints `LOCALAPPDATA`, and both name the same variable. Substitution is
+// a single pass — `String.replace` does not rescan what a callback returns — so an env value that
+// happens to contain a percent sign is treated as data, not as a template.
+export function expandWindowsVars(value: string, env: NodeJS.ProcessEnv): string {
+  const byLowerName = new Map<string, string>();
+  for (const [name, v] of Object.entries(env)) {
+    if (v !== undefined) byLowerName.set(name.toLowerCase(), v);
+  }
+  return value.replace(/%([^%]+)%/g, (_whole, name: string) => {
+    const resolved = byLowerName.get(name.toLowerCase());
+    if (resolved === undefined) {
+      throw new Error(`launchTarget names an environment variable this machine does not set: %${name}%`);
+    }
+    return resolved;
+  });
+}
+
 // winget has NO launch verb (unlike flatpak's `flatpak run` or an AppImage's own binary),
 // and neither `winget list --details` nor its manifest exposes the installed executable's
 // path in a form we could reliably resolve. Guessing (e.g. a Program Files path built from
@@ -97,12 +125,15 @@ export function assertLaunchTarget(value: string, name: string): void {
 // rather than guess. `target.launchTarget` is the only trustworthy source of that path; the
 // catalog gate (Task 6) makes it required for win32+winget so this throw is unreachable
 // through the admin — it only fires if a caller bypasses that gate.
-export function launchWinget(target: RunnerTarget, spawn: Spawn): void {
+export function launchWinget(target: RunnerTarget, spawn: Spawn, env: NodeJS.ProcessEnv): void {
   if (!target.launchTarget) {
     throw new Error(`winget has no launch verb; target.launchTarget is required to launch "${target.name}"`);
   }
-  assertLaunchTarget(target.launchTarget, target.name);
-  const child = spawn(target.launchTarget, [], { detached: true, stdio: 'ignore' });
+  // Expand BEFORE the shape guard so the guard inspects the string that is actually spawned,
+  // not a template that only looks well-formed.
+  const resolved = expandWindowsVars(target.launchTarget, env);
+  assertLaunchTarget(resolved, target.name);
+  const child = spawn(resolved, [], { detached: true, stdio: 'ignore' });
   if (child && typeof (child as { on?: unknown }).on === 'function') {
     (child as { on: (e: string, cb: (err: unknown) => void) => void }).on('error', (err) => {
       console.error('[loadkit] winget launch failed', err);
@@ -128,6 +159,6 @@ export const wingetRunner: Runner = {
     return updateWinget(target.installSource, deps.run);
   },
   launch(target: RunnerTarget, deps: RunnerDeps): void {
-    launchWinget(target, deps.spawn);
+    launchWinget(target, deps.spawn, deps.env);
   },
 };
