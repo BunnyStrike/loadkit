@@ -104,6 +104,13 @@ export function assertLaunchTarget(value: string, name: string): void {
 // `%LocalAppData%`, `set` prints `LOCALAPPDATA`, and both name the same variable. Substitution is
 // a single pass — `String.replace` does not rescan what a callback returns — so an env value that
 // happens to contain a percent sign is treated as data, not as a template.
+//
+// Known limitation, accepted: `%` is a legal character in a Windows filename, so a path that
+// contains a matched PAIR of them (`C:\50%\75%\app.exe`) is indistinguishable from a variable
+// reference and this throws "environment variable this machine does not set: %\75%". That is a
+// loud, readable failure at launch rather than a silent wrong path, and no real install location
+// looks like it — winget's own manifests use the `%VAR%` convention precisely because it is
+// unambiguous in practice. If one ever does, the fix is an escape (`%%`), not a looser regex.
 export function expandWindowsVars(value: string, env: NodeJS.ProcessEnv): string {
   const byLowerName = new Map<string, string>();
   for (const [name, v] of Object.entries(env)) {
