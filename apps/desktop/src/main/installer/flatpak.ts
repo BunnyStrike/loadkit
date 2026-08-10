@@ -26,14 +26,47 @@ export function isFlatpakInstalled(id: string, run: Run): boolean {
   return probeInstalled('flatpak info', FLATPAK_MISSING, () => run('flatpak', ['info', '--', id]));
 }
 
+export const FLATHUB_REMOTE = 'flathub';
+export const FLATHUB_REPO_URL = 'https://dl.flathub.org/repo/flathub.flatpakrepo';
+
+// VERIFIED ON HARDWARE 2026-08-10 (Steam Machine, stock SteamOS) — this is not a theoretical
+// hardening. `flatpak remotes --user` was EMPTY while `--system` listed flathub, and the
+// install this runner issues failed outright:
+//
+//     flatpak install --user -y flathub -- org.prismlauncher.PrismLauncher
+//     error: No remote refs found for ‘flathub’           (exit 1)
+//
+// A `--user` install cannot resolve a remote that only exists in the system installation, so
+// EVERY flatpak install failed on the exact device this runner was written for. Adding the
+// remote to the user installation first fixed it ("Installation complete.", exit 0).
+//
+// Why not just drop `--user`: SteamOS's root filesystem is immutable and a system install
+// needs privileges Loadkit does not have and should not ask for. `--user` is correct; the
+// missing step was the remote.
+//
+// `--if-not-exists` makes this safe to run on every install — a no-op when the remote is
+// already there, so there is no "have we done this yet" state to track or get wrong.
+export function ensureFlathubRemote(run: Run): InstallResult {
+  return runVerb('flatpak remote-add', FLATPAK_MISSING, () => run('flatpak', [
+    'remote-add', '--user', '--if-not-exists', FLATHUB_REMOTE, FLATHUB_REPO_URL,
+  ]));
+}
+
 export function installFlatpak(
   id: string,
   spawnStream: (cmd: string, args: string[]) => StreamProc,
   onProgress: (p: Omit<InstallProgress, 'id'>) => void,
+  run: Run,
 ): Promise<InstallResult> {
   assertFlatpakId(id);
+  // Before the install, never after: without the remote the install cannot resolve `flathub`
+  // at all, so a failure here means the install would certainly fail too — reporting the
+  // remote error is more useful than the install's downstream "No remote refs found".
+  const remote = ensureFlathubRemote(run);
+  if (!remote.ok) return Promise.resolve(remote);
+
   return new Promise((resolve) => {
-    const proc = spawnStream('flatpak', ['install', '--user', '-y', 'flathub', '--', id]);
+    const proc = spawnStream('flatpak', ['install', '--user', '-y', FLATHUB_REMOTE, '--', id]);
     // Remembered rather than resolved-and-forgotten: Node emits `error` and THEN `close` for a
     // failed spawn, so the close handler must know an error already happened or it would report
     // the exit code (-2 on this machine) as an ordinary install failure. Resolving here as well
@@ -91,7 +124,7 @@ export const flatpakRunner: Runner = {
     return isFlatpakInstalled(target.installSource, deps.run);
   },
   install(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult> {
-    return installFlatpak(target.installSource, deps.spawnStream, deps.onProgress);
+    return installFlatpak(target.installSource, deps.spawnStream, deps.onProgress, deps.run);
   },
   uninstall(target: RunnerTarget, deps: RunnerDeps): Promise<InstallResult> {
     return Promise.resolve(uninstallFlatpak(target.installSource, deps.run));
