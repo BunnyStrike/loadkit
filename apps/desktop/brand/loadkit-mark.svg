@@ -1,0 +1,10 @@
+<!-- Loadkit primary mark - hexagon + L monogram.
+     Uses currentColor so it tints with the active theme's accent token
+     (lime / revealed / ember / cobalt / crate). Use at 24px and up;
+     below that use loadkit-mark-small.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-label="Loadkit">
+  <path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z"
+        stroke="currentColor" stroke-width="17" stroke-linejoin="round"/>
+  <polygon points="92,61 120,61 120,141 166,141 166,171 92,171"
+           fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+</svg>
