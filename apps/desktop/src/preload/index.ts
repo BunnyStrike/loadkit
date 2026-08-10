@@ -1,7 +1,28 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent } from '../shared/types';
+import type { BenchmarkApi } from '../shared/bench-types';
 
-const api: LoadkitApi = {
+// window.loadkit.benchmark.{getTarget, start, reattach, dismissResult} (Task 7). Typed against the ONE
+// `BenchmarkApi` interface (bench-types.ts) that window.d.ts's ambient declaration also
+// references (fix round 1, Minor) — a rename on either side is now a single type error, not a
+// silent drift that only surfaces as a runtime `undefined is not a function`.
+//
+// Kept as a SEPARATE object spread onto `baseApi` below, rather than a field on the
+// `: LoadkitApi`-typed literal directly: this file is compiled under tsconfig.node.json, which
+// does NOT include src/renderer/window.d.ts's `declare module '@shared/types'` augmentation (that
+// file is only part of tsconfig.json's, i.e. the renderer program's, file set) — so within THIS
+// program, `LoadkitApi` still has no `benchmark` field, and assigning an object literal with an
+// extra key straight to a `: LoadkitApi`-typed const would fail TypeScript's excess-property
+// check. Merging via a plain (un-annotated) `api` object sidesteps that without touching
+// shared/types.ts, which lane/loadkit-assets owns concurrently.
+const benchmarkApi: BenchmarkApi = {
+  getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
+  start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
+  reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
+  dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
+};
+
+const baseApi: LoadkitApi = {
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
@@ -34,4 +55,5 @@ const api: LoadkitApi = {
   toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
 };
+const api = { ...baseApi, benchmark: benchmarkApi };
 contextBridge.exposeInMainWorld('loadkit', api);

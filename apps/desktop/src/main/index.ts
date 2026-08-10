@@ -1,5 +1,5 @@
 import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage } from 'electron';
-import { join } from 'node:path';
+import { join, dirname, resolve, sep } from 'node:path';
 import {
   readFileSync,
   writeFileSync,
@@ -9,12 +9,12 @@ import {
   rmSync,
   appendFileSync,
   chmodSync,
-  statSync,
   renameSync,
+  statSync,
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -33,8 +33,26 @@ import { createEvdevGamepadReader } from './gamepad/index';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
+import { loadBenchmarkTargets } from './bench/targets';
+import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
+import { readInstalledBuildId } from './bench/steam-build';
+import { checkBenchmarkPermitted } from './bench/license';
+import {
+  startBenchmark, reattach, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
+  type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
+} from './bench/run';
+import { readStatusFile } from './bench/status';
+import { buildRunArgv } from './bench/rigbench-argv';
+import {
+  buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
+  type DisplayMode, type SteamSession,
+} from './bench/ladder';
+import { parseKeyValues } from './steam/keyvalues';
+import { createBenchmarkService } from './bench/service';
+import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import type { InstallProgress, LibraryData } from '../shared/types';
 import type { QueuedWrite } from './library';
+import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
 const REMOTE_URL_RE = /^https?:\/\//i;
 
@@ -53,6 +71,36 @@ async function fetchBuf(url: string): Promise<Buffer> {
     return Buffer.from(await res.arrayBuffer());
   }
   return readFileSync(rendererAssetPath(url));
+}
+
+const MAX_REDIRECT_HOPS = 5;
+
+/** Fetch `url`, refusing plain-http at EVERY hop of a redirect chain, not just the final one.
+ *  Both downloadAppImage (appimage.ts) and ensureRunner (bench/runner.ts) already re-check the
+ *  FINAL response's `res.url` protocol before trusting the body — but that alone lets
+ *  `https -> http -> https` through with one plaintext hop in the middle, trivially MITM'able even
+ *  though the URL you started AND ended with were both https. `redirect: 'manual'` stops fetch
+ *  from silently following anything; this walks the chain itself, verifying `https:` before each
+ *  hop is even requested, and bounds the hop count so a malicious/misconfigured server can't hang
+ *  this in a redirect loop. Used for the two binary-download call sites Task 7's brief flags —
+ *  buildInstaller's AppImage fetch and buildBenchRunnerDeps' rigbench fetch — not for the small
+ *  JSON feeds (catalog/games/benchmark-targets/runner-release), which already use plain `fetch`
+ *  with default (safe-by-construction, since nothing there is executed) redirect following. */
+async function fetchHttpsOnly(url: string, timeoutMs: number): Promise<Response> {
+  let current = url;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
+    const parsed = new URL(current);
+    if (parsed.protocol !== 'https:') throw new Error(`refusing a non-https hop: ${current}`);
+    const res = await fetch(current, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      if (!location) throw new Error(`redirect response (${res.status}) had no Location header`);
+      current = new URL(location, current).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('too many redirects');
 }
 
 function buildSteamService() {
@@ -104,7 +152,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
     spawn: (c, a, o) => spawn(c, a, o),
     appImage: {
       fetch: async (url) => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(600000) });
+        const res = await fetchHttpsOnly(url, 600000);
         return {
           ok: res.ok,
           status: res.status,
@@ -129,6 +177,483 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
       },
     },
     emit,
+  });
+}
+
+// --- Benchmark (Task 7): wires Tasks 3-6 (bench/{targets,runner,preflight,license,run,status})
+// plus bench/service.ts's orchestration into window.loadkit.benchmark. Everything Electron/
+// fs/process-coupled lives here, exactly like buildSteamService/buildInstaller above; the
+// decision logic itself lives in the already-tested bench/*.ts modules and bench/service.ts.
+
+function benchRootDir(): string {
+  return join(app.getPath('userData'), 'loadkit', 'bench');
+}
+
+function cachedReleasePath(): string {
+  return join(benchRootDir(), 'runner-release.json');
+}
+
+/** RunnerDeps.readCachedRelease — the offline-availability fallback ensureRunner consults ONLY
+ *  when the live runner-release feed fetch fails (see that dep's own doc comment in runner.ts).
+ *  A light shape check (not full per-artifact validation) is enough here: ensureRunner already
+ *  re-validates every artifact field it actually trusts (sha256 shape, https url) before ever
+ *  downloading or executing anything, so this only needs to fail closed to null on a
+ *  corrupted/hand-edited file rather than throw. */
+function readCachedRelease(): RunnerRelease | null {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(cachedReleasePath(), 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    const r = parsed as { version?: unknown; artifacts?: unknown };
+    if (typeof r.version !== 'string' || !Array.isArray(r.artifacts)) return null;
+    return { version: r.version, artifacts: r.artifacts as RunnerRelease['artifacts'] };
+  } catch {
+    return null;
+  }
+}
+
+/** RunnerDeps.writeCachedRelease. Written 0600 under the app-owned userData dir: once wired, a
+ *  local process with userData write access could otherwise pair a poisoned release doc with a
+ *  matching planted binary and get it executed while offline (see the task brief). Plain
+ *  JSON.stringify, per the same round-trip-invariant discipline run.ts's intent file relies on —
+ *  no replacer, no whitelist serializer. `mode` on writeFileSync only applies when the file is
+ *  CREATED, not when an existing one is overwritten, so the explicit chmodSync afterward is
+ *  belt-and-braces to guarantee 0600 either way. */
+function writeCachedRelease(release: RunnerRelease): void {
+  const p = cachedReleasePath();
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(release), { mode: 0o600 });
+  chmodSync(p, 0o600);
+}
+
+function buildRunnerDeps(): RunnerDeps {
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    home: app.getPath('userData'),
+    fetchRelease: () => fetchRunnerRelease(),
+    readCachedRelease,
+    writeCachedRelease,
+    randomId: () => `${process.pid}-${randomBytes(6).toString('hex')}`,
+    fetch: async (url) => {
+      const res = await fetchHttpsOnly(url, 600000);
+      return {
+        ok: res.ok,
+        status: res.status,
+        contentLength: Number(res.headers.get('content-length')) || null,
+        body: res.body as unknown as AsyncIterable<Uint8Array>,
+        url: res.url,
+      };
+    },
+    ensureDir: (d) => mkdirSync(d, { recursive: true }),
+    writeChunk: (p, chunk) => appendFileSync(p, Buffer.from(chunk)),
+    chmod: (p, mode) => chmodSync(p, mode),
+    remove: (p) => { if (existsSync(p)) rmSync(p); },
+    rename: (from, to) => renameSync(from, to),
+    exists: existsSync,
+    readFile: (p) => readFileSync(p),
+    createHash: () => {
+      const h = createHash('sha256');
+      return { update: (c: Uint8Array) => { h.update(Buffer.from(c)); }, digest: () => h.digest('hex') };
+    },
+  };
+}
+
+/** Runs `<binaryPath> doctor --json` and reports whether it reported a failing check. Failing to
+ *  even run doctor (a spawn error, a timeout) is `undefined` — "couldn't check", not "checked and
+ *  it failed" — matching PreflightContext.doctorOk's documented default-to-passing semantics; see
+ *  bench/service.ts's BenchmarkServiceDeps.runDoctor doc comment for why that distinction
+ *  matters. */
+function runDoctor(binaryPath: string): boolean | undefined {
+  try {
+    const res = spawnSync(binaryPath, ['doctor', '--json'], { timeout: 15000 });
+    if (res.error || res.status === null) return undefined;
+    return res.status === 0;
+  } catch {
+    return undefined;
+  }
+}
+
+/** preflight.ts's `installedBuildId`: read from the Steam appmanifest for the game this target's
+ *  own `steamAppId` names, using whichever library root a local disk scan actually finds it
+ *  under (mirrors the `loadkit:getGameLibrary` handler's own scan below). `steamAppId` is
+ *  optional on BenchmarkTarget (a target can exist before its game has one filled in) and this
+ *  correctly falls through to null — "unknown", which preflight treats as a mismatch under a
+ *  `refuse` policy and surfaces as unverified under `warn` — exactly the same as an unreadable
+ *  manifest. */
+function getInstalledBuildId(steamAppId: string | undefined): string | null {
+  if (!steamAppId) return null;
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+  if (!root) return null;
+  const installed = scanInstalledGames(root, {
+    readFile: (p) => readFileSync(p, 'utf-8'),
+    readDir: (p) => readdirSync(p),
+    exists: existsSync,
+  }).find((g) => g.store === 'steam' && g.appId === steamAppId);
+  if (!installed?.libraryPath) return null;
+  return readInstalledBuildId(steamAppId, installed.libraryPath, { readFile: (p) => readFileSync(p, 'utf-8') });
+}
+
+/** Sanitize-then-contain a rigbench recipe id into a directory name under `<benchRootDir>/
+ *  <category>`, exactly mirroring runner.ts's runnerCachePath / run.ts's uniqueStatusPath —
+ *  `rigbenchRecipeId` comes straight from a blind-cast HTTP feed (targets.ts), same trust level
+ *  as every other value that discipline already applies to. */
+function safeRecipeDir(category: 'recipes' | 'routes' | 'ladders', rawId: string): string {
+  const safe = rawId.replace(/[^A-Za-z0-9._-]/g, '_');
+  if (!safe || safe.startsWith('.') || safe.includes('..')) {
+    throw new Error(`invalid rigbench recipe id: ${rawId}`);
+  }
+  const base = resolve(join(benchRootDir(), category));
+  const full = resolve(join(base, safe));
+  if (full !== base + sep + safe && !full.startsWith(base + sep)) throw new Error('path escape');
+  return full;
+}
+
+/** Writes a served BenchmarkTarget's recipe (and route, if present) verbatim to disk so rigbench
+ *  can be pointed at them via `--recipes`/`--routes` — see run.ts's RunDeps.buildArgs doc comment
+ *  for the exact argv shape this feeds. May throw on a malformed rigbenchRecipeId; the caller
+ *  (bench/service.ts's start()) catches that and reports a 'failed' outcome rather than letting
+ *  it escape as a rejected IPC call. */
+function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; routesDir?: string } {
+  const recipesDir = safeRecipeDir('recipes', target.rigbenchRecipeId);
+  mkdirSync(recipesDir, { recursive: true });
+  const fileName = `${target.rigbenchRecipeId.replace(/[^A-Za-z0-9._-]/g, '_')}.yaml`;
+  writeFileSync(join(recipesDir, fileName), target.recipeBody, 'utf8');
+  if (!target.routeBody) return { recipesDir };
+  const routesDir = safeRecipeDir('routes', target.rigbenchRecipeId);
+  mkdirSync(routesDir, { recursive: true });
+  writeFileSync(join(routesDir, fileName), target.routeBody, 'utf8');
+  return { recipesDir, routesDir };
+}
+
+// NOTE on `--bundles` / `--store`: rigbench's own defaults are `bundles` and `index.sqlite`,
+// RELATIVE TO THE PROCESS CWD. Loadkit spawns rigbench detached from an Electron main process whose
+// working directory is whatever the desktop environment, Steam, or a shell happened to hand it, so
+// leaving them unset does not mean "somewhere sensible" — it means sealed bundles and the sqlite
+// index scatter across arbitrary directories and are silently lost. Both are always passed
+// explicitly, from inside Loadkit's own data dir. The measured/warm-up split that keeps a discarded
+// COLD pass out of the real index is decided in bench/rigbench-argv.ts's buildRunArgv, NOT here —
+// see that function's comment for why it was deliberately taken out of this (untested) file.
+
+/** Every distinct `GameResolutionGlobal` this machine's Steam users have set, across every
+ *  `userdata/<id>/config/localconfig.vdf`. See bench/ladder.ts for what is done with them and why
+ *  disagreement is a refusal rather than a vote.
+ *
+ *  Fails toward `[]` (which ladder.ts reads as "unset", itself a refusal in game mode) on anything
+ *  unreadable — never toward a value, and never by throwing: an unreadable Steam config must not be
+ *  able to make Loadkit claim a resolution it has not actually seen. localconfig.vdf is Steam's TEXT
+ *  KeyValues format, so it goes through steam/keyvalues.ts, NOT steam/vdf.ts (which is the binary
+ *  shortcuts.vdf reader). */
+function readGameResolutionGlobals(): string[] {
+  try {
+    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    if (!root) return [];
+    const users = listSteamUsers(root, { readDirs: (p) => readdirSync(p), exists: existsSync });
+    const found: string[] = [];
+    for (const user of users) {
+      const path = join(user.configDir, 'localconfig.vdf');
+      if (!existsSync(path)) continue;
+      let parsed;
+      try {
+        parsed = parseKeyValues(readFileSync(path, 'utf8'));
+      } catch (err) {
+        console.warn('[loadkit] could not read', path, '—', err);
+        continue;
+      }
+      for (const value of findGameResolutionGlobal(parsed)) {
+        if (!found.includes(value)) found.push(value);
+      }
+    }
+    return found;
+  } catch (err) {
+    console.warn('[loadkit] could not read Steam\'s game-mode display resolution:', err);
+    return [];
+  }
+}
+
+/** The primary display's mode in PHYSICAL pixels — what the game will actually render into, and
+ *  therefore the only thing worth comparing against a game's own resolution readback.
+ *
+ *  Electron reports `Display.size` in DIPs; multiplying by `scaleFactor` converts to real pixels
+ *  (on gamescope/SteamOS the factor is 1, so this is a no-op there, but on a HiDPI dev machine it
+ *  is the difference between 1512x982 and 3024x1964). Returns null rather than a guess if anything
+ *  about the value is unusable — ladder.ts turns that into a refusal. */
+async function primaryDisplayMode(): Promise<DisplayMode | null> {
+  try {
+    // Dynamic import, matching platform.ts's getPlatformInfo verbatim: Electron's `screen` module
+    // must not be touched before the app's `ready` event, and a STATIC import would reach it at
+    // module load — a throw there is unrecoverable (it happens before any try/catch in this file
+    // can run) rather than the null this function otherwise degrades to.
+    const { screen } = await import('electron');
+    const display = screen.getPrimaryDisplay();
+    const scale = typeof display.scaleFactor === 'number' && display.scaleFactor > 0 ? display.scaleFactor : 1;
+    const width = Math.round(display.size.width * scale);
+    const height = Math.round(display.size.height * scale);
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null;
+    return { width, height };
+  } catch (err) {
+    console.warn('[loadkit] could not read the primary display mode:', err);
+    return null;
+  }
+}
+
+/** BenchmarkServiceDeps.prepareLadder — resolve the resolution THIS machine renders at and write
+ *  the single-rung ladder rigbench's `--ladder` needs, alongside the materialized recipe/routes
+ *  dirs. See bench/ladder.ts for the whole hazard; this function is only the I/O around it.
+ *
+ *  Never throws: every failure becomes an `{ok:false}` carrying a sentence the renderer prints
+ *  verbatim. bench/service.ts guards this again on its own side (safePrepareLadder) — the same
+ *  double-guard discipline run.ts established for writeIntent. */
+async function prepareLadder(
+  target: BenchmarkTarget,
+  session: SteamSession,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  try {
+    const resolved = resolveRenderResolution({
+      display: await primaryDisplayMode(),
+      gameResolutionGlobal: readGameResolutionGlobals(),
+      session,
+    });
+    if (!resolved.ok) return resolved;
+    console.log('[loadkit] benchmark ladder rung:', resolved.resolution, `(${resolved.detail})`);
+
+    const dir = safeRecipeDir('ladders', target.rigbenchRecipeId);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${target.rigbenchRecipeId.replace(/[^A-Za-z0-9._-]/g, '_')}.yaml`);
+    // buildLadderYaml throws on a recipe id or resolution it cannot state exactly, rather than
+    // emitting a best-effort file — see its own doc comment.
+    writeFileSync(path, buildLadderYaml(target.rigbenchRecipeId, resolved.resolution), 'utf8');
+    return { ok: true, path };
+  } catch (err) {
+    return { ok: false, error: `Loadkit could not prepare this benchmark's resolution ladder: ${String(err)}` };
+  }
+}
+
+function intentPath(): string {
+  return intentFilePath(app.getPath('userData'));
+}
+
+/** RunDeps.writeIntent / ReattachDeps.writeIntent — plain JSON.stringify, no replacer, matching
+ *  run.ts's own round-trip-invariant discipline (isPersistableIntent/toRunIntent) verbatim: a
+ *  replacer or a non-JSON store would silently reopen the exact class of bug that module's four
+ *  fix rounds closed, outside the one file that can see it. */
+function writeIntentFile(intent: RunIntent | null): void {
+  const p = intentPath();
+  if (intent === null) {
+    rmSync(p, { force: true });
+    return;
+  }
+  mkdirSync(dirname(p), { recursive: true });
+  writeFileSync(p, JSON.stringify(intent));
+}
+
+/** RunDeps.readIntent — returns whatever JSON is on disk, UNVALIDATED; run.ts's toRunIntent is
+ *  the one thing that ever trusts it (see that function's doc comment on why this module must
+ *  not pre-validate). */
+function readIntentFile(): RunIntent | null {
+  try {
+    return JSON.parse(readFileSync(intentPath(), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** ReattachDeps.getProcessStartedAt — the OS's own recorded start time for `pid`, ms since epoch,
+ *  used to defeat pid recycling (see run.ts's isRecordedProcessAlive doc comment: a bare
+ *  liveness check on `pid` alone would read an unrelated, later process that happens to reuse the
+ *  same small integer as "the benchmark is still running" forever). Linux reads
+ *  `/proc/<pid>/stat` field 22 (starttime, in clock ticks since boot — USER_HZ is 100 on every
+ *  real Linux target this runs on, including SteamOS) against `/proc/uptime`; Windows shells out
+ *  to PowerShell's `Get-Process` for the same fact, since there is no equivalently cheap sync
+ *  syscall available from Node. Any failure (no such process, unreadable /proc entry, PowerShell
+ *  unavailable/timed out) fails closed to null — "not alive" — matching
+ *  isRecordedProcessAlive's own documented preference for that failure direction over the
+ *  alternative (a phantom in-progress run nothing would ever clear). */
+function getProcessStartedAt(pid: number): number | null {
+  try {
+    if (process.platform === 'win32') {
+      const res = spawnSync(
+        'powershell',
+        ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
+        { timeout: 5000 },
+      );
+      if (res.status !== 0) return null;
+      const ms = Date.parse(res.stdout.toString().trim());
+      return Number.isFinite(ms) ? ms : null;
+    }
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // `comm` (field 2) is parenthesized and can itself contain spaces/parens, so the only safe
+    // split point is the LAST ')' — everything after it is fields 3 (state) onward, whitespace
+    // separated.
+    const closeParen = stat.lastIndexOf(')');
+    if (closeParen === -1) return null;
+    const rest = stat.slice(closeParen + 2).trim().split(/\s+/);
+    // rest[0] is field 3 (state); starttime is field 22, i.e. rest[22 - 3] = rest[19].
+    const starttimeTicks = Number(rest[19]);
+    if (!Number.isFinite(starttimeTicks)) return null;
+    const uptimeSeconds = Number(readFileSync('/proc/uptime', 'utf8').trim().split(/\s+/)[0]);
+    if (!Number.isFinite(uptimeSeconds)) return null;
+    const CLK_TCK = 100;
+    return (Date.now() - uptimeSeconds * 1000) + (starttimeTicks / CLK_TCK) * 1000;
+  } catch {
+    return null;
+  }
+}
+
+function lastResultPath(): string {
+  return lastResultFilePath(app.getPath('userData'));
+}
+
+/** bench/service.ts's `writeLastResult` (fix round 1, Critical). A successful run destroys the
+ *  exact renderer that asked for it (see runBenchmark's own destroyWindow call, below), so its
+ *  return value can never be delivered over that IPC channel — this file is the only channel that
+ *  survives the destroy/recreate cycle, which is the entire reason it exists. Plain
+ *  JSON.stringify, no replacer — same round-trip-invariant discipline as writeIntentFile/
+ *  writeCachedRelease. Written 0600, same as the release doc and for the same reason (a local
+ *  process with userData write access should not be able to plant/tamper with what the next
+ *  renderer mount will trust as "the result of the run that just happened"); `mode` on
+ *  writeFileSync only applies when the file is CREATED, so the explicit chmodSync afterward
+ *  guarantees 0600 on overwrite too.
+ *
+ *  Fully guarded (fix round 2, Important 1): every one of rmSync/mkdirSync/writeFileSync/
+ *  chmodSync was previously unguarded here — `rmSync(p,{force:true})` in particular still throws
+ *  on EPERM/EBUSY/EISDIR (`force` only silences "already doesn't exist"), and any of these
+ *  throwing propagated straight out of bench/service.ts's start()/reattach() as an unhandled
+ *  rejection, breaking the "never rejects" contract the whole feature otherwise keeps. Now
+ *  degrades to a logged warning on any failure — bench/service.ts's own safeWriteLastResult is a
+ *  second, independent guard at the call site (belt and braces, matching run.ts's established
+ *  double-guard discipline for writeIntent), so this function not throwing is a genuine
+ *  redundancy, not the only thing standing between a bad write and a crash. */
+function writeLastResultFile(result: PersistedResult | null): void {
+  try {
+    const p = lastResultPath();
+    if (result === null) {
+      rmSync(p, { force: true });
+      return;
+    }
+    if (!isPersistableResult(result)) {
+      // Should be unreachable — `result` is always built from run.ts's own well-typed
+      // BenchmarkOutcome, never blind-cast external data — but refusing a write the reader
+      // wouldn't accept back is strictly better than silently persisting something that reads as
+      // "no result", exactly `safeWriteIntent`'s (run.ts) reasoning for the same guard.
+      console.error('[loadkit] refusing to persist a benchmark result that would not survive JSON round-trip');
+      return;
+    }
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, JSON.stringify(result), { mode: 0o600 });
+    chmodSync(p, 0o600);
+  } catch (err) {
+    console.warn('[loadkit] failed to persist the benchmark result:', err);
+  }
+}
+
+/** bench/service.ts's `readLastResult`. Unlike readIntentFile (which returns raw JSON and leaves
+ *  validation to run.ts's own toRunIntent, called from inside run.ts by the code that consumes
+ *  it), bench/service.ts has no dependency on run.ts at all — it is deliberately Electron- AND
+ *  run.ts-decoupled, wired together only here. So this function validates through
+ *  run.ts's toPersistedResult itself, at the point untrusted disk JSON is read, mirroring
+ *  status.ts's readStatusFile (which validates internally before ever returning) rather than
+ *  readIntentFile's defer-to-the-caller pattern — there is no later call site in this codebase
+ *  that would do it otherwise. Fails closed to null on anything that doesn't shape up. */
+function readLastResultFile(): PersistedResult | null {
+  try {
+    return toPersistedResult(JSON.parse(readFileSync(lastResultPath(), 'utf8')));
+  } catch {
+    return null;
+  }
+}
+
+function reattachBenchmark() {
+  return reattach({
+    readIntent: readIntentFile,
+    writeIntent: writeIntentFile,
+    readStatus: (p) => readStatusFile(p, { readFile: (pp) => readFileSync(pp, 'utf8') }),
+    clearStatus: (p) => rmSync(p, { force: true }),
+    getProcessStartedAt,
+  });
+}
+
+/** Keeps the app alive while a run has deliberately destroyed every window (final review,
+ *  Critical 1). Consulted by the `window-all-closed` handler at the bottom of this file and held
+ *  for the whole of runBenchmark below — see bench/quit-guard.ts for the full reasoning, including
+ *  why it is released on every exit path. */
+const benchmarkQuitGuard = createBenchmarkQuitGuard({
+  platform: process.platform,
+  getWindowCount: () => BrowserWindow.getAllWindows().length,
+  quit: () => app.quit(),
+});
+
+/** run.ts's startBenchmark, fully wired: destroying/recreating the ACTUAL BrowserWindow (never
+ *  hide/minimize — see run.ts's module header for why), spawning the ACTUAL rigbench binary
+ *  detached, and pointing it at the materialized recipe/route directories and a fresh status
+ *  path under benchRootDir. `createWindow` reuses the exact same window-creation function the
+ *  app's normal startup path uses, so a recreated window gets identical fullscreen/focus/gamepad
+ *  wiring — not a second, divergent code path.
+ *
+ *  Wrapped in benchmarkQuitGuard.guardRun (final review, Critical 1): `destroyWindow` below closes
+ *  every BrowserWindow, which is exactly what `window-all-closed` fires on — without this, Electron
+ *  quit on the next turn of the event loop and NO UI-triggered run ever completed the sequence
+ *  above (no status read, no persisted result, no window restored). The guard suppresses only that
+ *  one quit, only for the duration of the run. */
+function runBenchmark(
+  target: BenchmarkTarget,
+  binaryPath: string,
+  materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+): Promise<BenchmarkOutcome> {
+  // Both argv builders — measured and warm-up — come back already correctly paired, so this file
+  // makes no measured-vs-warm-up decision it could get wrong (see buildRunArgv). Everything except
+  // the status path and the cache-warmed claim is fixed for this run; both of those are decided
+  // INSIDE startBenchmark (a fresh unique path per call, and whether the discarded warm-up actually
+  // completed), which is why buildArgs is a function rather than an array. See
+  // bench/rigbench-contract.test.ts for the guard that runs the result past a real rigbench binary.
+  const argv = buildRunArgv({
+    recipeId: target.rigbenchRecipeId,
+    recipesDir: materialized.recipesDir,
+    routesDir: materialized.routesDir,
+    ladderPath: materialized.ladderPath,
+    benchRootDir: benchRootDir(),
+  });
+
+  const runDeps: RunDeps = {
+    destroyWindow: () => {
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) w.destroy();
+      }
+    },
+    createWindow: () => createWindow(),
+    spawn: (c, a, o) => spawn(c, a, o) as unknown as RigbenchChild,
+    readStatus: (p) => readStatusFile(p, { readFile: (pp) => readFileSync(pp, 'utf8') }),
+    clearStatus: (p) => rmSync(p, { force: true }),
+    writeIntent: writeIntentFile,
+    now: () => Date.now(),
+    randomId: () => `${process.pid}-${randomBytes(6).toString('hex')}`,
+    command: binaryPath,
+    buildArgs: argv.buildArgs,
+    statusDir: join(benchRootDir(), 'status'),
+    // The discarded warm-up pass — see run.ts's WarmupDeps. run.ts owns its status path, refuses to
+    // spawn it at all unless its --bundles/--store genuinely differ from the measured run's, and
+    // decides from whether it actually completed whether the measured run may claim --cache-warmed.
+    warmup: argv.warmup,
+  };
+  return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
+}
+
+function buildBenchmarkService() {
+  return createBenchmarkService({
+    loadTargets: () => loadBenchmarkTargets(),
+    getPlatform: async () => {
+      const p = await getPlatformInfo();
+      return { os: p.os, deviceClass: p.deviceClass, session: p.isGameMode ? ('game' as const) : ('desktop' as const) };
+    },
+    getInstalledBuildId,
+    checkPermitted: () => checkBenchmarkPermitted().permitted,
+    reattach: reattachBenchmark,
+    ensureRunner: () => ensureRunner(buildRunnerDeps()),
+    runDoctor,
+    materializeRecipe,
+    prepareLadder,
+    runBenchmark,
+    readLastResult: readLastResultFile,
+    writeLastResult: writeLastResultFile,
   });
 }
 
@@ -293,6 +818,15 @@ else {
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue();
+    const benchmark = buildBenchmarkService();
+    ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
+    ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string) => benchmark.start(gameSlug));
+    ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
+    // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally
+    // makes writeLastResultFile's `result === null` branch (above) live code rather than a dead
+    // one — nothing in the app had ever cleared the mailbox, which is exactly why a served result
+    // was permanent.
+    ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
@@ -321,5 +855,10 @@ else {
       .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-  app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+  // Deliberately NOT the stock `if (process.platform !== 'darwin') app.quit()` (final review,
+  // Critical 1): a benchmark run destroys every window ON PURPOSE for the duration of the capture,
+  // which fires this event and used to quit the app mid-run. The guard makes exactly the same
+  // decision as the stock handler in every other case — including once a run ends without having
+  // been able to restore its window. See bench/quit-guard.ts.
+  app.on('window-all-closed', () => benchmarkQuitGuard.onWindowAllClosed());
 }
