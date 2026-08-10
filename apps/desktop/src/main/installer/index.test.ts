@@ -1,67 +1,144 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createInstaller } from './index';
+import { createInstaller, resolveSource } from './index';
 import { NotImplementedError } from './types';
 
-const flatpakEntry = { id: 'discord', name: 'Discord', url: '', art: {}, category: 'Apps', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' } as const;
-const webEntry = { id: 'netflix', name: 'Netflix', url: 'https://x', art: {}, category: 'E' } as const;
-const appImageEntry = { id: 'obs', name: 'OBS Studio', url: '', art: {}, category: 'Apps', runnerType: 'appimage', installSource: 'https://x/app.AppImage', sha256: 'abc123' } as const;
+describe('resolveSource', () => {
+  const entry = { id: 'x', name: 'X', sources: [
+    { platform: 'linux',  runnerType: 'flatpak', installSource: 'org.x.Y' },
+    { platform: 'darwin', runnerType: 'brew',    installSource: 'x' },
+  ] } as never;
 
-async function* body(chunks: Uint8Array[]) { for (const c of chunks) yield c; }
+  it('picks the source matching this platform', () => {
+    expect(resolveSource(entry, 'darwin')?.runnerType).toBe('brew');
+  });
 
-function fakeStream(code: number) { return { onStdout(cb: (c: string) => void) { cb('Installing 50%'); }, onClose(cb: (n: number | null) => void) { cb(code); } }; }
-function deps(over = {}) {
-  return {
-    platform: 'linux' as NodeJS.Platform, home: '/home/deck',
-    run: vi.fn((_c: string, a: string[]) => ({ status: a[0] === 'info' ? 0 : 0 })),
-    spawnStream: vi.fn(() => fakeStream(0)),
-    spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
+  it('returns undefined when no source serves this platform', () => {
+    // NOT a throw. The renderer reads this to decide whether a button renders at all;
+    // an exception would force every caller into a try/catch to ask a question.
+    expect(resolveSource(entry, 'win32')).toBeUndefined();
+  });
+
+  it('takes the FIRST match when a platform has two sources', () => {
+    // Order is editorial and visible in the admin. Inventing a precedence rule
+    // (e.g. "flatpak beats appimage") would be a hidden policy the operator cannot see.
+    const two = { sources: [
+      { platform: 'linux', runnerType: 'flatpak',  installSource: 'first' },
+      { platform: 'linux', runnerType: 'appimage', installSource: 'second' },
+    ] } as never;
+    expect(resolveSource(two, 'linux')?.installSource).toBe('first');
+  });
+
+  it('returns undefined for an entry with no sources at all', () => {
+    expect(resolveSource({ id: 'w', name: 'W', url: 'https://x' } as never, 'linux')).toBeUndefined();
+  });
+});
+
+describe('installer dispatch', () => {
+  const calls: Array<[string, string[]]> = [];
+  const deps = {
+    platform: 'win32' as NodeJS.Platform,
+    home: '/home/x',
+    env: { LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' },
+    run: (cmd: string, args: string[]) => { calls.push([cmd, args]); return { status: 0 }; },
+    spawnStream: () => ({ onStdout() {}, onClose(cb: (c: number | null) => void) { cb(0); } }),
+    spawn: () => ({}),
     appImage: {
-      fetch: vi.fn(),
-      ensureDir: vi.fn(),
-      writeChunk: vi.fn(),
-      chmod: vi.fn(),
-      remove: vi.fn(),
-      exists: vi.fn(() => false),
-      createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => '') })),
+      fetch: vi.fn(), ensureDir: vi.fn(), writeChunk: vi.fn(), chmod: vi.fn(), remove: vi.fn(),
+      exists: vi.fn(() => false), rename: vi.fn(), createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => '') })),
     },
-    emit: vi.fn(),
-    ...over,
-  };
-}
+    emit: () => {},
+  } as never;
 
-describe('installer', () => {
-  it('isInstalled(flatpak) uses flatpak info', () => {
-    const d = deps();
-    expect(createInstaller(d).isInstalled(flatpakEntry as any)).toBe(true);
-    expect(d.run).toHaveBeenCalledWith('flatpak', ['info', '--', 'com.discordapp.Discord']);
+  const winEntry = { id: 'ff', name: 'Firefox', sources: [
+    { platform: 'win32', runnerType: 'winget', installSource: 'Mozilla.Firefox', launchTarget: 'C:/ff.exe' },
+  ] } as never;
+
+  it('installs through the runner for this platform', async () => {
+    calls.length = 0;
+    const res = await createInstaller(deps).install(winEntry);
+    expect(res).toEqual({ ok: true });
+    expect(calls[0][0]).toBe('winget');
   });
-  it('install(flatpak) runs install, emits progress with the entry id, returns ok', async () => {
-    const d = deps();
-    const res = await createInstaller(d).install(flatpakEntry as any);
-    expect(res.ok).toBe(true);
-    expect(d.emit).toHaveBeenCalledWith(expect.objectContaining({ id: 'discord', percent: 50 }));
+
+  it('throws NotImplementedError for a runnerType the registry does not know', async () => {
+    const bogus = { id: 'b', name: 'B', sources: [
+      { platform: 'win32', runnerType: 'carrier-pigeon', installSource: 'x' },
+    ] } as never;
+    await expect(createInstaller(deps).install(bogus)).rejects.toThrow(NotImplementedError);
   });
-  it('install(appimage) threads entry.sha256 through to the download path and resolves ok', async () => {
-    const d = deps({
-      appImage: {
-        fetch: vi.fn(async () => ({ ok: true, status: 200, contentLength: 100, body: body([new Uint8Array(50), new Uint8Array(50)]), url: 'https://x/app.AppImage' })),
-        ensureDir: vi.fn(),
-        writeChunk: vi.fn(),
-        chmod: vi.fn(),
-        remove: vi.fn(),
-        exists: vi.fn(() => false),
-        createHash: vi.fn(() => ({ update: vi.fn(), digest: vi.fn(() => 'abc123') })),
-      },
-    });
-    const res = await createInstaller(d).install(appImageEntry as any);
-    expect(res.ok).toBe(true);
-    expect(d.appImage.createHash).toHaveBeenCalled();
-    expect(d.appImage.chmod).toHaveBeenCalledWith(expect.stringContaining('OBS Studio.AppImage'), 0o755);
+
+  it('reports not-available rather than throwing when no source matches', async () => {
+    // The whole point of the change: on a Mac, a Linux-only app is a KNOWN STATE, not an
+    // error. Throwing here would force the renderer to try-and-catch to ask a question it
+    // should be able to answer from data before rendering a button at all.
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin' } as never;
+    const res = await createInstaller(macDeps).install(linuxOnly);
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { error?: string }).error).toMatch(/not available/i);
   });
-  it('install(web) throws not-installable', async () => {
-    await expect(createInstaller(deps()).install(webEntry as any)).rejects.toThrow(/not installable/i);
+
+  it('passes launchTarget through to the runner', () => {
+    const spawned: Array<[string, string[]]> = [];
+    const d = { ...(deps as object), spawn: (c: string, a: string[]) => { spawned.push([c, a]); return {}; } } as never;
+    createInstaller(d).launch(winEntry);
+    expect(spawned[0][0]).toBe('C:/ff.exe');
   });
-  it('install throws NotImplementedError on non-linux', async () => {
-    await expect(createInstaller(deps({ platform: 'darwin' })).install(flatpakEntry as any)).rejects.toThrow(NotImplementedError);
+
+  it('isInstalled returns false (never throws) when no source matches this platform', () => {
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin' } as never;
+    expect(createInstaller(macDeps).isInstalled(linuxOnly)).toBe(false);
+  });
+
+  it('uninstall reports not-available rather than throwing when no source matches', async () => {
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin' } as never;
+    const res = await createInstaller(macDeps).uninstall(linuxOnly);
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { error?: string }).error).toMatch(/not available/i);
+  });
+
+  // `update` is the fifth verb — every runner implements it (flatpak/appimage/winget/brew all
+  // have their own update tests) but until now nothing dispatched to it, so a stale install had
+  // no path forward inside Loadkit at all. Same resolve-and-delegate shape as install/uninstall.
+  it('updates through the runner for this platform', async () => {
+    calls.length = 0;
+    const res = await createInstaller(deps).update(winEntry);
+    expect(res).toEqual({ ok: true });
+    expect(calls[0][0]).toBe('winget');
+  });
+
+  it('update reports not-available rather than throwing when no source matches', async () => {
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin' } as never;
+    const res = await createInstaller(macDeps).update(linuxOnly);
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { error?: string }).error).toMatch(/not available/i);
+  });
+
+  it('update throws NotImplementedError for a runnerType the registry does not know', async () => {
+    const bogus = { id: 'b', name: 'B', sources: [
+      { platform: 'win32', runnerType: 'carrier-pigeon', installSource: 'x' },
+    ] } as never;
+    await expect(createInstaller(deps).update(bogus)).rejects.toThrow(NotImplementedError);
+  });
+
+  it('launch no-ops (does not throw, does not spawn) when no source matches this platform', () => {
+    const spawned: Array<[string, string[]]> = [];
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin', spawn: (c: string, a: string[]) => { spawned.push([c, a]); return {}; } } as never;
+    expect(() => createInstaller(macDeps).launch(linuxOnly)).not.toThrow();
+    expect(spawned).toEqual([]);
   });
 });

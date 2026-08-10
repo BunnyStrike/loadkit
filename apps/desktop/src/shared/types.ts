@@ -16,10 +16,29 @@ export type DeviceClassSlug =
 
 export interface PlatformInfo {
   os: OSPlatform;
+  /** `process.platform` verbatim, alongside the friendlier `os` above. Both are needed and
+   *  neither is derivable from the other without lying: `os` is a three-value UI vocabulary
+   *  (`toOS` maps everything that isn't darwin/win32 to 'linux'), while `sources[].platform` in
+   *  the catalog is keyed on Node's own values. The renderer needs THIS one to ask
+   *  `resolveSource(entry, platform)` the same question the dispatcher asks — round-tripping
+   *  through `os` would answer 'linux' on a FreeBSD box that has no Linux source at all. */
+  nodePlatform: NodeJS.Platform;
   isSteamDeck: boolean;
   isGameMode: boolean;
   deviceClass: DeviceClassSlug;
   screen: { width: number; height: number };
+}
+
+/** One platform-specific way to get an app installed. `runnerType` is a string, not a
+ *  literal union: it is wire data keyed against the runner registry (installer/registry.ts)
+ *  at dispatch time, not validated by the type system — an unknown value is a data problem
+ *  (NotImplementedError), not a type error. */
+export interface AppSource {
+  platform: NodeJS.Platform;
+  runnerType: string;
+  installSource: string;
+  sha256?: string;
+  launchTarget?: string;
 }
 
 export interface AppEntry {
@@ -29,9 +48,10 @@ export interface AppEntry {
   category: string;
   subCategory?: string;
   art: Partial<Record<AssetKind, ResolvedAsset>>;
-  runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
-  installSource?: string;
-  sha256?: string;
+  // The legacy top-level runnerType/installSource/sha256 triple is gone — Task 7's migration
+  // folded every catalog row into `sources[]` and the feed stopped emitting the old shape.
+  // `resolveSource` in installer/index.ts reads ONLY `sources`.
+  sources?: AppSource[];
 }
 
 export interface Session {
@@ -64,6 +84,7 @@ export interface LoadkitApi {
   isInstalled(entry: AppEntry): Promise<boolean>;
   installApp(entry: AppEntry): Promise<InstallResult>;
   uninstallApp(entry: AppEntry): Promise<void>;
+  updateApp(entry: AppEntry): Promise<InstallResult>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
   onGamepadIntent(cb: (intent: NavIntent) => void): () => void;

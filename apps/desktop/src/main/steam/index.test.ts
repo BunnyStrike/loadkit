@@ -23,6 +23,7 @@ function fakeDeps() {
   return {
     platform: 'linux' as NodeJS.Platform,
     loadkitExe: '/opt/Loadkit',
+    home: '/home/deck',
     root: '/steam',
     users: [
       { id: '1', configDir: '/steam/userdata/1/config', shortcutsVdf: '/steam/userdata/1/config/shortcuts.vdf', gridDir: '/steam/userdata/1/config/grid' },
@@ -55,6 +56,23 @@ describe('SteamService.addToSteam', () => {
     // artwork written into both grid dirs
     expect(d.written.some((p) => p.startsWith('/steam/userdata/1/config/grid/'))).toBe(true);
     expect(d.written.some((p) => p.startsWith('/steam/userdata/2/config/grid/'))).toBe(true);
+  });
+
+  // End-to-end guard for the bug this branch exists to fix: an installed app must get a
+  // shortcut that launches the APP. Asserting on the bytes actually written to shortcuts.vdf
+  // (not on steamLaunchSpec's return) is what makes this catch a regression anywhere in the
+  // add path, including a caller that forgets to thread `home` through.
+  it('an installed flatpak app gets a shortcut that launches the app, not a browser', async () => {
+    const d = fakeDeps();
+    const svc = createSteamService(d);
+    const prism = { ...entry, id: 'prism', name: 'Prism Launcher',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: 'org.prismlauncher.PrismLauncher' }] };
+    await svc.addToSteam(prism);
+    const written = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!) as ShortcutsObject;
+    const sc = written.shortcuts.find((s) => s.AppName === 'Prism Launcher')!;
+    expect(sc.LaunchOptions).toBe('run -- org.prismlauncher.PrismLauncher');
+    expect(sc.LaunchOptions).not.toContain('com.google.Chrome');
+    expect(sc.LaunchOptions).not.toContain('https://netflix.com');
   });
 
   it('a corrupt user vdf is skipped with a warning; other users still succeed', async () => {
@@ -108,6 +126,26 @@ describe('SteamService.refreshArtwork', () => {
     await svc.refreshArtwork([{ ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } }]);
     expect(d.written.some((p) => /^\/steam\/userdata\/1\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
     expect(d.written.some((p) => /^\/steam\/userdata\/2\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
+  });
+
+  // `installSource` is an unvalidated free-text field in the catalog, so an operator CAN
+  // publish a flatpak entry without one. steamLaunchSpec fails closed on it (correct), which
+  // means refreshArtwork — called at startup over the WHOLE catalog — must not let one bad
+  // row abort art repair for every other app.
+  it('skips an entry whose launch spec cannot be built, and still repairs the others', async () => {
+    const d = fakeDeps();
+    // Both already added, broken one FIRST so a thrown spec would abort before Netflix.
+    d.files.set('/steam/userdata/1/config/shortcuts.vdf', serialize({ shortcuts: [
+      { AppName: 'Broken App', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+      { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
+    ] }));
+    const broken = { ...entry, id: 'broken', name: 'Broken App',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '' }] };
+    const netflix = { ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } };
+    const svc = createSteamService(d);
+    const warnings = await svc.refreshArtwork([broken, netflix]);
+    expect(warnings.some((w) => w.includes('Broken App'))).toBe(true);
+    expect(d.written.some((p) => /^\/steam\/userdata\/1\/config\/grid\/\d+\.jpg$/.test(p))).toBe(true);
   });
 
   // The rule that must not be broken: refreshArtwork repairs art for shortcuts the user already
@@ -181,6 +219,22 @@ describe('SteamService.refreshArtwork', () => {
     const first = d.written.length;
     await svc.refreshArtwork([withArt]);
     expect(d.written.length).toBe(first);
+  });
+});
+
+describe('SteamService.removeFromSteam', () => {
+  // Being unable to REMOVE a shortcut is the worst outcome of failing closed: the user is
+  // stuck with a broken entry in their Steam library and no way back. Removal keys off the
+  // AppName, so it does not need the launch spec at all — only the art cleanup does.
+  it('removes the shortcut even when the launch spec cannot be built', async () => {
+    const d = fakeDeps();
+    withExistingShortcut(d, '1', 'Broken App');
+    const broken = { ...entry, id: 'broken', name: 'Broken App',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '' }] };
+    const svc = createSteamService(d);
+    await svc.removeFromSteam(broken);
+    const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!) as ShortcutsObject;
+    expect(obj.shortcuts.some((s) => s.AppName === 'Broken App')).toBe(false);
   });
 });
 

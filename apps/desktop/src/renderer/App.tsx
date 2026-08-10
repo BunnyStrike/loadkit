@@ -36,7 +36,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [family, setFamily] = useState<GlyphFamily>('generic');
-  const setPlatform = useSetAtom(platformAtom);
+  const [platform, setPlatform] = useAtom(platformAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
   const theme = useAtomValue(themeAtom);
@@ -120,7 +120,10 @@ export function App() {
             query={query} favorites={favorites} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
         )}
         {route.name === 'detail' && (
-          <Detail entry={route.entry} onBack={() => setRoute({ name: 'library' })}
+          // `nodePlatform` is process.platform as reported by the main process (IPC
+          // getPlatformInfo). Detail resolves the entry's install source against it — the same
+          // question installer/index.ts asks — instead of assuming Linux.
+          <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'library' })}
             favorited={favorites.includes(route.entry.id)}
             onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
         )}

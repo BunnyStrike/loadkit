@@ -36,6 +36,14 @@ export async function fetchLiveCatalog(
   const res = await doFetch(url, { signal: AbortSignal.timeout(deps.timeoutMs ?? TIMEOUT_MS) });
   if (!res.ok) throw new Error(`loadkit catalog ${res.status}`);
   const body: unknown = await res.json();
+  // The feed fails OPEN on its own errors (a missing table after a skipped migration, a DB
+  // outage) — it answers 200 with an empty apps list rather than 500ing. Without this flag that
+  // response is byte-identical to a genuinely empty catalog, so loadCatalog would cache it for
+  // 30 minutes and never reach the bundled seed: every client's library goes blank while the
+  // server looks healthy. `degraded` is the feed's own signal that its answer isn't an answer.
+  if ((body as { degraded?: unknown })?.degraded === true) {
+    throw new Error('loadkit catalog: feed reported itself degraded');
+  }
   const apps = (body as { apps?: unknown })?.apps;
   if (!Array.isArray(apps)) throw new Error('loadkit catalog: no apps array');
   return apps as AppEntry[];

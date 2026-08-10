@@ -115,7 +115,7 @@ function buildSteamService() {
     : [];
   const run = (cmd: string, args: string[]) => spawnSync(cmd, args);
   return createSteamService({
-    platform, loadkitExe: app.getPath('exe'), root, users,
+    platform, loadkitExe: app.getPath('exe'), home, root, users,
     chromePresent: platform === 'linux' ? detectChromeFlatpak(run) : false,
     readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
     writeFile: (p, b) => writeFileSync(p, b),
@@ -133,6 +133,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
   return createInstaller({
     platform: process.platform,
     home: os.homedir(),
+    env: process.env,
     run: (c, a) => spawnSync(c, a),
     spawnStream: (c, a) => {
       const child = spawn(c, a);
@@ -141,10 +142,11 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           child.stdout?.on('data', (d) => cb(String(d)));
           child.stderr?.on('data', (d) => cb(String(d)));
         },
-        onClose: (cb) => {
-          child.on('close', (code) => cb(code));
-          child.on('error', (err) => { console.error('[loadkit] install spawn error', err); cb(null); });
-        },
+        // A spawn-level failure (missing binary, EACCES) goes to onError, NOT to onClose with a
+        // null code: the runner needs the error itself to say "Flatpak isn't installed on this
+        // system" instead of reporting an exit code for a process that never started.
+        onError: (cb) => { child.on('error', (err) => { console.error('[loadkit] install spawn error', err); cb(err); }); },
+        onClose: (cb) => { child.on('close', (code) => cb(code)); },
       };
     },
     spawn: (c, a, o) => spawn(c, a, o),
@@ -168,6 +170,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
       chmod: (p, mode) => chmodSync(p, mode),
       remove: (p) => { if (existsSync(p)) rmSync(p); },
       exists: existsSync,
+      rename: (from, to) => renameSync(from, to),
       createHash: () => {
         const h = createHash('sha256');
         return { update: (c: Uint8Array) => { h.update(Buffer.from(c)); }, digest: () => h.digest('hex') };
@@ -801,6 +804,9 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry)
     );
     ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
+    ipcMain.handle('loadkit:updateApp', (e, entry) =>
+      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
+    );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
     const { auth, library } = buildAuthAndLibrary();
     ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => auth.signIn(email, password));

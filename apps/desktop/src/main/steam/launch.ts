@@ -1,4 +1,8 @@
+import { dirname, sep } from 'node:path';
 import type { AppEntry } from '../../shared/types';
+import { appImagePath } from '../installer/appimage';
+import { assertFlatpakId } from '../installer/flatpak';
+import { resolveSource } from '../installer/index';
 
 export class NotImplementedError extends Error {
   constructor(platform: string) {
@@ -14,11 +18,48 @@ function chromeKioskArgs(url: string): string[] {
     'com.google.Chrome', '--kiosk', '--start-fullscreen', url];
 }
 
-export function steamLaunchSpec(entry: AppEntry, platform: NodeJS.Platform): { exe: string; launchOptions: string } {
-  if (platform === 'linux') {
-    return { exe: '/usr/bin/flatpak', launchOptions: chromeKioskArgs(entry.url).join(' ') };
+// Which command Steam should run for a shortcut. Dispatches on the entry's resolved source for
+// THIS platform, because an installed app (flatpak/appimage) and a web entry need completely
+// different shortcuts: before this branch existed every entry got the Chrome-kiosk spec, so
+// adding an installed app to Steam wrote a shortcut that opened a browser at entry.url instead
+// of the app.
+//
+// Goes through `resolveSource` (the same dispatcher `installer/index.ts` uses) rather than
+// reading a top-level runnerType/installSource off `entry` — Task 7 removed those fields from
+// the feed entirely, folding every app into `sources[]`. Reading `resolveSource` here instead
+// of duplicating its logic is what keeps this file honest as sources[] grows more platforms.
+//
+// `home` is only used by the appimage branch (AppImages live under ~/Applications).
+export function steamLaunchSpec(
+  entry: AppEntry,
+  platform: NodeJS.Platform,
+  home: string,
+): { exe: string; launchOptions: string; startDir: string } {
+  if (platform !== 'linux') throw new NotImplementedError(platform);
+
+  const source = resolveSource(entry, platform);
+
+  if (source?.runnerType === 'flatpak') {
+    const id = source.installSource;
+    // Fail closed. Falling back to the Chrome spec is the original bug, and a shortcut that
+    // silently opens a browser is worse than a visible error the operator can act on.
+    if (!id) throw new Error(`flatpak entry "${entry.id}" has no installSource`);
+    assertFlatpakId(id);
+    // Same argv as runFlatpak() so the Steam shortcut and the in-app launch can't drift.
+    return { exe: '/usr/bin/flatpak', launchOptions: `run -- ${id}`, startDir: '/usr/bin/' };
   }
-  throw new NotImplementedError(platform);
+
+  if (source?.runnerType === 'appimage') {
+    // appImagePath sanitizes the (catalog-supplied) name and verifies containment.
+    const path = appImagePath(entry.name, home);
+    return { exe: path, launchOptions: '', startDir: dirname(path) + sep };
+  }
+
+  return {
+    exe: '/usr/bin/flatpak',
+    launchOptions: chromeKioskArgs(entry.url).join(' '),
+    startDir: '/usr/bin/',
+  };
 }
 
 export function launchExternal(

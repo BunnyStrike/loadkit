@@ -2,10 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { expectsController, selectHintMessageKind, shouldShowNoControllerHint } from './noControllerHint';
 import type { PlatformInfo } from '@shared/types';
 
-const desktop: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
-const gameMode: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: true, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
-const steamMachine: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'steam-machine', screen: { width: 3840, height: 2160 } };
-const deckLcd: PlatformInfo = { os: 'linux', isSteamDeck: true, isGameMode: false, deviceClass: 'steamdeck-lcd', screen: { width: 1280, height: 800 } };
+const desktop: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
+const gameMode: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: true, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
+const steamMachine: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'steam-machine', screen: { width: 3840, height: 2160 } };
+const deckLcd: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: true, isGameMode: false, deviceClass: 'steamdeck-lcd', screen: { width: 1280, height: 800 } };
 
 describe('expectsController', () => {
   it('is true under Steam Game Mode regardless of device class', () => {

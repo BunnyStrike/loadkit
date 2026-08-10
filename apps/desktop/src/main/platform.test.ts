@@ -21,6 +21,16 @@ describe('detectPlatform', () => {
     expect(info.os).toBe('macos');
     expect(info.isSteamDeck).toBe(false);
   });
+  it('carries process.platform through verbatim as nodePlatform', () => {
+    // This is what the renderer resolves `sources[].platform` against (Detail.tsx). `os` is a
+    // lossy three-value UI vocabulary — everything that is not darwin/win32 becomes 'linux', so
+    // deriving the Node platform back out of it would answer 'linux' for a machine that has no
+    // Linux source at all.
+    expect(detectPlatform('win32', {}, [] as any, display, null).nodePlatform).toBe('win32');
+    expect(detectPlatform('darwin', {}, [] as any, display, null).nodePlatform).toBe('darwin');
+    expect(detectPlatform('freebsd', {}, [] as any, display, null))
+      .toMatchObject({ os: 'linux', nodePlatform: 'freebsd' });
+  });
 });
 
 describe('detectDeviceClass', () => {

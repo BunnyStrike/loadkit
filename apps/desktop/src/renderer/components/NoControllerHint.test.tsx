@@ -7,8 +7,8 @@ import { platformAtom } from '../input/inputMode';
 import type { PlatformInfo } from '@shared/types';
 import type { GamepadPollerStatus } from '../input/GamepadPoller';
 
-const gameMode: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: true, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
-const desktop: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
+const gameMode: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: true, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
+const desktop: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
 
 const DISCONNECTED: GamepadPollerStatus = { connected: false, padCount: 0, nonStandard: false, hasInput: false };
 // Pad visible, but silent — the Steam Machine failure mode: Steam Input exposes multiple
