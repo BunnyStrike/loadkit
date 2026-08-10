@@ -1068,11 +1068,24 @@ function buildAndGuardArgs(deps: RunDeps, statusPath: string, cacheWarmed: boole
   return { ok: true, args };
 }
 
-/** missingRequiredFlags, guarded. It is a pure function over an argv, but that argv comes from an
- *  injected `buildArgs` and can be an exotic array-like whose own `indexOf` throws (fix round 4's
- *  Minor, in a new place). A throw here would escape with the window already destroyed; failing
- *  closed to "everything is missing" refuses the spawn instead, which is the same verdict any of
- *  the other guards would reach about an argv nobody can inspect. */
+/** missingRequiredFlags, wrapped. `args` comes from an injected `buildArgs` and can be an exotic
+ *  array-like whose own `indexOf` throws, and a throw on this path would escape with the window
+ *  already destroyed.
+ *
+ *  THIS CATCH IS CURRENTLY UNREACHABLE, and saying so is the point (fix round 3, Minor 2 — the
+ *  previous version of this comment claimed the catch was what produced the fail-closed verdict,
+ *  which was false, and an inaccurate comment above a passing test is exactly how the original
+ *  missing-`--ladder` defect survived seven tasks). `missingRequiredFlags` reaches the argv only
+ *  through `argvFlagValue`, which has its own try/catch and already answers `undefined` for a flag
+ *  it cannot inspect — so a hostile `indexOf` is swallowed a layer below and every flag is reported
+ *  missing, which is the same fail-closed verdict, reached without this catch. Replacing the body
+ *  below with a `throw` leaves the suite green; that was measured, not assumed.
+ *
+ *  Kept anyway, on the same terms as this module's other structurally-unreachable guards (see
+ *  startBenchmark's isPersistableIntent check and evidenceCollision's undefined branch): it depends
+ *  on a try/catch in a DIFFERENT module staying where it is, and that is a cross-module invariant
+ *  nothing here enforces. The fallback value is deliberately identical to what `argvFlagValue`'s own
+ *  guard produces, so the two layers cannot disagree about the verdict. */
 function safeMissingRequiredFlags(args: unknown): string[] {
   try {
     return missingRequiredFlags(args);
@@ -1080,6 +1093,58 @@ function safeMissingRequiredFlags(args: unknown): string[] {
     console.error('[loadkit] could not inspect the rigbench argv for required flags:', describeError(err));
     return [...REQUIRED_GAMERUN_FLAGS];
   }
+}
+
+/** The argv for a measured run that HAS earned `--cache-warmed`, or — if anything about the rebuilt
+ *  one is unusable — the conservative argv that was already built and guarded before the warm-up ran.
+ *
+ *  WHY IT REBUILDS AT ALL rather than appending `--cache-warmed` to the argv already checked:
+ *  `buildArgs` is an injected dependency, free to return something completely different for a
+ *  different option. The argv that gets spawned must be the argv that was guarded.
+ *
+ *  WHY IT FALLS BACK RATHER THAN ABORTING (fix round 3, Minor 1). Every other guard in this module
+ *  degrades gracefully — skip the warm-up, measure without the claim — and this one used to take the
+ *  harshest action available, `recoverAfterFailedLaunch`, AFTER a completed warm-up and a full game
+ *  launch. The user waited roughly twice as long and got nothing. But a perfectly good argv is
+ *  sitting right here: `fallback` passed the same gate, is correctly isolated from the warm-up's
+ *  evidence paths, and makes no claim it hasn't earned. Spawning it yields a valid measured run
+ *  minus the `--cache-warmed` flag, which marks the aggregate invalid — the module's standard "we
+ *  cannot honestly assert this" degradation, and strictly better than no run at all.
+ *
+ *  Note the asymmetry with the warm-up's own isolation check, which DOES refuse: there, a collision
+ *  would seal cold throwaway passes into the real index (evidence poisoned). Here it would put real,
+ *  warm evidence into the throwaway store (evidence lost, nothing corrupted). Losing a claim beats
+ *  losing a capture, and both beat publishing something false. */
+function warmedArgsOrFallback(
+  deps: RunDeps,
+  statusPath: string,
+  fallback: string[],
+  warmupEvidence: EvidencePaths | null,
+): string[] {
+  const rebuilt = buildAndGuardArgs(deps, statusPath, true);
+  if (!rebuilt.ok) {
+    console.warn(
+      `[loadkit] the warm-up completed but the rigbench argv could not be rebuilt to claim it (${rebuilt.error}) —`,
+      'measuring with the already-verified argv instead, so this run\'s aggregate will be marked invalid',
+    );
+    return fallback;
+  }
+  const collision = warmupEvidence ? evidenceCollision(warmupEvidence, evidencePathsOf(rebuilt.args)) : null;
+  if (collision !== null) {
+    console.warn(
+      `[loadkit] the cache-warmed argv's ${collision} is the same as the discarded warm-up's, so this run's evidence would land in the throwaway store —`,
+      'measuring with the already-verified argv instead, so this run\'s aggregate will be marked invalid',
+    );
+    return fallback;
+  }
+  if (!argvClaimsCacheWarmed(rebuilt.args)) {
+    // Claiming LESS than happened is only a warning: the aggregate is merely marked invalid, and
+    // throwing away a whole capture (minutes, plus a game launch) over a conservative argv would
+    // cost the user far more than it protects them from. The reverse — claiming MORE — is refused
+    // outright inside guardArgv.
+    console.warn('[loadkit] the warm-up completed but the rigbench argv does not pass --cache-warmed — this run\'s aggregate will be marked invalid');
+  }
+  return rebuilt.args;
 }
 
 /** Recovery path shared by every "the window is already destroyed but the run never actually
@@ -1335,33 +1400,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
     ? await runWarmupPass(deps, baseIntent, recipeId, evidencePathsOf(built.args))
     : NO_WARMUP;
 
-  if (warm.cacheWarmed) {
-    // Rebuild WITH the claim, and re-run every guard over the new argv rather than patching
-    // `--cache-warmed` onto the already-checked one: buildArgs is an injected dependency and is
-    // free to return something completely different for a different option — the argv that gets
-    // spawned must be the argv that was checked.
-    built = buildAndGuardArgs(deps, statusPath, true);
-    if (!built.ok) return recoverAfterFailedLaunch(deps, statusPath, built.error);
-    // ...and for the same reason, the isolation comparison is redone against the REBUILT argv (fix
-    // round 2, Minor 2). The dangerous direction here is the mirror image of the warm-up's: a
-    // measured run that writes into the throwaway store would put the real, warm evidence somewhere
-    // nothing ever reads. Lower severity than poisoning the index, and equally cheap to refuse.
-    const rebuiltCollision = warm.evidence ? evidenceCollision(warm.evidence, evidencePathsOf(built.args)) : null;
-    if (rebuiltCollision !== null) {
-      return recoverAfterFailedLaunch(
-        deps, statusPath,
-        `the measured run's ${rebuiltCollision} is the same as the discarded warm-up's — refusing to spawn a run whose evidence would land in the throwaway store`,
-      );
-    }
-    if (!argvClaimsCacheWarmed(built.args)) {
-      // Claiming LESS than happened is only a warning: the aggregate is merely marked invalid, and
-      // throwing away a whole capture (minutes, plus a game launch) over a conservative argv would
-      // cost the user far more than it protects them from. The reverse — claiming MORE — is refused
-      // outright inside buildAndGuardArgs.
-      console.warn('[loadkit] the warm-up completed but the rigbench argv does not pass --cache-warmed — this run\'s aggregate will be marked invalid');
-    }
-  }
-  const args = built.args;
+  const args = warm.cacheWarmed ? warmedArgsOrFallback(deps, statusPath, built.args, warm.evidence) : built.args;
 
   let child: RigbenchChild;
   try {

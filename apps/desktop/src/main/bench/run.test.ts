@@ -1553,10 +1553,17 @@ describe('startBenchmark — refuses an argv rigbench would reject or silently m
     }
   });
 
-  // Reaches safeMissingRequiredFlags's OWN catch specifically (fix round 2, Minor 1). The array's
-  // indexOf answers correctly for --status-file — so argvTargetsStatusPath, which runs first,
-  // PASSES — and throws for every other flag, which is exactly the flag inventory. Without that
-  // asymmetry this test would be a duplicate of round 4's above, passing for its neighbour's reason.
+  // Pins the FLAG-INVENTORY branch specifically (fix round 2, Minor 1). The array's indexOf answers
+  // correctly for --status-file — so argvTargetsStatusPath, which runs first, PASSES — and throws
+  // for every other flag, which is exactly the inventory. Without that asymmetry this would be a
+  // duplicate of round 4's test above, passing for its neighbour's reason.
+  //
+  // CORRECTION (fix round 3, Minor 2): an earlier version of this comment claimed the test reaches
+  // `safeMissingRequiredFlags`'s own catch. It does not — `missingRequiredFlags` touches the argv
+  // only through `argvFlagValue`, which guards itself and returns undefined, so the throw is
+  // swallowed a layer below and every flag reports missing. That IS the behaviour asserted here and
+  // it is worth pinning; the wrapper's catch is unreachable defense-in-depth, and its own doc
+  // comment now says so.
   it('an argv whose indexOf throws only for the flag INVENTORY fails closed to "everything is missing", never propagates', async () => {
     const hostile = argv(STATUS_PATH);
     Object.defineProperty(hostile, 'indexOf', {
@@ -1667,11 +1674,13 @@ describe('startBenchmark — the warm-up can never write into the real evidence 
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
-  // FIX ROUND 2, MINOR 2. buildArgs is injected and free to return different paths for a different
-  // option, so the argv rebuilt WITH --cache-warmed is re-compared against the warm-up's. Wrong
-  // direction (real evidence into the throwaway store), so it refuses rather than silently
-  // publishing nowhere.
-  it('refuses when the argv REBUILT after a successful warm-up would write into the warm-up\'s own store', async () => {
+  // FIX ROUND 2, MINOR 2 + FIX ROUND 3, MINOR 1. buildArgs is injected and free to return different
+  // paths for a different option, so the argv rebuilt WITH --cache-warmed is re-compared against the
+  // warm-up's. But this direction (real evidence into the throwaway store) LOSES evidence rather
+  // than corrupting it, and by this point the user has already waited through a full warm-up and a
+  // game launch — so it falls back to the conservative argv instead of aborting, exactly as every
+  // other "we cannot honestly assert this" case in this module does.
+  it('a colliding REBUILT argv falls back to the verified conservative one — a completed warm-up never costs the whole run', async () => {
     const spawn = autoSpawn([0, 0]);
     const out = await startBenchmark(target, warmupDeps({
       spawn,
@@ -1679,10 +1688,59 @@ describe('startBenchmark — the warm-up can never write into the real evidence 
       buildArgs: (statusPath: string, o: { cacheWarmed: boolean }) =>
         argv(statusPath, { cacheWarmed: o.cacheWarmed, evidence: o.cacheWarmed ? WARMUP_EVIDENCE : MEASURED_EVIDENCE }),
     }));
-    expect(out.kind).toBe('failed');
-    if (out.kind === 'failed') expect(out.error).toMatch(/warm-up/);
-    // Only the warm-up ran; the measured pass never launched into the wrong store.
-    expect(spawn).toHaveBeenCalledTimes(1);
+    // The run HAPPENED — that is the whole point of the fallback.
+    expect(out.kind).toBe('success');
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const measured = spawn.mock.calls[1][1];
+    // ...with the isolated evidence paths...
+    expect(measured[measured.indexOf('--bundles') + 1]).toBe(MEASURED_EVIDENCE.bundles);
+    expect(measured[measured.indexOf('--store') + 1]).toBe(MEASURED_EVIDENCE.store);
+    // ...and WITHOUT the claim, because the argv that would have carried it was rejected.
+    expect(measured).not.toContain('--cache-warmed');
+  });
+
+  it('falls back the same way when the cache-warmed rebuild cannot be guarded at all', async () => {
+    const spawn = autoSpawn([0, 0]);
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs: (statusPath: string, o: { cacheWarmed: boolean }) => {
+        if (o.cacheWarmed) throw new Error('recipe dir vanished');
+        return argv(statusPath);
+      },
+    }));
+    expect(out.kind).toBe('success');
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[1][1]).toEqual(argv(STATUS_PATH));
+  });
+
+  it('falls back when the rebuilt argv is incomplete, rather than losing a capture to a wiring bug', async () => {
+    const spawn = autoSpawn([0, 0]);
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs: (statusPath: string, o: { cacheWarmed: boolean }) => {
+        const full = argv(statusPath, { cacheWarmed: o.cacheWarmed });
+        if (!o.cacheWarmed) return full;
+        const i = full.indexOf('--ladder');
+        return [...full.slice(0, i), ...full.slice(i + 2)];
+      },
+    }));
+    expect(out.kind).toBe('success');
+    expect(spawn.mock.calls[1][1]).toEqual(argv(STATUS_PATH));
+  });
+
+  // The fallback must never become a way to smuggle the claim through: it is the argv built with
+  // cacheWarmed:false, which guardArgv already refused to let carry --cache-warmed.
+  it('the fallback argv can never itself claim --cache-warmed', async () => {
+    const spawn = autoSpawn([0, 0]);
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs: (statusPath: string, o: { cacheWarmed: boolean }) =>
+        o.cacheWarmed
+          ? argv(statusPath, { cacheWarmed: true, evidence: WARMUP_EVIDENCE }) // colliding -> rejected
+          : argv(statusPath),
+    }));
+    expect(out.kind).toBe('success');
+    expect(spawn.mock.calls[1][1]).not.toContain('--cache-warmed');
   });
 
   it('runs the warm-up when both are genuinely separate — the guard refuses collision, not warm-ups', async () => {
