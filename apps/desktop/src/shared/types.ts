@@ -77,6 +77,7 @@ export interface LoadkitApi {
   isInstalled(entry: AppEntry): Promise<boolean>;
   installApp(entry: AppEntry): Promise<InstallResult>;
   uninstallApp(entry: AppEntry): Promise<void>;
+  updateApp(entry: AppEntry): Promise<InstallResult>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
   onGamepadIntent(cb: (intent: NavIntent) => void): () => void;

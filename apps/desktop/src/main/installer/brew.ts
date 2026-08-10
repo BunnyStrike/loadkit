@@ -59,6 +59,14 @@ function runBrew(run: Run, args: string[]): { status: number | null } {
 //   as valid, costs nothing, and guards against "ask mode" becoming default-blocking in a
 //   future Homebrew version. `uninstall` has no such flag (confirmed: not in its help
 //   output) so none is passed.
+//
+// Task 9 re-ran the full lifecycle (list/install/list/upgrade/uninstall/list) against
+// Homebrew 6.0.15 using the actual cask this feature ships for — `prismlauncher` — not just
+// the throwaway casks above. Every verb matched what's documented here: install/uninstall/
+// upgrade all exited 0, `upgrade` on an already-current cask was the same no-op-success as
+// ghostty, and the post-uninstall `list --cask` again exited 1 with no leftover app in
+// /Applications or Caskroom. The one thing that did NOT hold for prismlauncher is `launch`
+// (see the comment on launchBrew below) — the CLI verbs are fine, the display-name guess isn't.
 
 export function isBrewInstalled(token: string, run: Run): boolean {
   assertCaskToken(token);
@@ -87,13 +95,18 @@ export function updateBrew(token: string, run: Run): Promise<InstallResult> {
 
 // `open -a <name>` resolves by app/display name via macOS LaunchServices, not by cask
 // token. `target.launchTarget` is the trustworthy override; when absent we fall back to
-// `target.installSource` (the cask token) as a GUESS — it happens to equal the .app bundle
-// name for many casks (e.g. `prismlauncher` -> a bundle LaunchServices resolves), but it is
-// WRONG whenever a cask's bundle name differs from its token (common — tokens are
-// kebab-cased, bundle names often are not). Unlike winget (which refuses outright when it
-// has no reliable path), we fall back rather than throw: on macOS a guess that's right most
-// of the time beats no launch capability at all. `launchTarget` is how a catalog entry
-// overrides a wrong guess.
+// `target.installSource` (the cask token) as a GUESS. Task 9's hardware verification proved
+// the guess is WRONG for prismlauncher itself — the exact cask this feature ships for
+// first: `open -a prismlauncher` fails ("Unable to find application named 'prismlauncher'",
+// exit 1) because the cask's real bundle name is "Prism Launcher" (with a space), while
+// `open -a "Prism Launcher"` correctly resolves and launches it. (An earlier version of this
+// comment claimed the opposite — that prismlauncher was a case where the guess worked. It
+// was never run; this is the corrected, verified account.) Tokens are kebab-cased and bundle
+// names often are not, so the guess being wrong is the common case, not the exception. Unlike
+// winget (which refuses outright when it has no reliable path), we fall back rather than
+// throw: a guess that's sometimes right still beats no launch capability at all. But this
+// means Prism's own catalog source entry (authored separately, after this ships) MUST set
+// `launchTarget: "Prism Launcher"` — leaving it unset will silently break the Play button.
 export function launchBrew(target: RunnerTarget, spawn: Spawn): void {
   const appName = target.launchTarget ?? target.installSource;
   const child = spawn('open', ['-a', appName], { detached: true, stdio: 'ignore' });

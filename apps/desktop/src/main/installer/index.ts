@@ -80,6 +80,11 @@ export function createInstaller(deps: InstallerDeps) {
       if (!d) return NOT_AVAILABLE;
       return d.runner.uninstall(d.target, runnerDepsFor(entry.id));
     },
+    async update(entry: AppEntry): Promise<InstallResult> {
+      const d = resolve(entry);
+      if (!d) return NOT_AVAILABLE;
+      return d.runner.update(d.target, runnerDepsFor(entry.id));
+    },
     launch(entry: AppEntry): void {
       const d = resolve(entry);
       if (!d) return; // not-available is a no-op here, same state as everywhere else

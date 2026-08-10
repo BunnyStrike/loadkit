@@ -14,6 +14,7 @@ const api: LoadkitApi = {
   isInstalled: (entry) => ipcRenderer.invoke('loadkit:isInstalled', entry),
   installApp: (entry) => ipcRenderer.invoke('loadkit:installApp', entry),
   uninstallApp: (entry) => ipcRenderer.invoke('loadkit:uninstallApp', entry),
+  updateApp: (entry) => ipcRenderer.invoke('loadkit:updateApp', entry),
   launchApp: (entry) => ipcRenderer.invoke('loadkit:launchApp', entry),
   onInstallProgress: (cb) => {
     const listener = (_e: unknown, p: InstallProgress) => cb(p);

@@ -277,6 +277,9 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry)
     );
     ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
+    ipcMain.handle('loadkit:updateApp', (e, entry) =>
+      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
+    );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
     const { auth, library } = buildAuthAndLibrary();
     ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => auth.signIn(email, password));

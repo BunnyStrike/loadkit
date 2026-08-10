@@ -104,6 +104,33 @@ describe('installer dispatch', () => {
     expect((res as { error?: string }).error).toMatch(/not available/i);
   });
 
+  // `update` is the fifth verb — every runner implements it (flatpak/appimage/winget/brew all
+  // have their own update tests) but until now nothing dispatched to it, so a stale install had
+  // no path forward inside Loadkit at all. Same resolve-and-delegate shape as install/uninstall.
+  it('updates through the runner for this platform', async () => {
+    calls.length = 0;
+    const res = await createInstaller(deps).update(winEntry);
+    expect(res).toEqual({ ok: true });
+    expect(calls[0][0]).toBe('winget');
+  });
+
+  it('update reports not-available rather than throwing when no source matches', async () => {
+    const linuxOnly = { id: 'l', name: 'L', sources: [
+      { platform: 'linux', runnerType: 'flatpak', installSource: 'org.x.Y' },
+    ] } as never;
+    const macDeps = { ...(deps as object), platform: 'darwin' } as never;
+    const res = await createInstaller(macDeps).update(linuxOnly);
+    expect(res).toMatchObject({ ok: false });
+    expect((res as { error?: string }).error).toMatch(/not available/i);
+  });
+
+  it('update throws NotImplementedError for a runnerType the registry does not know', async () => {
+    const bogus = { id: 'b', name: 'B', sources: [
+      { platform: 'win32', runnerType: 'carrier-pigeon', installSource: 'x' },
+    ] } as never;
+    await expect(createInstaller(deps).update(bogus)).rejects.toThrow(NotImplementedError);
+  });
+
   it('launch no-ops (does not throw, does not spawn) when no source matches this platform', () => {
     const spawned: Array<[string, string[]]> = [];
     const linuxOnly = { id: 'l', name: 'L', sources: [
