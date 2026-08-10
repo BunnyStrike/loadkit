@@ -585,6 +585,11 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     expect(out.kind).toBe('failed');
   });
 
+  // This test reaches argvTargetsStatusPath's OWN try/catch, and must keep doing so — that is why
+  // the status-path check is FIRST in guardArgv (fix round 2, Minor 1: after round 1 added the
+  // required-flags guard ahead of it, this started passing because safeMissingRequiredFlags
+  // short-circuited, and round 4's actual guard could have been deleted with the suite still green).
+  // If the ordering in guardArgv ever changes, this test stops testing what it says it tests.
   it('FIX ROUND 4 — an argv whose own indexOf throws is refused, not propagated: the inspection sat OUTSIDE buildArgs\'s try, with the window already destroyed', async () => {
     const spawn = vi.fn();
     const createWindow = vi.fn();
@@ -594,6 +599,15 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     expect(spawn).not.toHaveBeenCalled();
     expect(createWindow).toHaveBeenCalledTimes(1); // the window is given back, not stranded
     expect(out.kind).toBe('failed');
+    // Names the STATUS-PATH problem and NOTHING ELSE. The `not.toContain('--ladder')` is the
+    // discriminating half: `--status-file` is itself one of the required flags, so a
+    // fail-closed-to-"everything is missing" verdict from safeMissingRequiredFlags would also
+    // mention it — and this test would pass while testing its neighbour. The flag-inventory message
+    // lists every required flag; the status-path message lists none of the others.
+    if (out.kind === 'failed') {
+      expect(out.error).toMatch(/--status-file/);
+      expect(out.error).not.toContain('--ladder');
+    }
   });
 });
 
@@ -1539,13 +1553,28 @@ describe('startBenchmark — refuses an argv rigbench would reject or silently m
     }
   });
 
-  it('an argv whose own indexOf throws fails closed to "everything is missing", never propagates', async () => {
-    const hostile = ['gamerun'] as string[];
-    Object.defineProperty(hostile, 'indexOf', { value: () => { throw new Error('exotic array-like'); } });
+  // Reaches safeMissingRequiredFlags's OWN catch specifically (fix round 2, Minor 1). The array's
+  // indexOf answers correctly for --status-file — so argvTargetsStatusPath, which runs first,
+  // PASSES — and throws for every other flag, which is exactly the flag inventory. Without that
+  // asymmetry this test would be a duplicate of round 4's above, passing for its neighbour's reason.
+  it('an argv whose indexOf throws only for the flag INVENTORY fails closed to "everything is missing", never propagates', async () => {
+    const hostile = argv(STATUS_PATH);
+    Object.defineProperty(hostile, 'indexOf', {
+      value: (flag: string) => {
+        if (flag === '--status-file') return Array.prototype.indexOf.call(hostile, flag);
+        throw new Error('exotic array-like');
+      },
+    });
     const spawn = vi.fn();
     const createWindow = vi.fn();
     const out = await startBenchmark(target, fakeDeps({ buildArgs: () => hostile, spawn, createWindow }));
     expect(out.kind).toBe('failed');
+    // Every required flag is reported missing — the fail-closed verdict, not a status-path complaint.
+    if (out.kind === 'failed') {
+      expect(out.error).toContain('--ladder');
+      expect(out.error).toContain('--bundles');
+      expect(out.error).toContain('--store');
+    }
     expect(spawn).not.toHaveBeenCalled();
     expect(createWindow).toHaveBeenCalledTimes(1);
   });
@@ -1591,18 +1620,69 @@ describe('startBenchmark — the warm-up can never write into the real evidence 
     expect(out.kind).toBe('success');
   });
 
-  it('treats "both argvs omit --bundles/--store" as a collision, not as two absent values', async () => {
-    // Both would resolve against the SAME process CWD, which is the very default this whole change
-    // exists to stop relying on. The measured argv is refused first (required-flags guard), so
-    // nothing spawns at all — the strictly safer of the two possible outcomes.
-    const spawn = vi.fn();
+  // FIX ROUND 2, IMPORTANT. Both rows the reviewer probed and confirmed SPAWNING: round 1 put the
+  // required-flags guard on the measured branch only, and the isolation check tested INEQUALITY, so
+  // an absent flag read as "isolated" (`undefined !== '/real/bundles'`). Both argvs now go through
+  // the same gate — guardArgv — so a check added for one pass is a check both passes get.
+  const incompleteWarmupCases: Array<[string, string[]]> = [
+    ['--bundles and --store', ['--bundles', '--store']],
+    ['--bundles', ['--bundles']],
+    ['--store', ['--store']],
+    ['--ladder', ['--ladder']],
+    ['--game', ['--game']],
+    ['--recipes', ['--recipes']],
+  ];
+
+  it.each(incompleteWarmupCases)(
+    'REFUSES TO SPAWN a warm-up argv missing %s — the measured run still goes ahead, uncontaminated',
+    async (_label, flags) => {
+      const spawn = autoSpawn([0]);
+      const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
+      const out = await startBenchmark(target, warmupDeps({
+        spawn,
+        buildArgs,
+        warmup: {
+          buildArgs: (p: string) => flags.reduce((acc, flag) => {
+            const i = acc.indexOf(flag);
+            return i === -1 ? acc : [...acc.slice(0, i), ...acc.slice(i + 2)];
+          }, argv(p, { evidence: WARMUP_EVIDENCE })),
+        },
+      }));
+      // Missing --bundles/--store would have made rigbench write cold throwaway bundles and a
+      // sqlite index into the process CWD; missing --ladder would have made it exit 2 after a full
+      // extra game launch. Neither is allowed to spawn at all.
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(spawn.mock.calls[0][1]).toContain(STATUS_PATH);
+      expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+      expect(out.kind).toBe('success');
+    },
+  );
+
+  it('still refuses a warm-up argv that points --status-file somewhere else — the gate is shared, not duplicated', async () => {
+    const spawn = autoSpawn([0]);
+    await startBenchmark(target, warmupDeps({
+      spawn,
+      warmup: { buildArgs: () => argv('/elsewhere/status.json', { evidence: WARMUP_EVIDENCE }) },
+    }));
+    expect(spawn).toHaveBeenCalledTimes(1);
+  });
+
+  // FIX ROUND 2, MINOR 2. buildArgs is injected and free to return different paths for a different
+  // option, so the argv rebuilt WITH --cache-warmed is re-compared against the warm-up's. Wrong
+  // direction (real evidence into the throwaway store), so it refuses rather than silently
+  // publishing nowhere.
+  it('refuses when the argv REBUILT after a successful warm-up would write into the warm-up\'s own store', async () => {
+    const spawn = autoSpawn([0, 0]);
     const out = await startBenchmark(target, warmupDeps({
       spawn,
-      buildArgs: (statusPath: string) => ['gamerun', '--game', 'x', '--status-file', statusPath, '--recipes', '/r', '--ladder', '/l'],
-      warmup: { buildArgs: (p: string) => ['gamerun', '--game', 'x', '--status-file', p, '--recipes', '/r', '--ladder', '/l'] },
+      // Conservative build is properly isolated; the cache-warmed build is not.
+      buildArgs: (statusPath: string, o: { cacheWarmed: boolean }) =>
+        argv(statusPath, { cacheWarmed: o.cacheWarmed, evidence: o.cacheWarmed ? WARMUP_EVIDENCE : MEASURED_EVIDENCE }),
     }));
-    expect(spawn).not.toHaveBeenCalled();
     expect(out.kind).toBe('failed');
+    if (out.kind === 'failed') expect(out.error).toMatch(/warm-up/);
+    // Only the warm-up ran; the measured pass never launched into the wrong store.
+    expect(spawn).toHaveBeenCalledTimes(1);
   });
 
   it('runs the warm-up when both are genuinely separate — the guard refuses collision, not warm-ups', async () => {
