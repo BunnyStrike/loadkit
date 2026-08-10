@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
-import type { InstallProgress, LoadkitApi, NavIntent } from '../shared/types';
+import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
 
 // window.loadkit.benchmark.{getTarget, start, reattach, dismissResult} (Task 7). Typed against the ONE
@@ -54,6 +54,12 @@ const baseApi: LoadkitApi = {
   getLibrary: () => ipcRenderer.invoke('loadkit:getLibrary'),
   toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
+  getUpdateStatus: () => ipcRenderer.invoke('loadkit:getUpdateStatus'),
+  onUpdateStatus: (cb) => {
+    const listener = (_e: unknown, s: UpdateStatus) => cb(s);
+    ipcRenderer.on('loadkit:updateStatus', listener);
+    return () => ipcRenderer.removeListener('loadkit:updateStatus', listener);
+  },
 };
 const api = { ...baseApi, benchmark: benchmarkApi };
 contextBridge.exposeInMainWorld('loadkit', api);

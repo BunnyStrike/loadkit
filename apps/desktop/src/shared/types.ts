@@ -95,6 +95,8 @@ export interface LoadkitApi {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
+  getUpdateStatus(): Promise<UpdateStatus>;
+  onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)

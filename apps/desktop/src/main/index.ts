@@ -15,6 +15,8 @@ import {
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import electronUpdater from 'electron-updater';
+import { initUpdater } from './updater/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -828,6 +830,37 @@ else {
     // was permanent.
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
+    // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
+    // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
+    // Nothing here may throw into startup - a device with no network must boot normally.
+    const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
+    const updater = initUpdater({
+      autoUpdater: electronUpdater.autoUpdater,
+      platform: process.platform,
+      currentVersion: app.getVersion(),
+      readLastSeen: () => {
+        try {
+          if (!existsSync(lastVersionPath)) return null;
+          const parsed: unknown = JSON.parse(readFileSync(lastVersionPath, 'utf8'));
+          const v = (parsed as { version?: unknown }).version;
+          return typeof v === 'string' ? v : null;
+        } catch {
+          return null;
+        }
+      },
+      writeLastSeen: (version) => {
+        try {
+          writeFileSync(lastVersionPath, JSON.stringify({ version }));
+        } catch {
+          /* ignore - a lost marker only costs us the "Updated to X" note */
+        }
+      },
+      emit: (status) => {
+        for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
+      },
+      log: (message, err) => { console.warn(message, err); },
+    });
+    ipcMain.handle('loadkit:getUpdateStatus', () => updater.getStatus());
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
