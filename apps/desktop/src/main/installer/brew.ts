@@ -1,7 +1,8 @@
 import type { InstallResult } from '../../shared/types';
-import type { Runner, RunnerDeps, RunnerTarget } from './types';
+import type { RunFn, Runner, RunnerDeps, RunnerTarget } from './types';
+import { probeInstalled, runVerb } from './proc';
 
-type Run = (cmd: string, args: string[]) => { status: number | null };
+type Run = RunFn;
 type Spawn = (cmd: string, args: string[], opts: object) => unknown;
 
 // Guards against argument injection: a cask token that starts with `-` could be smuggled in
@@ -17,23 +18,13 @@ export function assertCaskToken(token: string): void {
   }
 }
 
-// Homebrew is NEVER preinstalled on macOS — it's the default state of a fresh Mac, not an
-// edge case. deps.run throws ENOENT in that case; without this, the player just sees
-// "install failed" with no idea a whole package manager is missing.
-function isMissingBrewError(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || /\bENOENT\b/.test(String(err));
-}
-
-function runBrew(run: Run, args: string[]): { status: number | null } {
-  try {
-    return run('brew', args);
-  } catch (err) {
-    if (isMissingBrewError(err)) {
-      throw new Error("Homebrew isn't installed on this Mac");
-    }
-    throw err;
-  }
-}
+// Homebrew is NEVER preinstalled on macOS — it's the default state of a fresh Mac, not an edge
+// case, which makes this the single most likely thing a real Mac player hits. The production
+// `run` is spawnSync, which REPORTS a missing binary on the returned object
+// (`{ status: null, error: ENOENT }`) rather than throwing, so this is read off the result and
+// never caught. The previous try/catch here was unreachable code: a brew-less Mac got
+// `isInstalled() === false` and "brew install exited null". See proc.ts.
+export const BREW_MISSING = "Homebrew isn't installed on this Mac";
 
 // Verified live against Homebrew 6.0.5 (`brew help install|list|upgrade|uninstall`, run
 // directly on this Mac — the same machine this runner ships on) and against
@@ -70,27 +61,27 @@ function runBrew(run: Run, args: string[]): { status: number | null } {
 
 export function isBrewInstalled(token: string, run: Run): boolean {
   assertCaskToken(token);
-  return runBrew(run, ['list', '--cask', token]).status === 0;
+  return probeInstalled('brew list', BREW_MISSING, () => run('brew', ['list', '--cask', token]));
 }
 
 export function installBrew(token: string, run: Run): Promise<InstallResult> {
   assertCaskToken(token);
-  const r = runBrew(run, ['install', '--cask', token, '--no-ask']);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `brew install exited ${r.status}` });
+  return Promise.resolve(runVerb('brew install', BREW_MISSING,
+    () => run('brew', ['install', '--cask', token, '--no-ask'])));
 }
 
 export function uninstallBrew(token: string, run: Run): Promise<InstallResult> {
   assertCaskToken(token);
-  const r = runBrew(run, ['uninstall', '--cask', token]);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `brew uninstall exited ${r.status}` });
+  return Promise.resolve(runVerb('brew uninstall', BREW_MISSING,
+    () => run('brew', ['uninstall', '--cask', token])));
 }
 
 export function updateBrew(token: string, run: Run): Promise<InstallResult> {
   assertCaskToken(token);
   // `update` maps to brew's own `upgrade` verb — brew has no separate "update this one
   // package" command; `upgrade <token>` is scoped to just that cask.
-  const r = runBrew(run, ['upgrade', '--cask', token, '--no-ask']);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `brew upgrade exited ${r.status}` });
+  return Promise.resolve(runVerb('brew upgrade', BREW_MISSING,
+    () => run('brew', ['upgrade', '--cask', token, '--no-ask'])));
 }
 
 // `open -a <name>` resolves by app/display name via macOS LaunchServices, not by cask

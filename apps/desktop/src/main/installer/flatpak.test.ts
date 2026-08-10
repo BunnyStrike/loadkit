@@ -1,13 +1,31 @@
 import { describe, it, expect, vi } from 'vitest';
-import { assertFlatpakId, isFlatpakInstalled, installFlatpak, uninstallFlatpak, runFlatpak, flatpakRunner } from './flatpak';
-import type { StreamProc } from './types';
+import { assertFlatpakId, isFlatpakInstalled, installFlatpak, uninstallFlatpak, updateFlatpak, runFlatpak, flatpakRunner } from './flatpak';
+import type { RunResult, StreamProc } from './types';
 
 function fakeStream(chunks: string[], code: number): StreamProc {
   return {
     onStdout(cb) { chunks.forEach((c) => cb(c)); },
+    onError() {},
     onClose(cb) { cb(code); },
   };
 }
+
+/** A spawn that fails because the binary isn't there. Node emits `error` and THEN `close`
+ *  (verified on this machine: `spawn('definitely-not-real-xyz')` → error ENOENT, close -2),
+ *  so the fake replays both — a fake that only fired `error` would let a close handler that
+ *  ignores the error still pass. */
+function missingBinaryStream(): StreamProc {
+  const err = Object.assign(new Error('spawn flatpak ENOENT'), { code: 'ENOENT' });
+  let onErr: ((e: Error) => void) | null = null;
+  return {
+    onStdout() {},
+    onError(cb) { onErr = cb; },
+    onClose(cb) { onErr?.(err); cb(-2); },
+  };
+}
+
+const enoentRun = (): RunResult =>
+  ({ status: null, error: Object.assign(new Error('spawn flatpak ENOENT'), { code: 'ENOENT' }) });
 
 describe('flatpak', () => {
   it('isFlatpakInstalled true when `flatpak info` exits 0', () => {
@@ -29,6 +47,28 @@ describe('flatpak', () => {
     expect(res.ok).toBe(false);
     expect(res.error).toBeTruthy();
   });
+  // flatpak is preinstalled on SteamOS/Bazzite but NOT on Linux generally — and this runner
+  // had no missing-binary handling at all, so a flatpak-less desktop got a raw exit code.
+  it('names a missing flatpak on install rather than reporting an exit code', async () => {
+    const res = await installFlatpak('com.x.Y', missingBinaryStream, () => {});
+    expect(res).toEqual({ ok: false, error: "Flatpak isn't installed on this system" });
+  });
+
+  it('names a missing flatpak on update', () => {
+    expect(updateFlatpak('com.x.Y', enoentRun)).toEqual({
+      ok: false, error: "Flatpak isn't installed on this system",
+    });
+  });
+
+  it('names a missing flatpak rather than silently answering "not installed"', () => {
+    expect(() => isFlatpakInstalled('com.x.Y', enoentRun)).toThrow(/Flatpak isn't installed/);
+  });
+
+  it("surfaces flatpak's own stderr on a failed uninstall", () => {
+    expect(uninstallFlatpak('com.x.Y', () => ({ status: 1, stderr: Buffer.from('error: app/com.x.Y not installed\n') })))
+      .toEqual({ ok: false, error: 'flatpak uninstall exited 1: error: app/com.x.Y not installed' });
+  });
+
   it('uninstallFlatpak runs --user uninstall', () => {
     const run = vi.fn(() => ({ status: 0 }));
     expect(uninstallFlatpak('com.x.Y', run).ok).toBe(true);

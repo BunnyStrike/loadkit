@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { assertCaskToken, brewRunner } from './brew';
-import type { Runner, RunnerTarget } from './types';
+import type { RunResult, Runner, RunnerTarget } from './types';
 
 const target = (extra: Partial<RunnerTarget> = {}): RunnerTarget => ({
   installSource: 'prismlauncher',
@@ -10,6 +10,15 @@ const target = (extra: Partial<RunnerTarget> = {}): RunnerTarget => ({
 
 const fakeDeps = (status: number | null, calls: Array<[string, string[]]> = []) =>
   ({ run: (cmd: string, args: string[]) => { calls.push([cmd, args]); return { status }; } }) as never;
+
+const resultDeps = (result: RunResult) => ({ run: () => result }) as never;
+
+// The real shape `child_process.spawnSync` returns for a missing binary — it does NOT throw
+// (verified on this machine, 2026-08-09: threw:false, status:null, error.code:'ENOENT'). This
+// is the default state of a fresh Mac: no Homebrew. The old fake here THREW, which production
+// never does, so the named-message test guarded nothing.
+const enoent = (): RunResult =>
+  ({ status: null, error: Object.assign(new Error('spawn brew ENOENT'), { code: 'ENOENT' }) });
 
 describe('assertCaskToken', () => {
   it('accepts a real cask token', () => {
@@ -71,10 +80,30 @@ describe('brewRunner', () => {
     await expect(brewRunner.install(target(), fakeDeps(1))).resolves.toMatchObject({ ok: false });
   });
 
-  it('names a missing Homebrew rather than reporting a generic failure', () => {
+  it("surfaces brew's own stderr, not just the exit code", async () => {
+    // Spec §5: the runner's own stderr, surfaced — never swallowed.
+    await expect(brewRunner.install(target(), resultDeps({
+      status: 1, stderr: 'Error: Cask \'prismlauncher\' is unavailable.\n',
+    }))).resolves.toEqual({
+      ok: false, error: "brew install exited 1: Error: Cask 'prismlauncher' is unavailable.",
+    });
+  });
+
+  it('names a missing Homebrew rather than reporting a generic failure — install', async () => {
     // brew is NEVER present on a fresh Mac. A generic "install failed" sends the player
-    // hunting; naming it tells them exactly what to do.
-    const enoent = { run: () => { throw Object.assign(new Error('spawn brew ENOENT'), { code: 'ENOENT' }); } } as never;
-    expect(() => brewRunner.isInstalled(target(), enoent)).toThrow(/Homebrew/);
+    // hunting; naming it tells them exactly what to do. Returned, not thrown, so the player
+    // actually sees it (Detail renders result.error; a throw becomes "Something went wrong").
+    await expect(brewRunner.install(target(), resultDeps(enoent()))).resolves.toEqual({
+      ok: false, error: "Homebrew isn't installed on this Mac",
+    });
+  });
+
+  it.each(['uninstall', 'update'] as const)('names a missing Homebrew on %s too', async (verb) => {
+    await expect(brewRunner[verb](target(), resultDeps(enoent())))
+      .resolves.toEqual({ ok: false, error: "Homebrew isn't installed on this Mac" });
+  });
+
+  it('names a missing Homebrew rather than silently answering "not installed"', () => {
+    expect(() => brewRunner.isInstalled(target(), resultDeps(enoent()))).toThrow(/Homebrew/);
   });
 });

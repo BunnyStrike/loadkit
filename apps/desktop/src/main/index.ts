@@ -93,10 +93,11 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
           child.stdout?.on('data', (d) => cb(String(d)));
           child.stderr?.on('data', (d) => cb(String(d)));
         },
-        onClose: (cb) => {
-          child.on('close', (code) => cb(code));
-          child.on('error', (err) => { console.error('[loadkit] install spawn error', err); cb(null); });
-        },
+        // A spawn-level failure (missing binary, EACCES) goes to onError, NOT to onClose with a
+        // null code: the runner needs the error itself to say "Flatpak isn't installed on this
+        // system" instead of reporting an exit code for a process that never started.
+        onError: (cb) => { child.on('error', (err) => { console.error('[loadkit] install spawn error', err); cb(err); }); },
+        onClose: (cb) => { child.on('close', (code) => cb(code)); },
       };
     },
     spawn: (c, a, o) => spawn(c, a, o),

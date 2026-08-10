@@ -1,5 +1,5 @@
 import type { AppEntry, AppSource, InstallResult } from '../../shared/types';
-import type { InstallProgress, RunnerDeps, RunnerTarget, StreamProc } from './types';
+import type { InstallProgress, RunFn, RunnerDeps, RunnerTarget, StreamProc } from './types';
 import { NotImplementedError } from './types';
 import { getRunner } from './registry';
 import type { AppImageDeps } from './appimage';
@@ -7,7 +7,7 @@ import type { AppImageDeps } from './appimage';
 export interface InstallerDeps {
   platform: NodeJS.Platform;
   home: string;
-  run: (cmd: string, args: string[]) => { status: number | null };
+  run: RunFn;
   spawnStream: (cmd: string, args: string[]) => StreamProc;
   spawn: (cmd: string, args: string[], opts: object) => unknown;
   appImage: AppImageDeps;

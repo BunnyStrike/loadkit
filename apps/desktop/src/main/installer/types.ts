@@ -13,14 +13,38 @@ export class NotImplementedError extends Error {
 // A minimal streaming child handle (injected; production wraps child_process.spawn)
 export interface StreamProc {
   onStdout(cb: (chunk: string) => void): void;
+  /** A SPAWN-level failure — the binary is missing, EACCES, … — i.e. child_process's `error`
+   *  event, not a non-zero exit. Without this channel a missing `flatpak` is indistinguishable
+   *  from a failed install: the wrapper used to swallow the error and report a close code.
+   *  Node emits `error` AND then `close` for a failed spawn (verified on this machine:
+   *  `spawn('definitely-not-real-xyz')` emitted `error ENOENT` then `close -2`), so a runner
+   *  should both remember the error and resolve from either callback. */
+  onError(cb: (err: Error) => void): void;
   onClose(cb: (code: number | null) => void): void;
 }
+
+/** What an injected `run` hands back. This is the shape `child_process.spawnSync` ACTUALLY
+ *  returns, not the `{ status }` subset this used to declare:
+ *
+ *  - `error` is how spawnSync reports a missing binary — it does NOT throw (see proc.ts's
+ *    `isMissingBinaryError` for the verification). A type without this field cannot express
+ *    "the package manager isn't installed", so the named message could never be produced.
+ *  - `stderr` is what spec §5 means by "the runner's own stderr, surfaced — never swallowed".
+ *    spawnSync gives a Buffer; a test fake may give a string; a child that never ran has
+ *    neither. */
+export interface RunResult {
+  status: number | null;
+  error?: Error;
+  stderr?: string | Buffer | null;
+}
+
+export type RunFn = (cmd: string, args: string[]) => RunResult;
 
 /** What a runner needs from the host. Injected so every runner is testable by asserting
  *  the command and args handed to a fake — for a package-manager runner, the command
  *  string IS the behaviour. */
 export interface RunnerDeps {
-  run: (cmd: string, args: string[]) => { status: number | null };
+  run: RunFn;
   spawnStream: (cmd: string, args: string[]) => StreamProc;
   spawn: (cmd: string, args: string[], opts: object) => unknown;
   home: string; // Used by appImage runner to resolve ~/Applications paths

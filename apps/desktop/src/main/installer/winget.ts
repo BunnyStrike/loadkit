@@ -1,7 +1,8 @@
 import type { InstallResult } from '../../shared/types';
-import type { Runner, RunnerDeps, RunnerTarget } from './types';
+import type { RunFn, Runner, RunnerDeps, RunnerTarget } from './types';
+import { probeInstalled, runVerb } from './proc';
 
-type Run = (cmd: string, args: string[]) => { status: number | null };
+type Run = RunFn;
 type Spawn = (cmd: string, args: string[], opts: object) => unknown;
 
 // Guards against argument injection: a winget id that starts with `-` (or contains
@@ -18,23 +19,13 @@ export function assertWingetId(id: string): void {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.+-]*$/.test(id)) throw new Error(`invalid winget id: ${id}`);
 }
 
-// winget ships with Win10 2004+/Win11 out of the box but is absent on stripped/older
-// builds (Server, some enterprise images, older 10 builds). deps.run throws ENOENT in that
-// case; without this, the player just sees "install failed" with no idea why.
-function isMissingWingetError(err: unknown): boolean {
-  return (err as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' || /\bENOENT\b/.test(String(err));
-}
-
-function runWinget(run: Run, args: string[]): { status: number | null } {
-  try {
-    return run('winget', args);
-  } catch (err) {
-    if (isMissingWingetError(err)) {
-      throw new Error("Windows Package Manager isn't available on this PC");
-    }
-    throw err;
-  }
-}
+// winget ships with Win10 2004+/Win11 out of the box but is absent on stripped/older builds
+// (Server, some enterprise images, older 10 builds). The production `run` is spawnSync, which
+// REPORTS a missing binary on the returned object (`{ status: null, error: ENOENT }`) instead
+// of throwing — so this is read off the result, never caught. An earlier version of this file
+// wrapped `run` in try/catch, which meant the named message below was unreachable and a
+// winget-less PC saw "winget install exited null" instead. See proc.ts.
+export const WINGET_MISSING = "Windows Package Manager isn't available on this PC";
 
 // Verified against Microsoft's winget CLI docs (learn.microsoft.com/windows/package-manager/winget):
 // - `-e`/`--exact` exists on install/list/uninstall/upgrade — "Uses the exact string in the
@@ -55,31 +46,48 @@ function runWinget(run: Run, args: string[]): { status: number | null } {
 
 export function isWingetInstalled(id: string, run: Run): boolean {
   assertWingetId(id);
-  return runWinget(run, ['list', '--id', id, '-e', '--accept-source-agreements']).status === 0;
+  return probeInstalled('winget list', WINGET_MISSING,
+    () => run('winget', ['list', '--id', id, '-e', '--accept-source-agreements']));
 }
 
 export function installWinget(id: string, run: Run): Promise<InstallResult> {
   assertWingetId(id);
-  const r = runWinget(run, [
+  return Promise.resolve(runVerb('winget install', WINGET_MISSING, () => run('winget', [
     'install', '--id', id, '-e',
     '--silent', '--accept-package-agreements', '--accept-source-agreements',
-  ]);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `winget install exited ${r.status}` });
+  ])));
 }
 
 export function uninstallWinget(id: string, run: Run): Promise<InstallResult> {
   assertWingetId(id);
-  const r = runWinget(run, ['uninstall', '--id', id, '-e', '--silent', '--accept-source-agreements']);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `winget uninstall exited ${r.status}` });
+  return Promise.resolve(runVerb('winget uninstall', WINGET_MISSING,
+    () => run('winget', ['uninstall', '--id', id, '-e', '--silent', '--accept-source-agreements'])));
 }
 
 export function updateWinget(id: string, run: Run): Promise<InstallResult> {
   assertWingetId(id);
-  const r = runWinget(run, [
+  return Promise.resolve(runVerb('winget upgrade', WINGET_MISSING, () => run('winget', [
     'upgrade', '--id', id, '-e',
     '--silent', '--accept-package-agreements', '--accept-source-agreements',
-  ]);
-  return Promise.resolve(r.status === 0 ? { ok: true } : { ok: false, error: `winget upgrade exited ${r.status}` });
+  ])));
+}
+
+// The shape guard every OTHER catalog string reaching a CLI already has (assertWingetId,
+// assertFlatpakId, assertCaskToken). launchTarget is a Windows executable PATH, so there is no
+// token grammar to match it against — spaces, drive letters, backslashes and `.exe` are all
+// legitimate. What it does rule out, and why:
+//   - blank/whitespace-only — `spawn('')` is a confusing crash, not a launch;
+//   - a leading `-` — the value becomes argv[0]; a flag-shaped one is a mis-authored row;
+//   - control characters (NUL, newline, …) — a NUL truncates the path at the syscall boundary,
+//     and neither can appear in a real Windows path.
+// It is NOT a shell-injection guard and does not pretend to be one: `spawn` here is called
+// without `shell`, so the value is an executable path, never a command line.
+export function assertLaunchTarget(value: string, name: string): void {
+  const trimmed = value.trim();
+  if (!trimmed) throw new Error(`empty launchTarget for "${name}"`);
+  if (trimmed.startsWith('-')) throw new Error(`invalid launchTarget for "${name}": ${value}`);
+  // eslint-disable-next-line no-control-regex -- matching control chars is the point
+  if (/[\u0000-\u001f\u007f]/.test(value)) throw new Error(`invalid launchTarget for "${name}": control character`);
 }
 
 // winget has NO launch verb (unlike flatpak's `flatpak run` or an AppImage's own binary),
@@ -93,6 +101,7 @@ export function launchWinget(target: RunnerTarget, spawn: Spawn): void {
   if (!target.launchTarget) {
     throw new Error(`winget has no launch verb; target.launchTarget is required to launch "${target.name}"`);
   }
+  assertLaunchTarget(target.launchTarget, target.name);
   const child = spawn(target.launchTarget, [], { detached: true, stdio: 'ignore' });
   if (child && typeof (child as { on?: unknown }).on === 'function') {
     (child as { on: (e: string, cb: (err: unknown) => void) => void }).on('error', (err) => {
