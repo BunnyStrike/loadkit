@@ -20,6 +20,20 @@ describe("fetchLiveCatalog", () => {
     const fetchImpl = vi.fn().mockResolvedValue(res({ nope: 1 }));
     await expect(fetchLiveCatalog("https://x", { fetchImpl })).rejects.toThrow();
   });
+  it("throws when the feed flags itself degraded, even though it answered 200", async () => {
+    // The catalog app fails OPEN on its own errors (a missing table after a skipped
+    // migration, a DB outage): 200 with an empty apps list. Treating that as a successful
+    // fetch caches "no apps" for 30 minutes and skips the bundled seed — every client's
+    // library goes blank while the server looks healthy.
+    const fetchImpl = vi.fn().mockResolvedValue(res({ apps: [], degraded: true }));
+    await expect(fetchLiveCatalog("https://x", { fetchImpl })).rejects.toThrow(/degraded/);
+  });
+  it("accepts a genuinely empty catalog that does NOT flag itself", async () => {
+    // Zero published apps is legitimate data, not a failure — the flag is the only honest
+    // way to tell the two apart, so an unflagged empty list must still be believed.
+    const fetchImpl = vi.fn().mockResolvedValue(res({ apps: [] }));
+    await expect(fetchLiveCatalog("https://x", { fetchImpl })).resolves.toEqual([]);
+  });
 });
 
 describe("loadCatalog", () => {
@@ -36,6 +50,15 @@ describe("loadCatalog", () => {
     const readSeed = vi.fn().mockResolvedValue(SEED);
     await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(SEED);
   });
+  it("falls back to the seed — and does not cache — when the feed is degraded", async () => {
+    __resetCatalogCache();
+    const fetchImpl = vi.fn().mockResolvedValue(res({ apps: [], degraded: true }));
+    const readSeed = vi.fn().mockResolvedValue(SEED);
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(SEED);
+    await loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 10 });
+    expect(fetchImpl).toHaveBeenCalledTimes(2); // retried live, not served from a poisoned cache
+  });
+
   it("serves the cached live result within the TTL (no second fetch)", async () => {
     __resetCatalogCache();
     const fetchImpl = vi.fn().mockResolvedValue(res({ apps: LIVE }));
