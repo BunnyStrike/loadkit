@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
+import { platformLabel, resolveSource } from '@shared/sources';
 import { FocusProvider } from '../lib/FocusProvider';
 import { CoverArt } from '../components/CoverArt';
 import { MotionArt } from '../components/MotionArt';
@@ -39,31 +40,59 @@ function Action({ label, disabled, onPress, variant = 'secondary' }: {
   );
 }
 
-// This screen is Linux/SteamOS only for now (mirrors the main process's own `NotImplementedError`
-// gate on any other platform), so a fixed 'linux' lookup is correct here — not a guess about
-// which platform to resolve for. Task 7 removed the top-level runnerType/installSource fields
-// this used to read directly; every install source now lives in `sources[]`.
-function linuxSource(entry: AppEntry) {
-  return entry.sources?.find((s) => s.platform === 'linux');
+// How each runner is described to a player. An appimage deliberately shows no installSource:
+// it is a long download URL, not an id worth reading. A runnerType this build doesn't know
+// (the backend can start emitting one — see StepEntry.kind's comment) falls back to the raw
+// value rather than being described as something it isn't.
+const RUNNER_LABEL: Record<string, string> = {
+  flatpak: 'Flatpak',
+  appimage: 'AppImage',
+  winget: 'Windows Package Manager',
+  brew: 'Homebrew cask',
+};
+
+/** What this tile IS on the machine the player is actually holding.
+ *
+ *  This used to look up `sources[].platform === 'linux'` unconditionally and, finding nothing
+ *  on a Windows or macOS tile, describe it as "Streaming shortcut · opens in your browser" —
+ *  a fabricated claim about the app, derived from a data state. "No source for this platform"
+ *  is its own state (spec §5's first row): a tile with a `url` genuinely IS a web shortcut,
+ *  and a tile without one is simply not available here yet. */
+function subtitle(entry: AppEntry, platform: NodeJS.Platform): string {
+  const source = resolveSource(entry, platform);
+  if (source) {
+    const label = RUNNER_LABEL[source.runnerType] ?? source.runnerType;
+    return source.runnerType === 'appimage' || !source.installSource
+      ? label
+      : `${label} · ${source.installSource}`;
+  }
+  if (entry.url) return 'Streaming shortcut · opens in your browser, add it to Steam to launch from Game Mode';
+  return `Not available on ${platformLabel(platform)} yet.`;
 }
 
-function subtitle(entry: AppEntry): string {
-  const source = linuxSource(entry);
-  if (source?.runnerType === 'flatpak') return `Flatpak${source.installSource ? ` · ${source.installSource}` : ''}`;
-  if (source?.runnerType === 'appimage') return 'AppImage';
-  return 'Streaming shortcut · opens in your browser, add it to Steam to launch from Game Mode';
-}
-
-function friendlyErrorNote(err: unknown): string {
+/** `what` matters: the same NotImplementedError means two different things.
+ *  - 'steam' — writing a Steam shortcut really is Linux/SteamOS-only (steamLaunchSpec throws
+ *    on any other platform), so naming Linux there is true.
+ *  - 'app' — install/launch dispatch throws NotImplementedError for a runnerType the REGISTRY
+ *    doesn't know, on any platform. Telling that player "Linux only" would be false; it means
+ *    their client is older than the catalog row. */
+function friendlyErrorNote(err: unknown, what: 'steam' | 'app'): string {
   const message = err instanceof Error ? err.message : String(err);
   if (/not implemented/i.test(message) || /linux only/i.test(message)) {
-    return 'Not supported on this OS yet — Linux/Steam Deck only for now.';
+    return what === 'steam'
+      ? 'Adding to Steam is Linux/Steam Deck only for now.'
+      : 'This app needs a newer version of Loadkit to install.';
   }
   return 'Something went wrong. Please try again.';
 }
 
-export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
-  entry: AppEntry; onBack: () => void; favorited?: boolean; onToggleFavorite?: (on: boolean) => void;
+export function Detail({ entry, platform, onBack, favorited, onToggleFavorite }: {
+  entry: AppEntry;
+  /** The machine this is actually running on (`process.platform`, carried on PlatformInfo and
+   *  passed down from App). Required, not defaulted: a default would be a guess about the
+   *  player's OS, and guessing 'linux' is exactly the bug this replaced. */
+  platform: NodeJS.Platform;
+  onBack: () => void; favorited?: boolean; onToggleFavorite?: (on: boolean) => void;
 }) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
@@ -77,8 +106,13 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
   const [installed, setInstalled] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   const installing = percent !== null;
-  const linuxRunnerType = linuxSource(entry)?.runnerType;
-  const isInstallable = linuxRunnerType === 'flatpak' || linuxRunnerType === 'appimage';
+  // Three states, not two (spec §5): installable here · a web tile · served by neither. The
+  // third used to be rendered as the second, which claimed every Windows/macOS-only tile was a
+  // browser shortcut and then threw "Linux/Steam Deck only" when its Add to Steam was pressed.
+  const source = resolveSource(entry, platform);
+  const isInstallable = !!source;
+  const isWebTile = !isInstallable && !!entry.url;
+  const notAvailableHere = !isInstallable && !isWebTile;
 
   useEffect(() => {
     if (!window.loadkit) return;
@@ -109,7 +143,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
         ? 'Added — restart Steam (or return to Desktop and back) to see it.'
         : 'Added to Steam.');
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'steam'));
     }
   }
 
@@ -120,7 +154,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       setAdded(false);
       setNote('Removed from Steam.');
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'steam'));
     }
   }
 
@@ -130,7 +164,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       await window.loadkit.launchExternal(entry);
       window.loadkit.recordLaunch(entry.id).catch(() => {});
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'steam'));
     }
   }
 
@@ -148,7 +182,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
         setNote(r.error ?? 'Install failed.');
       }
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'app'));
     } finally {
       setPercent(null);
       unsub();
@@ -161,7 +195,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       await window.loadkit.uninstallApp(entry);
       setInstalled(await window.loadkit.isInstalled(entry));
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'app'));
     }
   }
 
@@ -171,7 +205,7 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
       await window.loadkit.launchApp(entry);
       window.loadkit.recordLaunch(entry.id).catch(() => {});
     } catch (err) {
-      setNote(friendlyErrorNote(err));
+      setNote(friendlyErrorNote(err, 'app'));
     }
   }
 
@@ -222,10 +256,22 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
               {entry.subCategory && <span className="text-[0.75em] text-muted-2">{entry.subCategory}</span>}
             </div>
             <h1 className="font-display text-[2.6em] font-bold leading-none tracking-tight">{entry.name}</h1>
-            <p className="mt-4 max-w-md text-[0.9em] leading-relaxed text-muted">{subtitle(entry)}</p>
+            <p className="mt-4 max-w-md text-[0.9em] leading-relaxed text-muted" data-testid="detail-subtitle">
+              {subtitle(entry, platform)}
+            </p>
 
             <div className="mt-7 flex flex-wrap gap-3">
-              {isInstallable ? (
+              {notAvailableHere ? (
+                // No install source for this machine and no url to open: there is nothing to
+                // offer, so nothing is offered. Favorite still works — wanting it on a platform
+                // it doesn't serve yet is a legitimate thing to record.
+                <>
+                  {onToggleFavorite && (
+                    <Action label={favorited ? 'Favorited' : 'Favorite'} onPress={() => onToggleFavorite(!favorited)} />
+                  )}
+                  <Action label="Back" onPress={onBack} />
+                </>
+              ) : isInstallable ? (
                 <>
                   {installing ? null
                     : installed

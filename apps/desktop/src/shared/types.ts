@@ -16,6 +16,13 @@ export type DeviceClassSlug =
 
 export interface PlatformInfo {
   os: OSPlatform;
+  /** `process.platform` verbatim, alongside the friendlier `os` above. Both are needed and
+   *  neither is derivable from the other without lying: `os` is a three-value UI vocabulary
+   *  (`toOS` maps everything that isn't darwin/win32 to 'linux'), while `sources[].platform` in
+   *  the catalog is keyed on Node's own values. The renderer needs THIS one to ask
+   *  `resolveSource(entry, platform)` the same question the dispatcher asks — round-tripping
+   *  through `os` would answer 'linux' on a FreeBSD box that has no Linux source at all. */
+  nodePlatform: NodeJS.Platform;
   isSteamDeck: boolean;
   isGameMode: boolean;
   deviceClass: DeviceClassSlug;

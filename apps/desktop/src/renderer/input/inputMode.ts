@@ -17,7 +17,12 @@ export function applyDomAttrs(doc: Document, modality: InputModality, mode: Disp
   doc.documentElement.setAttribute('data-whatinput', modality);
 }
 
-const DEFAULT_PLATFORM: PlatformInfo = { os: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1280, height: 800 } };
+// Placeholder until the main process answers `getPlatformInfo` (one IPC round-trip at startup,
+// App.tsx). `nodePlatform` is part of that placeholder and is therefore a GUESS for the first
+// tick on a Mac or PC — acceptable because the only screen that reads it (Detail) is reached by
+// navigating, long after the atom is filled in, and because the alternative (an optional field)
+// would let a genuinely-unknown platform be mistaken for Linux in code that never checks.
+const DEFAULT_PLATFORM: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1280, height: 800 } };
 
 export const modalityAtom = atom<InputModality>('mouse');
 export const manualModeAtom = atom<'auto' | DisplayMode>('auto');

@@ -1,7 +1,8 @@
-import type { AppEntry, AppSource, InstallResult } from '../../shared/types';
+import type { AppEntry, InstallResult } from '../../shared/types';
 import type { InstallProgress, RunFn, RunnerDeps, RunnerTarget, StreamProc } from './types';
 import { NotImplementedError } from './types';
 import { getRunner } from './registry';
+import { resolveSource } from '../../shared/sources';
 import type { AppImageDeps } from './appimage';
 
 export interface InstallerDeps {
@@ -14,19 +15,10 @@ export interface InstallerDeps {
   emit: (p: InstallProgress) => void;
 }
 
-/** Picks the source (if any) on `entry` that serves `platform`. Returns `undefined` — never
- *  throws — when nothing matches: "not available on this platform" is a state the renderer
- *  reads to decide whether an Install button renders at all, not an error condition. First
- *  match wins when two sources serve the same platform (e.g. flatpak + appimage both list
- *  'linux'); source order is editorial and visible in the admin, so inventing a precedence
- *  rule here would be a hidden policy the operator can't see or control.
- *
- *  Task 7 removed the legacy runnerType/installSource/sha256 top-level fields (and the
- *  fallback this function used to have for reading them) once its migration folded every
- *  catalog row into `sources[]` — `entry.sources` is the only shape this reads now. */
-export function resolveSource(entry: AppEntry, platform: NodeJS.Platform): AppSource | undefined {
-  return entry.sources?.find((s) => s.platform === platform);
-}
+// Moved to shared/sources.ts so the RENDERER resolves a source exactly the way dispatch does
+// (Detail.tsx used to hardcode 'linux'). Re-exported here because this module is where the
+// dispatcher's callers already look for it.
+export { resolveSource } from '../../shared/sources';
 
 const NOT_AVAILABLE: InstallResult = { ok: false, error: 'not available on this platform' };
 

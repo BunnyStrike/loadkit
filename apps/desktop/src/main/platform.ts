@@ -58,7 +58,7 @@ export function detectPlatform(
     && cpus.some((c) => DECK_CPU_MODELS.some((m) => c.model.includes(m)));
   const isGameMode = env['XDG_CURRENT_DESKTOP'] === 'gamescope';
   const deviceClass = detectDeviceClass(platform, env, cpus, dmiProductName);
-  return { os: osName, isSteamDeck, isGameMode, deviceClass,
+  return { os: osName, nodePlatform: platform, isSteamDeck, isGameMode, deviceClass,
     screen: { width: primaryDisplay.size.width, height: primaryDisplay.size.height } };
 }
 
