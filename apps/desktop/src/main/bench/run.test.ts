@@ -1176,3 +1176,276 @@ describe('CLASS CLOSURE (fix round 4) — the invariant over EVERY persisted fie
 // blessed the dangerous behavior (deleting a LIVE detached run's status file, and the untrusted
 // files round 3 deliberately preserved) rather than constraining it. See the note at the end of
 // run.ts for the full reasoning and for what a safe implementation would have to do.
+
+// ---------------------------------------------------------------------------------------------
+// THE DISCARDED WARM-UP PASS (2026-08-09, the rigbench-invocation fix).
+//
+// A first pass on a cold shader cache under-reports, worst exactly where the product is (the
+// lows). rigbench models that honestly: `--cache-warmed` defaults false and a false aggregate is
+// marked INVALID — and on real data `cache_warmed` had to enter the comparability key, so a cold
+// run is a DIFFERENT SERIES, not a warm one with a caveat.
+//
+// So the single rule these tests exist to pin, from both sides:
+//     --cache-warmed is passed if and only if a warm-up pass actually completed.
+// Every degradation — a throw, a bad argv, a non-zero exit, a missing/non-terminal/not-ok/
+// untrusted status file — must answer "no", and the measured run must still happen without the
+// flag. Asserting a warm-up that did not happen is the one thing the flag exists to prevent.
+// ---------------------------------------------------------------------------------------------
+
+const WARMUP_STATUS_PATH = uniqueStatusPath(STATUS_DIR, 'r1');
+
+/** randomId that yields r0 (the MEASURED status path) then r1 (the WARM-UP's) — the real
+ *  contract, which is that consecutive calls differ. */
+function sequentialIds() {
+  let n = 0;
+  return vi.fn(() => `r${n++}`);
+}
+
+/** A spawn that settles each child on its own, so a test does not have to reach into
+ *  `spawn.mock.results` between two awaits. `codes[i]` is the i-th child's exit code; the last
+ *  entry repeats. `null` means the child emits 'error' instead of 'exit'. */
+function autoSpawn(codes: (number | null)[] = [0]) {
+  let i = 0;
+  // Params are declared explicitly (rather than `vi.fn(() => ...)`) purely so `mock.calls[n][1]` is
+  // typed as the argv these tests read it as.
+  return vi.fn((_command: string, _args: string[], _options: { detached: true; stdio: 'ignore' }) => {
+    const code = codes[Math.min(i, codes.length - 1)];
+    i += 1;
+    const child = fakeChild();
+    queueMicrotask(() => {
+      if (code === null) child.emit('error', new Error('spawn failed'));
+      else child.emit('exit', code, null);
+    });
+    return child;
+  });
+}
+
+const WARMUP_OK: StatusSnapshot = { ...TERMINAL_SUCCESS, runId: 'alien-isolation-1000' };
+
+/** deps with a warm-up wired up the way main/index.ts wires it: a separate argv builder pointed at
+ *  a throwaway bundles dir/store, which this module never sees or cares about. */
+function warmupDeps(over: Partial<RunDeps> = {}, warmupStatus: StatusSnapshot | null = WARMUP_OK): RunDeps {
+  return fakeDeps({
+    randomId: sequentialIds(),
+    spawn: autoSpawn([0, 0]),
+    readStatus: vi.fn((p: string) => (p === WARMUP_STATUS_PATH ? warmupStatus : TERMINAL_SUCCESS)),
+    warmup: { buildArgs: (statusPath) => ['gamerun', '--warmup-marker', '--status-file', statusPath] },
+    ...over,
+  });
+}
+
+describe('startBenchmark — the discarded warm-up pass', () => {
+  it('runs NO warm-up and claims no warm cache when none is configured — the pre-existing behaviour, unchanged', async () => {
+    const buildArgs = vi.fn((statusPath: string) => ['gamerun', '--status-file', statusPath]);
+    const spawn = autoSpawn([0]);
+    await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+  });
+
+  it('runs the warm-up FIRST, then the measured pass, and only then claims --cache-warmed', async () => {
+    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) =>
+      ['gamerun', '--status-file', statusPath, ...(o.cacheWarmed ? ['--cache-warmed'] : [])]);
+    const spawn = autoSpawn([0, 0]);
+    await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
+
+    expect(spawn).toHaveBeenCalledTimes(2);
+    // First spawn is the warm-up, at its OWN status path; second is the measured run.
+    expect(spawn.mock.calls[0][1]).toContain('--warmup-marker');
+    expect(spawn.mock.calls[0][1]).toContain(WARMUP_STATUS_PATH);
+    expect(spawn.mock.calls[1][1]).toContain(STATUS_PATH);
+    expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: true });
+    expect(spawn.mock.calls[1][1]).toContain('--cache-warmed');
+  });
+
+  it('gives the warm-up a status path of its OWN — it never writes into the file the measured run is read back from', async () => {
+    const spawn = autoSpawn([0, 0]);
+    await startBenchmark(target, warmupDeps({ spawn }));
+    expect(WARMUP_STATUS_PATH).not.toBe(STATUS_PATH);
+    expect(spawn.mock.calls[0][1]).not.toContain(STATUS_PATH);
+  });
+
+  it('does NOT recreate the window between the two passes — a live renderer would compete for the very budget being measured', async () => {
+    const order: string[] = [];
+    const spawn = vi.fn(() => {
+      order.push('spawn');
+      const child = fakeChild();
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return child;
+    });
+    await startBenchmark(target, warmupDeps({
+      spawn,
+      destroyWindow: () => { order.push('destroy'); },
+      createWindow: () => { order.push('create'); },
+    }));
+    expect(order).toEqual(['destroy', 'spawn', 'spawn', 'create']);
+  });
+
+  it('never reports the warm-up\'s own result as the run\'s outcome — a discarded pass stays discarded', async () => {
+    // Warm-up succeeded (bundles and all); the MEASURED status file is absent. The honest answer is
+    // 'unknown', not the warm-up's success.
+    const readStatus = vi.fn((p: string) => (p === WARMUP_STATUS_PATH ? WARMUP_OK : null));
+    const out = await startBenchmark(target, warmupDeps({ readStatus }));
+    expect(out.kind).toBe('unknown');
+  });
+
+  it('clears the warm-up\'s status file once it has been judged', async () => {
+    const clearStatus = vi.fn();
+    await startBenchmark(target, warmupDeps({ clearStatus }));
+    expect(clearStatus.mock.calls.map((c) => c[0])).toContain(WARMUP_STATUS_PATH);
+  });
+});
+
+describe('startBenchmark — every way a warm-up can fail answers "not warmed", and the measured run still happens', () => {
+  const cases: Array<[string, Partial<RunDeps>, StatusSnapshot | null]> = [
+    ['the warm-up exits non-zero', { spawn: autoSpawn([1, 0]) }, WARMUP_OK],
+    ['the warm-up child emits "error" instead of "exit"', { spawn: autoSpawn([null, 0]) }, WARMUP_OK],
+    ['the warm-up wrote no status file at all', {}, null],
+    ['the warm-up status is non-terminal (interrupted mid-pass)', {}, { ...WARMUP_OK, terminal: false }],
+    ['the warm-up status is terminal but not ok', {}, { ...WARMUP_OK, terminal: true, ok: false }],
+    ['the warm-up status belongs to some OTHER run (fails the identity check)', {}, FOREIGN_TERMINAL_SUCCESS],
+    ['the warm-up status is a stale run of the SAME game', {}, SAME_RECIPE_STALE_TIMESTAMP],
+    ['warmup.buildArgs throws', { warmup: { buildArgs: () => { throw new Error('no dirs'); } } }, WARMUP_OK],
+    ['warmup.buildArgs returns an argv that does not reference its own status path', { warmup: { buildArgs: () => ['gamerun', '--status-file', '/elsewhere.json'] } }, WARMUP_OK],
+    ['warmup.buildArgs returns something that is not an array', { warmup: { buildArgs: () => 'nope' as unknown as string[] } }, WARMUP_OK],
+    // Structurally impossible from WarmupDeps.buildArgs (it is never given the option) — pinned so
+    // a future miswiring cannot make a throwaway pass import itself as a valid warm one.
+    ['warmup.buildArgs itself claims --cache-warmed', { warmup: { buildArgs: (p: string) => ['gamerun', '--status-file', p, '--cache-warmed'] } }, WARMUP_OK],
+    // A degenerate randomId that returns a constant would otherwise have the warm-up write into
+    // the very file the measured run is read back from.
+    ['the warm-up status path collides with the measured one', { randomId: () => 'r0' }, WARMUP_OK],
+  ];
+
+  it.each(cases)('%s -> the measured run goes ahead WITHOUT --cache-warmed', async (_label, over, warmupStatus) => {
+    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) =>
+      ['gamerun', '--status-file', statusPath, ...(o.cacheWarmed ? ['--cache-warmed'] : [])]);
+    const spawn = (over.spawn as ReturnType<typeof autoSpawn>) ?? autoSpawn([0, 0]);
+    const out = await startBenchmark(target, warmupDeps({ ...over, spawn, buildArgs }, warmupStatus));
+
+    expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+    // The measured pass is the LAST spawn, whether or not a warm-up was spawned at all.
+    const measured = spawn.mock.calls[spawn.mock.calls.length - 1][1];
+    expect(measured).toContain(STATUS_PATH);
+    expect(measured).not.toContain('--cache-warmed');
+    // ...and the run itself still produced a result — a failed warm-up costs a claim, not a run.
+    expect(out.kind).toBe('success');
+  });
+});
+
+describe('startBenchmark — refuses to spawn a run that would claim more than happened', () => {
+  it('REFUSES when the argv affirms --cache-warmed but no warm-up completed', async () => {
+    const spawn = autoSpawn([1, 0]); // warm-up exits non-zero
+    const createWindow = vi.fn();
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      createWindow,
+      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath, '--cache-warmed'],
+    }));
+    expect(out.kind).toBe('failed');
+    if (out.kind === 'failed') expect(out.error).toMatch(/cache-warmed/);
+    // Only the warm-up was ever spawned; the measured run never launched.
+    expect(spawn).toHaveBeenCalledTimes(1);
+    // ...and the window is restored, so a refusal never strands the user headless.
+    expect(createWindow).toHaveBeenCalled();
+  });
+
+  it('also refuses when there is no warm-up configured at all and the argv claims one anyway', async () => {
+    const spawn = autoSpawn([0]);
+    const out = await startBenchmark(target, fakeDeps({
+      spawn,
+      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath, '--cache-warmed'],
+    }));
+    expect(out.kind).toBe('failed');
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('does NOT refuse the other way round — a conservative argv only warns, it never throws away a capture', async () => {
+    // Warm-up completed, but buildArgs omits the flag. The aggregate is merely marked invalid;
+    // discarding minutes of capture over that would cost the user far more than it protects them.
+    const spawn = autoSpawn([0, 0]);
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath],
+    }));
+    expect(out.kind).toBe('success');
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('startBenchmark — the warm-up never breaks the "never rejects" contract', () => {
+  it('never rejects when every warm-up-adjacent dep throws', async () => {
+    const out = await startBenchmark(target, warmupDeps({
+      warmup: { buildArgs: () => { throw new Error('boom'); } },
+      writeIntent: () => { throw new Error('boom'); },
+      clearStatus: () => { throw new Error('boom'); },
+      readStatus: () => { throw new Error('boom'); },
+      now: () => { throw new Error('boom'); },
+      randomId: (() => { let n = 0; return () => { n += 1; if (n === 2) throw new Error('boom'); return `r${n - 1}`; }; })(),
+    }));
+    expect(out.kind).toBeDefined();
+  });
+
+  it('never rejects when the warm-up spawn throws synchronously — the measured run still goes ahead', async () => {
+    let call = 0;
+    const spawn = vi.fn(() => {
+      call += 1;
+      if (call === 1) throw new Error('EACCES');
+      const child = fakeChild();
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return child;
+    });
+    const out = await startBenchmark(target, warmupDeps({ spawn }));
+    expect(out.kind).toBe('success');
+    expect(spawn).toHaveBeenCalledTimes(2);
+  });
+
+  it('never rejects when the warm-up child unref/pid misbehave', async () => {
+    const spawn = vi.fn(() => {
+      const child = fakeChild();
+      Object.defineProperty(child, 'pid', { get() { throw new Error('nope'); } });
+      child.unref = () => { throw new Error('nope'); };
+      queueMicrotask(() => child.emit('exit', 0, null));
+      return child;
+    });
+    const out = await startBenchmark(target, warmupDeps({ spawn }));
+    expect(out.kind).toBeDefined();
+  });
+});
+
+describe('startBenchmark — what the intent file says while a warm-up is in flight', () => {
+  it('records the WARM-UP child\'s pid against the MEASURED status path, so a crash mid-warm-up reads as in-progress and can never surface the discarded result', async () => {
+    const writeIntent = vi.fn();
+    await startBenchmark(target, warmupDeps({ writeIntent }));
+    const written = writeIntent.mock.calls.map((c) => c[0] as RunIntent | null);
+    const withPid = written.filter((i): i is RunIntent => i !== null && typeof i.pid === 'number');
+    expect(withPid.length).toBeGreaterThan(0);
+    for (const intent of withPid) {
+      // Never the warm-up's own status path: reattach() reads intent.statusPath to recover an
+      // outcome, and the warm-up's result must never be recoverable as this run's.
+      expect(intent.statusPath).toBe(STATUS_PATH);
+      expect(intent.statusPath).not.toBe(WARMUP_STATUS_PATH);
+    }
+  });
+
+  it('INVARIANT holds through the warm-up too: every intent written survives serialization and is accepted back unchanged', async () => {
+    const writeIntent = vi.fn();
+    await startBenchmark(target, warmupDeps({ writeIntent }));
+    for (const intent of writeIntent.mock.calls.map((c) => c[0] as RunIntent | null)) {
+      if (intent === null) continue;
+      expect(isPersistableIntent(intent)).toBe(true);
+      expect(toRunIntent(JSON.parse(JSON.stringify(intent)))).toEqual(intent);
+    }
+  });
+
+  it('drops the dead warm-up child\'s pid before the measured pass, so liveness is never judged from a finished process', async () => {
+    const writeIntent = vi.fn();
+    const spawn = autoSpawn([0, 0]);
+    await startBenchmark(target, warmupDeps({ writeIntent, spawn }));
+    const written = writeIntent.mock.calls.map((c) => c[0] as RunIntent | null);
+    // The write immediately BEFORE the measured spawn's own pid update must carry no pid at all.
+    const measuredPid = (spawn.mock.results[1].value as RigbenchChild).pid;
+    const lastWithPid = [...written].reverse().find((i): i is RunIntent => i !== null && typeof i.pid === 'number');
+    expect(lastWithPid?.pid).toBe(measuredPid);
+    expect(written.some((i) => i !== null && i.pid === undefined)).toBe(true);
+  });
+});

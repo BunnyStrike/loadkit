@@ -27,6 +27,12 @@ export interface PlatformSnapshot {
   session: 'game' | 'desktop';
 }
 
+/** prepareLadder's answer: where the generated ladder was written, or a sentence saying which
+ *  values disagreed. Deliberately allowed to be delivered asynchronously (see the dep below) —
+ *  main/index.ts reads Electron's `screen` module, which must be loaded dynamically because it
+ *  cannot be touched before the app's `ready` event. */
+export type LadderPrepared = { ok: true; path: string } | { ok: false; error: string };
+
 export interface BenchmarkServiceDeps {
   /** Live-fetch + TTL-cached benchmark targets (targets.ts's loadBenchmarkTargets). Never throws;
    *  fails open to []. */
@@ -63,6 +69,26 @@ export interface BenchmarkServiceDeps {
    *  rigbenchRecipeId from a blind-cast HTTP feed) — start() catches this and reports it as a
    *  'failed' outcome rather than letting it escape as a rejected IPC call. */
   materializeRecipe: (target: BenchmarkTarget) => { recipesDir: string; routesDir?: string };
+  /** Determine the resolution THIS machine will actually render at, write a single-rung ladder for
+   *  it, and return where — or refuse, with a sentence naming the values that disagree.
+   *
+   *  `rigbench gamerun` requires `--ladder` for every non-fixed-route recipe (exit 2, before
+   *  anything launches), and its import gate refuses to seal a bundle whose rung disagrees with what
+   *  the game's own result file says it ran at — AFTER a full capture. The rung therefore cannot be
+   *  shipped in a catalog target; it is a property of the box. See main/bench/ladder.ts for the
+   *  three interacting values (rung, SteamOS's GameResolutionGlobal, the display mode) and why an
+   *  unset GameResolutionGlobal in game mode is a refusal rather than a default.
+   *
+   *  `session` is passed in rather than read here because GameResolutionGlobal is a GAME MODE
+   *  clamp with no effect on a desktop-session launch, and this module already knows which session
+   *  it is in (PlatformSnapshot.session) — deriving it twice would let the two answers drift.
+   *
+   *  MAY THROW; start() catches it and reports the same 'display-resolution' refusal, never a
+   *  rejected IPC call. */
+  prepareLadder: (
+    target: BenchmarkTarget,
+    session: 'game' | 'desktop',
+  ) => LadderPrepared | Promise<LadderPrepared>;
   /** Spawns rigbench detached, destroys/recreates the window, and reads the status file once —
    *  run.ts's startBenchmark, pre-bound to the target's materialized recipe location and the
    *  verified binary path. Never rejects (see run.ts's own "never rejects" contract).
@@ -77,7 +103,7 @@ export interface BenchmarkServiceDeps {
   runBenchmark: (
     target: BenchmarkTarget,
     binaryPath: string,
-    materialized: { recipesDir: string; routesDir?: string },
+    materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
   ) => Promise<BenchmarkOutcome>;
   /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
    *  waiting. Consulted by reattach(gameSlug) ONLY when run.ts's own reattach() says 'none' — see
@@ -288,6 +314,48 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     }
   }
 
+  /** `prepareLadder`, normalized. Two guards in one, both for the same reason every other dep on
+   *  this path is wrapped: `start()` must resolve to a BenchmarkStartResult, never reject.
+   *
+   *  1. A THROW becomes the same 'display-resolution' refusal a returned `{ok:false}` does — the
+   *     user's situation is identical either way ("we cannot tell what this box renders at"), so
+   *     surfacing one as an actionable sentence and the other as a generic crash would be an
+   *     accident of the dep's implementation, not a real distinction.
+   *  2. A RETURN VALUE THAT ISN'T THE DECLARED SHAPE fails closed. The declared type is this
+   *     module's aspiration for its wiring, not a runtime guarantee — the same thing round 2 of
+   *     run.ts's review proved is worth nothing across an injection boundary. Reading `.path` off
+   *     an `{ok:true}` that has no `path` would hand rigbench `--ladder undefined` and burn a
+   *     capture; refusing is the honest alternative. */
+  async function safePrepareLadder(
+    deps2: Pick<BenchmarkServiceDeps, 'prepareLadder'>,
+    target: BenchmarkTarget,
+    session: 'game' | 'desktop',
+  ): Promise<LadderPrepared> {
+    let result: unknown;
+    try {
+      // `await` covers BOTH a synchronous throw and a rejected promise — the dep may legitimately
+      // be either shape (see LadderPrepared), and only one of the two would have been caught by a
+      // try around a bare call.
+      result = await deps2.prepareLadder(target, session);
+    } catch (err) {
+      return { ok: false, error: `Loadkit could not work out what resolution this machine renders at: ${describeError(err)}` };
+    }
+    if (!result || typeof result !== 'object') {
+      return { ok: false, error: 'Loadkit could not work out what resolution this machine renders at.' };
+    }
+    const r = result as { ok?: unknown; path?: unknown; error?: unknown };
+    if (r.ok === true) {
+      if (typeof r.path === 'string' && r.path.length > 0) return { ok: true, path: r.path };
+      return { ok: false, error: 'Loadkit generated a benchmark ladder but could not say where it wrote it.' };
+    }
+    return {
+      ok: false,
+      error: typeof r.error === 'string' && r.error.length > 0
+        ? r.error
+        : 'Loadkit could not work out what resolution this machine renders at.',
+    };
+  }
+
   return {
     getTarget,
     reattach: reattachWithLastResult,
@@ -332,6 +400,16 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       // that was never going to run here anyway (e.g. the wrong device class).
       const cheapCheck = safePreflight(target, baseCtx);
       if (!cheapCheck.ok) return { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail };
+
+      // The resolution ladder is resolved HERE — after the cheap, more fundamental refusals (a run
+      // that can never happen on this OS/device/session is not a resolution problem), but BEFORE
+      // ensureRunner, for the same reason those five checks are: a machine whose render resolution
+      // cannot be established can never produce a sealable bundle, so refusing now costs the user a
+      // sentence, while refusing after ensureRunner can cost a multi-hundred-MB download — and
+      // refusing after the RUN, which is where rigbench's own import gate catches it, costs a full
+      // multi-minute capture. See the dep's doc comment for the hazard itself.
+      const ladder = await safePrepareLadder(deps, target, platform.session);
+      if (!ladder.ok) return { status: 'refused', reason: 'display-resolution', detail: ladder.error };
 
       // ensureRunner documents that it never rejects, and goes to real lengths to keep that
       // promise — but it is an INJECTED dependency here, and this module has already learned once
@@ -390,7 +468,7 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
         };
       }
 
-      const outcome = await deps.runBenchmark(target, ensureResult.path, materialized);
+      const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path });
       // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
       // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
       // success path) tears down the renderer that issued this very IPC call, so the `{status:

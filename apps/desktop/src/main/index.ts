@@ -42,6 +42,12 @@ import {
   type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
 } from './bench/run';
 import { readStatusFile } from './bench/status';
+import { buildGamerunArgs } from './bench/rigbench-argv';
+import {
+  buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
+  type DisplayMode, type SteamSession,
+} from './bench/ladder';
+import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import type { InstallProgress, LibraryData } from '../shared/types';
@@ -288,7 +294,7 @@ function getInstalledBuildId(steamAppId: string | undefined): string | null {
  *  <category>`, exactly mirroring runner.ts's runnerCachePath / run.ts's uniqueStatusPath —
  *  `rigbenchRecipeId` comes straight from a blind-cast HTTP feed (targets.ts), same trust level
  *  as every other value that discipline already applies to. */
-function safeRecipeDir(category: 'recipes' | 'routes', rawId: string): string {
+function safeRecipeDir(category: 'recipes' | 'routes' | 'ladders', rawId: string): string {
   const safe = rawId.replace(/[^A-Za-z0-9._-]/g, '_');
   if (!safe || safe.startsWith('.') || safe.includes('..')) {
     throw new Error(`invalid rigbench recipe id: ${rawId}`);
@@ -314,6 +320,124 @@ function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; route
   mkdirSync(routesDir, { recursive: true });
   writeFileSync(join(routesDir, fileName), target.routeBody, 'utf8');
   return { recipesDir, routesDir };
+}
+
+// --- Where rigbench's evidence lands (`--bundles` / `--store`) -----------------------------------
+//
+// rigbench's own defaults are `bundles` and `index.sqlite` — RELATIVE TO THE PROCESS CWD. Loadkit
+// spawns rigbench detached from an Electron main process whose working directory is whatever the
+// desktop environment, Steam, or a shell happened to hand it, so leaving these unset does not mean
+// "somewhere sensible", it means sealed bundles and the sqlite index scatter across arbitrary
+// directories and are silently lost. Sealed bundles are the evidence the whole product rests on.
+// Both are therefore always passed explicitly, from inside Loadkit's own data dir, as siblings of
+// the status/recipe/ladder paths above.
+//
+// The WARM-UP variants are deliberately a separate directory and a separate sqlite file, not a
+// subdirectory or a flag in the same store: the discarded pass must be incapable of contaminating
+// the real index, and "incapable" should be a property of the path, not of a filter someone has to
+// remember to apply on every read. Nothing ever reads the warm-up store; it exists only because
+// rigbench must be given somewhere to write.
+
+function benchBundlesDir(kind: 'measured' | 'warmup'): string {
+  return join(benchRootDir(), kind === 'warmup' ? 'warmup-bundles' : 'bundles');
+}
+
+function benchStorePath(kind: 'measured' | 'warmup'): string {
+  return join(benchRootDir(), kind === 'warmup' ? 'warmup-index.sqlite' : 'index.sqlite');
+}
+
+/** Every distinct `GameResolutionGlobal` this machine's Steam users have set, across every
+ *  `userdata/<id>/config/localconfig.vdf`. See bench/ladder.ts for what is done with them and why
+ *  disagreement is a refusal rather than a vote.
+ *
+ *  Fails toward `[]` (which ladder.ts reads as "unset", itself a refusal in game mode) on anything
+ *  unreadable — never toward a value, and never by throwing: an unreadable Steam config must not be
+ *  able to make Loadkit claim a resolution it has not actually seen. localconfig.vdf is Steam's TEXT
+ *  KeyValues format, so it goes through steam/keyvalues.ts, NOT steam/vdf.ts (which is the binary
+ *  shortcuts.vdf reader). */
+function readGameResolutionGlobals(): string[] {
+  try {
+    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    if (!root) return [];
+    const users = listSteamUsers(root, { readDirs: (p) => readdirSync(p), exists: existsSync });
+    const found: string[] = [];
+    for (const user of users) {
+      const path = join(user.configDir, 'localconfig.vdf');
+      if (!existsSync(path)) continue;
+      let parsed;
+      try {
+        parsed = parseKeyValues(readFileSync(path, 'utf8'));
+      } catch (err) {
+        console.warn('[loadkit] could not read', path, '—', err);
+        continue;
+      }
+      for (const value of findGameResolutionGlobal(parsed)) {
+        if (!found.includes(value)) found.push(value);
+      }
+    }
+    return found;
+  } catch (err) {
+    console.warn('[loadkit] could not read Steam\'s game-mode display resolution:', err);
+    return [];
+  }
+}
+
+/** The primary display's mode in PHYSICAL pixels — what the game will actually render into, and
+ *  therefore the only thing worth comparing against a game's own resolution readback.
+ *
+ *  Electron reports `Display.size` in DIPs; multiplying by `scaleFactor` converts to real pixels
+ *  (on gamescope/SteamOS the factor is 1, so this is a no-op there, but on a HiDPI dev machine it
+ *  is the difference between 1512x982 and 3024x1964). Returns null rather than a guess if anything
+ *  about the value is unusable — ladder.ts turns that into a refusal. */
+async function primaryDisplayMode(): Promise<DisplayMode | null> {
+  try {
+    // Dynamic import, matching platform.ts's getPlatformInfo verbatim: Electron's `screen` module
+    // must not be touched before the app's `ready` event, and a STATIC import would reach it at
+    // module load — a throw there is unrecoverable (it happens before any try/catch in this file
+    // can run) rather than the null this function otherwise degrades to.
+    const { screen } = await import('electron');
+    const display = screen.getPrimaryDisplay();
+    const scale = typeof display.scaleFactor === 'number' && display.scaleFactor > 0 ? display.scaleFactor : 1;
+    const width = Math.round(display.size.width * scale);
+    const height = Math.round(display.size.height * scale);
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null;
+    return { width, height };
+  } catch (err) {
+    console.warn('[loadkit] could not read the primary display mode:', err);
+    return null;
+  }
+}
+
+/** BenchmarkServiceDeps.prepareLadder — resolve the resolution THIS machine renders at and write
+ *  the single-rung ladder rigbench's `--ladder` needs, alongside the materialized recipe/routes
+ *  dirs. See bench/ladder.ts for the whole hazard; this function is only the I/O around it.
+ *
+ *  Never throws: every failure becomes an `{ok:false}` carrying a sentence the renderer prints
+ *  verbatim. bench/service.ts guards this again on its own side (safePrepareLadder) — the same
+ *  double-guard discipline run.ts established for writeIntent. */
+async function prepareLadder(
+  target: BenchmarkTarget,
+  session: SteamSession,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  try {
+    const resolved = resolveRenderResolution({
+      display: await primaryDisplayMode(),
+      gameResolutionGlobal: readGameResolutionGlobals(),
+      session,
+    });
+    if (!resolved.ok) return resolved;
+    console.log('[loadkit] benchmark ladder rung:', resolved.resolution, `(${resolved.detail})`);
+
+    const dir = safeRecipeDir('ladders', target.rigbenchRecipeId);
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${target.rigbenchRecipeId.replace(/[^A-Za-z0-9._-]/g, '_')}.yaml`);
+    // buildLadderYaml throws on a recipe id or resolution it cannot state exactly, rather than
+    // emitting a best-effort file — see its own doc comment.
+    writeFileSync(path, buildLadderYaml(target.rigbenchRecipeId, resolved.resolution), 'utf8');
+    return { ok: true, path };
+  } catch (err) {
+    return { ok: false, error: `Loadkit could not prepare this benchmark's resolution ladder: ${String(err)}` };
+  }
 }
 
 function intentPath(): string {
@@ -485,8 +609,25 @@ const benchmarkQuitGuard = createBenchmarkQuitGuard({
 function runBenchmark(
   target: BenchmarkTarget,
   binaryPath: string,
-  materialized: { recipesDir: string; routesDir?: string },
+  materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
 ): Promise<BenchmarkOutcome> {
+  // Everything except the status path and the cache-warmed claim is fixed for this run; both of
+  // those are decided INSIDE startBenchmark (a fresh unique path per call, and whether the
+  // discarded warm-up actually completed), which is why buildArgs is a function rather than an
+  // array. See bench/rigbench-argv.ts for why this argv lives in a testable module now, and
+  // bench/rigbench-contract.test.ts for the guard that runs it past a real rigbench binary.
+  const argsFor = (kind: 'measured' | 'warmup') => (statusPath: string, cacheWarmed = false) =>
+    buildGamerunArgs({
+      recipeId: target.rigbenchRecipeId,
+      statusPath,
+      recipesDir: materialized.recipesDir,
+      routesDir: materialized.routesDir,
+      ladderPath: materialized.ladderPath,
+      bundlesDir: benchBundlesDir(kind),
+      storePath: benchStorePath(kind),
+      cacheWarmed,
+    });
+
   const runDeps: RunDeps = {
     destroyWindow: () => {
       for (const w of BrowserWindow.getAllWindows()) {
@@ -501,12 +642,14 @@ function runBenchmark(
     now: () => Date.now(),
     randomId: () => `${process.pid}-${randomBytes(6).toString('hex')}`,
     command: binaryPath,
-    buildArgs: (statusPath) => {
-      const args = ['gamerun', '--game', target.rigbenchRecipeId, '--status-file', statusPath, '--recipes', materialized.recipesDir];
-      if (materialized.routesDir) args.push('--routes', materialized.routesDir);
-      return args;
-    },
+    buildArgs: (statusPath, options) => argsFor('measured')(statusPath, options.cacheWarmed),
     statusDir: join(benchRootDir(), 'status'),
+    // The discarded warm-up pass — see run.ts's WarmupDeps. Its argv is identical to the measured
+    // one except for two things that matter: it NEVER passes --cache-warmed (a warm-up cannot
+    // affirm a warm cache), and it writes to `warmup-bundles`/`warmup-index.sqlite`, so nothing it
+    // seals can reach the real index. run.ts owns its status path and decides, from whether it
+    // actually completed, whether the measured run may claim --cache-warmed at all.
+    warmup: { buildArgs: (statusPath) => argsFor('warmup')(statusPath, false) },
   };
   return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
 }
@@ -524,6 +667,7 @@ function buildBenchmarkService() {
     ensureRunner: () => ensureRunner(buildRunnerDeps()),
     runDoctor,
     materializeRecipe,
+    prepareLadder,
     runBenchmark,
     readLastResult: readLastResultFile,
     writeLastResult: writeLastResultFile,

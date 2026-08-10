@@ -43,6 +43,7 @@ function baseDeps(overrides: Partial<BenchmarkServiceDeps> = {}): BenchmarkServi
     ensureRunner: vi.fn(async () => ({ ok: true as const, path: '/bin/rigbench' })),
     runDoctor: vi.fn(() => true),
     materializeRecipe: vi.fn(() => ({ recipesDir: '/tmp/recipes' })),
+    prepareLadder: vi.fn(() => ({ ok: true as const, path: '/tmp/ladders/alien-isolation.yaml' })),
     runBenchmark: vi.fn(async () => ({ kind: 'success' as const, runId: 'r1', bundles: [{ runId: 'r1-p1', bundleHash: 'abc' }], events: [] })),
     readLastResult: vi.fn(store.readLastResult),
     writeLastResult: vi.fn(store.writeLastResult),
@@ -422,16 +423,20 @@ describe('createBenchmarkService', () => {
       expect(result).toMatchObject({ status: 'ran', unverified: true });
     });
 
-    it('passes the resolved binary path and materialized recipe to runBenchmark', async () => {
+    it('passes the resolved binary path, materialized recipe AND the generated ladder path to runBenchmark', async () => {
       const runBenchmark = vi.fn(async () => ({ kind: 'unknown' as const }));
       const materialized = { recipesDir: '/tmp/recipes/x', routesDir: '/tmp/routes/x' };
       const svc = createBenchmarkService(baseDeps({
         ensureRunner: async () => ({ ok: true, path: '/opt/rigbench' }),
         materializeRecipe: () => materialized,
+        prepareLadder: () => ({ ok: true, path: '/tmp/ladders/x.yaml' }),
         runBenchmark,
       }));
       await svc.start('alien-isolation');
-      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', materialized);
+      // ladderPath rides alongside the materialized dirs rather than being fetched separately by
+      // the runner: `rigbench gamerun` refuses to start without --ladder, so a run assembled
+      // without it is not a degraded run, it is exit 2 before anything launches.
+      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', { ...materialized, ladderPath: '/tmp/ladders/x.yaml' });
     });
 
     it('reports a failed outcome (never a rejected call) when materializeRecipe throws', async () => {
@@ -610,5 +615,145 @@ describe('createBenchmarkService', () => {
       expect(r).toMatchObject({ status: 'ran' });
       expect((r as { outcome: { kind: string; error: string } }).outcome).toMatchObject({ kind: 'failed' });
     });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// THE RESOLUTION LADDER (2026-08-09, the rigbench-invocation fix).
+//
+// `rigbench gamerun` requires --ladder (exit 2, before anything launches) and its import gate
+// refuses to seal a bundle whose rung disagrees with what the game's own result file says it ran
+// at — AFTER a full capture. The rung is a property of the BOX, not of the catalog target, so
+// Loadkit generates it at run time; when it cannot tell what the box renders at, refusing is the
+// correct outcome. These tests pin that the refusal reaches the user as an actionable sentence
+// rather than a crash, a rejected IPC call, or (worst) a run that burns a capture and then fails.
+// ---------------------------------------------------------------------------------------------
+describe('createBenchmarkService > start > the run-time resolution ladder', () => {
+  it('REFUSES with the ladder\'s own sentence when the render resolution cannot be established', async () => {
+    const runBenchmark = vi.fn();
+    const materializeRecipe = vi.fn();
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => ({ ok: false, error: 'Game Mode will clamp to 2560x1440 but this display is 3840x2160.' }),
+      materializeRecipe,
+      runBenchmark,
+    }));
+    const result = await svc.start('alien-isolation');
+    expect(result).toEqual({
+      status: 'refused',
+      reason: 'display-resolution',
+      detail: 'Game Mode will clamp to 2560x1440 but this display is 3840x2160.',
+    });
+    // Nothing was prepared and nothing was spawned: a refusal must cost the user a sentence, not a
+    // game launch.
+    expect(materializeRecipe).not.toHaveBeenCalled();
+    expect(runBenchmark).not.toHaveBeenCalled();
+  });
+
+  it('passes the SESSION it already resolved, since GameResolutionGlobal only clamps in Game Mode', async () => {
+    const prepareLadder = vi.fn(() => ({ ok: true as const, path: '/tmp/l.yaml' }));
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder,
+      getPlatform: async () => ({ ...PLATFORM, session: 'game' as const }),
+    }));
+    await svc.start('alien-isolation');
+    expect(prepareLadder).toHaveBeenCalledWith(TARGET, 'game');
+  });
+
+  it('a THROWING prepareLadder is the same refusal, never a rejected IPC call', async () => {
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => { throw new Error('screen unavailable'); },
+    }));
+    const result = await svc.start('alien-isolation');
+    expect(result.status).toBe('refused');
+    if (result.status === 'refused') {
+      expect(result.reason).toBe('display-resolution');
+      expect(result.detail).toContain('screen unavailable');
+    }
+  });
+
+  // main/index.ts's implementation IS async — Electron's `screen` module has to be loaded
+  // dynamically, because it cannot be touched before the app's `ready` event.
+  it('accepts an ASYNC prepareLadder and awaits it', async () => {
+    const runBenchmark = vi.fn(async () => ({ kind: 'unknown' as const }));
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: async () => ({ ok: true as const, path: '/tmp/async-ladder.yaml' }),
+      runBenchmark,
+    }));
+    await svc.start('alien-isolation');
+    expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/bin/rigbench', expect.objectContaining({ ladderPath: '/tmp/async-ladder.yaml' }));
+  });
+
+  it('a REJECTED prepareLadder promise is the same refusal — not only a synchronous throw', async () => {
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: async () => { throw new Error('display gone'); },
+    }));
+    const result = await svc.start('alien-isolation');
+    expect(result).toMatchObject({ status: 'refused', reason: 'display-resolution' });
+    if (result.status === 'refused') expect(result.detail).toContain('display gone');
+  });
+
+  it('a prepareLadder with a hostile error value still refuses rather than rejecting', async () => {
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => { throw { toString() { throw new Error('nope'); } }; },
+    }));
+    await expect(svc.start('alien-isolation')).resolves.toMatchObject({ status: 'refused', reason: 'display-resolution' });
+  });
+
+  // The declared return type is this module's ASPIRATION for its wiring, not a runtime guarantee —
+  // the lesson run.ts's fix round 2 paid for. Reading `.path` off an ok:true that has none would
+  // hand rigbench `--ladder undefined` and burn a capture.
+  it.each([
+    ['null', null],
+    ['a non-object', 'yes'],
+    ['ok:true with no path', { ok: true }],
+    ['ok:true with an empty path', { ok: true, path: '' }],
+    ['ok:true with a non-string path', { ok: true, path: 42 }],
+    ['ok:false with no error', { ok: false }],
+    ['neither ok:true nor ok:false', {}],
+  ])('fails closed when prepareLadder returns %s', async (_label, value) => {
+    const runBenchmark = vi.fn();
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => value as never,
+      runBenchmark,
+    }));
+    const result = await svc.start('alien-isolation');
+    expect(result.status).toBe('refused');
+    if (result.status === 'refused') {
+      expect(result.reason).toBe('display-resolution');
+      expect(result.detail.length).toBeGreaterThan(0);
+    }
+    expect(runBenchmark).not.toHaveBeenCalled();
+  });
+
+  it('does not persist anything on the refusal path — the renderer that asked is still alive to receive it', async () => {
+    const writeLastResult = vi.fn();
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => ({ ok: false, error: 'no display' }),
+      writeLastResult,
+    }));
+    await svc.start('alien-isolation');
+    expect(writeLastResult).not.toHaveBeenCalled();
+  });
+
+  it('refuses BEFORE ensureRunner, so an unusable display never costs a multi-hundred-MB download', async () => {
+    const ensureRunner = vi.fn(async () => ({ ok: true as const, path: '/bin/rigbench' }));
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder: () => ({ ok: false, error: 'no display' }),
+      ensureRunner,
+    }));
+    expect(await svc.start('alien-isolation')).toMatchObject({ status: 'refused', reason: 'display-resolution' });
+    expect(ensureRunner).not.toHaveBeenCalled();
+  });
+
+  it('refuses AFTER preflight, so a wrong-device/wrong-session refusal still wins — it is the more fundamental fact', async () => {
+    const prepareLadder = vi.fn(() => ({ ok: false as const, error: 'no display' }));
+    const svc = createBenchmarkService(baseDeps({
+      prepareLadder,
+      getPlatform: async () => ({ ...PLATFORM, deviceClass: 'unknown' as never }),
+    }));
+    const result = await svc.start('alien-isolation');
+    expect(result).toMatchObject({ status: 'refused' });
+    if (result.status === 'refused') expect(result.reason).not.toBe('display-resolution');
+    expect(prepareLadder).not.toHaveBeenCalled();
   });
 });

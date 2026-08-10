@@ -155,7 +155,15 @@ export type BenchmarkRefusalReason =
   // all (final review, Important 4). Distinct from 'no-target' (nothing is published for this
   // game) because something IS published, it just cannot be run; and a refusal rather than a
   // crash, so the user gets an actionable sentence instead of a generic "Something went wrong".
-  | 'target-invalid';
+  | 'target-invalid'
+  // Loadkit cannot tell what resolution this machine will actually render at, so it cannot write a
+  // ladder rung — see main/bench/ladder.ts for the full hazard. The ONE reason in this union that
+  // preflight.ts does not produce: it needs the display mode and Steam's GameResolutionGlobal,
+  // neither of which is on PreflightContext, and it is raised by bench/service.ts's start() right
+  // before the recipe is materialized. Kept in this union rather than given its own channel because
+  // it is exactly what the others are — a run that will not be attempted, with one actionable
+  // sentence saying why (here: which two values disagree, and what to set them to).
+  | 'display-resolution';
 
 /** window.loadkit.benchmark.start()'s result (Task 7). Wraps preflight's own ok:true/ok:false
  *  split (see preflight.ts's PreflightResult) plus the two states preflight itself cannot see:
