@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, GlyphFamily, RecipeEntry, Session } from '@shared/types';
+import type { AppEntry, GlyphFamily, RecipeEntry, Session, UpdateStatus } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
@@ -36,6 +36,7 @@ export function App() {
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [family, setFamily] = useState<GlyphFamily>('generic');
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ kind: 'idle' });
   const [platform, setPlatform] = useAtom(platformAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
@@ -53,6 +54,11 @@ export function App() {
       if (s) refreshLibrary();
     }).catch(() => {});
   }, [setSession, refreshLibrary]);
+
+  useEffect(() => {
+    void window.loadkit.getUpdateStatus().then(setUpdateStatus).catch(() => {});
+    return window.loadkit.onUpdateStatus(setUpdateStatus);
+  }, []);
 
   const toggleFavorite = useCallback((slug: string, on: boolean) => {
     setFavorites((f) => (on ? [...new Set([...f, slug])] : f.filter((s) => s !== slug)));
@@ -108,6 +114,7 @@ export function App() {
         // Only the library is searchable, so the box only exists there — Steam-style, in the
         // header rather than between the nav and the first tile.
         search={route.name === 'library' ? { value: query, onChange: setQuery } : undefined}
+        updateStatus={updateStatus}
         onHome={() => setRoute({ name: 'library' })}
         onGames={() => setRoute({ name: 'games' })}
         onSettings={() => setRoute({ name: 'settings' })}

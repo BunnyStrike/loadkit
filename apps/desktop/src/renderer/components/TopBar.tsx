@@ -1,6 +1,8 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
+import type { UpdateStatus } from '../../shared/types';
 import { SearchField } from './SearchField';
+import { UpdateStatusLine } from './UpdateStatusLine';
 
 function NavButton({ label, icon, active, onPress }: {
   label: string; icon?: ReactNode; active?: boolean; onPress: () => void;
@@ -44,11 +46,12 @@ const WrenchIcon = (
   </svg>
 );
 
-export function TopBar({ route, search, onHome, onGames, onSettings, onAccount }: {
+export function TopBar({ route, search, updateStatus, onHome, onGames, onSettings, onAccount }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
   search?: { value: string; onChange: (v: string) => void };
+  updateStatus?: UpdateStatus;
   onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
 }) {
   return (
@@ -67,6 +70,7 @@ export function TopBar({ route, search, onHome, onGames, onSettings, onAccount }
       </button>
 
       <div className="flex items-center gap-4">
+        {updateStatus && <UpdateStatusLine status={updateStatus} />}
         {search && <SearchField value={search.value} onChange={search.onChange} />}
         <nav className="flex items-center gap-1">
           <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
