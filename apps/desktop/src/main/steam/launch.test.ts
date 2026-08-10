@@ -20,9 +20,12 @@ describe('steamLaunchSpec', () => {
   // A flatpak/appimage entry is an INSTALLED app, not a web page. Before this branch existed
   // every entry got the Chrome-kiosk spec, so adding an installed app to Steam wrote a
   // shortcut that opened Chrome at entry.url instead of launching the app.
+  //
+  // sources[] is the real post-Task-7 catalog feed shape (Task 7 removed the legacy top-level
+  // runnerType/installSource/sha256 triple these fixtures used to carry directly).
   it('flatpak entry → runs the flatpak app, never Chrome', () => {
-    const prism = { ...entry, id: 'prism', name: 'Prism Launcher', runnerType: 'flatpak' as const,
-      installSource: 'org.prismlauncher.PrismLauncher' };
+    const prism = { ...entry, id: 'prism', name: 'Prism Launcher',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: 'org.prismlauncher.PrismLauncher' }] };
     const spec = steamLaunchSpec(prism, 'linux', HOME);
     expect(spec.exe).toBe('/usr/bin/flatpak');
     expect(spec.launchOptions).toBe('run -- org.prismlauncher.PrismLauncher');
@@ -31,8 +34,8 @@ describe('steamLaunchSpec', () => {
   });
 
   it('appimage entry → runs the AppImage itself, with its own directory as StartDir', () => {
-    const ai = { ...entry, id: 'thing', name: 'Some Thing', runnerType: 'appimage' as const,
-      installSource: 'https://example.com/Some.AppImage', sha256: 'ab' };
+    const ai = { ...entry, id: 'thing', name: 'Some Thing',
+      sources: [{ platform: 'linux' as const, runnerType: 'appimage', installSource: 'https://example.com/Some.AppImage', sha256: 'ab' }] };
     const spec = steamLaunchSpec(ai, 'linux', HOME);
     expect(spec.exe).toBe('/home/deck/Applications/Some Thing.AppImage');
     expect(spec.launchOptions).toBe('');
@@ -46,12 +49,14 @@ describe('steamLaunchSpec', () => {
   // Fail closed. Silently falling back to the Chrome spec is what produced the original bug,
   // and a shortcut that opens a browser at a game's url is worse than a visible error.
   it('flatpak entry with no installSource throws instead of falling back to Chrome', () => {
-    const broken = { ...entry, runnerType: 'flatpak' as const, installSource: undefined };
+    const broken = { ...entry,
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '' }] };
     expect(() => steamLaunchSpec(broken, 'linux', HOME)).toThrow(/installSource/);
   });
 
   it('rejects a flatpak id that could be smuggled in as a CLI flag', () => {
-    const hostile = { ...entry, runnerType: 'flatpak' as const, installSource: '--nogpgverify' };
+    const hostile = { ...entry,
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '--nogpgverify' }] };
     expect(() => steamLaunchSpec(hostile, 'linux', HOME)).toThrow(/invalid flatpak id/);
   });
 });

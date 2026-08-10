@@ -41,11 +41,9 @@ export interface AppEntry {
   category: string;
   subCategory?: string;
   art: Partial<Record<AssetKind, ResolvedAsset>>;
-  // Kept for now alongside `sources` — Task 7 removes these once the catalog stops emitting
-  // them. `resolveSource` in installer/index.ts reads `sources`, not these.
-  runnerType?: 'web' | 'flatpak' | 'appimage' | 'winget' | 'exe' | 'dmg' | 'brew';
-  installSource?: string;
-  sha256?: string;
+  // The legacy top-level runnerType/installSource/sha256 triple is gone — Task 7's migration
+  // folded every catalog row into `sources[]` and the feed stopped emitting the old shape.
+  // `resolveSource` in installer/index.ts reads ONLY `sources`.
   sources?: AppSource[];
 }
 

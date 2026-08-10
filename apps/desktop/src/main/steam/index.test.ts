@@ -65,8 +65,8 @@ describe('SteamService.addToSteam', () => {
   it('an installed flatpak app gets a shortcut that launches the app, not a browser', async () => {
     const d = fakeDeps();
     const svc = createSteamService(d);
-    const prism = { ...entry, id: 'prism', name: 'Prism Launcher', runnerType: 'flatpak' as const,
-      installSource: 'org.prismlauncher.PrismLauncher' };
+    const prism = { ...entry, id: 'prism', name: 'Prism Launcher',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: 'org.prismlauncher.PrismLauncher' }] };
     await svc.addToSteam(prism);
     const written = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!) as ShortcutsObject;
     const sc = written.shortcuts.find((s) => s.AppName === 'Prism Launcher')!;
@@ -139,7 +139,8 @@ describe('SteamService.refreshArtwork', () => {
       { AppName: 'Broken App', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
       { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '' },
     ] }));
-    const broken = { ...entry, id: 'broken', name: 'Broken App', runnerType: 'flatpak' as const, installSource: undefined };
+    const broken = { ...entry, id: 'broken', name: 'Broken App',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '' }] };
     const netflix = { ...entry, name: 'Netflix', art: { ...entry.art, 'capsule-wide': { url: 'k' } } };
     const svc = createSteamService(d);
     const warnings = await svc.refreshArtwork([broken, netflix]);
@@ -228,7 +229,8 @@ describe('SteamService.removeFromSteam', () => {
   it('removes the shortcut even when the launch spec cannot be built', async () => {
     const d = fakeDeps();
     withExistingShortcut(d, '1', 'Broken App');
-    const broken = { ...entry, id: 'broken', name: 'Broken App', runnerType: 'flatpak' as const, installSource: undefined };
+    const broken = { ...entry, id: 'broken', name: 'Broken App',
+      sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '' }] };
     const svc = createSteamService(d);
     await svc.removeFromSteam(broken);
     const obj = parse(d.files.get('/steam/userdata/1/config/shortcuts.vdf')!) as ShortcutsObject;

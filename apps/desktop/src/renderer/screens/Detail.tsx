@@ -39,9 +39,18 @@ function Action({ label, disabled, onPress, variant = 'secondary' }: {
   );
 }
 
+// This screen is Linux/SteamOS only for now (mirrors the main process's own `NotImplementedError`
+// gate on any other platform), so a fixed 'linux' lookup is correct here — not a guess about
+// which platform to resolve for. Task 7 removed the top-level runnerType/installSource fields
+// this used to read directly; every install source now lives in `sources[]`.
+function linuxSource(entry: AppEntry) {
+  return entry.sources?.find((s) => s.platform === 'linux');
+}
+
 function subtitle(entry: AppEntry): string {
-  if (entry.runnerType === 'flatpak') return `Flatpak${entry.installSource ? ` · ${entry.installSource}` : ''}`;
-  if (entry.runnerType === 'appimage') return 'AppImage';
+  const source = linuxSource(entry);
+  if (source?.runnerType === 'flatpak') return `Flatpak${source.installSource ? ` · ${source.installSource}` : ''}`;
+  if (source?.runnerType === 'appimage') return 'AppImage';
   return 'Streaming shortcut · opens in your browser, add it to Steam to launch from Game Mode';
 }
 
@@ -68,7 +77,8 @@ export function Detail({ entry, onBack, favorited, onToggleFavorite }: {
   const [installed, setInstalled] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   const installing = percent !== null;
-  const isInstallable = entry.runnerType === 'flatpak' || entry.runnerType === 'appimage';
+  const linuxRunnerType = linuxSource(entry)?.runnerType;
+  const isInstallable = linuxRunnerType === 'flatpak' || linuxRunnerType === 'appimage';
 
   useEffect(() => {
     if (!window.loadkit) return;

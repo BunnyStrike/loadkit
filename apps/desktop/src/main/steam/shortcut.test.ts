@@ -18,8 +18,8 @@ describe('buildShortcutEntry', () => {
   });
 
   it('an AppImage entry hashes its appid from the AppImage path, not the browser', () => {
-    const ai = { ...entry, id: 'thing', name: 'Some Thing', runnerType: 'appimage' as const,
-      installSource: 'https://example.com/Some.AppImage', sha256: 'ab' };
+    const ai = { ...entry, id: 'thing', name: 'Some Thing',
+      sources: [{ platform: 'linux' as const, runnerType: 'appimage', installSource: 'https://example.com/Some.AppImage', sha256: 'ab' }] };
     const e = buildShortcutEntry(ai, '/opt/Loadkit', 'linux', HOME);
     expect(e.Exe).toBe('/home/deck/Applications/Some Thing.AppImage');
     expect(e.StartDir).toBe('/home/deck/Applications/');
