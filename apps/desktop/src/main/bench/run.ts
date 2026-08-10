@@ -1,6 +1,9 @@
 import { join, resolve, sep } from 'node:path';
 import type { BenchmarkTarget, BenchmarkOutcome, ReattachResult, SealedBundle } from '../../shared/bench-types';
-import { argvClaimsCacheWarmed } from './rigbench-argv';
+import {
+  argvClaimsCacheWarmed, argvFlagValue, missingRequiredFlags,
+  FLAG_BUNDLES, FLAG_STORE, REQUIRED_GAMERUN_FLAGS,
+} from './rigbench-argv';
 import { deriveOutcome } from './status';
 import type { StatusEvent, StatusSnapshot } from './status';
 
@@ -948,6 +951,106 @@ function argvTargetsStatusPath(args: unknown, statusPath: string): boolean {
   }
 }
 
+/** Where a given argv tells rigbench to write its evidence: the sealed-bundle directory and the
+ *  sqlite index. Read positionally (argvFlagValue), never by "does this string appear anywhere".
+ *
+ *  `undefined` for either is NOT treated as "the default is fine": rigbench's defaults for both are
+ *  resolved against the PROCESS CWD, so an absent flag means the evidence lands wherever Electron
+ *  happened to be started from. buildAndGuardArgs refuses an argv missing them (they are in
+ *  REQUIRED_GAMERUN_FLAGS), and warmupIsolationError treats undefined-vs-undefined as a COLLISION
+ *  for exactly that reason — two argvs that both omit the flag point at the same directory. */
+function measuredEvidencePaths(args: string[]): { bundles?: string; store?: string } {
+  return { bundles: argvFlagValue(args, FLAG_BUNDLES), store: argvFlagValue(args, FLAG_STORE) };
+}
+
+/** Whether the warm-up's argv would write its throwaway, COLD passes into the same place the
+ *  measured run writes its real ones — and if so, which flag (fix round 1, Important 1).
+ *
+ *  This is the same shape of guard as the status-path check, applied to the thing that actually
+ *  matters most. The warm-up's isolation was previously documented in main/index.ts's wiring and
+ *  enforced NOWHERE: changing one `argsFor('warmup')` to `argsFor('measured')` there would have
+ *  poisoned the real `bundles/` and `index.sqlite` with cold, discarded passes — the evidence the
+ *  whole product rests on — with every test still green. Isolation asserted in a comment is not
+ *  isolation; this makes it a precondition of spawning a warm-up at all.
+ *
+ *  Returns null when the two are properly separated. Comparison is by exact string, deliberately:
+ *  this cannot resolve symlinks or `..` (it is a pure function with no fs), so it catches the
+ *  realistic miswiring — the same path from the same builder — rather than pretending to prove
+ *  filesystem-level disjointness it has no way to establish. */
+function warmupIsolationError(warmupArgs: string[], measured: { bundles?: string; store?: string }): string | null {
+  const warmupBundles = argvFlagValue(warmupArgs, FLAG_BUNDLES);
+  const warmupStore = argvFlagValue(warmupArgs, FLAG_STORE);
+  if (warmupBundles === measured.bundles) return FLAG_BUNDLES;
+  if (warmupStore === measured.store) return FLAG_STORE;
+  return null;
+}
+
+type BuiltArgs = { ok: true; args: string[] } | { ok: false; error: string };
+
+/** Build the MEASURED argv and put it through every pre-spawn guard, together, so there is exactly
+ *  one place that decides whether an argv may be spawned (fix round 1, Important 2 — a guard that
+ *  exists but is not invoked is the failure mode this whole change set exists to close).
+ *
+ *  Four checks, each closing a distinct hole:
+ *   1. `buildArgs` throwing — an injected dep, caught rather than propagated with the window gone.
+ *   2. `missingRequiredFlags` — rigbench refuses `--ladder` (exit 2) and silently CWD-resolves
+ *      `--bundles`/`--store`. The argv builder validates its own inputs, and the contract test runs
+ *      its output past a real binary — but NOTHING checked the argv that main/index.ts's untested
+ *      wiring actually hands over, which is precisely where the original missing-`--ladder` defect
+ *      lived. This checks the bytes about to be spawned, whoever produced them.
+ *   3. `--status-file` positional check (fix round 2/3) — unchanged.
+ *   4. the `--cache-warmed` claim, in the dangerous direction only.
+ *  Order is cheapest-and-most-fundamental first, so the reported error names the real problem. */
+function buildAndGuardArgs(deps: RunDeps, statusPath: string, cacheWarmed: boolean): BuiltArgs {
+  let args: string[];
+  try {
+    args = deps.buildArgs(statusPath, { cacheWarmed });
+  } catch (err) {
+    return { ok: false, error: `could not build the rigbench command line: ${describeError(err)}` };
+  }
+  const missing = safeMissingRequiredFlags(args);
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      error: `rigbench argv is missing ${missing.join(', ')} — refusing to spawn a run that would exit 2, or write its evidence to the process working directory`,
+    };
+  }
+  if (!argvTargetsStatusPath(args, statusPath)) {
+    // buildArgs must actually point rigbench at the status path WE generated and already cleared —
+    // otherwise two of Critical-1's three defenses (uniqueStatusPath, clearStatus) silently do
+    // nothing, leaving only the weaker recipe-id/timestamp check to catch a mismatch (fix round 2,
+    // Important). Fail closed rather than spawn with an argv that doesn't even reference the path
+    // we're about to read back.
+    return { ok: false, error: "rigbench argv's --status-file does not point at the status path we generated — refusing to spawn" };
+  }
+  // `--cache-warmed` is a CLAIM about the population this run's numbers belong to, not a formatting
+  // detail: rigbench puts cache_warmed in the comparability key, so affirming it falsely publishes
+  // cold numbers into the warm series. This module is the only thing that knows whether the warm-up
+  // actually completed, so it checks the argv it was handed against its own answer. Claiming MORE
+  // than happened is refused outright — a run that would seal a lie is worse than no run.
+  if (!cacheWarmed && argvClaimsCacheWarmed(args)) {
+    return {
+      ok: false,
+      error: 'rigbench argv affirms --cache-warmed but no warm-up pass completed — refusing to spawn a run that would label cold numbers as warm',
+    };
+  }
+  return { ok: true, args };
+}
+
+/** missingRequiredFlags, guarded. It is a pure function over an argv, but that argv comes from an
+ *  injected `buildArgs` and can be an exotic array-like whose own `indexOf` throws (fix round 4's
+ *  Minor, in a new place). A throw here would escape with the window already destroyed; failing
+ *  closed to "everything is missing" refuses the spawn instead, which is the same verdict any of
+ *  the other guards would reach about an argv nobody can inspect. */
+function safeMissingRequiredFlags(args: unknown): string[] {
+  try {
+    return missingRequiredFlags(args);
+  } catch (err) {
+    console.error('[loadkit] could not inspect the rigbench argv for required flags:', describeError(err));
+    return [...REQUIRED_GAMERUN_FLAGS];
+  }
+}
+
 /** Recovery path shared by every "the window is already destroyed but the run never actually
  *  started" failure (buildArgs throwing or returning an argv that doesn't correctly reference
  *  statusPath, spawn throwing synchronously, spawn settling with an 'error' instead of an 'exit') —
@@ -988,7 +1091,12 @@ function recoverAfterFailedLaunch(deps: RunDeps, statusPath: string, message: st
  *  as the run's outcome, which is the "never imported, never shown" rule holding even on the
  *  crash-recovery path. Pointing the intent at the warm-up's status path instead would have
  *  surfaced a discarded pass as a real result. */
-async function runWarmupPass(deps: RunDeps, baseIntent: RunIntent, recipeId: string): Promise<boolean> {
+async function runWarmupPass(
+  deps: RunDeps,
+  baseIntent: RunIntent,
+  recipeId: string,
+  measuredEvidence: { bundles?: string; store?: string },
+): Promise<boolean> {
   const warmup = deps.warmup;
   if (!warmup) return false;
 
@@ -1025,6 +1133,18 @@ async function runWarmupPass(deps: RunDeps, baseIntent: RunIntent, recipeId: str
     console.error('[loadkit] warm-up argv claims --cache-warmed, which a warm-up can never affirm — measuring without a warm-up');
     return false;
   }
+  // THE ISOLATION PRECONDITION (fix round 1, Important 1). Checked BEFORE the spawn, because after
+  // it there is nothing left to protect: the throwaway cold passes would already be in the real
+  // index. Skipping the warm-up entirely is the right degradation — the measured run then goes
+  // ahead without --cache-warmed and is correctly marked invalid, which costs a claim, not evidence.
+  const collision = warmupIsolationError(args, measuredEvidence);
+  if (collision !== null) {
+    console.error(
+      `[loadkit] the warm-up's ${collision} is the same as the measured run's — a discarded, COLD pass would be sealed into the real evidence store. ` +
+      'Measuring without a warm-up rather than poisoning the index.',
+    );
+    return false;
+  }
 
   let child: RigbenchChild;
   try {
@@ -1054,7 +1174,21 @@ async function runWarmupPass(deps: RunDeps, baseIntent: RunIntent, recipeId: str
     result.type === 'exit' && result.code === 0 &&
     snapshot !== null && snapshot.terminal && snapshot.ok && trusted;
 
-  clearTrustedStatus(deps, warmupStatusPath, trusted); // fix round 3's rule, applied here too
+  // ALWAYS cleared, unlike the measured path's trust-gated delete (fix round 1, Minor). Round 3's
+  // "never delete a snapshot you just distrusted" rule protects EVIDENCE — a result that may
+  // genuinely be this run's own, misfiled. A warm-up has no evidence to protect: nothing is ever
+  // derived from this file, reported from it, or persisted from it, by construction. So the only
+  // thing a trust-gated delete would achieve here is an unbounded leak of one JSON file per warm-up
+  // into <benchRoot>/status, since every warm-up gets a fresh unique path that no later run will
+  // ever revisit. The diagnostic content survives as a logged warning below, which is what the
+  // preserved file was for.
+  if (!trusted && snapshot) {
+    console.warn(
+      '[loadkit] the warm-up status file did not pass the run-identity trust check before being cleared — run_id was',
+      snapshot.runId, 'at', warmupStatusPath,
+    );
+  }
+  safeClearStatus(deps, warmupStatusPath);
   // Restore the pre-warm-up intent: the warm-up child is gone, so leaving its pid recorded would
   // have reattach() consult a dead (or, after recycling, unrelated) process for this run's liveness.
   safeWriteIntent(deps, baseIntent);
@@ -1134,40 +1268,46 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   // against (they call startBenchmark, then synchronously resolve the spawned fake child). An
   // unconditional await on an async function that returns immediately still yields to the microtask
   // queue, which would push the spawn past that point for every caller, warm-up or not.
-  const cacheWarmed = deps.warmup ? await runWarmupPass(deps, baseIntent, recipeId) : false;
-
-  let args: string[];
-  try {
-    args = deps.buildArgs(statusPath, { cacheWarmed });
-  } catch (err) {
-    return recoverAfterFailedLaunch(deps, statusPath, `could not build the rigbench command line: ${describeError(err)}`);
-  }
-  // `--cache-warmed` is a CLAIM about the population this run's numbers belong to, not a formatting
-  // detail: rigbench puts cache_warmed in the comparability key, so affirming it falsely publishes
-  // cold numbers into the warm series. This module is the only thing that knows whether the warm-up
-  // actually completed, so it checks the argv it was handed against its own answer.
   //
-  // Deliberately ASYMMETRIC. Claiming MORE than happened is refused outright — a run that would seal
-  // a lie is worse than no run. Claiming LESS is only warned about: the resulting aggregate is
-  // merely marked invalid, and throwing away a whole capture (minutes, plus a game launch) over a
-  // conservative argv would cost the user far more than it protects them from.
-  if (!cacheWarmed && argvClaimsCacheWarmed(args)) {
-    return recoverAfterFailedLaunch(
-      deps, statusPath,
-      'rigbench argv affirms --cache-warmed but no warm-up pass completed — refusing to spawn a run that would label cold numbers as warm',
-    );
+  // ORDER (fix round 1, Important 1+2): the MEASURED argv is built and fully guarded BEFORE the
+  // warm-up is allowed to spawn, not after. Two things depend on that:
+  //   * The warm-up's evidence isolation is checked against the measured argv's OWN `--bundles` and
+  //     `--store`, which cannot be known until it exists. Checking afterwards would be too late —
+  //     the throwaway passes would already have been sealed into the real index.
+  //   * An argv problem (a missing required flag, a wrong --status-file, buildArgs throwing) now
+  //     costs nothing instead of costing a full warm-up pass first.
+  // It is built with `cacheWarmed: false` — the conservative claim, always safe — and rebuilt below
+  // only if the warm-up actually earns the flag.
+  let built = buildAndGuardArgs(deps, statusPath, false);
+  if (!built.ok) return recoverAfterFailedLaunch(deps, statusPath, built.error);
+
+  // The `deps.warmup ? await ... : false` ternary is deliberate and must NOT be simplified into a
+  // bare `await runWarmupPass(...)`: when no warm-up is configured there is then no await at all,
+  // and startBenchmark still runs SYNCHRONOUSLY from its entry point through to the spawn and the
+  // waitForChild await — which is the ordering guarantee this module's sequencing tests are written
+  // against (they call startBenchmark, then synchronously resolve the spawned fake child). An
+  // unconditional await on an async function that returns immediately still yields to the microtask
+  // queue, which would push the spawn past that point for every caller, warm-up or not.
+  const cacheWarmed = deps.warmup
+    ? await runWarmupPass(deps, baseIntent, recipeId, measuredEvidencePaths(built.args))
+    : false;
+
+  if (cacheWarmed) {
+    // Rebuild WITH the claim, and re-run every guard over the new argv rather than patching
+    // `--cache-warmed` onto the already-checked one: buildArgs is an injected dependency and is
+    // free to return something completely different for a different option — the argv that gets
+    // spawned must be the argv that was checked.
+    built = buildAndGuardArgs(deps, statusPath, true);
+    if (!built.ok) return recoverAfterFailedLaunch(deps, statusPath, built.error);
+    if (!argvClaimsCacheWarmed(built.args)) {
+      // Claiming LESS than happened is only a warning: the aggregate is merely marked invalid, and
+      // throwing away a whole capture (minutes, plus a game launch) over a conservative argv would
+      // cost the user far more than it protects them from. The reverse — claiming MORE — is refused
+      // outright inside buildAndGuardArgs.
+      console.warn('[loadkit] the warm-up completed but the rigbench argv does not pass --cache-warmed — this run\'s aggregate will be marked invalid');
+    }
   }
-  if (cacheWarmed && !argvClaimsCacheWarmed(args)) {
-    console.warn('[loadkit] the warm-up completed but the rigbench argv does not pass --cache-warmed — this run\'s aggregate will be marked invalid');
-  }
-  if (!argvTargetsStatusPath(args, statusPath)) {
-    // buildArgs must actually point rigbench at the status path WE generated and already cleared —
-    // otherwise two of Critical-1's three defenses (uniqueStatusPath, clearStatus) silently do
-    // nothing, leaving only the weaker recipe-id/timestamp check to catch a mismatch (fix round 2,
-    // Important). Fail closed rather than spawn with an argv that doesn't even reference the path
-    // we're about to read back.
-    return recoverAfterFailedLaunch(deps, statusPath, "rigbench argv's --status-file does not point at the status path we generated — refusing to spawn");
-  }
+  const args = built.args;
 
   let child: RigbenchChild;
   try {

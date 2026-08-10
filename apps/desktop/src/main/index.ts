@@ -42,7 +42,7 @@ import {
   type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
 } from './bench/run';
 import { readStatusFile } from './bench/status';
-import { buildGamerunArgs } from './bench/rigbench-argv';
+import { buildRunArgv } from './bench/rigbench-argv';
 import {
   buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
   type DisplayMode, type SteamSession,
@@ -322,29 +322,14 @@ function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; route
   return { recipesDir, routesDir };
 }
 
-// --- Where rigbench's evidence lands (`--bundles` / `--store`) -----------------------------------
-//
-// rigbench's own defaults are `bundles` and `index.sqlite` — RELATIVE TO THE PROCESS CWD. Loadkit
-// spawns rigbench detached from an Electron main process whose working directory is whatever the
-// desktop environment, Steam, or a shell happened to hand it, so leaving these unset does not mean
-// "somewhere sensible", it means sealed bundles and the sqlite index scatter across arbitrary
-// directories and are silently lost. Sealed bundles are the evidence the whole product rests on.
-// Both are therefore always passed explicitly, from inside Loadkit's own data dir, as siblings of
-// the status/recipe/ladder paths above.
-//
-// The WARM-UP variants are deliberately a separate directory and a separate sqlite file, not a
-// subdirectory or a flag in the same store: the discarded pass must be incapable of contaminating
-// the real index, and "incapable" should be a property of the path, not of a filter someone has to
-// remember to apply on every read. Nothing ever reads the warm-up store; it exists only because
-// rigbench must be given somewhere to write.
-
-function benchBundlesDir(kind: 'measured' | 'warmup'): string {
-  return join(benchRootDir(), kind === 'warmup' ? 'warmup-bundles' : 'bundles');
-}
-
-function benchStorePath(kind: 'measured' | 'warmup'): string {
-  return join(benchRootDir(), kind === 'warmup' ? 'warmup-index.sqlite' : 'index.sqlite');
-}
+// NOTE on `--bundles` / `--store`: rigbench's own defaults are `bundles` and `index.sqlite`,
+// RELATIVE TO THE PROCESS CWD. Loadkit spawns rigbench detached from an Electron main process whose
+// working directory is whatever the desktop environment, Steam, or a shell happened to hand it, so
+// leaving them unset does not mean "somewhere sensible" — it means sealed bundles and the sqlite
+// index scatter across arbitrary directories and are silently lost. Both are always passed
+// explicitly, from inside Loadkit's own data dir. The measured/warm-up split that keeps a discarded
+// COLD pass out of the real index is decided in bench/rigbench-argv.ts's buildRunArgv, NOT here —
+// see that function's comment for why it was deliberately taken out of this (untested) file.
 
 /** Every distinct `GameResolutionGlobal` this machine's Steam users have set, across every
  *  `userdata/<id>/config/localconfig.vdf`. See bench/ladder.ts for what is done with them and why
@@ -611,22 +596,19 @@ function runBenchmark(
   binaryPath: string,
   materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
 ): Promise<BenchmarkOutcome> {
-  // Everything except the status path and the cache-warmed claim is fixed for this run; both of
-  // those are decided INSIDE startBenchmark (a fresh unique path per call, and whether the
-  // discarded warm-up actually completed), which is why buildArgs is a function rather than an
-  // array. See bench/rigbench-argv.ts for why this argv lives in a testable module now, and
-  // bench/rigbench-contract.test.ts for the guard that runs it past a real rigbench binary.
-  const argsFor = (kind: 'measured' | 'warmup') => (statusPath: string, cacheWarmed = false) =>
-    buildGamerunArgs({
-      recipeId: target.rigbenchRecipeId,
-      statusPath,
-      recipesDir: materialized.recipesDir,
-      routesDir: materialized.routesDir,
-      ladderPath: materialized.ladderPath,
-      bundlesDir: benchBundlesDir(kind),
-      storePath: benchStorePath(kind),
-      cacheWarmed,
-    });
+  // Both argv builders — measured and warm-up — come back already correctly paired, so this file
+  // makes no measured-vs-warm-up decision it could get wrong (see buildRunArgv). Everything except
+  // the status path and the cache-warmed claim is fixed for this run; both of those are decided
+  // INSIDE startBenchmark (a fresh unique path per call, and whether the discarded warm-up actually
+  // completed), which is why buildArgs is a function rather than an array. See
+  // bench/rigbench-contract.test.ts for the guard that runs the result past a real rigbench binary.
+  const argv = buildRunArgv({
+    recipeId: target.rigbenchRecipeId,
+    recipesDir: materialized.recipesDir,
+    routesDir: materialized.routesDir,
+    ladderPath: materialized.ladderPath,
+    benchRootDir: benchRootDir(),
+  });
 
   const runDeps: RunDeps = {
     destroyWindow: () => {
@@ -642,14 +624,12 @@ function runBenchmark(
     now: () => Date.now(),
     randomId: () => `${process.pid}-${randomBytes(6).toString('hex')}`,
     command: binaryPath,
-    buildArgs: (statusPath, options) => argsFor('measured')(statusPath, options.cacheWarmed),
+    buildArgs: argv.buildArgs,
     statusDir: join(benchRootDir(), 'status'),
-    // The discarded warm-up pass — see run.ts's WarmupDeps. Its argv is identical to the measured
-    // one except for two things that matter: it NEVER passes --cache-warmed (a warm-up cannot
-    // affirm a warm cache), and it writes to `warmup-bundles`/`warmup-index.sqlite`, so nothing it
-    // seals can reach the real index. run.ts owns its status path and decides, from whether it
-    // actually completed, whether the measured run may claim --cache-warmed at all.
-    warmup: { buildArgs: (statusPath) => argsFor('warmup')(statusPath, false) },
+    // The discarded warm-up pass — see run.ts's WarmupDeps. run.ts owns its status path, refuses to
+    // spawn it at all unless its --bundles/--store genuinely differ from the measured run's, and
+    // decides from whether it actually completed whether the measured run may claim --cache-warmed.
+    warmup: argv.warmup,
   };
   return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
 }

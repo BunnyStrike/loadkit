@@ -65,6 +65,33 @@ const SAME_RECIPE_STALE_TIMESTAMP: StatusSnapshot = {
   runId: 'alien-isolation-1', // 1s * 1000 = 1000ms — nowhere near NOW_MS
 };
 
+// startBenchmark now refuses to spawn an argv missing any of REQUIRED_GAMERUN_FLAGS (fix round 1,
+// Important 2 — the guard that catches a wiring edit in main/index.ts, the one untested file, which
+// is exactly where the original missing-`--ladder` defect lived). So the fixtures below have to
+// produce COMPLETE argvs, the way production's buildGamerunArgs does; a fixture that could never be
+// spawned in reality is not a fixture worth testing the spawn path with. `MEASURED_EVIDENCE` /
+// `WARMUP_EVIDENCE` are deliberately different directories and different sqlite files — that
+// separation is now a precondition of running a warm-up at all, not a comment in the wiring.
+const MEASURED_EVIDENCE = { bundles: '/home/deck/loadkit/bench/bundles', store: '/home/deck/loadkit/bench/index.sqlite' };
+const WARMUP_EVIDENCE = { bundles: '/home/deck/loadkit/bench/warmup-bundles', store: '/home/deck/loadkit/bench/warmup-index.sqlite' };
+
+/** A complete, spawnable argv — every REQUIRED_GAMERUN_FLAG present — plus whatever `extra` a test
+ *  needs to bend. Mirrors buildGamerunArgs's output shape without importing it, so a test that
+ *  breaks one flag is unambiguous about which flag it broke. */
+function argv(statusPath: string, opts: { cacheWarmed?: boolean; evidence?: { bundles: string; store: string } } = {}): string[] {
+  const evidence = opts.evidence ?? MEASURED_EVIDENCE;
+  return [
+    'gamerun',
+    '--game', 'alien-isolation',
+    '--status-file', statusPath,
+    '--recipes', '/home/deck/loadkit/bench/recipes/alien-isolation',
+    '--ladder', '/home/deck/loadkit/bench/ladders/alien-isolation.yaml',
+    '--bundles', evidence.bundles,
+    '--store', evidence.store,
+    ...(opts.cacheWarmed ? ['--cache-warmed'] : []),
+  ];
+}
+
 function fakeDeps(over: Partial<RunDeps> = {}): RunDeps {
   return {
     destroyWindow: vi.fn(),
@@ -76,7 +103,7 @@ function fakeDeps(over: Partial<RunDeps> = {}): RunDeps {
     now: vi.fn(() => NOW_MS),
     randomId: vi.fn(() => 'r0'),
     command: '/home/deck/loadkit/bench/rigbench-0.4.2',
-    buildArgs: vi.fn((statusPath: string) => ['gamerun', '--status-file', statusPath]),
+    buildArgs: vi.fn((statusPath: string) => argv(statusPath)),
     statusDir: STATUS_DIR,
     ...over,
   };
@@ -141,7 +168,7 @@ describe('startBenchmark — sequencing', () => {
     const child = fakeChild();
     const spawn = vi.fn(() => child);
     const promise = startBenchmark(target, fakeDeps({ spawn }));
-    expect(spawn).toHaveBeenCalledWith('/home/deck/loadkit/bench/rigbench-0.4.2', ['gamerun', '--status-file', STATUS_PATH], { detached: true, stdio: 'ignore' });
+    expect(spawn).toHaveBeenCalledWith('/home/deck/loadkit/bench/rigbench-0.4.2', argv(STATUS_PATH), { detached: true, stdio: 'ignore' });
     expect(child.unref).toHaveBeenCalled();
     child.emit('exit', 0, null);
     await promise;
@@ -527,7 +554,7 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     const spawn = vi.fn();
     const createWindow = vi.fn();
     const out = await startBenchmark(target, fakeDeps({
-      buildArgs: () => ['gamerun', '--status-file', '/some/other/path.json'],
+      buildArgs: () => argv('/some/other/path.json'),
       spawn,
       createWindow,
     }));
@@ -551,7 +578,7 @@ describe('startBenchmark — buildArgs validation (fix round 2, Important)', () 
     const out = await startBenchmark(target, fakeDeps({
       // Would have passed a naive `args.includes(statusPath)` check — statusPath IS in the array,
       // just not as --status-file's value.
-      buildArgs: (statusPath) => ['gamerun', '--status-file', '/elsewhere/status.json', '--recipe-dir', statusPath],
+      buildArgs: (statusPath) => [...argv('/elsewhere/status.json'), '--recipe-dir', statusPath],
       spawn,
     }));
     expect(spawn).not.toHaveBeenCalled();
@@ -1229,14 +1256,14 @@ function warmupDeps(over: Partial<RunDeps> = {}, warmupStatus: StatusSnapshot | 
     randomId: sequentialIds(),
     spawn: autoSpawn([0, 0]),
     readStatus: vi.fn((p: string) => (p === WARMUP_STATUS_PATH ? warmupStatus : TERMINAL_SUCCESS)),
-    warmup: { buildArgs: (statusPath) => ['gamerun', '--warmup-marker', '--status-file', statusPath] },
+    warmup: { buildArgs: (statusPath) => [...argv(statusPath, { evidence: WARMUP_EVIDENCE }), '--warmup-marker'] },
     ...over,
   });
 }
 
 describe('startBenchmark — the discarded warm-up pass', () => {
   it('runs NO warm-up and claims no warm cache when none is configured — the pre-existing behaviour, unchanged', async () => {
-    const buildArgs = vi.fn((statusPath: string) => ['gamerun', '--status-file', statusPath]);
+    const buildArgs = vi.fn((statusPath: string) => argv(statusPath));
     const spawn = autoSpawn([0]);
     await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
     expect(spawn).toHaveBeenCalledTimes(1);
@@ -1244,8 +1271,7 @@ describe('startBenchmark — the discarded warm-up pass', () => {
   });
 
   it('runs the warm-up FIRST, then the measured pass, and only then claims --cache-warmed', async () => {
-    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) =>
-      ['gamerun', '--status-file', statusPath, ...(o.cacheWarmed ? ['--cache-warmed'] : [])]);
+    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
     const spawn = autoSpawn([0, 0]);
     await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
 
@@ -1306,19 +1332,21 @@ describe('startBenchmark — every way a warm-up can fail answers "not warmed", 
     ['the warm-up status belongs to some OTHER run (fails the identity check)', {}, FOREIGN_TERMINAL_SUCCESS],
     ['the warm-up status is a stale run of the SAME game', {}, SAME_RECIPE_STALE_TIMESTAMP],
     ['warmup.buildArgs throws', { warmup: { buildArgs: () => { throw new Error('no dirs'); } } }, WARMUP_OK],
-    ['warmup.buildArgs returns an argv that does not reference its own status path', { warmup: { buildArgs: () => ['gamerun', '--status-file', '/elsewhere.json'] } }, WARMUP_OK],
+    ['warmup.buildArgs returns an argv that does not reference its own status path', { warmup: { buildArgs: () => argv('/elsewhere.json', { evidence: WARMUP_EVIDENCE }) } }, WARMUP_OK],
     ['warmup.buildArgs returns something that is not an array', { warmup: { buildArgs: () => 'nope' as unknown as string[] } }, WARMUP_OK],
     // Structurally impossible from WarmupDeps.buildArgs (it is never given the option) — pinned so
     // a future miswiring cannot make a throwaway pass import itself as a valid warm one.
-    ['warmup.buildArgs itself claims --cache-warmed', { warmup: { buildArgs: (p: string) => ['gamerun', '--status-file', p, '--cache-warmed'] } }, WARMUP_OK],
+    ['warmup.buildArgs itself claims --cache-warmed', { warmup: { buildArgs: (p: string) => argv(p, { cacheWarmed: true, evidence: WARMUP_EVIDENCE }) } }, WARMUP_OK],
     // A degenerate randomId that returns a constant would otherwise have the warm-up write into
     // the very file the measured run is read back from.
     ['the warm-up status path collides with the measured one', { randomId: () => 'r0' }, WARMUP_OK],
+    // IMPORTANT 1: the isolation that keeps a discarded COLD pass out of the real evidence store.
+    ['the warm-up writes to the measured run\'s --bundles', { warmup: { buildArgs: (p: string) => argv(p, { evidence: { ...WARMUP_EVIDENCE, bundles: MEASURED_EVIDENCE.bundles } }) } }, WARMUP_OK],
+    ['the warm-up writes to the measured run\'s --store', { warmup: { buildArgs: (p: string) => argv(p, { evidence: { ...WARMUP_EVIDENCE, store: MEASURED_EVIDENCE.store } }) } }, WARMUP_OK],
   ];
 
   it.each(cases)('%s -> the measured run goes ahead WITHOUT --cache-warmed', async (_label, over, warmupStatus) => {
-    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) =>
-      ['gamerun', '--status-file', statusPath, ...(o.cacheWarmed ? ['--cache-warmed'] : [])]);
+    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
     const spawn = (over.spawn as ReturnType<typeof autoSpawn>) ?? autoSpawn([0, 0]);
     const out = await startBenchmark(target, warmupDeps({ ...over, spawn, buildArgs }, warmupStatus));
 
@@ -1339,12 +1367,15 @@ describe('startBenchmark — refuses to spawn a run that would claim more than h
     const out = await startBenchmark(target, warmupDeps({
       spawn,
       createWindow,
-      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath, '--cache-warmed'],
+      buildArgs: (statusPath: string) => argv(statusPath, { cacheWarmed: true }),
     }));
     expect(out.kind).toBe('failed');
     if (out.kind === 'failed') expect(out.error).toMatch(/cache-warmed/);
-    // Only the warm-up was ever spawned; the measured run never launched.
-    expect(spawn).toHaveBeenCalledTimes(1);
+    // NOTHING was spawned — not even the warm-up (fix round 1, Important 1+2 reordering). The
+    // measured argv is built and guarded BEFORE the warm-up is allowed to run, so an argv that
+    // could never honestly be spawned costs the user nothing instead of costing a full warm-up
+    // pass first.
+    expect(spawn).not.toHaveBeenCalled();
     // ...and the window is restored, so a refusal never strands the user headless.
     expect(createWindow).toHaveBeenCalled();
   });
@@ -1353,7 +1384,7 @@ describe('startBenchmark — refuses to spawn a run that would claim more than h
     const spawn = autoSpawn([0]);
     const out = await startBenchmark(target, fakeDeps({
       spawn,
-      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath, '--cache-warmed'],
+      buildArgs: (statusPath: string) => argv(statusPath, { cacheWarmed: true }),
     }));
     expect(out.kind).toBe('failed');
     expect(spawn).not.toHaveBeenCalled();
@@ -1365,7 +1396,7 @@ describe('startBenchmark — refuses to spawn a run that would claim more than h
     const spawn = autoSpawn([0, 0]);
     const out = await startBenchmark(target, warmupDeps({
       spawn,
-      buildArgs: (statusPath: string) => ['gamerun', '--status-file', statusPath],
+      buildArgs: (statusPath: string) => argv(statusPath),
     }));
     expect(out.kind).toBe('success');
     expect(spawn).toHaveBeenCalledTimes(2);
@@ -1447,5 +1478,150 @@ describe('startBenchmark — what the intent file says while a warm-up is in fli
     const lastWithPid = [...written].reverse().find((i): i is RunIntent => i !== null && typeof i.pid === 'number');
     expect(lastWithPid?.pid).toBe(measuredPid);
     expect(written.some((i) => i !== null && i.pid === undefined)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// FIX ROUND 1 (rigbench-invocation review), IMPORTANT 2 — the pre-spawn required-flags guard.
+//
+// The original defect was an argv missing --ladder, built inline in main/index.ts: the one file in
+// this feature with no unit tests. rigbench-argv.ts validates its own INPUTS and the contract test
+// runs its OUTPUT past a real binary — but neither can see main/index.ts's wiring, which is exactly
+// where the defect lived. This guard inspects the bytes about to be spawned, whoever produced them.
+// A guard that exists but is not invoked is the failure mode this whole change set is about.
+// ---------------------------------------------------------------------------------------------
+describe('startBenchmark — refuses an argv rigbench would reject or silently misplace evidence for', () => {
+  it.each([
+    ['--ladder', 'exit 2, before anything launches'],
+    ['--bundles', 'sealed bundles land in the process working directory'],
+    ['--store', 'the sqlite index lands in the process working directory'],
+    ['--game', 'exit 2'],
+    ['--recipes', 'rigbench reads its own built-in recipe dir'],
+  ])('refuses to spawn when %s is missing (%s)', async (flag) => {
+    const spawn = vi.fn();
+    const createWindow = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({
+      buildArgs: (statusPath: string) => {
+        const full = argv(statusPath);
+        const i = full.indexOf(flag);
+        return [...full.slice(0, i), ...full.slice(i + 2)];
+      },
+      spawn,
+      createWindow,
+    }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+    if (out.kind === 'failed') expect(out.error).toContain(flag);
+    expect(createWindow).toHaveBeenCalledTimes(1); // never stranded headless
+  });
+
+  it('refuses when a required flag is present but trailing, with no value after it', async () => {
+    const spawn = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({
+      buildArgs: (statusPath: string) => [...argv(statusPath).filter((a) => a !== '--ladder' && !a.endsWith('.yaml')), '--ladder'],
+      spawn,
+    }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+  });
+
+  it('names EVERY missing flag, not just the first — a wiring edit usually drops more than one', async () => {
+    const out = await startBenchmark(target, fakeDeps({
+      // The pre-fix argv from main/index.ts, verbatim.
+      buildArgs: (statusPath: string) => ['gamerun', '--game', 'alien-isolation', '--status-file', statusPath, '--recipes', '/r'],
+      spawn: vi.fn(),
+    }));
+    expect(out.kind).toBe('failed');
+    if (out.kind === 'failed') {
+      expect(out.error).toContain('--ladder');
+      expect(out.error).toContain('--bundles');
+      expect(out.error).toContain('--store');
+    }
+  });
+
+  it('an argv whose own indexOf throws fails closed to "everything is missing", never propagates', async () => {
+    const hostile = ['gamerun'] as string[];
+    Object.defineProperty(hostile, 'indexOf', { value: () => { throw new Error('exotic array-like'); } });
+    const spawn = vi.fn();
+    const createWindow = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({ buildArgs: () => hostile, spawn, createWindow }));
+    expect(out.kind).toBe('failed');
+    expect(spawn).not.toHaveBeenCalled();
+    expect(createWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it('a complete argv is spawned — the guard refuses incompleteness, not everything', async () => {
+    const spawn = autoSpawn([0]);
+    const out = await startBenchmark(target, fakeDeps({ spawn, readStatus: () => TERMINAL_SUCCESS }));
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0][1]).toEqual(argv(STATUS_PATH));
+    expect(out.kind).toBe('success');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// FIX ROUND 1, IMPORTANT 1 — the warm-up's evidence isolation, ENFORCED rather than documented.
+//
+// It previously lived entirely in main/index.ts's `argsFor('warmup')`, covered by no test: flipping
+// that one word to `argsFor('measured')` would have sealed discarded COLD passes into the real
+// bundles/ and index.sqlite — poisoning the evidence the whole product rests on — with every test
+// still green. These tests make that flip fail.
+// ---------------------------------------------------------------------------------------------
+describe('startBenchmark — the warm-up can never write into the real evidence store', () => {
+  const collidingCases: Array<[string, { bundles: string; store: string }]> = [
+    ['--bundles', { ...WARMUP_EVIDENCE, bundles: MEASURED_EVIDENCE.bundles }],
+    ['--store', { ...WARMUP_EVIDENCE, store: MEASURED_EVIDENCE.store }],
+    ['both', MEASURED_EVIDENCE],
+  ];
+
+  it.each(collidingCases)('SKIPS the warm-up entirely when %s collides with the measured run\'s', async (_label, evidence) => {
+    const spawn = autoSpawn([0, 0]);
+    const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs,
+      warmup: { buildArgs: (p: string) => argv(p, { evidence }) },
+    }));
+    // Nothing was warmed up, so nothing may claim it was...
+    expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+    // ...and crucially the warm-up NEVER SPAWNED, so no cold pass ever reached the real store.
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(spawn.mock.calls[0][1]).toContain(STATUS_PATH);
+    // The measured run still happens — the degradation costs a claim, not the whole benchmark.
+    expect(out.kind).toBe('success');
+  });
+
+  it('treats "both argvs omit --bundles/--store" as a collision, not as two absent values', async () => {
+    // Both would resolve against the SAME process CWD, which is the very default this whole change
+    // exists to stop relying on. The measured argv is refused first (required-flags guard), so
+    // nothing spawns at all — the strictly safer of the two possible outcomes.
+    const spawn = vi.fn();
+    const out = await startBenchmark(target, warmupDeps({
+      spawn,
+      buildArgs: (statusPath: string) => ['gamerun', '--game', 'x', '--status-file', statusPath, '--recipes', '/r', '--ladder', '/l'],
+      warmup: { buildArgs: (p: string) => ['gamerun', '--game', 'x', '--status-file', p, '--recipes', '/r', '--ladder', '/l'] },
+    }));
+    expect(spawn).not.toHaveBeenCalled();
+    expect(out.kind).toBe('failed');
+  });
+
+  it('runs the warm-up when both are genuinely separate — the guard refuses collision, not warm-ups', async () => {
+    const spawn = autoSpawn([0, 0]);
+    await startBenchmark(target, warmupDeps({ spawn }));
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const warmupArgv = spawn.mock.calls[0][1];
+    const measuredArgv = spawn.mock.calls[1][1];
+    for (const flag of ['--bundles', '--store']) {
+      const w = warmupArgv[warmupArgv.indexOf(flag) + 1];
+      const m = measuredArgv[measuredArgv.indexOf(flag) + 1];
+      expect(w, flag).toBeDefined();
+      expect(w, flag).not.toBe(m);
+    }
+  });
+
+  it('clears the warm-up status file even when it fails the trust check — a discarded pass has no evidence to preserve', async () => {
+    const clearStatus = vi.fn();
+    await startBenchmark(target, warmupDeps({ clearStatus }, FOREIGN_TERMINAL_SUCCESS));
+    expect(clearStatus.mock.calls.map((c) => c[0])).toContain(WARMUP_STATUS_PATH);
   });
 });

@@ -63,6 +63,50 @@ describe('findGameResolutionGlobal', () => {
     expect(findGameResolutionGlobal(node)).toEqual(['3840x2160', '2560x1440']);
   });
 
+  // FIX ROUND 1, IMPORTANT 3: raw-string dedupe made the SAME MODE, differently written, read as
+  // two users disagreeing — a refusal with a wrong explanation, which the user cannot act on.
+  it('dedupes by parsed MODE, not by raw string — differently-cased/spaced values are one value', () => {
+    const node = { a: { GameResolutionGlobal: '3840x2160' }, b: { GameResolutionGlobal: '3840X2160' }, c: { GameResolutionGlobal: ' 3840 x 2160 ' } };
+    expect(findGameResolutionGlobal(node)).toEqual(['3840x2160']);
+  });
+
+  it('canonicalizes what it returns, so the rung is stated one way regardless of how Steam wrote it', () => {
+    expect(findGameResolutionGlobal({ s: { GameResolutionGlobal: '3840X2160' } })).toEqual(['3840x2160']);
+  });
+
+  it('keeps an UNPARSEABLE value verbatim, so the refusal can quote it back at the user', () => {
+    expect(findGameResolutionGlobal({ s: { GameResolutionGlobal: 'Native' } })).toEqual(['Native']);
+  });
+
+  it('dedupes unparseable values case-insensitively too', () => {
+    const node = { a: { GameResolutionGlobal: 'Native' }, b: { GameResolutionGlobal: 'native' } };
+    expect(findGameResolutionGlobal(node)).toEqual(['Native']);
+  });
+
+  // FIX ROUND 1, IMPORTANT 3: localconfig.vdf carries per-app sections. A same-named key under one
+  // of them yielded a second value and told a SINGLE-USER machine "your Steam users disagree".
+  it('does NOT descend into the per-app subtree, so a per-app key cannot fake a multi-user conflict', () => {
+    const vdf = parseKeyValues(`
+      "UserLocalConfigStore"
+      {
+        "system" { "GameResolutionGlobal" "3840x2160" }
+        "Software" { "Valve" { "Steam" { "apps"
+        {
+          "214490" { "GameResolutionGlobal" "1280x720" }
+          "1091500" { "GameResolutionGlobal" "2560x1440" }
+        } } } }
+      }
+    `);
+    expect(findGameResolutionGlobal(vdf)).toEqual(['3840x2160']);
+    expect(resolveRenderResolution({ display: UHD, gameResolutionGlobal: findGameResolutionGlobal(vdf), session: 'game' }))
+      .toMatchObject({ ok: true, resolution: '3840x2160' });
+  });
+
+  it('still finds nothing when the ONLY values live under apps — an unset key stays a refusal, not a per-app guess', () => {
+    const node = { UserLocalConfigStore: { apps: { '214490': { GameResolutionGlobal: '1280x720' } } } };
+    expect(findGameResolutionGlobal(node)).toEqual([]);
+  });
+
   it('ignores an empty/whitespace value rather than reporting it as "set"', () => {
     expect(findGameResolutionGlobal({ s: { GameResolutionGlobal: '   ' } })).toEqual([]);
   });

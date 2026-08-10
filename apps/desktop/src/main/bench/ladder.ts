@@ -90,19 +90,46 @@ export function formatResolution(mode: DisplayMode): string {
   return `${mode.width}x${mode.height}`;
 }
 
-/** Every DISTINCT `GameResolutionGlobal` value anywhere in a parsed Steam KeyValues tree, in
- *  first-seen order.
+// Subtrees of localconfig.vdf that hold PER-APP data (`...Steam` -> `apps` -> `<appid>` -> ...),
+// never the user's own game-mode settings. Not descended into (fix round 1, Important 3): the
+// recursive search below exists so a Valve reshuffle of the user-config sections cannot silently
+// make the key unfindable, but that same breadth would pick up any same-named per-app key and
+// report it as a SECOND value — which resolveRenderResolution would then explain to a single-user
+// machine as "your Steam users disagree". A refusal with a wrong explanation is worse than the
+// refusal itself, because the user cannot act on it.
+const PER_APP_SUBTREE_KEYS = new Set(['apps']);
+
+/** Canonical form of a `GameResolutionGlobal` value, for de-duplication ONLY.
+ *
+ *  Parseable values collapse to `WIDTHxHEIGHT` (fix round 1, Important 3): raw-string dedupe made
+ *  `3840x2160` and `3840X2160` — the same mode, differently cased — read as two users disagreeing.
+ *  Unparseable values keep their trimmed original so resolveRenderResolution can quote them back at
+ *  the user verbatim; they are lower-cased only for the dedupe key, never in what is returned. */
+function canonicalizeClamp(raw: string): { key: string; value: string } | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const parsed = parseResolution(trimmed);
+  if (parsed) {
+    const value = formatResolution(parsed);
+    return { key: value, value };
+  }
+  return { key: trimmed.toLowerCase(), value: trimmed };
+}
+
+/** Every DISTINCT `GameResolutionGlobal` value in a parsed Steam KeyValues tree, in first-seen
+ *  order, canonicalized by MODE rather than by raw string (see canonicalizeClamp).
  *
  *  Searched RECURSIVELY by key name rather than at a fixed path (`UserLocalConfigStore` ->
  *  ... -> `GameResolutionGlobal`): Valve has moved this key between localconfig.vdf sections across
  *  SteamOS releases, and a hardcoded path that silently misses it reads identically to "the user
  *  never set it" — which is precisely the state this module refuses on. Missing the key must not be
- *  something a schema change can cause quietly.
+ *  something a schema change can cause quietly. The per-app subtree is excluded (see
+ *  PER_APP_SUBTREE_KEYS), which is the one place breadth actively hurts.
  *
  *  Returns an ARRAY, not a single value, because a machine can have several Steam users and each
- *  carries its own localconfig.vdf. Two users that disagree is a genuine ambiguity about what the
- *  next game launch will be clamped to, and resolveRenderResolution refuses on it rather than
- *  picking one. Never throws: a malformed tree yields whatever was found.
+ *  carries its own localconfig.vdf. Two users that genuinely disagree is a real ambiguity about
+ *  what the next game launch will be clamped to, and resolveRenderResolution refuses on it rather
+ *  than picking one. Never throws: a malformed tree yields whatever was found.
  *
  *  Case-insensitive on the key: the on-disk casing is Valve's, not ours. */
 export function findGameResolutionGlobal(node: unknown): string[] {
@@ -115,14 +142,15 @@ export function findGameResolutionGlobal(node: unknown): string[] {
     for (const [key, value] of Object.entries(n as KVNode)) {
       if (typeof value === 'string') {
         if (key.toLowerCase() === 'gameresolutionglobal') {
-          const trimmed = value.trim();
-          if (trimmed !== '' && !seen.has(trimmed)) {
-            seen.add(trimmed);
-            found.push(trimmed);
+          const canonical = canonicalizeClamp(value);
+          if (canonical && !seen.has(canonical.key)) {
+            seen.add(canonical.key);
+            found.push(canonical.value);
           }
         }
         continue;
       }
+      if (PER_APP_SUBTREE_KEYS.has(key.toLowerCase())) continue;
       walk(value, depth + 1);
     }
   };

@@ -15,7 +15,10 @@
 // every exit-2 gate accepts it. See that file for why a contract asserted only in tests, never
 // against the thing on the other side, is the exact defect shape this feature keeps producing.
 //
-// Pure: no fs, no Electron, no process. Every path arrives as an argument.
+// Pure: no fs, no Electron, no process. Every path arrives as an argument (node:path's `join` is
+// string manipulation, not I/O).
+
+import { join } from 'node:path';
 
 /** rigbench's own flag spellings, named once so the builder, run.ts's argv guard and the contract
  *  test cannot drift from each other by a typo. */
@@ -129,9 +132,89 @@ export function argvClaimsCacheWarmed(args: unknown): boolean {
   }
 }
 
-/** Which of REQUIRED_GAMERUN_FLAGS are absent from `args`, or lack a value. Used by the unit tests
- *  and by the contract test's pre-flight assertion; kept here so "what a complete argv looks like"
- *  has exactly one definition. */
+/** Which of REQUIRED_GAMERUN_FLAGS are absent from `args`, or lack a value. Called by
+ *  run.ts's pre-spawn guard (via safeMissingRequiredFlags) on the argv actually about to be
+ *  spawned, whoever produced it — see that guard for why the argv builder validating its own inputs
+ *  is not enough. Kept here so "what a complete argv looks like" has exactly one definition. */
 export function missingRequiredFlags(args: unknown): string[] {
   return REQUIRED_GAMERUN_FLAGS.filter((f) => argvFlagValue(args, f) === undefined);
+}
+
+// --- Measured vs warm-up evidence, decided HERE rather than in the wiring ------------------------
+//
+// FIX ROUND 1, IMPORTANT 1. These four names, and the pairing of them into two argv builders, used
+// to live in main/index.ts as a `kind: 'measured' | 'warmup'` string threaded through two helpers —
+// i.e. in the one file in this feature with no tests. Flipping a single `argsFor('warmup')` to
+// `argsFor('measured')` there would have sealed discarded COLD passes into the real bundles/ and
+// index.sqlite, poisoning the evidence the whole product rests on, with every test still green.
+//
+// So the decision moves into this module, where it is tested, and the wiring loses the ability to
+// express the mistake at all: buildRunArgv hands back BOTH builders, already correctly paired, and
+// the warm-up's builder takes no cache-warmed option to get wrong.
+//
+// run.ts independently re-checks that the two argvs disagree about --bundles and --store before it
+// will spawn a warm-up (warmupIsolationError). Belt and braces, deliberately: this module makes the
+// mistake unexpressible, that guard makes it unspawnable.
+
+export const MEASURED_BUNDLES_DIRNAME = 'bundles';
+export const WARMUP_BUNDLES_DIRNAME = 'warmup-bundles';
+export const MEASURED_STORE_FILENAME = 'index.sqlite';
+export const WARMUP_STORE_FILENAME = 'warmup-index.sqlite';
+
+/** Where a pass of `kind` writes its sealed bundles and its sqlite index, under Loadkit's own bench
+ *  data dir. Always absolute-by-construction (the caller supplies an absolute root), never the
+ *  CWD-relative defaults rigbench falls back to.
+ *
+ *  The warm-up's two are a SIBLING directory and a SIBLING file, not a subdirectory or a flag inside
+ *  the same store: the discarded pass must be incapable of reaching the real index, and "incapable"
+ *  should be a property of the path, not of a filter someone has to remember to apply on every
+ *  read. Nothing ever reads the warm-up store; it exists only because rigbench must be given
+ *  somewhere to write. */
+export function evidencePaths(benchRootDir: string, kind: 'measured' | 'warmup'): { bundlesDir: string; storePath: string } {
+  const warm = kind === 'warmup';
+  return {
+    bundlesDir: join(benchRootDir, warm ? WARMUP_BUNDLES_DIRNAME : MEASURED_BUNDLES_DIRNAME),
+    storePath: join(benchRootDir, warm ? WARMUP_STORE_FILENAME : MEASURED_STORE_FILENAME),
+  };
+}
+
+export interface RunArgvInput {
+  recipeId: string;
+  recipesDir: string;
+  routesDir?: string;
+  ladderPath: string;
+  /** Loadkit's own `<userData>/loadkit/bench` — both evidence roots are derived from it. */
+  benchRootDir: string;
+}
+
+/** Both argv builders for one run, correctly paired: the measured pass writing to the real
+ *  bundles/store, and the warm-up writing to the throwaway pair. Shaped to drop straight into
+ *  RunDeps (`buildArgs` and `warmup`), so main/index.ts's wiring is a spread, not a decision.
+ *
+ *  The warm-up builder deliberately takes no options: a warm-up can never affirm `--cache-warmed`
+ *  (it IS the thing that would justify the claim), so there is no parameter to pass wrongly. */
+export function buildRunArgv(input: RunArgvInput): {
+  buildArgs: (statusPath: string, options: { cacheWarmed: boolean }) => string[];
+  warmup: { buildArgs: (statusPath: string) => string[] };
+} {
+  const common = {
+    recipeId: input.recipeId,
+    recipesDir: input.recipesDir,
+    routesDir: input.routesDir,
+    ladderPath: input.ladderPath,
+  };
+  const measured = evidencePaths(input.benchRootDir, 'measured');
+  const warmup = evidencePaths(input.benchRootDir, 'warmup');
+  return {
+    buildArgs: (statusPath, options) => buildGamerunArgs({
+      ...common, statusPath, bundlesDir: measured.bundlesDir, storePath: measured.storePath,
+      cacheWarmed: options.cacheWarmed === true,
+    }),
+    warmup: {
+      buildArgs: (statusPath) => buildGamerunArgs({
+        ...common, statusPath, bundlesDir: warmup.bundlesDir, storePath: warmup.storePath,
+        cacheWarmed: false,
+      }),
+    },
+  };
 }
