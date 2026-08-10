@@ -95,9 +95,12 @@ export function updateBrew(token: string, run: Run): Promise<InstallResult> {
 // was never run; this is the corrected, verified account.) Tokens are kebab-cased and bundle
 // names often are not, so the guess being wrong is the common case, not the exception. Unlike
 // winget (which refuses outright when it has no reliable path), we fall back rather than
-// throw: a guess that's sometimes right still beats no launch capability at all. But this
-// means Prism's own catalog source entry (authored separately, after this ships) MUST set
-// `launchTarget: "Prism Launcher"` — leaving it unset will silently break the Play button.
+// throw: a guess that's sometimes right still beats no launch capability at all — and the
+// fallback still has to exist for any row that reaches a client without going through the
+// admin. Authoring-side, the guess is no longer relied on: the catalog gate
+// (sourcesInvariantError, apps/loadkit-catalog/collections/Apps.ts) now REQUIRES launchTarget
+// on darwin+brew, so Prism's own source entry cannot be saved without
+// `launchTarget: "Prism Launcher"`.
 export function launchBrew(target: RunnerTarget, spawn: Spawn): void {
   const appName = target.launchTarget ?? target.installSource;
   const child = spawn('open', ['-a', appName], { detached: true, stdio: 'ignore' });
