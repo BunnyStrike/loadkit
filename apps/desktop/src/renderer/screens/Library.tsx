@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { Grid } from '../components/Grid';
@@ -77,15 +77,17 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // act on directly instead: the search field, which the TopBar renders for the whole time this
   // screen is mounted regardless of catalog size, so it's always a safe target.
   //
-  // useLayoutEffect (not useEffect): React fires ALL layout effects before ANY passive effects
-  // across the whole tree, and within each phase, child effects fire before parent effects. Home
-  // (a child of Library) owns its own initial-focus effect as a plain useEffect (setFocus on its
-  // first shelf, once entries exist) — a plain useEffect here would fire AFTER Home's (parent
-  // after child), silently stealing focus back to the search field the instant entries load.
-  // Moving this to the layout phase keeps it running unconditionally on every mount (unchanged
-  // behavior/timing from the user's perspective — well before paint either way) while ensuring
-  // it can never be the LAST focus call once Home has something more useful to focus.
-  useLayoutEffect(() => { setFocus(SEARCH_FOCUS_KEY); }, []);
+  // Gated to entries.length === 0: when entries exist, browse is Home now, and Home owns initial
+  // focus itself (setFocus('home-first-shelf'), below via its own mount effect). An earlier
+  // version of this fired unconditionally and had to be a useLayoutEffect to reliably beat Home's
+  // plain useEffect (React fires child effects before parent effects on mount, so an unconditional
+  // parent effect here would otherwise race Home's and could win, silently stealing focus back to
+  // the search field the instant entries load) — that coupled two files' effect *types* through a
+  // comment, fragile to a future refactor of either side. Gating removes the race entirely: this
+  // effect now only ever fires when Home has nothing to focus (empty catalog), so there is nothing
+  // for it to steal focus from. Mount-empty-then-populate still works — this fires on the empty
+  // mount, then Home's own effect moves focus to the first shelf once entries arrive.
+  useEffect(() => { if (entries.length === 0) setFocus(SEARCH_FOCUS_KEY); }, []);
 
   // Auto-focus the search-results grid once a query is active and results exist — NOT on every
   // keystroke, so retyping a search query doesn't yank focus back mid-typing. Scoped to `query`
