@@ -43,9 +43,10 @@ export function App() {
   const theme = useAtomValue(themeAtom);
   const [session, setSession] = useAtom(sessionAtom);
   const [favorites, setFavorites] = useState<string[]>([]);
+  const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
 
   const refreshLibrary = useCallback(() => {
-    window.loadkit.getLibrary().then((l) => setFavorites(l.favorites)).catch(() => {});
+    window.loadkit.getLibrary().then((l) => { setFavorites(l.favorites); setRecent(l.recent); }).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -124,10 +125,10 @@ export function App() {
         onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
       />
       <NoControllerHint />
-      <main className="relative flex-1 overflow-y-auto pb-24">
+      <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
         {route.name === 'library' && (
           <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog}
-            query={query} favorites={favorites} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
+            query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
         )}
         {route.name === 'detail' && (
           // `nodePlatform` is process.platform as reported by the main process (IPC
@@ -151,7 +152,7 @@ export function App() {
         )}
         {route.name === 'account' && session && (
           <Account session={session} onBack={() => setRoute({ name: 'library' })}
-            onSignedOut={() => { setSession(null); setFavorites([]); setRoute({ name: 'library' }); }} />
+            onSignedOut={() => { setSession(null); setFavorites([]); setRecent([]); setRoute({ name: 'library' }); }} />
         )}
         {route.name === 'account' && !session && (
           <Login onBack={() => setRoute({ name: 'library' })}

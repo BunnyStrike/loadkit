@@ -23,7 +23,7 @@ export function SearchField({ value, onChange }: { value: string; onChange: (v: 
         <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
       </svg>
       <input ref={ref} data-searchfield="true"
-        className="w-full bg-transparent text-[0.8em] outline-none placeholder:text-muted-2"
+        className="w-full bg-transparent text-[0.8em] outline-hidden placeholder:text-muted-2"
         placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)} />
     </div>
   );
