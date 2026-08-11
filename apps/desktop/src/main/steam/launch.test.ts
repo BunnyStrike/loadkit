@@ -59,6 +59,39 @@ describe('steamLaunchSpec', () => {
       sources: [{ platform: 'linux' as const, runnerType: 'flatpak', installSource: '--nogpgverify' }] };
     expect(() => steamLaunchSpec(hostile, 'linux', HOME)).toThrow(/invalid flatpak id/);
   });
+
+  // extraArgs: lets a Minecraft tile carry `--launch <instance>` on the Steam shortcut for
+  // Prism Launcher, so one tile boots straight into one world.
+  it('appends extra args to a flatpak launch, for a Minecraft tile', () => {
+    const entry = {
+      id: 'prism-launcher', name: 'Prism Launcher', url: '', category: 'Games', art: {},
+      sources: [{ platform: 'linux', runnerType: 'flatpak', installSource: 'org.prismlauncher.PrismLauncher' }],
+    } as never;
+    const spec = steamLaunchSpec(entry, 'linux', '/home/deck', ['--launch', 'vanilla', '--world', 'MyBase']);
+    expect(spec.launchOptions).toBe('run -- org.prismlauncher.PrismLauncher --launch vanilla --world MyBase');
+  });
+
+  it('is unchanged when no extra args are given', () => {
+    const entry = {
+      id: 'discord', name: 'Discord', url: '', category: 'Apps', art: {},
+      sources: [{ platform: 'linux', runnerType: 'flatpak', installSource: 'com.discordapp.Discord' }],
+    } as never;
+    expect(steamLaunchSpec(entry, 'linux', '/home/deck').launchOptions).toBe('run -- com.discordapp.Discord');
+  });
+
+  // Fail closed: an appimage or web entry has no argv slot for extraArgs, so silently ignoring
+  // them would produce a shortcut that launches without the world/instance the operator picked
+  // — failing at the player's machine instead of at authoring time. Reached through the real
+  // steamLaunchSpec() call, not a helper in isolation, so the guard is actually exercised.
+  it('appimage entry with extra args throws instead of silently dropping them', () => {
+    const ai = { ...entry, id: 'thing', name: 'Some Thing',
+      sources: [{ platform: 'linux' as const, runnerType: 'appimage', installSource: 'https://example.com/Some.AppImage', sha256: 'ab' }] };
+    expect(() => steamLaunchSpec(ai, 'linux', HOME, ['--launch', 'vanilla'])).toThrow(/extraArgs are only supported for flatpak/);
+  });
+
+  it('web entry with extra args throws instead of silently dropping them', () => {
+    expect(() => steamLaunchSpec(entry, 'linux', HOME, ['--launch', 'vanilla'])).toThrow(/extraArgs are only supported for flatpak/);
+  });
 });
 
 describe('launchExternal', () => {

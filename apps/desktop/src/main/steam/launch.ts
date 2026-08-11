@@ -30,10 +30,15 @@ function chromeKioskArgs(url: string): string[] {
 // of duplicating its logic is what keeps this file honest as sources[] grows more platforms.
 //
 // `home` is only used by the appimage branch (AppImages live under ~/Applications).
+//
+// `extraArgs` exists for Minecraft tiles: the shortcut launches Prism (the catalog entry)
+// with `--launch <instance>` appended, so one tile boots straight into one world. Only the
+// flatpak branch honours it; the others throw if given args they cannot express.
 export function steamLaunchSpec(
   entry: AppEntry,
   platform: NodeJS.Platform,
   home: string,
+  extraArgs: string[] = [],
 ): { exe: string; launchOptions: string; startDir: string } {
   if (platform !== 'linux') throw new NotImplementedError(platform);
 
@@ -46,14 +51,24 @@ export function steamLaunchSpec(
     if (!id) throw new Error(`flatpak entry "${entry.id}" has no installSource`);
     assertFlatpakId(id);
     // Same argv as runFlatpak() so the Steam shortcut and the in-app launch can't drift.
-    return { exe: '/usr/bin/flatpak', launchOptions: `run -- ${id}`, startDir: '/usr/bin/' };
+    const suffix = extraArgs.length > 0 ? ` ${extraArgs.join(' ')}` : '';
+    return { exe: '/usr/bin/flatpak', launchOptions: `run -- ${id}${suffix}`, startDir: '/usr/bin/' };
   }
 
   if (source?.runnerType === 'appimage') {
+    // extraArgs has nowhere to go here: an AppImage shortcut has no separate argv slot the way
+    // flatpak's `run -- <id> <args>` does. Silently dropping them would ship a shortcut that
+    // launches the app without its world/instance, failing at the player's machine instead of
+    // at authoring time.
+    if (extraArgs.length > 0) throw new Error(`extraArgs are only supported for flatpak entries, got ${entry.id}`);
     // appImagePath sanitizes the (catalog-supplied) name and verifies containment.
     const path = appImagePath(entry.name, home);
     return { exe: path, launchOptions: '', startDir: dirname(path) + sep };
   }
+
+  // Web (Chrome-kiosk) entries: extraArgs would be silently swallowed by chromeKioskArgs, same
+  // reasoning as the appimage branch above.
+  if (extraArgs.length > 0) throw new Error(`extraArgs are only supported for flatpak entries, got ${entry.id}`);
 
   return {
     exe: '/usr/bin/flatpak',
