@@ -337,4 +337,59 @@ describe('SteamService.refreshSelfArtwork', () => {
     d.users = [];
     expect(await createSteamService(d).refreshSelfArtwork(APPIMAGE)).toEqual([]);
   });
+
+  // Guards the fix-round-1 finding: self.index is captured at discovery, BEFORE the awaited
+  // pushArtwork (a real async gap - network fetches). If shortcuts.vdf is rewritten during that
+  // gap in a way that shifts array order, the re-read must notice the entry at self.index is no
+  // longer the one discovery matched (AppName/Exe changed) and refuse to write, rather than
+  // silently painting the icon field onto whatever now sits there.
+  it('re-verifies entry identity before writing: a reorder during the async gap skips the write', async () => {
+    const d = fakeDeps();
+    const loadkitEntry = { AppName: 'Loadkit', Exe: APPIMAGE, LaunchOptions: '', icon: '' };
+    const otherEntry = { AppName: 'Other App', Exe: '/usr/bin/other', LaunchOptions: '', icon: '' };
+    const original = serialize({ shortcuts: [loadkitEntry, otherEntry] }); // Loadkit at index 0
+    const reordered = serialize({ shortcuts: [otherEntry, loadkitEntry] }); // now at index 1
+    const path = '/steam/userdata/1/config/shortcuts.vdf';
+    d.files.set(path, original);
+    let calls = 0;
+    const baseReadFile = d.readFile;
+    d.readFile = (p: string) => {
+      if (p !== path) return baseReadFile(p);
+      calls += 1;
+      return calls === 1 ? original : reordered; // discovery sees `original`, the re-read sees `reordered`
+    };
+
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+
+    expect(warnings.some((w) => w.includes('changed under us'))).toBe(true);
+    // Nothing was ever written back - the file on disk is the untouched `original` buffer, and
+    // in particular Loadkit's own entry (still at its original index 0) never got an icon,
+    // proving the mismatch was caught BEFORE any write, not just that some write happened to
+    // land on the right entry anyway.
+    const saved = parse(d.files.get(path)!);
+    expect(saved.shortcuts[0].AppName).toBe('Loadkit');
+    expect(String(saved.shortcuts[0].icon ?? '')).toBe('');
+    expect(saved.shortcuts[1].AppName).toBe('Other App');
+    expect(String(saved.shortcuts[1].icon ?? '')).toBe('');
+  });
+
+  // Closes the reviewer's Minor too: the existing single-entry tests can't tell "touched only
+  // the matched entry" from "touched the whole file". A realistic library has other shortcuts
+  // around Loadkit's; they must survive byte-identical.
+  it('touches only the matched entry when the library has other shortcuts', async () => {
+    const d = fakeDeps();
+    const netflix = { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '--net', icon: '/home/deck/netflix.png' };
+    const spotify = { AppName: 'Spotify', Exe: '/usr/bin/spotify', LaunchOptions: '', icon: '' };
+    const loadkitEntry = { AppName: 'Loadkit', Exe: APPIMAGE, LaunchOptions: '', icon: '' };
+    seed(d, { shortcuts: [netflix, loadkitEntry, spotify] });
+
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+
+    const saved = savedFor(d);
+    expect(saved.shortcuts).toHaveLength(3);
+    expect(saved.shortcuts[0]).toEqual(netflix);
+    expect(saved.shortcuts[2]).toEqual(spotify);
+    expect(saved.shortcuts[1].AppName).toBe('Loadkit');
+    expect(String(saved.shortcuts[1].icon)).toContain('_icon.png');
+  });
 });

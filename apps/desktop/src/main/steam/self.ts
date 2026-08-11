@@ -12,6 +12,11 @@ export interface SelfShortcut {
   /** Position in `shortcuts`, so the caller can patch exactly one entry. */
   index: number;
   iconIsEmpty: boolean;
+  /** The matched entry's RAW AppName/Exe at discovery time, so a caller that re-reads
+   *  shortcuts.vdf later (after an async gap) can confirm `index` still names the SAME
+   *  entry before writing to it - not just that array position, whatever now sits there. */
+  appName: string;
+  exe: string;
 }
 
 export interface SelfDeps {
@@ -98,6 +103,8 @@ export function findSelfShortcuts(
       gridId: gridAppId(String(entry.Exe), entry.AppName),
       index,
       iconIsEmpty: String(entry.icon ?? '').trim() === '',
+      appName: String(entry.AppName),
+      exe: String(entry.Exe),
     });
   }
 

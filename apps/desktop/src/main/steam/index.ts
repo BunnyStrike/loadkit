@@ -150,6 +150,15 @@ export function createSteamService(deps: SteamServiceDeps) {
           warnings.push(`user ${self.userId}: shortcuts.vdf changed under us, icon not set`);
           continue;
         }
+        // pushArtwork's await is a real async gap (network fetches) during which the file on
+        // disk can change. `self.index` alone only names an array POSITION - confirm the entry
+        // still sitting there is the SAME one discovery matched (same AppName + Exe) before
+        // writing, so a reorder/insert/delete during that gap can never redirect the write onto
+        // an unrelated shortcut.
+        if (String(entry.AppName) !== self.appName || String(entry.Exe) !== self.exe) {
+          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us, icon not set`);
+          continue;
+        }
         if (String(entry.icon ?? '').trim() !== '') continue; // re-check: never overwrite
 
         const next = {
