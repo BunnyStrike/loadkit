@@ -10,6 +10,13 @@ files: ["out/**/*", "package.json"]
 extraResources:
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
   - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
+# Generic provider = "the artifacts sit at this URL". electron-builder never uploads for
+# us (Task 6's release script does that against R2's S3 API); this block exists so the
+# build WRITES the update feed at all. Both `release/latest-linux.yml` and the packaged
+# `resources/app-update.yml` are gated on a publish config existing, not on --publish.
+publish:
+  provider: generic
+  url: https://dl.getloadkit.com/releases
 # UNSANDBOXED ONLY — decided 2026-07-30, do not re-add flatpak.
 # Loadkit's whole job is reaching into things it does not own: game install dirs,
 # Wine/Proton prefixes, Steam's shortcuts.vdf, host tooling. A flatpak sandbox
