@@ -25,7 +25,7 @@ function Field({ id, label, type, value, onChange, onOpenOsk }: {
         onChange={(e) => onChange(e.target.value)}
         onFocus={onOpenOsk}
         className={`focus-ring rounded-sm2 border border-line bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 text-[0.9em]
-          outline-none transition-colors placeholder:text-muted-2 ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}
+          outline-hidden transition-colors placeholder:text-muted-2 ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}
       />
     </label>
   );

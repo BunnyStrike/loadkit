@@ -23,14 +23,14 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
         <MotionArt name={entry.name} art={entry.art} kind="cover-2:3" active={focused} className="aspect-[2/3] w-full" />
         {favorited && (
           <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
-            className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-sm">
+            className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-xs">
             ★
           </span>
         )}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
           bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
         <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
-          px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-sm">
+          px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-xs">
           {entry.category}
         </span>
         <div className="absolute inset-x-0 bottom-0 p-2.5">
