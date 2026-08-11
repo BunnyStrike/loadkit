@@ -23,6 +23,7 @@ import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
+import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
@@ -902,6 +903,17 @@ else {
         if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
       })
       .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
+    // Loadkit's OWN tile. The RUNBOOK tells the operator to add Loadkit as a non-Steam game;
+    // Steam creates that shortcut with no artwork, so this fills it in. Deliberately NOT
+    // chained onto loadCatalog above - this needs no catalog, and a catalog failure must not
+    // take our own tile down with it. Same fire-and-forget contract: never blocks startup,
+    // never surfaces to the user, warnings logged only.
+    void buildSteamService()
+      .refreshSelfArtwork(resolveOwnExe(process.platform, process.env, app.getPath('exe')))
+      .then((warnings) => {
+        if (warnings.length) console.warn('[loadkit] refreshSelfArtwork warnings', warnings);
+      })
+      .catch((err) => console.error('[loadkit] refreshSelfArtwork failed', err));
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   // Deliberately NOT the stock `if (process.platform !== 'darwin') app.quit()` (final review,
