@@ -17,7 +17,11 @@ function scroll(el: Element, opts: { top?: number; left?: number; smooth: boolea
  *  - vertically inside its nearest `[data-scroll-viewport]` (below a sticky
  *    `[data-hero]`, if present, so the hero never covers the focused row)
  *  - horizontally inside its nearest `[data-shelf-track]`
- * Rapid focus moves are coalesced with rAF so a fast D-pad run stays smooth.
+ * Rapid focus moves are coalesced with rAF so a fast D-pad run stays smooth — but the pending-frame
+ * ref lives in this hook instance, i.e. per tile, not shared across every tile in the list. Moving
+ * focus across several tiles inside one frame still lands correctly: each tile schedules its own
+ * rAF callback on focus, and they run in registration (focus) order, so the last-focused tile's
+ * callback runs last and its centering calculation wins.
  */
 export function useFocusScroll(): (layout: FocusableComponentLayout) => void {
   const raf = useRef<number | null>(null);

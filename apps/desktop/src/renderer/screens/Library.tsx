@@ -111,15 +111,23 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   const failed = !loading && !!error && entries.length === 0;
   useEffect(() => { if (failed) setFocus(RETRY_FOCUS_KEY); }, [failed]);
 
+  // Home (the no-query browse view) puts its own pinned FeaturedHero directly under the TopBar,
+  // Steam Big Picture-style — a "Library" heading above it would push the hero down and defeat
+  // the point. Every other branch (loading skeleton, failed load, search results/no-results)
+  // still wants the heading, so it's gated to exactly the one case that renders Home.
+  const browsing = !loading && !failed && !query;
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell screen-in px-shell pt-7">
-        <div className="mb-8">
-          <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
-          <p className="mt-2 text-[0.85em] text-muted">
-            {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
-          </p>
-        </div>
+        {!browsing && (
+          <div className="mb-8">
+            <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
+            <p className="mt-2 text-[0.85em] text-muted">
+              {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
+            </p>
+          </div>
+        )}
 
         {loading ? (
           <SkeletonGrid />
