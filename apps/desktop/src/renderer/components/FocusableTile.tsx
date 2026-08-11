@@ -1,13 +1,17 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { MotionArt } from './MotionArt';
+import { useFocusScroll } from '../lib/useFocusScroll';
 
 export function FocusableTile({ entry, onSelect, onFocus, favorited }: {
-  entry: AppEntry; onSelect: (e: AppEntry) => void; onFocus?: (e: AppEntry) => void; favorited?: boolean;
+  entry: AppEntry; onSelect: (e: AppEntry) => void;
+  onFocus?: (e: AppEntry, layout: FocusableComponentLayout) => void; favorited?: boolean;
 }) {
+  const centerOnFocus = useFocusScroll();
   const { ref, focused } = useFocusable({
     onEnterPress: () => onSelect(entry),
-    onFocus: () => onFocus?.(entry),
+    onFocus: (layout) => { centerOnFocus(layout); onFocus?.(entry, layout); },
   });
   return (
     <button ref={ref} data-focusable="true" onClick={() => onSelect(entry)}

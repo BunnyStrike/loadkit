@@ -1,4 +1,4 @@
-import { useCallback, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
 import { centerScroll } from './focusScroll';
 
@@ -21,6 +21,9 @@ function scroll(el: Element, opts: { top?: number; left?: number; smooth: boolea
  */
 export function useFocusScroll(): (layout: FocusableComponentLayout) => void {
   const raf = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (raf.current != null) cancelAnimationFrame(raf.current);
+  }, []);
   return useCallback((layout: FocusableComponentLayout) => {
     const node = layout.node as HTMLElement | undefined;
     if (!node) return;
