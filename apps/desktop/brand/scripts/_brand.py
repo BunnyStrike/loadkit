@@ -19,6 +19,8 @@ MARK = (
     '<polygon points="92,61 120,61 120,141 166,141 166,171 92,171" fill="currentColor" '
     'stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>'
 )
+# The STROKED ink bounds and their centre (paths inset 8.5 by half the 17-unit stroke), not
+# anything derived from the viewBox - optical alignment needs the ink, not the canvas.
 MARK_INK_W, MARK_CX, MARK_CY = 183.2, 128.0, 116.0
 
 
