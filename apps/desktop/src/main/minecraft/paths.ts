@@ -9,7 +9,9 @@ export type PrismRunner = 'flatpak' | 'brew' | 'winget';
  *  is wrong on exactly the device this feature targets. */
 export function prismDataDir(platform: NodeJS.Platform, home: string, runner: PrismRunner): string {
   if (platform === 'linux' && runner === 'flatpak') {
-    // EXACT path confirmed in Task 0b Step 2 — replace if it differed.
+    // UNVERIFIED — Task 0b is blocked and must run on hardware. A flatpak's data is
+    // relocated under ~/.var/app (the sandbox relocation that once hid Heroic's Legendary
+    // config somewhere no documentation predicted), so this assumption must be confirmed.
     return join(home, '.var', 'app', 'org.prismlauncher.PrismLauncher', 'data', 'PrismLauncher');
   }
   if (platform === 'darwin' && runner === 'brew') {
