@@ -16,6 +16,11 @@ describe('prismArgs', () => {
     expect(prismArgs(tile({ target: { kind: 'server', address: 'play.example.net' } })))
       .toEqual(['--launch', 'vanilla', '--server', 'play.example.net']);
   });
+
+  // Guard enforcement: prismArgs must refuse hostile instance IDs before building argv
+  it.each(['-x', '', '  ', 'a b', '../escape'])('rejects hostile instance id %j', (badId) => {
+    expect(() => prismArgs(tile({ instanceId: badId }))).toThrow(/instance id/);
+  });
 });
 
 describe('prismCommand', () => {
@@ -28,6 +33,16 @@ describe('prismCommand', () => {
   });
   it('calls the native binary for a brew install', () => {
     expect(prismCommand('brew', tile())).toEqual({ cmd: 'prismlauncher', args: ['--launch', 'vanilla'] });
+  });
+
+  // Guard enforcement: prismCommand must refuse hostile instance IDs before returning any command
+  describe('guard enforcement — throws before returning command', () => {
+    it.each(['-x', '', '  ', 'a b', '../escape'])('flatpak: rejects hostile instance id %j', (badId) => {
+      expect(() => prismCommand('flatpak', tile({ instanceId: badId }))).toThrow(/instance id/);
+    });
+    it.each(['-x', '', '  ', 'a b', '../escape'])('brew: rejects hostile instance id %j', (badId) => {
+      expect(() => prismCommand('brew', tile({ instanceId: badId }))).toThrow(/instance id/);
+    });
   });
 });
 
