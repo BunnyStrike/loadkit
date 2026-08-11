@@ -10,6 +10,9 @@ files: ["out/**/*", "package.json"]
 extraResources:
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
   - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
+  # Loadkit's own Steam library art. `to` MUST stay "steamart" - it is the prefix in
+  # self-art.ts's relative urls, which resolve against process.resourcesPath when packaged.
+  - { from: "src/renderer/steamart", to: "steamart" }
 # Generic provider = "the artifacts sit at this URL". electron-builder never uploads for
 # us (Task 6's release script does that against R2's S3 API); this block exists so the
 # build WRITES the update feed at all. Both `release/latest-linux.yml` and the packaged
