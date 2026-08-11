@@ -1,4 +1,4 @@
-import type { UpdateStatus } from '../../shared/types';
+import type { UpdateStatus } from '@shared/types';
 
 function label(status: UpdateStatus): string | null {
   switch (status.kind) {

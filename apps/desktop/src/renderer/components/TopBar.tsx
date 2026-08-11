@@ -1,6 +1,6 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
-import type { UpdateStatus } from '../../shared/types';
+import type { UpdateStatus } from '@shared/types';
 import { SearchField } from './SearchField';
 import { UpdateStatusLine } from './UpdateStatusLine';
 

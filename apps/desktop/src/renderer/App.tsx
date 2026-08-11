@@ -56,8 +56,11 @@ export function App() {
   }, [setSession, refreshLibrary]);
 
   useEffect(() => {
+    // Register the subscription BEFORE firing the initial fetch, so no pushed update is lost
+    // between invoke dispatch and promise resolution.
+    const unsubscribe = window.loadkit.onUpdateStatus(setUpdateStatus);
     void window.loadkit.getUpdateStatus().then(setUpdateStatus).catch(() => {});
-    return window.loadkit.onUpdateStatus(setUpdateStatus);
+    return unsubscribe;
   }, []);
 
   const toggleFavorite = useCallback((slug: string, on: boolean) => {
