@@ -4,6 +4,8 @@ import { gridAppId, bigPictureAppId } from './appid';
 import { steamLaunchSpec } from './launch';
 import { parse, serialize, emptyShortcuts, isValid, addEntry, removeEntry, findByName } from './vdf';
 import { resolveArt, pushArtwork, removeArtwork, iconGridPath } from './artwork';
+import { findSelfShortcuts } from './self';
+import { LOADKIT_ART } from './self-art';
 
 export interface SteamServiceDeps {
   platform: NodeJS.Platform;
@@ -21,6 +23,8 @@ export interface SteamServiceDeps {
   writeImage: (p: string, b: Buffer) => void;
   imageExists: (p: string) => boolean;
   removeImage: (p: string) => void;
+  /** Resolves symlinks when comparing our own path against what Steam recorded. */
+  realpath: (p: string) => string;
 }
 
 export function createSteamService(deps: SteamServiceDeps) {
@@ -108,6 +112,56 @@ export function createSteamService(deps: SteamServiceDeps) {
           warnings.push(...await pushArtwork(u.gridDir, gid, resolveArt(entry), artDeps));
         }
       }
+      return warnings;
+    },
+    /** Give Loadkit's OWN Steam shortcut its artwork.
+     *
+     *  Steam creates that shortcut, not us, so the grid id cannot be computed from anything we
+     *  assume - discovery reads shortcuts.vdf and keys off the entry's own Exe and AppName.
+     *
+     *  This is the ONE path besides addToSteam that writes shortcuts.vdf, and it does so under
+     *  three rules: fill only an EMPTY icon field, never add/remove/reorder entries, and touch
+     *  no other field. The icon needs the write because Steam reads it from a path field on the
+     *  entry, not from the grid dir like the other four slots.
+     *
+     *  Safe on every launch: pushArtwork's ART_VERSION stamp makes a current grid dir free, and
+     *  the empty-only icon guard makes the vdf write idempotent. */
+    async refreshSelfArtwork(ownExe: string | null): Promise<string[]> {
+      if (ownExe == null) return []; // not Linux, or no path to compare
+      const { found, warnings } = findSelfShortcuts(ownExe, deps.users, {
+        readShortcuts: readUserShortcuts,
+        realpath: deps.realpath,
+      });
+
+      for (const self of found) {
+        deps.ensureDir(self.gridDir);
+        warnings.push(...await pushArtwork(self.gridDir, self.gridId, LOADKIT_ART, artDeps));
+        if (!self.iconIsEmpty) continue;
+
+        const iconPath = iconGridPath(self.gridDir, self.gridId);
+        // Only point Steam at a file that is actually there - same ordering addToSteam uses.
+        if (!deps.imageExists(iconPath)) continue;
+
+        // Re-read rather than reuse the discovery snapshot: Steam may have rewritten the file
+        // since, and writing a stale copy back would drop whatever it changed.
+        const obj = readUserShortcuts(self.shortcutsVdf);
+        const entry = obj?.shortcuts[self.index];
+        if (obj == null || entry == null) {
+          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us, icon not set`);
+          continue;
+        }
+        if (String(entry.icon ?? '').trim() !== '') continue; // re-check: never overwrite
+
+        const next = {
+          shortcuts: obj.shortcuts.map((e, i) => (i === self.index ? { ...e, icon: iconPath } : e)),
+        };
+        try {
+          deps.writeFile(self.shortcutsVdf, serialize(next));
+        } catch (err) {
+          warnings.push(`user ${self.userId}: icon not set: ${String(err)}`);
+        }
+      }
+
       return warnings;
     },
     async removeFromSteam(entry: AppEntry): Promise<void> {

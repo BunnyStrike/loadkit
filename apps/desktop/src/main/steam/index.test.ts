@@ -34,12 +34,13 @@ function fakeDeps() {
     readFile: (p: string) => files.get(p) ?? null,
     writeFile: (p: string, b: Buffer) => { files.set(p, b); },
     ensureDir: () => {},
-    fetchBuf: async () => Buffer.from('img'),
+    fetchBuf: async (_url: string) => Buffer.from('img'),
     toJpeg: (b: Buffer) => b,
     toPng: (b: Buffer) => b,
     writeImage: (p: string) => { images.add(p); written.push(p); },
     imageExists: (p: string) => images.has(p),
     removeImage: (p: string) => { images.delete(p); },
+    realpath: (p: string) => p, // identity: these fixtures have no symlinks
   };
 }
 
@@ -243,5 +244,97 @@ describe('SteamService.getStatus', () => {
     const svc = createSteamService(fakeDeps());
     const s = svc.getStatus();
     expect(s).toEqual({ steamInstalled: true, userCount: 2, chrome: 'present' });
+  });
+});
+
+describe('SteamService.refreshSelfArtwork', () => {
+  const APPIMAGE = '/home/deck/Applications/Loadkit-x86_64.AppImage';
+
+  const selfVdf = (over: Record<string, unknown> = {}): ShortcutsObject => ({
+    shortcuts: [{ AppName: 'Loadkit', Exe: APPIMAGE, LaunchOptions: '', icon: '', ...over }],
+  });
+
+  // fakeDeps declares two users; seed only user 1 unless a test says otherwise. User 2 has no
+  // file, so readUserShortcuts returns emptyShortcuts() there - no match, and no warning.
+  const seed = (d: ReturnType<typeof fakeDeps>, obj: ShortcutsObject, userId = '1') =>
+    d.files.set(`/steam/userdata/${userId}/config/shortcuts.vdf`, serialize(obj));
+
+  const savedFor = (d: ReturnType<typeof fakeDeps>, userId = '1') =>
+    parse(d.files.get(`/steam/userdata/${userId}/config/shortcuts.vdf`)!);
+
+  it('does nothing off Linux, where ownExe is null', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf());
+    expect(await createSteamService(d).refreshSelfArtwork(null)).toEqual([]);
+    expect(d.written).toEqual([]);
+  });
+
+  it('writes every art slot for our own shortcut', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf());
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(warnings).toEqual([]);
+    expect(d.written.some((p) => p.endsWith('p.jpg'))).toBe(true);       // cover 2:3
+    expect(d.written.some((p) => p.endsWith('_hero.jpg'))).toBe(true);
+    expect(d.written.some((p) => p.endsWith('_logo.png'))).toBe(true);
+    expect(d.written.some((p) => p.endsWith('_icon.png'))).toBe(true);
+    // grid files land in the matched user's dir, not some other user's
+    expect(d.written.every((p) => p.startsWith('/steam/userdata/1/config/grid/'))).toBe(true);
+  });
+
+  it('fills an empty icon field and changes nothing else on the entry', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf({ LaunchOptions: '--flag' }));
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    const saved = savedFor(d);
+    expect(saved.shortcuts).toHaveLength(1);
+    expect(String(saved.shortcuts[0].icon)).toContain('_icon.png');
+    expect(saved.shortcuts[0].AppName).toBe('Loadkit');
+    expect(saved.shortcuts[0].LaunchOptions).toBe('--flag');
+    expect(saved.shortcuts[0].Exe).toBe(APPIMAGE);
+  });
+
+  it('never overwrites an icon the user already set', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf({ icon: '/home/deck/mine.png' }));
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(String(savedFor(d).shortcuts[0].icon)).toBe('/home/deck/mine.png');
+  });
+
+  it('never enrols a shortcut when Loadkit has not been added', async () => {
+    const d = fakeDeps();
+    seed(d, { shortcuts: [{ AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOptions: '' }] });
+    expect(await createSteamService(d).refreshSelfArtwork(APPIMAGE)).toEqual([]);
+    expect(savedFor(d).shortcuts).toHaveLength(1);
+    expect(savedFor(d).shortcuts[0].AppName).toBe('Netflix');
+    expect(d.written).toEqual([]);
+  });
+
+  it('keeps the grid art when shortcuts.vdf cannot be written', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf());
+    d.writeFile = () => { throw new Error('EACCES'); };
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('EACCES');
+    expect(d.written.some((p) => p.endsWith('_hero.jpg'))).toBe(true); // art still landed
+  });
+
+  it('does not point Steam at an icon that failed to download', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf());
+    d.fetchBuf = async (url: string) => {
+      if (url.endsWith('icon.png')) throw new Error('offline');
+      return Buffer.from('img');
+    };
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(warnings.some((w) => w.includes('_icon.png'))).toBe(true);
+    expect(String(savedFor(d).shortcuts[0].icon)).toBe(''); // left empty, not a dangling path
+  });
+
+  it('handles a machine with no Steam users at all', async () => {
+    const d = fakeDeps();
+    d.users = [];
+    expect(await createSteamService(d).refreshSelfArtwork(APPIMAGE)).toEqual([]);
   });
 });

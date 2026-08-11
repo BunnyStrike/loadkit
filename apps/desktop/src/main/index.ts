@@ -11,6 +11,7 @@ import {
   chmodSync,
   renameSync,
   statSync,
+  realpathSync,
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
@@ -128,6 +129,7 @@ function buildSteamService() {
     writeImage: (p, b) => writeFileSync(p, b),
     imageExists: existsSync,
     removeImage: (p) => { if (existsSync(p)) rmSync(p); },
+    realpath: (p) => realpathSync(p),
   });
 }
 
