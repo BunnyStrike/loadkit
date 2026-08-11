@@ -3,6 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { CoverArt } from '../components/CoverArt';
 import { FocusProvider } from '../lib/FocusProvider';
+import { useFocusScroll } from '../lib/useFocusScroll';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -12,7 +13,9 @@ const BACK_FOCUS_KEY = 'games-back';
 // `LibraryGame` through that shape (or loosen those components' types for one caller), this tile
 // is built by hand, deliberately mirroring FocusableTile's structure, classes, and focus wiring
 // (`focus-ring`, `is-focused`, the same CoverArt + gradient + label layout) so it looks and
-// navigates identically. CoverArt itself IS reused directly — it was already generic.
+// navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
+// `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
+// this grid centers the focused row inside `<main data-scroll-viewport>` too.
 // One choice in the expanded picker (more than one applicable recipe). A separate focusable
 // leaf, not a click handler on a shared list — reachable by gamepad the same way every other
 // focusable control on this screen is, not just by mouse.
@@ -51,7 +54,8 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
     if (count === 1) { onOpenRecipe(recipes[0]); return; }
     setPicking(true);
   };
-  const { ref, focused } = useFocusable({ onEnterPress: activate });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: activate, onFocus: centerOnFocus });
 
   if (picking) {
     return (
