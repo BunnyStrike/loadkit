@@ -1,13 +1,15 @@
 import { basename } from 'node:path';
 import type { SteamUser } from '../../shared/types';
 import type { ShortcutsObject } from './vdf';
+import { strCI, getCI } from './vdf';
 import { gridAppId } from './appid';
 
 export interface SelfShortcut {
   userId: string;
   gridDir: string;
   shortcutsVdf: string;
-  /** Grid filename prefix, derived from the ENTRY's stored Exe + AppName. */
+  /** Grid filename prefix: the entry's OWN appid when it has one, else derived from its stored
+   *  Exe + AppName (see gridIdFor). */
   gridId: string;
   /** Position in `shortcuts`, so the caller can patch exactly one entry. */
   index: number;
@@ -38,7 +40,26 @@ export function resolveOwnExe(
   execPath: string,
 ): string | null {
   if (platform !== 'linux') return null;
-  return env.APPIMAGE ?? execPath;
+  // A BLANK $APPIMAGE is not an answer - some launchers export the variable empty. Falling
+  // through to execPath is right, and an empty final value must become null: '' matches every
+  // basename and (before the case-insensitive read below) would have matched the first entry
+  // outright, painting Loadkit's art onto an unrelated shortcut.
+  const exe = env.APPIMAGE?.trim() ? env.APPIMAGE : execPath;
+  return exe.trim() === '' ? null : exe;
+}
+
+/** The grid filename prefix Steam actually reads for this entry.
+ *
+ *  `appid` is the id Steam assigned the shortcut and is authoritative. The CRC32 derivation only
+ *  reproduces it while Exe and AppName are byte-identical to what they were when the shortcut was
+ *  created - and this feature exists precisely to survive a rename or a moved AppImage, both of
+ *  which break that. Steam stores appid as a SIGNED int32 (appid.ts's shortcutId is the signed
+ *  form of the very same number); grid filenames use the unsigned form, which is `>>> 0`. */
+export function gridIdFor(entry: Record<string, unknown>, exe: string, appName: string): string {
+  const own = getCI(entry, 'appid');
+  const n = typeof own === 'number' ? own : Number(own);
+  if (Number.isInteger(n) && n !== 0) return String(n >>> 0);
+  return gridAppId(exe, appName);
 }
 
 /** Put a stored Exe and our own path into the same shape before comparing.
@@ -64,6 +85,7 @@ export function findSelfShortcuts(
   const warnings: string[] = [];
   const target = normalizeExe(ownExe, deps.realpath);
   const targetBase = basename(target);
+  if (target === '') return { found, warnings }; // nothing to compare against: match nothing
 
   for (const u of users) {
     const obj = deps.readShortcuts(u.shortcutsVdf);
@@ -72,7 +94,12 @@ export function findSelfShortcuts(
       continue;
     }
 
-    const normalised = obj.shortcuts.map((e) => normalizeExe(String(e.Exe ?? ''), deps.realpath));
+    // Read Exe case-insensitively (see keyCI in vdf.ts) and drop entries with no exe at all -
+    // an empty string must never be a candidate for either comparison below.
+    const normalised = obj.shortcuts.map((e) => {
+      const raw = strCI(e, 'Exe').trim();
+      return raw === '' ? null : normalizeExe(raw, deps.realpath);
+    });
     let index = normalised.indexOf(target);
 
     if (index === -1) {
@@ -82,7 +109,7 @@ export function findSelfShortcuts(
       // Require exactly one candidate: ambiguity must fail safe rather than guess, or we
       // would paint Loadkit art onto somebody else's shortcut.
       const candidates = normalised.reduce<number[]>(
-        (acc, p, i) => (basename(p) === targetBase ? [...acc, i] : acc), []);
+        (acc, p, i) => (p != null && basename(p) === targetBase ? [...acc, i] : acc), []);
       if (candidates.length === 1) index = candidates[0];
       else if (candidates.length > 1) {
         warnings.push(`user ${u.id}: ${candidates.length} shortcuts named ${targetBase}, skipped`);
@@ -94,17 +121,20 @@ export function findSelfShortcuts(
     if (index === -1) continue;
 
     const entry = obj.shortcuts[index];
+    // The RAW stored values, never the normalised ones: the CRC32 fallback reproduces Steam's id
+    // only from the exact bytes it wrote, so normalising here would produce grid files Steam
+    // never looks for.
+    const rawExe = strCI(entry, 'Exe');
+    const rawName = strCI(entry, 'AppName');
     found.push({
       userId: u.id,
       gridDir: u.gridDir,
       shortcutsVdf: u.shortcutsVdf,
-      // The RAW stored Exe, never the normalised one: Steam derived its id from the exact
-      // bytes it wrote, so normalising here would produce grid files Steam never looks for.
-      gridId: gridAppId(String(entry.Exe), entry.AppName),
+      gridId: gridIdFor(entry, rawExe, rawName),
       index,
-      iconIsEmpty: String(entry.icon ?? '').trim() === '',
-      appName: String(entry.AppName),
-      exe: String(entry.Exe),
+      iconIsEmpty: strCI(entry, 'icon').trim() === '',
+      appName: rawName,
+      exe: rawExe,
     });
   }
 

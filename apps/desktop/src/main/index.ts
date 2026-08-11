@@ -123,6 +123,8 @@ function buildSteamService() {
     chromePresent: platform === 'linux' ? detectChromeFlatpak(run) : false,
     readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
     writeFile: (p, b) => writeFileSync(p, b),
+    rename: (from, to) => renameSync(from, to),
+    removeFile: (p) => { if (existsSync(p)) rmSync(p); },
     ensureDir: (p) => mkdirSync(p, { recursive: true }),
     fetchBuf,
     toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),

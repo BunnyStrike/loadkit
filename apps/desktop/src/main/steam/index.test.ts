@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createSteamService } from './index';
-import { gridAppId } from './appid';
+import { gridAppId, shortcutId } from './appid';
 import { parse, serialize, type ShortcutsObject } from './vdf';
 
 // The same derivation index.ts uses (steamLaunchSpec(entry, 'linux').exe is the flatpak path for
@@ -20,6 +20,7 @@ function fakeDeps() {
   const files = new Map<string, Buffer>(); // shortcutsVdf path -> buffer
   const written: string[] = [];
   const images = new Set<string>(); // paths pushArtwork has actually written, backing imageExists
+  const renames: Array<[string, string]> = []; // every temp -> target swap, in order
   return {
     platform: 'linux' as NodeJS.Platform,
     loadkitExe: '/opt/Loadkit',
@@ -30,9 +31,19 @@ function fakeDeps() {
       { id: '2', configDir: '/steam/userdata/2/config', shortcutsVdf: '/steam/userdata/2/config/shortcuts.vdf', gridDir: '/steam/userdata/2/config/grid' },
     ],
     chromePresent: true,
-    files, written, images,
+    files, written, images, renames,
     readFile: (p: string) => files.get(p) ?? null,
     writeFile: (p: string, b: Buffer) => { files.set(p, b); },
+    // Models renameSync over a Map: the destination only ever sees a COMPLETE buffer, which is
+    // the whole point of the temp-then-rename dance in writeShortcuts.
+    rename: (from: string, to: string) => {
+      const b = files.get(from);
+      if (b === undefined) throw new Error(`ENOENT: ${from}`);
+      files.delete(from);
+      files.set(to, b);
+      renames.push([from, to]);
+    },
+    removeFile: (p: string) => { files.delete(p); },
     ensureDir: () => {},
     fetchBuf: async (_url: string) => Buffer.from('img'),
     toJpeg: (b: Buffer) => b,
@@ -104,6 +115,17 @@ describe('SteamService.addToSteam', () => {
     // Points at a real, actually-written file — not just a plausible-looking path.
     expect(iconField).toMatch(/^\/steam\/userdata\/1\/config\/grid\/.+_icon\.png$/);
     expect(d.images.has(iconField)).toBe(true);
+  });
+
+  // Same atomic write as refreshSelfArtwork - shortcuts.vdf is never truncated in place.
+  it('replaces each user shortcuts.vdf via a same-directory temp file and a rename', async () => {
+    const d = fakeDeps();
+    await createSteamService(d).addToSteam(entry);
+    expect(d.renames.map(([, to]) => to)).toEqual([
+      '/steam/userdata/1/config/shortcuts.vdf',
+      '/steam/userdata/2/config/shortcuts.vdf',
+    ]);
+    expect(d.renames.every(([from, to]) => from.startsWith(`${to}.`))).toBe(true);
   });
 
   it('leaves the shortcut icon field empty when no icon asset resolves', async () => {
@@ -371,6 +393,84 @@ describe('SteamService.refreshSelfArtwork', () => {
     expect(String(saved.shortcuts[0].icon ?? '')).toBe('');
     expect(saved.shortcuts[1].AppName).toBe('Other App');
     expect(String(saved.shortcuts[1].icon ?? '')).toBe('');
+  });
+
+  // vdf.ts accepts either key casing, so a lowercase-keyed file reaches this path. Exact-case
+  // reads made the whole feature a silent no-op on such a machine: no art, no icon, no warning.
+  it('writes art and fills the icon for an entry whose keys are lowercase', async () => {
+    const d = fakeDeps();
+    seed(d, { shortcuts: [{ appname: 'Loadkit', exe: APPIMAGE, launchoptions: '', icon: '' }] as never });
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(warnings).toEqual([]);
+    expect(d.written.some((p) => p.endsWith('_hero.jpg'))).toBe(true);
+    expect(String(savedFor(d).shortcuts[0].icon)).toContain('_icon.png');
+  });
+
+  // The patch must go through the entry's EXISTING icon key. Adding a second `icon` beside a
+  // stored `Icon` leaves the entry carrying both, only one of which Steam reads.
+  it('patches the existing Icon key rather than adding a second one', async () => {
+    const d = fakeDeps();
+    seed(d, { shortcuts: [{ AppName: 'Loadkit', Exe: APPIMAGE, LaunchOptions: '', Icon: '' }] as never });
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    const saved = savedFor(d).shortcuts[0] as Record<string, unknown>;
+    const iconKeys = Object.keys(saved).filter((k) => k.toLowerCase() === 'icon');
+    expect(iconKeys).toEqual(['Icon']);
+    expect(String(saved.Icon)).toContain('_icon.png');
+  });
+
+  // The grid id Steam actually reads is the entry's own appid. Deriving it from Exe + AppName
+  // only works while both are unchanged since creation - a rename breaks it, and the art then
+  // lands under a filename Steam never opens (blank tile, no error anywhere).
+  it("keys the grid files on the entry's own appid after the user renamed the shortcut", async () => {
+    const d = fakeDeps();
+    seed(d, { shortcuts: [{
+      AppName: 'my couch thing', Exe: APPIMAGE, LaunchOptions: '', icon: '',
+      appid: shortcutId(APPIMAGE, 'Loadkit'),
+    }] as never });
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    const gid = gridAppId(APPIMAGE, 'Loadkit');
+    expect(d.written).toContain(`/steam/userdata/1/config/grid/${gid}_hero.jpg`);
+    expect(String(savedFor(d).shortcuts[0].icon)).toBe(`/steam/userdata/1/config/grid/${gid}_icon.png`);
+  });
+
+  it('matches nothing when our own exe resolves to a blank string', async () => {
+    const d = fakeDeps();
+    seed(d, { shortcuts: [{ AppName: 'No exe', Exe: '', LaunchOptions: '', icon: '' }] as never });
+    expect(await createSteamService(d).refreshSelfArtwork('')).toEqual([]);
+    expect(d.written).toEqual([]);
+    expect(String(savedFor(d).shortcuts[0].icon)).toBe('');
+  });
+
+  // shortcuts.vdf holds the user's entire non-Steam library, and this path now runs unattended
+  // on every launch. The write goes to a temp file in the same directory and is swapped in with
+  // a rename, so a crash mid-write can never leave a truncated library behind.
+  it('replaces shortcuts.vdf atomically: temp file first, then a rename onto the target', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf());
+    const path = '/steam/userdata/1/config/shortcuts.vdf';
+    await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+    expect(d.renames).toHaveLength(1);
+    const [from, to] = d.renames[0];
+    expect(to).toBe(path);
+    expect(from).not.toBe(path);            // never written over in place
+    expect(from.startsWith(`${path}.`)).toBe(true); // same directory, so the rename is atomic
+    expect(d.files.has(from)).toBe(false);  // and the temp file does not linger
+  });
+
+  it('leaves the original shortcuts.vdf intact when the write dies partway', async () => {
+    const d = fakeDeps();
+    seed(d, selfVdf({ LaunchOptions: '--flag' }));
+    const path = '/steam/userdata/1/config/shortcuts.vdf';
+    const original = d.files.get(path)!;
+    // Half-written temp, then the process dies before the swap.
+    d.rename = () => { throw new Error('ENOSPC'); };
+
+    const warnings = await createSteamService(d).refreshSelfArtwork(APPIMAGE);
+
+    expect(warnings.some((w) => w.includes('ENOSPC'))).toBe(true);
+    expect(d.files.get(path)).toBe(original); // byte-identical: the library survived
+    expect(parse(original).shortcuts[0].LaunchOptions).toBe('--flag');
+    expect([...d.files.keys()].filter((k) => k.startsWith(`${path}.`))).toEqual([]); // temp cleaned up
   });
 
   // Closes the reviewer's Minor too: the existing single-entry tests can't tell "touched only

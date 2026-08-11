@@ -2,7 +2,8 @@ import type { AppEntry, SteamStatus, AddResult } from '../../shared/types';
 import { buildShortcutEntry } from './shortcut';
 import { gridAppId, bigPictureAppId } from './appid';
 import { steamLaunchSpec } from './launch';
-import { parse, serialize, emptyShortcuts, isValid, addEntry, removeEntry, findByName } from './vdf';
+import type { ShortcutsObject } from './vdf';
+import { parse, serialize, emptyShortcuts, isValid, addEntry, removeEntry, findByName, keyCI, strCI } from './vdf';
 import { resolveArt, pushArtwork, removeArtwork, iconGridPath } from './artwork';
 import { findSelfShortcuts } from './self';
 import { LOADKIT_ART } from './self-art';
@@ -16,6 +17,10 @@ export interface SteamServiceDeps {
   chromePresent: boolean;
   readFile: (p: string) => Buffer | null;
   writeFile: (p: string, b: Buffer) => void;
+  /** Same-directory atomic swap (fs.renameSync). Injected so writeShortcuts stays testable. */
+  rename: (from: string, to: string) => void;
+  /** Best-effort delete of a leftover temp file; must not throw when it is already gone. */
+  removeFile: (p: string) => void;
   ensureDir: (p: string) => void;
   fetchBuf: (url: string) => Promise<Buffer>;
   toJpeg: (b: Buffer) => Buffer;
@@ -45,6 +50,25 @@ export function createSteamService(deps: SteamServiceDeps) {
       return null;
     }
   };
+
+  /** Replace a user's shortcuts.vdf ATOMICALLY: temp file in the same directory, then rename.
+   *
+   *  That file holds the user's ENTIRE non-Steam library. A truncating write that dies partway
+   *  (crash, full disk) leaves it half-written and the library is gone; a same-directory rename
+   *  is atomic on every filesystem we ship to, so the old file survives intact until the new one
+   *  is complete. refreshSelfArtwork runs unattended on every launch, which is what makes this
+   *  worth the extra syscall - but addToSteam and removeFromSteam get it too. */
+  function writeShortcuts(path: string, obj: ShortcutsObject) {
+    const buf = serialize(obj);
+    const tmp = `${path}.loadkit-tmp`;
+    deps.writeFile(tmp, buf);
+    try {
+      deps.rename(tmp, path);
+    } catch (err) {
+      try { deps.removeFile(tmp); } catch { /* the stale temp is harmless; the real error wins */ }
+      throw err;
+    }
+  }
 
   function readUserShortcuts(path: string) {
     try {
@@ -87,7 +111,7 @@ export function createSteamService(deps: SteamServiceDeps) {
         const entryVdf = buildShortcutEntry(entry, deps.loadkitExe, deps.platform, deps.home, {
           iconPath: deps.imageExists(iconPath) ? iconPath : undefined,
         });
-        deps.writeFile(u.shortcutsVdf, serialize(addEntry(obj, entryVdf)));
+        writeShortcuts(u.shortcutsVdf, addEntry(obj, entryVdf));
         added = true;
       }
       return { added, needsSteamRestart: added, warnings };
@@ -117,7 +141,8 @@ export function createSteamService(deps: SteamServiceDeps) {
     /** Give Loadkit's OWN Steam shortcut its artwork.
      *
      *  Steam creates that shortcut, not us, so the grid id cannot be computed from anything we
-     *  assume - discovery reads shortcuts.vdf and keys off the entry's own Exe and AppName.
+     *  assume - discovery reads shortcuts.vdf and takes the entry's own appid (falling back to
+     *  the Exe + AppName derivation only when the entry has none). See gridIdFor in self.ts.
      *
      *  This is the ONE path besides addToSteam that writes shortcuts.vdf, and it does so under
      *  three rules: fill only an EMPTY icon field, never add/remove/reorder entries, and touch
@@ -147,7 +172,7 @@ export function createSteamService(deps: SteamServiceDeps) {
         const obj = readUserShortcuts(self.shortcutsVdf);
         const entry = obj?.shortcuts[self.index];
         if (obj == null || entry == null) {
-          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us, icon not set`);
+          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us (entry gone), icon not set`);
           continue;
         }
         // pushArtwork's await is a real async gap (network fetches) during which the file on
@@ -155,17 +180,21 @@ export function createSteamService(deps: SteamServiceDeps) {
         // still sitting there is the SAME one discovery matched (same AppName + Exe) before
         // writing, so a reorder/insert/delete during that gap can never redirect the write onto
         // an unrelated shortcut.
-        if (String(entry.AppName) !== self.appName || String(entry.Exe) !== self.exe) {
-          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us, icon not set`);
+        if (strCI(entry, 'AppName') !== self.appName || strCI(entry, 'Exe') !== self.exe) {
+          warnings.push(`user ${self.userId}: shortcuts.vdf changed under us (different entry at that index), icon not set`);
           continue;
         }
-        if (String(entry.icon ?? '').trim() !== '') continue; // re-check: never overwrite
+        if (strCI(entry, 'icon').trim() !== '') continue; // re-check: never overwrite
 
+        // Write back through the entry's EXISTING icon key. Steam has been seen using both
+        // `icon` and `Icon`; adding a second key would leave the entry carrying both, and only
+        // one of them is the one Steam reads.
+        const iconKey = keyCI(entry, 'icon') ?? 'icon';
         const next = {
-          shortcuts: obj.shortcuts.map((e, i) => (i === self.index ? { ...e, icon: iconPath } : e)),
+          shortcuts: obj.shortcuts.map((e, i) => (i === self.index ? { ...e, [iconKey]: iconPath } : e)),
         };
         try {
-          deps.writeFile(self.shortcutsVdf, serialize(next));
+          writeShortcuts(self.shortcutsVdf, next);
         } catch (err) {
           warnings.push(`user ${self.userId}: icon not set: ${String(err)}`);
         }
@@ -182,7 +211,7 @@ export function createSteamService(deps: SteamServiceDeps) {
       for (const u of deps.users) {
         const obj = readUserShortcuts(u.shortcutsVdf);
         if (obj == null) continue;
-        deps.writeFile(u.shortcutsVdf, serialize(removeEntry(obj, entry.name)));
+        writeShortcuts(u.shortcutsVdf, removeEntry(obj, entry.name));
         if (exe != null) {
           removeArtwork(u.gridDir, gridAppId(exe, entry.name), bigPictureAppId(exe, entry.name), artDeps);
         }
