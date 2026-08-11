@@ -2,11 +2,18 @@ import type { AppEntry } from '../../shared/types';
 import { steamLaunchSpec } from '../steam/launch';
 import { prismArgs, type Tile } from './launch';
 
-// Steam's shortcuts.vdf LaunchOptions is a SINGLE space-joined string (steamLaunchSpec's flatpak
-// branch does `extraArgs.join(' ')`) that Steam re-splits into argv at launch time. It is not a
-// shell, but it understands double-quoted spans the same way Steam's own text KeyValues format
-// does elsewhere in this repo (steam/keyvalues.ts's tokenizer: `\"` and `\\` are the escape
-// pair) — so quoting here mirrors an already-established convention rather than inventing one.
+// UNVERIFIED — no hardware check has confirmed this quoting is what Steam's runtime actually
+// expects. Steam's shortcuts.vdf LaunchOptions is a SINGLE space-joined string (steamLaunchSpec's
+// flatpak branch does `extraArgs.join(' ')`) that STEAM ITSELF re-splits into argv at launch
+// time — nothing in this repo does that split. The double-quote-wrap / backslash-escape
+// convention below is inferred BY ANALOGY from steam/keyvalues.ts's tokenizer, which parses a
+// DIFFERENT VDF format: the TEXT KeyValues files (libraryfolders.vdf, appmanifest_*.acf), not the
+// BINARY shortcuts.vdf that LaunchOptions lives in. No code path in this repo, and no test here,
+// exercises Steam actually splitting a quoted LaunchOptions string — that only happens inside the
+// Steam client. What would settle it: a hardware check on a real Steam install, pinning a world
+// whose name genuinely needs quoting (a space, or a quote/backslash) and confirming Prism opens
+// that exact world. If the inference is wrong, the failure is silent, not visible: the tile opens
+// the wrong world (or fails to open one at all) with no error surfaced anywhere.
 //
 // `prismArgs` only guards the instance id (an internal directory name that never legitimately
 // has a space). `target.world` and `target.address` are free text the PLAYER typed — "My Base"
