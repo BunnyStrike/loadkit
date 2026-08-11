@@ -3,6 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { RecipeEntry, StepEntry } from '@shared/types';
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
+import { useFocusScroll } from '../lib/useFocusScroll';
 
 // Same "no themed token for this" idiom Login.tsx already uses for its error text
 // (`var(--danger, #ff5f6d)`) — reused here rather than a hardcoded Tailwind color, and rather
@@ -184,7 +185,12 @@ function StepBody({ step }: { step: StepEntry }) {
 }
 
 function StepToggle({ index, checked, onToggle }: { index: number; checked: boolean; onToggle: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onToggle });
+  // Norigin runs with DOM focus off, so nothing native brings a focused step into view — on a
+  // recipe long enough to overflow `<main data-scroll-viewport>`, a D-pad/gamepad could land on
+  // a StepToggle that's fully offscreen with no way to see it. Same centering FocusableTile and
+  // GameTile use, wired the same way.
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onToggle, onFocus: (layout) => centerOnFocus(layout) });
   return (
     <button ref={ref} onClick={onToggle} aria-label={`Step ${index + 1}`} aria-pressed={checked}
       className={`focus-ring mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-sm2 border text-[0.7em]
