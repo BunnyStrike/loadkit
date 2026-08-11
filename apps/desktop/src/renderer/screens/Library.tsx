@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { Grid } from '../components/Grid';
 import { FocusProvider } from '../lib/FocusProvider';
 import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
   from '../lib/focusKeys';
+import { Home } from './Home';
 
 const RETRY_FOCUS_KEY = 'library-retry';
 
@@ -42,9 +43,12 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, error, onRetry, onOpen, favorites, query = '' }: {
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '' }: {
   entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
   onOpen: (e: AppEntry) => void; favorites?: string[];
+  /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
+   *  through to Home's Recent shelf. Not used on the search-results path. */
+  recent?: { slug: string; at: string }[];
   /** Owned by App and rendered by the TopBar's SearchField — see components/SearchField.tsx for
    *  why the box is not in this screen any more. */
   query?: string;
@@ -53,18 +57,6 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, q
     () => entries.filter((e) => e.name.toLowerCase().includes(query.toLowerCase())),
     [entries, query]);
   const favSet = useMemo(() => new Set(favorites ?? []), [favorites]);
-  const favoriteEntries = useMemo(() => entries.filter((e) => favSet.has(e.id)), [entries, favSet]);
-
-  // Group by category (first-appearance order) for the browse view.
-  const groups = useMemo(() => {
-    const order: string[] = [];
-    const map = new Map<string, AppEntry[]>();
-    for (const e of entries) {
-      if (!map.has(e.category)) { map.set(e.category, []); order.push(e.category); }
-      map.get(e.category)!.push(e);
-    }
-    return order.map((cat) => ({ cat, items: map.get(cat)! }));
-  }, [entries]);
 
   const { ref, focusKey } = useFocusable({
     focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true,
@@ -84,25 +76,32 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, q
   // resolves, so it's not a substitute for targeting a real element. Focus a leaf the user can
   // act on directly instead: the search field, which the TopBar renders for the whole time this
   // screen is mounted regardless of catalog size, so it's always a safe target.
-  useEffect(() => { setFocus(SEARCH_FOCUS_KEY); }, []);
+  //
+  // useLayoutEffect (not useEffect): React fires ALL layout effects before ANY passive effects
+  // across the whole tree, and within each phase, child effects fire before parent effects. Home
+  // (a child of Library) owns its own initial-focus effect as a plain useEffect (setFocus on its
+  // first shelf, once entries exist) — a plain useEffect here would fire AFTER Home's (parent
+  // after child), silently stealing focus back to the search field the instant entries load.
+  // Moving this to the layout phase keeps it running unconditionally on every mount (unchanged
+  // behavior/timing from the user's perspective — well before paint either way) while ensuring
+  // it can never be the LAST focus call once Home has something more useful to focus.
+  useLayoutEffect(() => { setFocus(SEARCH_FOCUS_KEY); }, []);
 
-  // Auto-focus a tile once on initial catalog load / whenever Library is (re)mounted (screen
-  // shown) — NOT on every keystroke, so retyping a search query doesn't yank focus back
-  // mid-typing. Focuses the grid directly (delegates to its first tile — safe because the grid
-  // only exists once entries.length > 0, i.e. exactly when this effect fires, so the child it
-  // delegates to is guaranteed to be there) so initial focus + arrow nav land on a tile as
-  // expected; arrow nav still reaches the search field by navigating up out of the grid. If the
-  // catalog is (still) empty this effect never fires — the unconditional search-focus effect
-  // above is what keeps the screen navigable in that case, so mounting empty and populating
-  // later never ends with nothing focused: the search field holds focus until entries arrive,
-  // then this effect moves it to the grid exactly once.
+  // Auto-focus the search-results grid once a query is active and results exist — NOT on every
+  // keystroke, so retyping a search query doesn't yank focus back mid-typing. Scoped to `query`
+  // being set: the no-query browse view is Home now, and Home owns its own initial-focus effect
+  // (focusing its first shelf) the same way this effect used to focus the grid directly (safe
+  // because the grid only exists once entries.length > 0, i.e. exactly when this effect fires,
+  // so the child it delegates to is guaranteed to be there). If the catalog is (still) empty
+  // this effect never fires — the unconditional search-focus effect above is what keeps the
+  // screen navigable in that case.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
-    if (entries.length > 0 && !didAutoFocusRef.current) {
+    if (query && entries.length > 0 && !didAutoFocusRef.current) {
       didAutoFocusRef.current = true;
       setFocus(GRID_FOCUS_KEY);
     }
-  }, [entries]);
+  }, [query, entries]);
 
   // A failed catalog load is the one state with a single obviously-useful action, so put focus
   // on it rather than leaving the user to find it. Declared AFTER the mount effect above so it
@@ -120,13 +119,6 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, q
           </p>
         </div>
 
-        {favoriteEntries.length > 0 && (
-          <section data-testid="my-library" className="mb-6">
-            <h2 className="mb-3 font-display text-[0.82em] font-semibold uppercase tracking-wider text-muted">My Library</h2>
-            <Grid entries={favoriteEntries} onSelect={onOpen} focusKey="my-library-grid" renderFavorited={(e) => favSet.has(e.id)} />
-          </section>
-        )}
-
         {loading ? (
           <SkeletonGrid />
         ) : failed ? (
@@ -141,16 +133,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, q
             <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
           )
         ) : (
-          groups.map((g, i) => (
-            <section key={g.cat} className="mb-10">
-              <div className="mb-3.5 flex items-center gap-3">
-                <h2 className="font-display text-[1em] font-semibold uppercase tracking-[0.14em] text-fg">{g.cat}</h2>
-                <span className="rounded-full bg-surface px-2 py-0.5 text-[0.68em] text-muted-2">{g.items.length}</span>
-                <span className="h-px flex-1 bg-line" />
-              </div>
-              <Grid focusKey={i === 0 ? GRID_FOCUS_KEY : `grid-${g.cat}`} entries={g.items} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
-            </section>
-          ))
+          <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen} />
         )}
       </div>
     </FocusProvider>
