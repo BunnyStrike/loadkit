@@ -8,6 +8,20 @@ export function pinsPath(userData: string): string {
   return join(userData, 'loadkit', 'minecraft', 'pins.json');
 }
 
+function isTile(v: unknown): v is Tile {
+  if (typeof v !== 'object' || v === null) return false;
+  const tile = v as Record<string, unknown>;
+  if (typeof tile.instanceId !== 'string' || !tile.instanceId) return false;
+  if (typeof tile.name !== 'string') return false;
+  if (typeof tile.target !== 'object' || tile.target === null) return false;
+  const target = tile.target as Record<string, unknown>;
+  const kind = target.kind;
+  if (kind === 'instance') return true;
+  if (kind === 'world') return typeof target.world === 'string';
+  if (kind === 'server') return typeof target.address === 'string';
+  return false;
+}
+
 export function tileKey(tile: Tile): string {
   const t = tile.target;
   if (t.kind === 'world') return `${tile.instanceId}::world::${t.world}`;
@@ -20,7 +34,20 @@ export function loadPins(readText: (p: string) => string | null, path: string): 
   if (raw === null) return [];
   try {
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as Tile[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    const tiles: Tile[] = [];
+    let dropped = false;
+    for (const entry of parsed) {
+      if (isTile(entry)) {
+        tiles.push(entry);
+      } else {
+        dropped = true;
+      }
+    }
+    if (dropped) {
+      console.warn('[loadkit] minecraft pins file contained invalid entries, skipped');
+    }
+    return tiles;
   } catch {
     // A corrupt file must not brick the hub; the player has no other way back in.
     console.error('[loadkit] minecraft pins unreadable, starting empty');

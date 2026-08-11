@@ -39,4 +39,26 @@ describe('pins', () => {
     const tiles = addPin(addPin([], t('a')), t('b'));
     expect(removePin(tiles, tileKey(t('a')))).toEqual([t('b')]);
   });
+
+  // A file with well-formed JSON but wrong shape must not brick the hub.
+  it('[{}] (empty objects) yields [] and does not throw', () => {
+    expect(loadPins(() => JSON.stringify([{}]), '/u/p.json')).toEqual([]);
+  });
+
+  it('[1,2,3] (primitives) yields [] and does not throw', () => {
+    expect(loadPins(() => JSON.stringify([1, 2, 3]), '/u/p.json')).toEqual([]);
+  });
+
+  // Schema drift (e.g., future or older version of the app) must drop the malformed entry but keep valid ones.
+  it('mixed valid and invalid entries keeps only the valid tile', () => {
+    const valid = t('vanilla', 'MyBase');
+    const invalid = {};
+    expect(loadPins(() => JSON.stringify([valid, invalid]), '/u/p.json')).toEqual([valid]);
+  });
+
+  it('a tile with world field as number is rejected, while a correct one survives', () => {
+    const badTile = { instanceId: 'vanilla', name: 'vanilla', target: { kind: 'world', world: 123 } };
+    const goodTile = t('vanilla', 'Base');
+    expect(loadPins(() => JSON.stringify([badTile, goodTile]), '/u/p.json')).toEqual([goodTile]);
+  });
 });
