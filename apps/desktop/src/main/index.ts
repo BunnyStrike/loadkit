@@ -16,7 +16,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
-import { initUpdater } from './updater/index';
+import { initUpdater, type UpdaterHandle } from './updater/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -832,35 +832,49 @@ else {
     createWindow();
     // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
     // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
-    // Nothing here may throw into startup - a device with no network must boot normally.
+    //
+    // Wrapped, because "nothing here may throw" is not something a comment can enforce and
+    // this is NOT a hypothetical: `electronUpdater.autoUpdater` is a lazy getter that
+    // constructs the platform updater on first access, and AppUpdater's constructor throws
+    // ERR_UPDATER_INVALID_VERSION on a non-semver app.getVersion(). A synchronous throw here
+    // would abort the REST of this whenReady callback - including createEvdevGamepadReader
+    // below - so on a Steam Machine a broken updater would take the controller down with it.
+    // Losing updates is bad; losing the only input device is far worse.
     const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
-    const updater = initUpdater({
-      autoUpdater: electronUpdater.autoUpdater,
-      platform: process.platform,
-      currentVersion: app.getVersion(),
-      readLastSeen: () => {
-        try {
-          if (!existsSync(lastVersionPath)) return null;
-          const parsed: unknown = JSON.parse(readFileSync(lastVersionPath, 'utf8'));
-          const v = (parsed as { version?: unknown }).version;
-          return typeof v === 'string' ? v : null;
-        } catch {
-          return null;
-        }
-      },
-      writeLastSeen: (version) => {
-        try {
-          writeFileSync(lastVersionPath, JSON.stringify({ version }));
-        } catch {
-          /* ignore - a lost marker only costs us the "Updated to X" note */
-        }
-      },
-      emit: (status) => {
-        for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
-      },
-      log: (message, err) => { console.warn(message, err); },
-    });
-    ipcMain.handle('loadkit:getUpdateStatus', () => updater.getStatus());
+    let updater: UpdaterHandle | undefined;
+    try {
+      updater = initUpdater({
+        autoUpdater: electronUpdater.autoUpdater,
+        platform: process.platform,
+        currentVersion: app.getVersion(),
+        readLastSeen: () => {
+          try {
+            if (!existsSync(lastVersionPath)) return null;
+            const parsed: unknown = JSON.parse(readFileSync(lastVersionPath, 'utf8'));
+            const v = (parsed as { version?: unknown }).version;
+            return typeof v === 'string' ? v : null;
+          } catch {
+            return null;
+          }
+        },
+        writeLastSeen: (version) => {
+          try {
+            writeFileSync(lastVersionPath, JSON.stringify({ version }));
+          } catch {
+            /* ignore - a lost marker only costs us the "Updated to X" note */
+          }
+        },
+        emit: (status) => {
+          for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
+        },
+        log: (message, err) => { console.warn(message, err); },
+      });
+    } catch (err) {
+      console.warn('[loadkit] updater init failed', err);
+    }
+    // Tolerates an absent updater: the renderer's header asks for status unconditionally,
+    // and an idle status is the honest answer when the updater never came up.
+    ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
