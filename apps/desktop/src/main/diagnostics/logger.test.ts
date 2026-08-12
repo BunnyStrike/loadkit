@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { createLogger, updaterLogger } from './logger';
 import { createRing } from './ring';
 import type { DiagEvent } from './types';
@@ -85,5 +85,20 @@ describe('updaterLogger', () => {
     expect(() => adapter.info(undefined)).not.toThrow();
     expect(() => adapter.warn({ nested: true })).not.toThrow();
     expect(emitted.length).toBe(2);
+  });
+
+  it('handles circular references without throwing', () => {
+    const { log, emitted } = harness();
+    const adapter = updaterLogger(log);
+    // electron-updater error objects have circular references (e.g., request/socket)
+    const circular: Record<string, unknown> = { name: 'HTTPError' };
+    circular.self = circular;
+    expect(() => adapter.error(circular)).not.toThrow();
+    // Verify an event was still emitted despite serialization failure
+    expect(emitted.length).toBe(1);
+    expect(emitted[0]).toMatchObject({
+      event: 'update.lib',
+      level: 'error',
+    });
   });
 });

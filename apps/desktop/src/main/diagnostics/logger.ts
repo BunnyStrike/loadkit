@@ -57,7 +57,20 @@ export function createLogger(deps: LoggerDeps): DiagnosticsLogger {
  * in `fields.message`, so the library's output is captured without polluting the namespace.
  */
 export function updaterLogger(log: DiagnosticsLogger): UpdaterLoggerLike {
-  const text = (m: unknown): string => (typeof m === 'string' ? m : JSON.stringify(m) ?? String(m));
+  const text = (m: unknown): string => {
+    if (typeof m === 'string') return m;
+    try {
+      return JSON.stringify(m) ?? String(m);
+    } catch {
+      // JSON.stringify throws on circular structures and BigInt; fall back to String.
+      // Even String() can throw on Symbol, so catch and use a safe placeholder.
+      try {
+        return String(m);
+      } catch {
+        return '[unable to serialize]';
+      }
+    }
+  };
   return {
     debug: (m) => log.debug('update.lib', { message: text(m) }),
     info: (m) => log.info('update.lib', { message: text(m) }),
