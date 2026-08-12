@@ -18,7 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
-import { initDiagnostics, updaterLogger } from './diagnostics/index';
+import { initDiagnostics, updaterLogger, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -837,26 +837,39 @@ else {
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
     // Diagnostics. Inert unless a device token is present, so a non-operator install
-    // never constructs a request. Must never throw into startup.
+    // never constructs a request. Wrapped, matching the updater block below: "nothing here
+    // may throw" is not something a comment can enforce, and a future change to any of the
+    // diagnostics/*.ts modules (Tasks 1-3) must not land straight in whenReady() and take
+    // createEvdevGamepadReader below down with it. Falls back to a no-op logger/flush so every
+    // diagnostics.log call site and the updater's logger attachment stay safe without needing
+    // to check for undefined.
     const diagIdPath = join(app.getPath('userData'), 'device-id.json');
-    const diagnostics = initDiagnostics({
-      token: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
-      endpoint: 'https://api.getloadkit.com/api/v1/diagnostics',
-      appVersion: app.getVersion(),
-      platform: process.platform,
-      readDeviceId: () => {
-        try {
-          if (!existsSync(diagIdPath)) return null;
-          const parsed: unknown = JSON.parse(readFileSync(diagIdPath, 'utf8'));
-          const id = (parsed as { id?: unknown }).id;
-          return typeof id === 'string' ? id : null;
-        } catch {
-          return null;
-        }
-      },
-      writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
-      onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
-    });
+    let diagnostics: Diagnostics = {
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      flush: () => Promise.resolve(),
+    };
+    try {
+      diagnostics = initDiagnostics({
+        token: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
+        endpoint: 'https://api.getloadkit.com/api/v1/diagnostics',
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        readDeviceId: () => {
+          try {
+            if (!existsSync(diagIdPath)) return null;
+            const parsed: unknown = JSON.parse(readFileSync(diagIdPath, 'utf8'));
+            const id = (parsed as { id?: unknown }).id;
+            return typeof id === 'string' ? id : null;
+          } catch {
+            return null;
+          }
+        },
+        writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
+        onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
+      });
+    } catch (err) {
+      console.warn('[loadkit] diagnostics init failed', err);
+    }
     app.on('before-quit', () => { void diagnostics.flush(); });
     // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
     // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
@@ -871,8 +884,22 @@ else {
     const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
     let updater: UpdaterHandle | undefined;
     try {
+      const au = electronUpdater.autoUpdater;
+      // Attach the diagnostics adapter BEFORE calling initUpdater, not after: initUpdater's own
+      // last synchronous statement is autoUpdater.checkForUpdates(), and electron-updater's
+      // checkForUpdates() opens with a SYNCHRONOUS this._logger.info("Checking for update")
+      // before it ever hits an await. Attaching one statement later (after initUpdater returns)
+      // misses exactly that line - and that line is the one that matters most: if a check hangs
+      // before its first await resolves (a network/DNS stall - the literal 2026-08-11 failure),
+      // diagnostics would otherwise hold no evidence a check was ever attempted. Everything after
+      // this first line (found/not-available/error/progress) already flows through correctly,
+      // since doCheckForUpdates awaits almost immediately - only the opening line was at risk.
+      // Pass the same `au` reference into initUpdater below rather than re-reading
+      // electronUpdater.autoUpdater a second time, so there is one obvious order and no chance
+      // of the two getting out of sync later.
+      au.logger = updaterLogger(diagnostics.log);
       updater = initUpdater({
-        autoUpdater: electronUpdater.autoUpdater,
+        autoUpdater: au,
         platform: process.platform,
         currentVersion: app.getVersion(),
         readLastSeen: () => {
@@ -900,10 +927,6 @@ else {
           diagnostics.log.error('update.failed', { message, err: String(err) });
         },
       });
-      // electron-updater writes its progress and failures through this. It defaults to
-      // console, which is invisible on a device in Game Mode - which is exactly why the
-      // 2026-08-11 device test could not explain itself.
-      electronUpdater.autoUpdater.logger = updaterLogger(diagnostics.log);
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
     }
