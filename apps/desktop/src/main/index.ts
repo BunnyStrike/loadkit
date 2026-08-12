@@ -18,6 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
+import { initDiagnostics, updaterLogger } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -835,6 +836,28 @@ else {
     // was permanent.
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
+    // Diagnostics. Inert unless a device token is present, so a non-operator install
+    // never constructs a request. Must never throw into startup.
+    const diagIdPath = join(app.getPath('userData'), 'device-id.json');
+    const diagnostics = initDiagnostics({
+      token: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
+      endpoint: 'https://api.getloadkit.com/api/v1/diagnostics',
+      appVersion: app.getVersion(),
+      platform: process.platform,
+      readDeviceId: () => {
+        try {
+          if (!existsSync(diagIdPath)) return null;
+          const parsed: unknown = JSON.parse(readFileSync(diagIdPath, 'utf8'));
+          const id = (parsed as { id?: unknown }).id;
+          return typeof id === 'string' ? id : null;
+        } catch {
+          return null;
+        }
+      },
+      writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
+      onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
+    });
+    app.on('before-quit', () => { void diagnostics.flush(); });
     // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
     // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
     //
@@ -872,8 +895,15 @@ else {
         emit: (status) => {
           for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
         },
-        log: (message, err) => { console.warn(message, err); },
+        log: (message, err) => {
+          console.warn(message, err);
+          diagnostics.log.error('update.failed', { message, err: String(err) });
+        },
       });
+      // electron-updater writes its progress and failures through this. It defaults to
+      // console, which is invisible on a device in Game Mode - which is exactly why the
+      // 2026-08-11 device test could not explain itself.
+      electronUpdater.autoUpdater.logger = updaterLogger(diagnostics.log);
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
     }
