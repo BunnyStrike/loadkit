@@ -1,12 +1,18 @@
 import { describe, it, expect, vi } from 'vitest';
 import { initUpdater, type AutoUpdaterLike } from './index';
+import type { UpdaterLoggerLike } from '../diagnostics/logger';
 import type { UpdateStatus } from '../../shared/types';
+
+/** A logger that records nothing but is a valid sink, for the tests that don't care. */
+const noopLogger = (): UpdaterLoggerLike => ({ debug() {}, info() {}, warn() {}, error() {} });
 
 function fakeAutoUpdater() {
   const handlers = new Map<string, (...args: any[]) => void>();
   const au: AutoUpdaterLike & { fire: (e: string, ...a: any[]) => void; feed?: unknown } = {
     autoDownload: false,
     autoInstallOnAppQuit: false,
+    // Starts null, exactly as the real one does until something assigns it.
+    logger: null,
     setFeedURL(o) { au.feed = o; },
     on(event, cb) { handlers.set(event, cb); },
     checkForUpdates: vi.fn().mockResolvedValue(null),
@@ -21,6 +27,7 @@ function harness(over: Partial<Parameters<typeof initUpdater>[0]> = {}) {
   const autoUpdater = fakeAutoUpdater();
   const handle = initUpdater({
     autoUpdater,
+    logger: noopLogger(),
     platform: 'linux',
     currentVersion: '0.2.0',
     readLastSeen: () => '0.1.0',
@@ -97,11 +104,35 @@ describe('initUpdater', () => {
     const autoUpdater = fakeAutoUpdater();
     autoUpdater.checkForUpdates = vi.fn().mockRejectedValue(new Error('offline'));
     const handle = initUpdater({
-      autoUpdater, platform: 'linux', currentVersion: '0.2.0',
+      autoUpdater, logger: noopLogger(), platform: 'linux', currentVersion: '0.2.0',
       readLastSeen: () => '0.2.0', writeLastSeen: () => {},
       emit: () => {}, log: () => {},
     });
     await new Promise((r) => setImmediate(r));
     expect(handle.getStatus()).toEqual({ kind: 'idle' });
+  });
+
+  // The ordering guard. electron-updater's real checkForUpdates() logs "Checking for update"
+  // SYNCHRONOUSLY, before its first await - so a logger attached any later than initUpdater's
+  // first statement loses precisely the line that proves a check was attempted, which is the
+  // whole point on a device where a check can hang and report nothing. This fake reproduces
+  // that timing exactly: move `deps.autoUpdater.logger = deps.logger` below the
+  // `checkForUpdates()` call (or back out to the caller) and this test fails while every other
+  // test still passes.
+  it('attaches the logger before anything can call checkForUpdates', () => {
+    const lines: string[] = [];
+    const autoUpdater = fakeAutoUpdater();
+    autoUpdater.checkForUpdates = vi.fn(() => {
+      autoUpdater.logger?.info?.('Checking for update');
+      return new Promise(() => {}); // and then hangs, like the 2026-08-11 failure
+    });
+    initUpdater({
+      autoUpdater,
+      logger: { debug() {}, info: (m) => { lines.push(String(m)); }, warn() {}, error() {} },
+      platform: 'linux', currentVersion: '0.2.0',
+      readLastSeen: () => '0.2.0', writeLastSeen: () => {},
+      emit: () => {}, log: () => {},
+    });
+    expect(lines).toEqual(['Checking for update']);
   });
 });

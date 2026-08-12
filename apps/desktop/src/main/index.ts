@@ -18,7 +18,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
-import { initDiagnostics, updaterLogger, type Diagnostics } from './diagnostics/index';
+import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
@@ -844,13 +844,21 @@ else {
     // diagnostics.log call site and the updater's logger attachment stay safe without needing
     // to check for undefined.
     const diagIdPath = join(app.getPath('userData'), 'device-id.json');
+    // The token comes from the environment OR this file, because the device this exists for is a
+    // Steam Machine in Game Mode: no terminal, launched from a Steam shortcut, and Steam Cloud
+    // overwrites launch options. `scp`ing one file is the only route an operator actually has.
+    // See resolveDiagnosticsToken - every failure to read it means "no token", i.e. inert.
+    const diagTokenPath = join(app.getPath('userData'), 'diagnostics-token');
     let diagnostics: Diagnostics = {
       log: { debug() {}, info() {}, warn() {}, error() {} },
       flush: () => Promise.resolve(),
     };
     try {
       diagnostics = initDiagnostics({
-        token: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
+        token: resolveDiagnosticsToken({
+          env: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
+          readTokenFile: () => (existsSync(diagTokenPath) ? readFileSync(diagTokenPath, 'utf8') : null),
+        }),
         endpoint: 'https://api.getloadkit.com/api/v1/diagnostics',
         appVersion: app.getVersion(),
         platform: process.platform,
@@ -884,22 +892,14 @@ else {
     const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
     let updater: UpdaterHandle | undefined;
     try {
-      const au = electronUpdater.autoUpdater;
-      // Attach the diagnostics adapter BEFORE calling initUpdater, not after: initUpdater's own
-      // last synchronous statement is autoUpdater.checkForUpdates(), and electron-updater's
-      // checkForUpdates() opens with a SYNCHRONOUS this._logger.info("Checking for update")
-      // before it ever hits an await. Attaching one statement later (after initUpdater returns)
-      // misses exactly that line - and that line is the one that matters most: if a check hangs
-      // before its first await resolves (a network/DNS stall - the literal 2026-08-11 failure),
-      // diagnostics would otherwise hold no evidence a check was ever attempted. Everything after
-      // this first line (found/not-available/error/progress) already flows through correctly,
-      // since doCheckForUpdates awaits almost immediately - only the opening line was at risk.
-      // Pass the same `au` reference into initUpdater below rather than re-reading
-      // electronUpdater.autoUpdater a second time, so there is one obvious order and no chance
-      // of the two getting out of sync later.
-      au.logger = updaterLogger(diagnostics.log);
+      // The diagnostics adapter is passed IN rather than assigned here: initUpdater attaches it
+      // as its own first statement, before the checkForUpdates() that logs "Checking for update"
+      // synchronously (see that function's comment). Assigning it from out here worked, but only
+      // as long as nobody moved the line - a dependency cannot be moved to the wrong side of the
+      // call at all.
       updater = initUpdater({
-        autoUpdater: au,
+        autoUpdater: electronUpdater.autoUpdater,
+        logger: updaterLogger(diagnostics.log),
         platform: process.platform,
         currentVersion: app.getVersion(),
         readLastSeen: () => {

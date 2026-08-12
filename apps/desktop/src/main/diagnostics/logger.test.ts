@@ -51,6 +51,20 @@ describe('createLogger', () => {
     expect(ring.snapshot().join('\n')).toContain('update.check.started');
   });
 
+  // The buffered record must be inert. The reporter holds it for up to 30s and serializes it
+  // later, outside this module's guard - so if it held the caller's live object, a later
+  // mutation (an error object gaining a circular reference to its own request) would poison a
+  // batch that then throws in `send`, with no status, and gets retried forever.
+  it('snapshots fields rather than buffering the caller\'s object', () => {
+    const { log, emitted } = harness();
+    const fields: Record<string, unknown> = { attempt: 1 };
+    log.info('update.check.started', fields);
+    fields.attempt = 2;
+    (fields as { self?: unknown }).self = fields; // circular, as an in-flight request would be
+    expect(emitted[0]?.fields).toEqual({ attempt: 1 });
+    expect(() => JSON.stringify(emitted[0])).not.toThrow();
+  });
+
   // The invariant that matters most. A logger that throws takes the app with it.
   it('never throws when the sink throws', () => {
     const { log } = harness({ emit: () => { throw new Error('sink exploded'); } });

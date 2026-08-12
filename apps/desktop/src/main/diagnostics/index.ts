@@ -3,9 +3,10 @@ import { createRing } from './ring';
 import { createLogger, updaterLogger, type DiagnosticsLogger, type UpdaterLoggerLike } from './logger';
 import { createReporter, type Reporter } from './reporter';
 import { resolveDeviceId } from './device-id';
+import { resolveDiagnosticsToken } from './token';
 import type { DiagBatch } from './types';
 
-export { updaterLogger };
+export { updaterLogger, resolveDiagnosticsToken };
 export type { DiagnosticsLogger, UpdaterLoggerLike };
 
 const RING_LINES = 200;
@@ -27,6 +28,27 @@ export interface Diagnostics {
   flush(): Promise<void>;
 }
 
+/**
+ * Serialize a batch, turning a serialization failure into a DROP rather than a retry.
+ *
+ * `JSON.stringify` throwing here is the one failure mode the reporter cannot reason about on its
+ * own: a plain throw carries no `.status`, which it reads as "transient", so it would re-queue
+ * the same unserializable batch and retry it forever - a loop that never drains and permanently
+ * blocks every later event behind it. A batch that cannot be serialized now will not serialize
+ * on the next attempt either, so it is tagged 400: refused, drop it. `logger.ts` already
+ * snapshots `fields` at write time so this should be unreachable; it is the second line of that
+ * defence, not the first.
+ *
+ * Exported for the test - it is the only way to reach this branch without a real transport.
+ */
+export function encodeBatch(batch: DiagBatch): string {
+  try {
+    return JSON.stringify(batch);
+  } catch (err: unknown) {
+    throw Object.assign(new Error(`unserializable diagnostics batch: ${String(err)}`), { status: 400 });
+  }
+}
+
 export function initDiagnostics(opts: DiagnosticsOptions): Diagnostics {
   const ring = createRing(RING_LINES);
   const reporter: Reporter = createReporter({
@@ -44,7 +66,7 @@ export function initDiagnostics(opts: DiagnosticsOptions): Diagnostics {
       const res = await fetch(opts.endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${opts.token ?? ''}` },
-        body: JSON.stringify(batch),
+        body: encodeBatch(batch),
         signal: AbortSignal.timeout(15_000),
       });
       // Surface the status so the reporter can tell "refused" from "unreachable".
@@ -52,13 +74,23 @@ export function initDiagnostics(opts: DiagnosticsOptions): Diagnostics {
     },
   });
 
+  const flush = (): Promise<void> => reporter.flush().catch(() => undefined);
+
   const log = createLogger({
     ring,
     now: () => Date.now(),
-    emit: (event) => reporter.record(event),
+    emit: (event) => {
+      reporter.record(event);
+      // Flush immediately on an error (spec §3.4). Waiting out the rest of a 30s window is
+      // exactly the wrong behaviour for the case this exists for: the device is in trouble and
+      // may be about to hang, be force-quit, or lose power, and the error - the one event
+      // carrying `tail` - is the one that must not be the thing still sitting in the buffer.
+      // Fire-and-forget: `flush` already swallows its own failures, and an emit that awaited a
+      // network call would put the transport back on the app's path, which §3.4 forbids.
+      if (event.level === 'error') void flush();
+    },
   });
 
-  const flush = (): Promise<void> => reporter.flush().catch(() => undefined);
   opts.onFlushTimer(() => { void flush(); }, FLUSH_MS);
 
   return { log, flush };

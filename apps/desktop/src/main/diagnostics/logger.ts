@@ -29,11 +29,19 @@ export function createLogger(deps: LoggerDeps): DiagnosticsLogger {
     try {
       seq += 1;
       const record: DiagEvent = { event, level, seq, at: deps.now() };
-      if (fields) record.fields = fields;
+      // Snapshot `fields` instead of buffering the CALLER'S object by reference. The reporter
+      // holds this record for up to 30s and `send` serializes it later, outside this guard - so
+      // if the caller's object mutated into something unserializable in the meantime (an
+      // electron-updater error still holding a live request is exactly that shape),
+      // JSON.stringify(batch) would throw where the failure carries no `.status`, and the
+      // reporter would re-queue the poisoned batch and retry it forever. Reusing the string the
+      // ring line needs anyway means one serialization, not two. `tail` was already a copy.
+      const fieldsText = fields ? JSON.stringify(fields) : undefined;
+      if (fieldsText !== undefined) record.fields = JSON.parse(fieldsText) as Record<string, unknown>;
       // Only errors carry the tail. Attaching it to everything would multiply every
       // batch by the ring size for no diagnostic gain.
       if (level === 'error') record.tail = deps.ring.snapshot();
-      deps.ring.push(`[${level}] ${event}${fields ? ` ${JSON.stringify(fields)}` : ''}`);
+      deps.ring.push(`[${level}] ${event}${fieldsText ? ` ${fieldsText}` : ''}`);
       deps.emit(record);
     } catch {
       // A logger that throws takes the app with it. Never.

@@ -8,7 +8,9 @@ const anEvent = (over: Partial<DiagEvent> = {}): DiagEvent => ({
 
 function harness(over: Partial<Parameters<typeof createReporter>[0]> = {}) {
   const sent: DiagBatch[] = [];
+  const warnings: string[] = [];
   const reporter = createReporter({
+    warn: (m) => { warnings.push(m); },
     token: 'a-token',
     deviceId: 'device-1',
     sessionId: 'session-1',
@@ -18,7 +20,7 @@ function harness(over: Partial<Parameters<typeof createReporter>[0]> = {}) {
     send: async (batch) => { sent.push(batch); },
     ...over,
   });
-  return { reporter, sent };
+  return { reporter, sent, warnings };
 }
 
 describe('createReporter', () => {
@@ -89,6 +91,46 @@ describe('createReporter', () => {
     reporter.record(anEvent());
     await reporter.flush();
     expect(reporter.pending()).toBe(0);
+  });
+
+  // A silent drop is indistinguishable from a healthy quiet device. 401 - the device's token
+  // not matching the box's - is a 4xx, so without this the ONLY symptom of a wrong token is an
+  // empty read, which reads as "nothing happened."
+  it('warns, naming the status, when a batch is dropped', async () => {
+    const { reporter, warnings } = harness({
+      send: async () => { throw Object.assign(new Error('unauthorized'), { status: 401 }); },
+    });
+    reporter.record(anEvent());
+    await reporter.flush();
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain('401');
+  });
+
+  it('does not warn when a batch is merely deferred', async () => {
+    const { reporter, warnings } = harness({ send: async () => { throw new Error('offline'); } });
+    reporter.record(anEvent());
+    await reporter.flush();
+    expect(warnings).toEqual([]);
+  });
+
+  // The 4xx/5xx split is the single decision separating data-loss from retry, and it is exactly
+  // the kind of branch a later "simplification" flattens into `if (status) return`. Pin both
+  // sides of the boundary: 499 is still a refusal, 500 is still transient.
+  it('drops a 499 but retries a 500', async () => {
+    const dropped = harness({
+      send: async () => { throw Object.assign(new Error('client'), { status: 499 }); },
+    });
+    dropped.reporter.record(anEvent());
+    await dropped.reporter.flush();
+    expect(dropped.reporter.pending()).toBe(0);
+
+    const retried = harness({
+      send: async () => { throw Object.assign(new Error('server'), { status: 500 }); },
+    });
+    retried.reporter.record(anEvent());
+    await retried.reporter.flush();
+    expect(retried.reporter.pending()).toBe(1);
+    expect(retried.warnings).toEqual([]);
   });
 
   it('clears the buffer on a successful flush', async () => {
