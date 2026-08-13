@@ -1,10 +1,34 @@
+import { useEffect } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { render, screen, waitFor } from '@testing-library/react';
+import { init, useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
+import type { AppEntry } from '@shared/types';
 import { FocusableTile } from './FocusableTile';
+import { FocusProvider } from '../lib/FocusProvider';
 
 init({ debug: false, visualDebug: false });
 const entry = { id: 'netflix', name: 'Netflix', url: 'https://x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
+
+// Norigin only fires `onFocus` on a real focus assignment — mounting a lone
+// FocusableTile with nothing to call `setFocus` never focuses it (that's real
+// behavior, not a test gap: Library/Grid do this via their own mount effect).
+// This tiny host mimics that: a trackChildren container that focuses itself
+// on mount, exactly like Grid does, so the single child tile receives a real
+// Norigin focus event under jsdom.
+function FocusHost({ entry, onFocus }: {
+  entry: AppEntry; onFocus: (e: AppEntry, layout: FocusableComponentLayout) => void;
+}) {
+  const { ref, focusKey } = useFocusable({ focusKey: 'test-host', trackChildren: true, saveLastFocusedChild: true });
+  useEffect(() => { setFocus('test-host'); }, []);
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref}>
+        <FocusableTile entry={entry} onSelect={() => {}} onFocus={onFocus} />
+      </div>
+    </FocusProvider>
+  );
+}
 
 describe('FocusableTile', () => {
   it('renders the entry name and is focusable', () => {
@@ -27,5 +51,11 @@ describe('FocusableTile', () => {
     expect(queryByTestId('tile-fav-netflix')).toBeNull();
     rerender(<FocusableTile entry={entry} onSelect={() => {}} favorited />);
     expect(queryByTestId('tile-fav-netflix')).not.toBeNull();
+  });
+  it('invokes onFocus with the entry and does not throw when centering under jsdom', async () => {
+    const onFocus = vi.fn();
+    const entry = { id: 'a', name: 'Alpha', url: 'x', category: 'E', art: { 'cover-2:3': { url: 'c' } } };
+    render(<FocusHost entry={entry} onFocus={onFocus} />);
+    await waitFor(() => expect(onFocus).toHaveBeenCalledWith(entry, expect.objectContaining({ node: expect.anything() })));
   });
 });

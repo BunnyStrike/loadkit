@@ -46,13 +46,13 @@ describe('Library', () => {
     screen.getByText('Netflix').closest('button')!.click();
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'netflix' }));
   });
-  it('renders a My Library section for favorited entries', () => {
+  it('renders a Favorites shelf for favorited entries (browse view, replaces the old My Library grid)', () => {
     const entries = [
       { id: 'netflix', name: 'Netflix', url: '', art: {}, category: 'Entertainment' },
       { id: 'spotify', name: 'Spotify', url: '', art: {}, category: 'Music' },
     ];
     render(<Library entries={entries} loading={false} onOpen={() => {}} favorites={['spotify']} />);
-    const section = screen.getByTestId('my-library');
+    const section = screen.getByText('Favorites').closest('section')!;
     expect(section.textContent).toContain('Spotify');
     expect(section.textContent).not.toContain('Netflix');
   });
@@ -70,24 +70,30 @@ describe('Library', () => {
       expect(setFocus).not.toHaveBeenCalledWith('library-grid');
     });
 
-    it('focuses the grid when entries are present on mount', () => {
+    it('focuses the first Home shelf, and never the search field, when entries are present on mount in browse view', () => {
       render(<Library entries={entries} onOpen={() => {}} />);
-      expect(setFocus).toHaveBeenCalledWith('library-grid');
-      // The grid focus is the LAST call — it should win over the unconditional search-field
-      // focus that also fires on mount, since the grid is the more useful landing spot once
-      // there's content.
-      expect(vi.mocked(setFocus).mock.calls.at(-1)).toEqual(['library-grid']);
+      // Browse (no query) now renders Home, which owns its own initial-focus effect and targets
+      // its first non-empty shelf — the GRID_FOCUS_KEY path is reserved for search results now
+      // (see Library.tsx's auto-focus effect, guarded on `query`).
+      expect(setFocus).toHaveBeenCalledWith('home-first-shelf');
+      expect(setFocus).not.toHaveBeenCalledWith('library-grid');
+      // Library's own search-focus effect is gated to the empty-catalog case (entries.length ===
+      // 0 at mount) specifically so it never fights Home for focus: with entries present, it
+      // must not fire at all, not just "fire and then lose a last-call race" — the two effects
+      // no longer race, they're mutually exclusive by construction.
+      expect(setFocus).not.toHaveBeenCalledWith('library-search');
+      expect(vi.mocked(setFocus).mock.calls).toEqual([['home-first-shelf']]);
     });
 
-    it('mounts empty and later receives entries: ends up focused on the grid, never left unfocused', () => {
+    it('mounts empty and later receives entries: ends up focused on the first shelf, never left unfocused', () => {
       const { rerender } = render(<Library entries={[]} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('library-search');
-      expect(setFocus).not.toHaveBeenCalledWith('library-grid');
+      expect(setFocus).not.toHaveBeenCalledWith('home-first-shelf');
 
       // Catalog load resolves after mount (the real-world ordering: Library renders before
       // App.tsx's getCatalog() promise settles).
       rerender(<Library entries={entries} onOpen={() => {}} />);
-      expect(setFocus).toHaveBeenCalledWith('library-grid');
+      expect(setFocus).toHaveBeenCalledWith('home-first-shelf');
     });
   });
 

@@ -23,6 +23,8 @@ from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
+from _brand import MARK, MARK_CX, MARK_CY, MARK_INK_W
+
 TEXT = "Loadkit"
 TRACKING = 8  # extra letter-spacing, font units
 
@@ -30,16 +32,10 @@ BRAND = Path(__file__).resolve().parent.parent
 REPO = BRAND.parents[2]
 MEDIA = REPO / "apps/loadkit-site/.next/static/media"
 
-# Mark geometry, kept in sync with loadkit-mark.svg by hand. MARK_INK_* is the
-# stroked bounding box (paths inset 8.5 by half the 17-unit stroke), not the viewBox -
-# optical alignment needs the ink, not the canvas.
-MARK = (
-    '<path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z" fill="none" '
-    'stroke="currentColor" stroke-width="17" stroke-linejoin="round"/>'
-    '<polygon points="92,61 120,61 120,141 166,141 166,171 92,171" fill="currentColor" '
-    'stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>'
-)
-MARK_INK_W, MARK_INK_H, MARK_CX, MARK_CY = 183.2, 209.0, 128.0, 116.0
+# The stroked bounding box's height (paths inset 8.5 by half the 17-unit stroke), not the
+# viewBox height - optical alignment needs the ink, not the canvas. Only this script needs
+# the height, so it stays local rather than moving into _brand.py with the rest of MARK_INK_*.
+MARK_INK_H = 209.0
 
 HEAD = """<!-- {desc}
      "{text}" set in Chakra Petch Bold and converted to outlines, so the logo does not

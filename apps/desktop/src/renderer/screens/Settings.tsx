@@ -42,13 +42,13 @@ function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: bool
         ${active ? 'border-accent' : 'border-line hover:border-line-strong'} ${focused ? 'is-focused' : ''}`}
       style={{ background: theme.swatch.bg }}>
       <div className="flex gap-1.5">
-        <span className="h-9 flex-1 rounded" style={{ background: theme.swatch.surface }} />
-        <span className="h-9 w-3.5 rounded" style={{ background: theme.swatch.accent, boxShadow: `0 0 10px ${theme.swatch.accent}66` }} />
+        <span className="h-9 flex-1 rounded-tile" style={{ background: theme.swatch.surface }} />
+        <span className="h-9 w-3.5 rounded-tile" style={{ background: theme.swatch.accent, boxShadow: `0 0 10px ${theme.swatch.accent}66` }} />
       </div>
       <div className="flex items-center justify-between gap-1">
         <span className="truncate font-display text-[0.76em] font-medium text-white/90">{theme.name}</span>
         {theme.premium && (
-          <span className="shrink-0 rounded bg-white/12 px-1.5 py-0.5 text-[0.58em] font-semibold uppercase tracking-wide text-white/75">Pro</span>
+          <span className="shrink-0 rounded-tile bg-white/12 px-1.5 py-0.5 text-[0.58em] font-semibold uppercase tracking-wide text-white/75">Pro</span>
         )}
       </div>
       {active && <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full ring-2 ring-black/30"

@@ -31,6 +31,36 @@
   --gap: 30px; --radius: 20px; --radius-sm: 14px; --pad-shell: 56px; --header-h: 92px;
 }
 
+@theme inline {
+  --color-ink: var(--ink);
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-muted-2: var(--muted-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-accent: var(--accent);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-soft: var(--accent-soft);
+  --color-info: var(--info);
+  --color-primary: var(--primary);
+
+  --font-display: var(--font-display);
+  --font-body: var(--font-body);
+
+  --spacing-overscan: var(--overscan);
+  --spacing-shell: var(--pad-shell);
+  --spacing-header: var(--header-h);
+
+  --text-base: var(--font-base);
+
+  --radius-DEFAULT: var(--radius);
+  --radius-tile: var(--radius);
+  --radius-sm2: var(--radius-sm);
+}
+
 /* ---------- Themes (color palettes) ---------- */
 
 /* default = Midnight Lime (also the :root fallback if no data-theme) */

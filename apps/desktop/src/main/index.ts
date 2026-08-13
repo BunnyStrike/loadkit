@@ -11,17 +11,20 @@ import {
   chmodSync,
   renameSync,
   statSync,
+  realpathSync,
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
+import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
+import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
@@ -121,6 +124,8 @@ function buildSteamService() {
     chromePresent: platform === 'linux' ? detectChromeFlatpak(run) : false,
     readFile: (p) => (existsSync(p) ? readFileSync(p) : null),
     writeFile: (p, b) => writeFileSync(p, b),
+    rename: (from, to) => renameSync(from, to),
+    removeFile: (p) => { if (existsSync(p)) rmSync(p); },
     ensureDir: (p) => mkdirSync(p, { recursive: true }),
     fetchBuf,
     toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90),
@@ -128,6 +133,7 @@ function buildSteamService() {
     writeImage: (p, b) => writeFileSync(p, b),
     imageExists: existsSync,
     removeImage: (p) => { if (existsSync(p)) rmSync(p); },
+    realpath: (p) => realpathSync(p),
   });
 }
 
@@ -830,6 +836,49 @@ else {
     // was permanent.
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     createWindow();
+    // Diagnostics. Inert unless a device token is present, so a non-operator install
+    // never constructs a request. Wrapped, matching the updater block below: "nothing here
+    // may throw" is not something a comment can enforce, and a future change to any of the
+    // diagnostics/*.ts modules (Tasks 1-3) must not land straight in whenReady() and take
+    // createEvdevGamepadReader below down with it. Falls back to a no-op logger/flush so every
+    // diagnostics.log call site and the updater's logger attachment stay safe without needing
+    // to check for undefined.
+    const diagIdPath = join(app.getPath('userData'), 'device-id.json');
+    // The token comes from the environment OR this file, because the device this exists for is a
+    // Steam Machine in Game Mode: no terminal, launched from a Steam shortcut, and Steam Cloud
+    // overwrites launch options. `scp`ing one file is the only route an operator actually has.
+    // See resolveDiagnosticsToken - every failure to read it means "no token", i.e. inert.
+    const diagTokenPath = join(app.getPath('userData'), 'diagnostics-token');
+    let diagnostics: Diagnostics = {
+      log: { debug() {}, info() {}, warn() {}, error() {} },
+      flush: () => Promise.resolve(),
+    };
+    try {
+      diagnostics = initDiagnostics({
+        token: resolveDiagnosticsToken({
+          env: process.env.LOADKIT_DIAGNOSTICS_TOKEN,
+          readTokenFile: () => (existsSync(diagTokenPath) ? readFileSync(diagTokenPath, 'utf8') : null),
+        }),
+        endpoint: 'https://api.getloadkit.com/api/v1/diagnostics',
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        readDeviceId: () => {
+          try {
+            if (!existsSync(diagIdPath)) return null;
+            const parsed: unknown = JSON.parse(readFileSync(diagIdPath, 'utf8'));
+            const id = (parsed as { id?: unknown }).id;
+            return typeof id === 'string' ? id : null;
+          } catch {
+            return null;
+          }
+        },
+        writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
+        onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
+      });
+    } catch (err) {
+      console.warn('[loadkit] diagnostics init failed', err);
+    }
+    app.on('before-quit', () => { void diagnostics.flush(); });
     // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
     // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
     //
@@ -843,8 +892,14 @@ else {
     const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
     let updater: UpdaterHandle | undefined;
     try {
+      // The diagnostics adapter is passed IN rather than assigned here: initUpdater attaches it
+      // as its own first statement, before the checkForUpdates() that logs "Checking for update"
+      // synchronously (see that function's comment). Assigning it from out here worked, but only
+      // as long as nobody moved the line - a dependency cannot be moved to the wrong side of the
+      // call at all.
       updater = initUpdater({
         autoUpdater: electronUpdater.autoUpdater,
+        logger: updaterLogger(diagnostics.log),
         platform: process.platform,
         currentVersion: app.getVersion(),
         readLastSeen: () => {
@@ -867,7 +922,10 @@ else {
         emit: (status) => {
           for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
         },
-        log: (message, err) => { console.warn(message, err); },
+        log: (message, err) => {
+          console.warn(message, err);
+          diagnostics.log.error('update.failed', { message, err: String(err) });
+        },
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
@@ -900,6 +958,17 @@ else {
         if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
       })
       .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
+    // Loadkit's OWN tile. The RUNBOOK tells the operator to add Loadkit as a non-Steam game;
+    // Steam creates that shortcut with no artwork, so this fills it in. Deliberately NOT
+    // chained onto loadCatalog above - this needs no catalog, and a catalog failure must not
+    // take our own tile down with it. Same fire-and-forget contract: never blocks startup,
+    // never surfaces to the user, warnings logged only.
+    void buildSteamService()
+      .refreshSelfArtwork(resolveOwnExe(process.platform, process.env, app.getPath('exe')))
+      .then((warnings) => {
+        if (warnings.length) console.warn('[loadkit] refreshSelfArtwork warnings', warnings);
+      })
+      .catch((err) => console.error('[loadkit] refreshSelfArtwork failed', err));
   });
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   // Deliberately NOT the stock `if (process.platform !== 'darwin') app.quit()` (final review,
