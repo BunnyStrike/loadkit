@@ -5,3 +5,7 @@
 // unnavigable.
 export const LIBRARY_SEARCH_FOCUS_KEY = 'library-search';
 export const LIBRARY_GRID_FOCUS_KEY = 'library-grid';
+// FeaturedHero's quick actions — stable keys so a test (or a future explicit setFocus wiring)
+// can target them directly rather than relying only on Norigin's geometry-based Up navigation.
+export const HOME_HERO_PLAY_FOCUS_KEY = 'home-hero-play';
+export const HOME_HERO_DETAILS_FOCUS_KEY = 'home-hero-details';
