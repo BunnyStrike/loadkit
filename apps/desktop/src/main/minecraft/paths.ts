@@ -9,9 +9,11 @@ export type PrismRunner = 'flatpak' | 'brew' | 'winget';
  *  is wrong on exactly the device this feature targets. */
 export function prismDataDir(platform: NodeJS.Platform, home: string, runner: PrismRunner): string {
   if (platform === 'linux' && runner === 'flatpak') {
-    // UNVERIFIED — Task 0b is blocked and must run on hardware. A flatpak's data is
-    // relocated under ~/.var/app (the sandbox relocation that once hid Heroic's Legendary
-    // config somewhere no documentation predicted), so this assumption must be confirmed.
+    // VERIFIED on hardware 2026-08-13 — the Steam Machine, Prism Launcher 11.0.3 installed as a
+    // flatpak from Flathub (`user` scope, not system). `flatpak list --app` reports the id below,
+    // and the operator's real instances sit exactly here. The sandbox relocation under ~/.var/app
+    // is what made this worth confirming rather than guessing: the same relocation once hid
+    // Heroic's Legendary config somewhere no documentation predicted.
     return join(home, '.var', 'app', 'org.prismlauncher.PrismLauncher', 'data', 'PrismLauncher');
   }
   if (platform === 'darwin' && runner === 'brew') {
@@ -24,6 +26,13 @@ export function prismDataDir(platform: NodeJS.Platform, home: string, runner: Pr
   throw new Error(`no Prism data dir for ${platform} installed via ${runner}`);
 }
 
+/** Confirmed on hardware alongside `prismDataDir` — the operator's instances live directly here,
+ *  next to Prism's own `instgroups.json`.
+ *
+ *  Instance directory names are USER-FACING STRINGS, not slugs: the real device holds `26.2` and
+ *  `26.2(1)`, Prism's auto-suffix for a duplicate name. So anything that reads this directory must
+ *  treat an entry as an opaque name — never interpolate one into a shell command unquoted, and
+ *  never assume it is safe as a filename fragment elsewhere. */
 export function prismInstancesDir(dataDir: string): string {
   return join(dataDir, 'instances');
 }
