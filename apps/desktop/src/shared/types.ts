@@ -1,4 +1,4 @@
-import type { FlagMap, SetBetaResult } from './flags';
+import type { FlagState, SetBetaResult } from './flags';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
 export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
@@ -100,7 +100,7 @@ export interface LoadkitApi {
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
   flags: {
-    get(): Promise<FlagMap>;
+    get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
   };
 }

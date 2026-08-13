@@ -30,6 +30,12 @@ export type FlagName = (typeof FLAGS)[number]['name'];
  *  it is serialized wire data; the renderer's useFlag() re-narrows on read. */
 export type FlagMap = Record<string, boolean>;
 
+/** What `loadkit:flags:get` answers with. The opt-in travels ALONGSIDE the flags because it is
+ *  not recoverable from them: with no beta-stage flag declared the resolved map says nothing
+ *  about whether the user opted in, so a Settings switch fed only by FlagMap would render off
+ *  for someone who is opted in - a state they were never in. */
+export type FlagState = { flags: FlagMap; betaOptIn: boolean };
+
 /** Result of persisting the opt-in. Declared ONCE, here, and imported by both the main-process
  *  handler and the renderer - a second copy would drift. */
 export type SetBetaResult = { ok: true } | { ok: false; error: string };

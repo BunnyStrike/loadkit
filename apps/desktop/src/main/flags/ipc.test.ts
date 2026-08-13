@@ -36,20 +36,29 @@ describe('registerFlagIpc', () => {
   // let a user turn beta off and then be unable to turn it back on.
   it('always registers both flag channels, even with every flag off', () => {
     const { ipc, channels } = fakeIpc();
-    registerFlagIpc(ipc, { getFlags: () => FLAGS_OFF, setBeta: () => {} });
+    registerFlagIpc(ipc, { getFlags: () => FLAGS_OFF, getBetaOptIn: () => false, setBeta: () => {} });
     expect([...channels].sort()).toEqual(['loadkit:flags:get', 'loadkit:flags:setBeta']);
   });
 
   it('returns the resolved map from the get channel', () => {
     const { ipc, handlers } = fakeIpc();
-    registerFlagIpc(ipc, { getFlags: () => FLAGS_ON, setBeta: () => {} });
-    expect(handlers.get('loadkit:flags:get')!()).toEqual(FLAGS_ON);
+    registerFlagIpc(ipc, { getFlags: () => FLAGS_ON, getBetaOptIn: () => false, setBeta: () => {} });
+    expect(handlers.get('loadkit:flags:get')!()).toEqual({ flags: FLAGS_ON, betaOptIn: false });
+  });
+
+  // The opt-in rides ALONGSIDE the flags: no declared flag is beta-stage, so a bare FlagMap
+  // leaves Settings with nothing to render its switch from and it draws "off" for a user who
+  // opted in - a state they were never in.
+  it('reports the opt-in alongside the flags', () => {
+    const { ipc, handlers } = fakeIpc();
+    registerFlagIpc(ipc, { getFlags: () => FLAGS_OFF, getBetaOptIn: () => true, setBeta: () => {} });
+    expect(handlers.get('loadkit:flags:get')!()).toEqual({ flags: FLAGS_OFF, betaOptIn: true });
   });
 
   it('persists the opt-in and reports success', () => {
     const { ipc, handlers } = fakeIpc();
     const setBeta = vi.fn();
-    registerFlagIpc(ipc, { getFlags: () => FLAGS_OFF, setBeta });
+    registerFlagIpc(ipc, { getFlags: () => FLAGS_OFF, getBetaOptIn: () => false, setBeta });
     expect(handlers.get('loadkit:flags:setBeta')!({}, true)).toEqual({ ok: true });
     expect(setBeta).toHaveBeenCalledWith(true);
   });
@@ -60,6 +69,7 @@ describe('registerFlagIpc', () => {
     const { ipc, handlers } = fakeIpc();
     registerFlagIpc(ipc, {
       getFlags: () => FLAGS_OFF,
+      getBetaOptIn: () => false,
       setBeta: () => { throw new Error('EROFS'); },
     });
     expect(handlers.get('loadkit:flags:setBeta')!({}, true))

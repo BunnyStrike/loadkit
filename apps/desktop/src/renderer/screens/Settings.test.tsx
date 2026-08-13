@@ -1,10 +1,11 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Settings } from './Settings';
 import { manualModeAtom, displayModeAtom, platformAtom } from '../input/inputMode';
-import type { PlatformInfo } from '@shared/types';
+import { betaOptInAtom } from '../lib/flags';
+import type { LoadkitApi, PlatformInfo } from '@shared/types';
 
 init({ debug: false });
 
@@ -26,14 +27,31 @@ describe('Settings beta section', () => {
     deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
   };
 
-  function setup(setBeta = vi.fn().mockResolvedValue({ ok: true })) {
+  // window.loadkit is global: leaving a stub behind leaks into every later suite in this file
+  // and any that shares the environment. Restore pattern per components/FeaturedHero.test.tsx.
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  afterEach(async () => {
+    // Drain the queue BEFORE Testing Library unmounts. Norigin answers each focus notification
+    // through an async layout lookup that chains into the next node, and adding any hook here
+    // shifts the unmount into the middle of that chain - the leftover promise then resolves
+    // against a component that has been unregistered and throws `undefined.onFocus`, which
+    // vitest reports as an unhandled rejection and fails the run. Letting the chain finish
+    // while the tree is still mounted is what keeps this suite quiet.
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    vi.restoreAllMocks();
+  });
+
+  function setup(setBeta = vi.fn().mockResolvedValue({ ok: true }), betaOptIn = false) {
     const store = createStore();
     store.set(platformAtom, platform);
+    // The opt-in as loadFlagsInto would have seeded it at boot.
+    store.set(betaOptInAtom, betaOptIn);
     (window as unknown as { loadkit: unknown }).loadkit = {
-      flags: { get: () => Promise.resolve({}), setBeta },
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn }), setBeta },
     };
     render(<Provider store={store}><Settings /></Provider>);
-    return { setBeta };
+    return { setBeta, store };
   }
 
   const betaSwitch = () => screen.getByRole('switch', { name: /beta features/i });
@@ -43,11 +61,40 @@ describe('Settings beta section', () => {
     expect(betaSwitch()).toHaveAttribute('aria-checked', 'false');
   });
 
+  // THE regression this section exists for. Opting in requires a restart, so the very next
+  // render of this screen is a fresh process: if the switch does not read the persisted opt-in
+  // it draws "off" for a user who is opted in, and switching beta back off - the only escape
+  // hatch when a beta feature misbehaves - takes two clicks, the first silently re-saving true.
+  it('shows the beta toggle ON when the stored opt-in is true', () => {
+    setup(vi.fn().mockResolvedValue({ ok: true }), true);
+    expect(betaSwitch()).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('turns a stored opt-in back off in ONE click', async () => {
+    const { setBeta } = setup(vi.fn().mockResolvedValue({ ok: true }), true);
+    fireEvent.click(betaSwitch());
+    await screen.findByText(/restart loadkit/i);
+    expect(setBeta).toHaveBeenCalledWith(false);
+    expect(betaSwitch()).toHaveAttribute('aria-checked', 'false');
+  });
+
   it('persists the opt-in and asks for a restart', async () => {
     const { setBeta } = setup();
     fireEvent.click(betaSwitch());
     await screen.findByText(/restart loadkit/i);
     expect(setBeta).toHaveBeenCalledWith(true);
+  });
+
+  // Flags resolve once at startup, so a restart is needed only while the saved value differs
+  // from the one this session booted with. Toggling back asks the user to restart for nothing.
+  it('drops the restart notice when the opt-in returns to where it started', async () => {
+    setup();
+    fireEvent.click(betaSwitch());
+    await screen.findByText(/restart loadkit/i);
+    fireEvent.click(betaSwitch());
+    await vi.waitFor(() => {
+      expect(screen.queryByText(/restart loadkit/i)).toBeNull();
+    });
   });
 
   // A failed write must be visible. Silently showing the switch as ON when nothing was saved

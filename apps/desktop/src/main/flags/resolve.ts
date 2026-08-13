@@ -19,10 +19,13 @@ export function resolveFlags<S extends readonly FlagSpec[]>(
 ): Record<S[number]['name'], boolean> {
   const out = {} as Record<S[number]['name'], boolean>;
   for (const spec of specs) {
+    // Every stage is matched EXPLICITLY, including the last: a bare `else` would hand a future
+    // fourth stage internalUnlocked, i.e. fail OPEN. An unrecognised stage stays off.
     const on =
       spec.stage === 'stable' ? true
       : spec.stage === 'beta' ? ctx.betaOptIn
-      : ctx.internalUnlocked;
+      : spec.stage === 'internal' ? ctx.internalUnlocked
+      : false;
     out[spec.name as S[number]['name']] = on;
   }
   return out;

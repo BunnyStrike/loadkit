@@ -1,4 +1,4 @@
-import type { FlagName, FlagMap, SetBetaResult } from '../../shared/flags';
+import type { FlagName, FlagMap, FlagState, SetBetaResult } from '../../shared/flags';
 
 /** The slice of Electron's ipcMain this module uses, declared structurally so it is testable
  *  without Electron - the same approach as AutoUpdaterLike in updater/index.ts. */
@@ -8,6 +8,9 @@ export interface IpcMainLike {
 
 export interface FlagIpcDeps {
   getFlags(): FlagMap;
+  /** The opt-in this session resolved with. Reported separately from the flags because no flag
+   *  carries it - see FlagState. Constant for the process lifetime, like the flags themselves. */
+  getBetaOptIn(): boolean;
   /** Persists the opt-in. MAY THROW - a throw becomes ok:false, which the UI renders. */
   setBeta(on: boolean): void;
 }
@@ -16,7 +19,10 @@ export interface FlagIpcDeps {
  *  opt-in changes, so gating them would let a user switch beta off and then be unable to switch
  *  it back on. */
 export function registerFlagIpc(ipc: IpcMainLike, deps: FlagIpcDeps): void {
-  ipc.handle('loadkit:flags:get', () => deps.getFlags());
+  ipc.handle('loadkit:flags:get', (): FlagState => ({
+    flags: deps.getFlags(),
+    betaOptIn: deps.getBetaOptIn(),
+  }));
   ipc.handle('loadkit:flags:setBeta', (_e: unknown, on: boolean): SetBetaResult => {
     try {
       deps.setBeta(on);

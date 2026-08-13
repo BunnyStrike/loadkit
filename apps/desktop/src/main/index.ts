@@ -698,14 +698,19 @@ function buildFlags() {
     existsSync(p) ? readFileSync(p).toString() : null;
   const writeText = (p: string, s: string): void => { writeFileSync(p, s); };
 
+  // Read once, then REPORTED as well as resolved against: no flag carries the opt-in (none are
+  // beta-stage today), so Settings can only render the switch truthfully if the bit itself
+  // crosses IPC. See FlagState in shared/flags.ts.
+  const betaOptIn = loadBetaOptIn(readText, path);
+
   const flags = Object.freeze(
     resolveFlags(FLAGS, {
-      betaOptIn: loadBetaOptIn(readText, path),
+      betaOptIn,
       internalUnlocked: process.env.LOADKIT_INTERNAL === '1',
     }),
   ) as Record<FlagName, boolean>;
 
-  return { flags, setBeta: (on: boolean) => saveBetaOptIn(writeText, path, on) };
+  return { flags, betaOptIn, setBeta: (on: boolean) => saveBetaOptIn(writeText, path, on) };
 }
 
 // The webContents intents from the evdev gamepad reader (see gamepad/index.ts) are forwarded
@@ -811,6 +816,7 @@ else {
     const featureFlags = buildFlags();
     registerFlagIpc(ipcMain, {
       getFlags: () => featureFlags.flags,
+      getBetaOptIn: () => featureFlags.betaOptIn,
       setBeta: featureFlags.setBeta,
     });
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());

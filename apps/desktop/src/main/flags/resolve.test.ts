@@ -41,6 +41,16 @@ describe('resolveFlags', () => {
     expect(resolveFlags(SPECS, { betaOptIn: false, internalUnlocked: true }).testers).toBe(false);
   });
 
+  // Fail CLOSED on a stage this resolver has never heard of. The cast stands in for a fourth
+  // stage added later: with a bare `else` it would have inherited internalUnlocked and shipped
+  // to anyone running with the env unlock set.
+  it('keeps an unrecognised stage OFF even with everything unlocked', () => {
+    const future = [
+      { name: 'notYetAStage', stage: 'experimental', summary: 'a stage added later' },
+    ] as unknown as readonly FlagSpec[];
+    expect(resolveFlags(future, { betaOptIn: true, internalUnlocked: true }).notYetAStage).toBe(false);
+  });
+
   it('returns exactly the declared names and nothing else', () => {
     expect(Object.keys(resolveFlags(SPECS, off)).sort()).toEqual(['alwaysOn', 'halfBuilt', 'testers']);
   });

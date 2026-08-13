@@ -6,6 +6,7 @@ import type { DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
 import { FocusProvider } from '../lib/FocusProvider';
+import { betaOptInAtom } from '../lib/flags';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
 import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
 
@@ -99,9 +100,16 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
   const modality = useAtomValue(modalityAtom);
   const platform = useAtomValue(platformAtom);
 
-  const [beta, setBeta] = useState(false);
+  // The SAVED opt-in, seeded at boot from loadkit:flags:get. Read from the atom rather than
+  // held locally so the switch shows what is on disk even on the first render after a restart -
+  // a local useState(false) rendered "off" for a user who had opted in.
+  const [beta, setBeta] = useAtom(betaOptInAtom);
   const [betaError, setBetaError] = useState<string | null>(null);
-  const [restartNeeded, setRestartNeeded] = useState(false);
+  // The opt-in this SESSION resolved its flags with. Flags resolve once at startup, so a restart
+  // is needed exactly while the saved value differs from it - toggling back to it means there is
+  // nothing left to apply and the notice must go away.
+  const [sessionBeta] = useState(beta);
+  const restartNeeded = beta !== sessionBeta;
 
   // Optimism is wrong here: the switch only moves once main confirms the write. A switch that
   // flips before the save succeeds is how a user ends up reporting a state that never existed.
@@ -111,7 +119,6 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
     if (res.ok) {
       setBeta(next);
       setBetaError(null);
-      setRestartNeeded(true);
     } else {
       setBetaError(res.error);
     }
