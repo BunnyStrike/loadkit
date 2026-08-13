@@ -1,12 +1,22 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, RecipeEntry } from '@shared/types';
+import type { InstalledGame, LibraryGame, RecipeEntry } from '@shared/types';
 import { CoverArt } from '../components/CoverArt';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
+
+// appIds are only unique WITHIN a store — Steam and Epic each mint their own, so once the
+// library merges both (Task 1/3), a Steam appId and an Epic appId can collide. Every place that
+// needs a stable per-game identity (React `key`, Norigin `focusKey`, test ids) uses this instead
+// of `installed.appId` alone.
+function compositeId(installed: InstalledGame): string {
+  return `${installed.store}:${installed.appId}`;
+}
+
+const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', epic: 'Epic', gog: 'GOG' };
 
 // `Grid` / `FocusableTile` (used by Library) are typed directly to `AppEntry` — they render an
 // app catalog entry, not a Steam install joined to a recipe catalog row. Rather than force a
@@ -44,18 +54,38 @@ function RecipeChoice({
 function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void }) {
   const recipes = entry.applicableRecipes;
   const count = recipes.length;
+  const id = compositeId(entry.installed);
   const [picking, setPicking] = useState(false);
   // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
   // more than one expands the tile into a list of choices instead of guessing which the user
   // meant by always opening applicableRecipes[0] — that silently stranded every recipe past
-  // the first, even though the tile's own count promised more than one existed.
-  const activate = () => {
+  // the first, even though the tile's own count promised more than one existed. This used to be
+  // the tile's PRIMARY action; now that Enter/click launches the game (below), it's the
+  // secondary "Details" affordance's job — same behavior, reached a different way.
+  const openDetails = () => {
     if (count === 0) return;
     if (count === 1) { onOpenRecipe(recipes[0]); return; }
     setPicking(true);
   };
+
+  // Primary activation: launch, mirroring FeaturedHero's onPrimaryPress (screens/Games.tsx was
+  // recipe-only before Task 3 wired a real launcher). `window.loadkit.launchGame` never throws
+  // (see LoadkitApi.launchGame's contract) — it resolves `{ok:false, reason}` on an unsupported
+  // store or a failed shell.openExternal — but the `.catch` is kept anyway as a last-resort guard
+  // so a launch attempt can never crash the tile. A failed/unsupported launch degrades quietly: a
+  // small inline hint, not a dialog or a thrown error.
+  const [launchHint, setLaunchHint] = useState<string | null>(null);
+  const launch = () => {
+    setLaunchHint(null);
+    if (!window.loadkit?.launchGame) return;
+    window.loadkit.launchGame(entry.installed)
+      .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); })
+      .catch(() => setLaunchHint("Couldn't launch"));
+  };
+
   const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: activate, onFocus: centerOnFocus });
+  const { ref, focused } = useFocusable({ onEnterPress: launch, onFocus: centerOnFocus });
+  const { ref: detailsRef, focused: detailsFocused } = useFocusable({ onEnterPress: openDetails });
 
   if (picking) {
     return (
@@ -67,7 +97,7 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
         <ul className="mt-2 space-y-1.5">
           {recipes.map((recipe, i) => (
             <li key={recipe.id}>
-              <RecipeChoice gameId={entry.installed.appId} recipe={recipe} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
+              <RecipeChoice gameId={id} recipe={recipe} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
             </li>
           ))}
         </ul>
@@ -76,27 +106,50 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
   }
 
   return (
-    <button ref={ref} data-focusable="true" onClick={activate}
-      className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
-        transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
-      style={{ width: 'var(--tile)' }}>
-      <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-        <CoverArt name={entry.installed.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="aspect-[2/3] w-full" />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
-          bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
-        <div className="absolute inset-x-0 bottom-0 p-2.5">
-          <div className="truncate font-display text-[0.92em] font-semibold leading-tight text-fg">
-            {entry.installed.name}
-          </div>
-          {/* A game with zero applicable recipes stays in the list — never hide a game the
-              user can see in their own Steam library — but says honestly that Loadkit has
-              nothing for it yet, at the same visual weight as a fix count. */}
-          <div className="truncate text-[0.72em] text-muted">
-            {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
+    <div className="relative" style={{ width: 'var(--tile)' }}>
+      <button ref={ref} data-focusable="true" onClick={launch}
+        className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
+          transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
+        <div className="relative transition duration-200 group-hover:brightness-[1.08]">
+          <CoverArt name={entry.installed.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="aspect-[2/3] w-full" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
+            bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
+          {/* Per-tile source badge — same top-left "badge slot" FocusableTile uses for its
+              category chip, but token-styled (bg-surface/text-muted/border-line) rather than
+              FocusableTile's hardcoded rgba/white — this one has to read correctly across all
+              five themes, not just the one dark palette FocusableTile's chip was built against. */}
+          <span data-testid={`game-badge-${id}`}
+            className="absolute left-2 top-2 rounded-full border border-line bg-surface/90 px-2 py-0.5
+              text-[0.6em] font-medium uppercase tracking-wider text-muted backdrop-blur-xs">
+            {STORE_LABEL[entry.installed.store]}
+          </span>
+          <div className="absolute inset-x-0 bottom-0 p-2.5">
+            <div className="truncate font-display text-[0.92em] font-semibold leading-tight text-fg">
+              {entry.installed.name}
+            </div>
+            {/* A game with zero applicable recipes stays in the list — never hide a game the
+                user can see in their own library — but says honestly that Loadkit has
+                nothing for it yet, at the same visual weight as a fix count. */}
+            <div className="truncate text-[0.72em] text-muted">
+              {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
+            </div>
+            {launchHint && <div className="truncate text-[0.68em] text-muted">{launchHint}</div>}
           </div>
         </div>
-      </div>
-    </button>
+      </button>
+      {/* Secondary action, mirroring FeaturedHero's Play/Details pair: a real, always-reachable
+          Norigin focusable rendered as a SIBLING of the primary button (not nested inside it —
+          a <button> inside a <button> is invalid HTML and breaks click targeting) and positioned
+          on top of it via absolute placement, the same corner-overlay trick FocusableTile uses
+          for its favorite-star badge. Opens the exact same recipe/detail path the whole tile used
+          to open before this task — nothing about that path changed, only how it's reached. */}
+      <button ref={detailsRef} data-focusable="true" onClick={openDetails} data-testid={`game-details-${id}`}
+        className={`focus-ring absolute right-2 top-2 z-10 rounded-full border border-line-strong bg-surface/90
+          px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
+          hover:bg-surface-2 ${detailsFocused ? 'is-focused' : ''}`}>
+        Details
+      </button>
+    </div>
   );
 }
 
@@ -109,7 +162,9 @@ function GamesGrid({ games, onOpenRecipe }: { games: LibraryGame[]; onOpenRecipe
       <div ref={ref} className="grid gap-[var(--gap)]"
         style={{ gridTemplateColumns: 'repeat(auto-fill, var(--tile))' }}>
         {games.map((entry, i) => (
-          <div key={entry.installed.appId} className="tile-in"
+          // Composite `store:appId` — appIds are only unique WITHIN a store, and the library now
+          // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
+          <div key={compositeId(entry.installed)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
             <GameTile entry={entry} onOpenRecipe={onOpenRecipe} />
           </div>
@@ -201,8 +256,8 @@ export function Games({
           <div className="mt-8 rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
             <p className="font-display text-[1.05em] text-fg">No installed games found.</p>
             <p className="mt-1 text-[0.85em] text-muted">
-              Loadkit reads Steam&apos;s library manifests on this device — if Steam is installed
-              elsewhere, nothing will show here yet.
+              Loadkit reads Steam&apos;s and Epic&apos;s library manifests on this device — if
+              neither is installed here, nothing will show until one is.
             </p>
           </div>
         ) : (
