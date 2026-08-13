@@ -103,6 +103,10 @@ export interface LoadkitApi {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
   };
+  // One-button launch for a scanned InstalledGame (Steam/Epic), via gameLaunchSpec's protocol
+  // URL. `reason` is set on failure: 'unsupported-store' (no launch spec for this store) or
+  // 'open-failed' (shell.openExternal rejected — e.g. no handler registered for the protocol).
+  launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)

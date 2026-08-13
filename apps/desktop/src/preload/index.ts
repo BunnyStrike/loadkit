@@ -27,6 +27,7 @@ const baseApi: LoadkitApi = {
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
+  launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),
   isAddedToSteam: (entry) => ipcRenderer.invoke('loadkit:isAddedToSteam', entry),
   addToSteam: (entry) => ipcRenderer.invoke('loadkit:addToSteam', entry),
   removeFromSteam: (entry) => ipcRenderer.invoke('loadkit:removeFromSteam', entry),

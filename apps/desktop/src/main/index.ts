@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage } from 'electron';
+import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage, shell } from 'electron';
 import { join, dirname, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -28,6 +28,8 @@ import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
+import { scanEpicGames } from './epic/library-scan';
+import { launchGame } from './launch/game-launch';
 import { loadGames } from './games';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
@@ -824,13 +826,22 @@ else {
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
-      const installed = root
+      const steamInstalled = root
         ? scanInstalledGames(root, {
             readFile: (p) => readFileSync(p, 'utf-8'),
             readDir: (p) => readdirSync(p),
             exists: existsSync,
           })
         : [];
+      // A missing/absent Legendary config fails soft to [] (see scanEpicGames), so a
+      // Steam-only machine is unaffected by this addition.
+      const epicInstalled = scanEpicGames({
+        readFile: (p) => readFileSync(p, 'utf-8'),
+        exists: existsSync,
+        homeDir: os.homedir,
+        env: (k) => process.env[k],
+      });
+      const installed = [...steamInstalled, ...epicInstalled];
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
       const library = joinLibrary(installed, games, deviceClass);
@@ -969,6 +980,10 @@ else {
     // Tolerates an absent updater: the renderer's header asks for status unconditionally,
     // and an idle status is the honest answer when the updater never came up.
     ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
+    // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
+    // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
+    // the OS via shell.openExternal.
+    ipcMain.handle('loadkit:launchGame', (_e, installed) => launchGame(installed, shell.openExternal));
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
