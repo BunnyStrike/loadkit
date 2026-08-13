@@ -291,6 +291,48 @@ describe('scanEpicGames', () => {
     expect(games.map((g) => g.appId)).toContain('onlyheroic');
   });
 
+  it('skips a null entry (valid JSON, corrupted record) without throwing', () => {
+    const goodGame = {
+      app_name: 'GoodGame',
+      title: 'Good Game',
+      install_path: '/home/deck/Games/Heroic/GoodGame',
+    };
+    const installedJsonPath = `${STANDALONE_DIR}/installed.json`;
+    const deps = baseDeps({
+      exists: (p) => p === installedJsonPath || p === goodGame.install_path,
+      readFile: (p) => {
+        if (p === installedJsonPath) {
+          return JSON.stringify({ [goodGame.app_name]: goodGame, BrokenEntry: null });
+        }
+        throw new Error(`unexpected read: ${p}`);
+      },
+    });
+
+    expect(() => scanEpicGames(deps)).not.toThrow();
+    expect(scanEpicGames(deps)).toEqual([
+      {
+        appId: 'GoodGame',
+        name: 'Good Game',
+        installDir: '/home/deck/Games/Heroic/GoodGame',
+        store: 'epic',
+      },
+    ]);
+  });
+
+  it('skips a non-object scalar entry (e.g. a number) without throwing', () => {
+    const installedJsonPath = `${STANDALONE_DIR}/installed.json`;
+    const deps = baseDeps({
+      exists: (p) => p === installedJsonPath,
+      readFile: (p) => {
+        if (p === installedJsonPath) return JSON.stringify({ x: 42 });
+        throw new Error(`unexpected read: ${p}`);
+      },
+    });
+
+    expect(() => scanEpicGames(deps)).not.toThrow();
+    expect(scanEpicGames(deps)).toEqual([]);
+  });
+
   it('returns an empty array when nothing exists anywhere, without throwing', () => {
     const deps = baseDeps();
     expect(() => scanEpicGames(deps)).not.toThrow();

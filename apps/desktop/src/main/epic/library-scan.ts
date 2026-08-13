@@ -67,11 +67,13 @@ function readRecords(path: string, deps: EpicScanDeps): LegendaryInstalledRecord
   return Object.values(parsed as Record<string, unknown>) as LegendaryInstalledRecord[];
 }
 
-/** One record -> InstalledGame, or null if it can't be trusted: missing app_name/install_path
- *  (the two fields the type requires), or an install_path that no longer exists on disk (the
- *  game was uninstalled but the manifest wasn't cleaned up — mirrors the Steam scanner's same
- *  check on installdir). */
+/** One record -> InstalledGame, or null if it can't be trusted: not an object at all (a
+ *  partial/corrupted-but-still-valid-JSON write can leave `null` or a scalar at a key — Object
+ *  .values doesn't filter those out), missing app_name/install_path (the two fields the type
+ *  requires), or an install_path that no longer exists on disk (the game was uninstalled but
+ *  the manifest wasn't cleaned up — mirrors the Steam scanner's same check on installdir). */
 function toInstalledGame(record: LegendaryInstalledRecord, deps: EpicScanDeps): InstalledGame | null {
+  if (typeof record !== 'object' || record === null) return null;
   const appId = record.app_name;
   const installDir = record.install_path;
   if (!appId || !installDir) return null;
