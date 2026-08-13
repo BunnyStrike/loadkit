@@ -7,5 +7,8 @@ export const LIBRARY_SEARCH_FOCUS_KEY = 'library-search';
 export const LIBRARY_GRID_FOCUS_KEY = 'library-grid';
 // FeaturedHero's quick actions — stable keys so a test (or a future explicit setFocus wiring)
 // can target them directly rather than relying only on Norigin's geometry-based Up navigation.
-export const HOME_HERO_PLAY_FOCUS_KEY = 'home-hero-play';
+// "Primary", not "Play": its label/action is dynamic (Play when the focused entry is already
+// installed, Open otherwise — see FeaturedHero.tsx's useIsInstalled), so a fixed "play" key name
+// would drift from what the button actually does for a not-yet-installed entry.
+export const HOME_HERO_PRIMARY_FOCUS_KEY = 'home-hero-primary';
 export const HOME_HERO_DETAILS_FOCUS_KEY = 'home-hero-details';

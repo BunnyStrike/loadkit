@@ -71,14 +71,15 @@ export function Home({ entries, recent, favorites, onOpen }: {
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="screen-in">
-        {/* Play and Details both reuse Home's own `onOpen` (which App.tsx wires to navigate to
-            the Detail screen) — see FeaturedHero's doc comment for why there's no separate
-            "launch" path to invent here. Up from the first shelf's row reaches these two
-            buttons through Norigin's ordinary geometry-based navigation: they render above the
-            shelves in the DOM/layout and register as focusables under this screen's own
-            FocusProvider (below), the same way FocusableTile does inside Shelf's — no extra
-            setFocus wiring needed for that direction. */}
-        <FeaturedHero onPlay={onOpen} onDetails={onOpen} favoriteIds={favoriteIds} />
+        {/* `onOpen` navigates to the Detail screen — the hero's "Details" action always calls
+            it, and its primary action falls through to it whenever the focused entry isn't
+            confirmed installed (see FeaturedHero's own doc comment for the installed/not-
+            installed split). Up from the first shelf's row reaches the hero's two buttons
+            through Norigin's ordinary geometry-based navigation: they render above the shelves
+            in the DOM/layout and register as focusables under this screen's own FocusProvider
+            (below), the same way FocusableTile does inside Shelf's — no extra setFocus wiring
+            needed for that direction. */}
+        <FeaturedHero onOpen={onOpen} favoriteIds={favoriteIds} />
         <div className="pt-6">
           {shelves.map((s) => (
             <Shelf key={s.key} title={s.title} entries={s.items}
