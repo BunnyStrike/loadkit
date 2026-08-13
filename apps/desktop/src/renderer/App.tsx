@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily, RecipeEntry, Session, UpdateStatus } from '@shared/types';
@@ -84,7 +84,9 @@ export function App() {
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
-  useEffect(() => {
+  // useLayoutEffect (not useEffect): the initial applyScale() must run BEFORE the browser
+  // paints, or a 4K/TV panel flashes at scale=1 (tiny) for one frame and then snaps to ~2x.
+  useLayoutEffect(() => {
     // Grows the whole shell to fill a real 4K/TV panel (uiScale). Measures the actual OS
     // window (window.innerWidth/innerHeight) — NOT the zoomed element's own rect — so a
     // resize triggered by our own `zoom` change can't feed back into the scale calculation.
