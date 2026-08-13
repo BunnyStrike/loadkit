@@ -20,6 +20,21 @@ describe('resolveDisplayMode', () => {
   it('default desktop for mouse on a normal monitor', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 1440, height: 900 } } })).toBe('desktop');
   });
+  it('4K panel (2560+) resolves to tv even with mouse modality — the bug fix', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 3840, height: 2160 } } })).toBe('tv');
+  });
+  it('1080p desktop monitor with mouse stays desktop (not swept into the tv branch)', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: base })).toBe('desktop');
+  });
+  it('1080p desktop monitor with gamepad resolves to tv', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: base })).toBe('tv');
+  });
+  it('narrow 800px screen resolves to handheld', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 800, height: 1280 } } })).toBe('handheld');
+  });
+  it('manual override wins even on a 4K panel', () => {
+    expect(resolveDisplayMode({ manual: 'desktop', modality: 'mouse', platform: { ...base, screen: { width: 3840, height: 2160 } } })).toBe('desktop');
+  });
 });
 
 describe('applyDomAttrs', () => {

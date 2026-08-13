@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily, RecipeEntry, Session, UpdateStatus } from '@shared/types';
@@ -6,6 +6,7 @@ import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
+import { uiScale } from './lib/uiScale';
 import { useInput } from './input/useInput';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
@@ -30,6 +31,7 @@ type Route =
   | { name: 'recipe'; recipe: RecipeEntry };
 
 export function App() {
+  const shellRef = useRef<HTMLDivElement>(null);
   const [route, setRoute] = useState<Route>({ name: 'library' });
   const [entries, setEntries] = useState<AppEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -83,6 +85,32 @@ export function App() {
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   useEffect(() => {
+    // Grows the whole shell to fill a real 4K/TV panel (uiScale). Measures the actual OS
+    // window (window.innerWidth/innerHeight) — NOT the zoomed element's own rect — so a
+    // resize triggered by our own `zoom` change can't feed back into the scale calculation.
+    // That's also why `zoom` is applied to this React-mounted shell wrapper and never to
+    // <html>: zooming <html> would change what the browser reports as the window viewport,
+    // creating exactly the resize -> rescale -> resize loop this guards against.
+    const el = shellRef.current;
+    if (!el) return;
+    let raf = 0;
+    const applyScale = () => {
+      raf = 0;
+      const scale = uiScale(window.innerWidth, window.innerHeight, mode);
+      el.style.setProperty('--ui-scale', String(scale));
+    };
+    applyScale();
+    const onResize = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(applyScale);
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [mode]);
+  useEffect(() => {
     // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
     // filter isTrusted — this must catch both a real hardware Escape and InputBridge's
     // synthetic Escape (dispatched for the gamepad `back` intent), unlike the modality
@@ -112,7 +140,7 @@ export function App() {
   useInput(setFamily, onMenu);
 
   return (
-    <div className="flex h-full flex-col" style={{ padding: 'var(--overscan)' }}>
+    <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
       <TopBar
         route={route.name}
         // Only the library is searchable, so the box only exists there — Steam-style, in the

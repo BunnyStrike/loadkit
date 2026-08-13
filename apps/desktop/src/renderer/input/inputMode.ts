@@ -8,6 +8,10 @@ export function resolveDisplayMode(input: {
   if (manual !== 'auto') return manual;
   if (platform.isGameMode) return 'tv';
   if (platform.isSteamDeck || platform.screen.width <= 900) return 'handheld';
+  // A very large panel (4K-class) is a couch TV regardless of current modality —
+  // don't leave it stuck tiny in desktop mode before the pad emits.
+  if (platform.screen.width >= 2560) return 'tv';
+  // A large-but-not-huge display is a TV only once a gamepad is actually in use.
   if (platform.screen.width >= 1600 && modality === 'gamepad') return 'tv';
   return 'desktop';
 }

@@ -20,6 +20,10 @@
   --radius-sm: 10px;
   --pad-shell: 40px;
   --header-h: 68px;
+
+  /* Resolution-fill multiplier (App.tsx, uiScale.ts). 1 = unscaled, the value before the
+     mount effect runs and on any mode where uiScale returns 1 (handheld, normal desktops). */
+  --ui-scale: 1;
 }
 
 :root[data-mode="handheld"] {

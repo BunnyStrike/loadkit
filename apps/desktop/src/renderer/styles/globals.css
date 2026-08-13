@@ -35,6 +35,23 @@ body::before {
 
 #root { position: relative; z-index: 1; }
 
+/* The single React-mounted shell wrapper (App.tsx). Applies --ui-scale (set by App.tsx from
+   window.innerWidth/innerHeight via uiScale.ts) with `zoom`, not `transform: scale`, so it
+   participates in normal layout — every px-based token (tile size, gaps, focus rings) grows
+   together instead of a flat visual stretch.
+   `zoom` scales an element's OWN rendered footprint on top of its computed size, so a plain
+   height:100% would render at 100%*scale and overflow/clip the real window on a 4K panel.
+   Pre-dividing width/height by the same --ui-scale cancels that out: the post-zoom footprint
+   lands back on exactly 100% of the real viewport, filling it without overflow. box-sizing:
+   border-box keeps the overscan padding (below) inside that already-correct footprint rather
+   than adding to it. */
+.app-root {
+  box-sizing: border-box;
+  zoom: var(--ui-scale, 1);
+  width: calc(100% / var(--ui-scale, 1));
+  height: calc(100% / var(--ui-scale, 1));
+}
+
 /* No padding here — it sits after Tailwind's utilities in the cascade, so any
    padding (even padding-block) would override the screens' horizontal + top
    padding utilities. Those live on each screen; the TV overscan safe-area is
