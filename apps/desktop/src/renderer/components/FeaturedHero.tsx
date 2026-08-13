@@ -104,13 +104,14 @@ export function FeaturedHero({ onOpen, favoriteIds }: {
   function onPrimaryPress() {
     if (!entry) return;
     if (installed && window.loadkit) {
-      // The same two calls Detail's own onLaunchApp makes (screens/Detail.tsx): launch, then
-      // record it for the Recent shelf — both fire-and-forget from here, same as Detail's own
-      // recordLaunch call. A launch failure has nowhere to surface a note in this compact hero
-      // (unlike Detail, which has a dedicated notes area); Details/Detail remains the full
-      // diagnostic path if a launch silently doesn't work.
-      window.loadkit.launchApp(entry).catch(() => {});
-      window.loadkit.recordLaunch(entry.id).catch(() => {});
+      // Mirror Detail's onLaunchApp (screens/Detail.tsx): record the launch for the Recent shelf
+      // ONLY if the launch itself succeeds — a failed launch must not pollute Recent as if it
+      // played. A launch failure has nowhere to surface a note in this compact hero (unlike
+      // Detail's notes area); Details/Detail remains the full diagnostic path.
+      window.loadkit
+        .launchApp(entry)
+        .then(() => window.loadkit.recordLaunch(entry.id))
+        .catch(() => {});
       return;
     }
     onOpen(entry);

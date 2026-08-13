@@ -90,9 +90,27 @@ describe('FeaturedHero', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(launchApp).toHaveBeenCalledWith(entry);
-    expect(recordLaunch).toHaveBeenCalledWith(entry.id);
+    // recordLaunch is chained after launchApp resolves (only a successful launch counts as a
+    // play for the Recent shelf), so it lands a microtask later — wait for it.
+    await waitFor(() => expect(recordLaunch).toHaveBeenCalledWith(entry.id));
     // Play launches directly — it must NOT also fall through to the Detail navigation.
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('a FAILED launch does not record to Recent (a game that did not start never "played")', async () => {
+    const isInstalled = vi.fn().mockResolvedValue(true);
+    const launchApp = vi.fn().mockRejectedValue(new Error('launch failed'));
+    const recordLaunch = vi.fn().mockResolvedValue(undefined);
+    (window as unknown as { loadkit: Partial<LoadkitApi> }).loadkit = { isInstalled, launchApp, recordLaunch };
+
+    renderWith(entry, vi.fn());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(launchApp).toHaveBeenCalledWith(entry);
+    // Give the rejected promise chain a tick to settle, then assert Recent was NOT touched.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(recordLaunch).not.toHaveBeenCalled();
   });
 
   it('Details always navigates to Detail, regardless of installed state', async () => {
