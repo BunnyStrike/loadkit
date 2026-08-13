@@ -179,10 +179,12 @@ describe('Games', () => {
       expect(screen.getByText('Epic Copy')).toBeTruthy();
       expect(screen.getByTestId('game-badge-steam:shared-id').textContent).toBe('Steam');
       expect(screen.getByTestId('game-badge-epic:shared-id').textContent).toBe('Epic');
-      const keyWarning = errorSpy.mock.calls.some((call) =>
-        call.some((arg) => typeof arg === 'string' && arg.includes('unique "key" prop')),
-      );
-      expect(keyWarning).toBe(false);
+      // React's DUPLICATE-key warning (fired when two siblings share a `key`) is "Encountered
+      // two children with the same key, ..." — distinct from its MISSING-key warning ('unique
+      // "key" prop'), which this collision would never trigger since every element here DOES
+      // have a key, just not necessarily a unique one. Asserting the console.error spy was never
+      // called at all is the strongest form of this guard (any warning here is unexpected).
+      expect(errorSpy).not.toHaveBeenCalled();
       errorSpy.mockRestore();
     });
 
