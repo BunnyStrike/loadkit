@@ -4,11 +4,17 @@ import type { AppEntry } from '@shared/types';
 import { FocusableTile } from './FocusableTile';
 import { FocusProvider } from '../lib/FocusProvider';
 
-export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds }: {
+export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds, featuredId }: {
   title: string; entries: AppEntry[]; focusKey?: string;
   onSelect: (e: AppEntry) => void;
   onFocusEntry: (e: AppEntry, layout: FocusableComponentLayout) => void;
   favoriteIds: string[];
+  /** When set, the entry with this id renders as FocusableTile's larger 'featured' variant in
+   *  this row instead of the standard 2:3 tile — Home passes the lead item's id here for one
+   *  shelf (Recent) so the home isn't a flat uniform grid. Every other entry, and every other
+   *  Shelf on the screen, is unaffected; the row is still a plain flex track, so a wider first
+   *  tile doesn't change Norigin's geometry-based D-pad nav or the center-scroll wiring. */
+  featuredId?: string;
 }) {
   const { ref, focusKey } = useFocusable({
     focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
@@ -24,8 +30,8 @@ export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFoc
             [mask-image:linear-gradient(to_right,transparent,#000_var(--pad-shell),#000_calc(100%-var(--pad-shell)),transparent)]">
           {entries.map((e) => (
             <div key={e.id} className="shrink-0">
-              <FocusableTile entry={e} onSelect={onSelect}
-                onFocus={onFocusEntry} favorited={favoriteIds.includes(e.id)} />
+              <FocusableTile entry={e} onSelect={onSelect} onFocus={onFocusEntry}
+                favorited={favoriteIds.includes(e.id)} variant={e.id === featuredId ? 'featured' : 'standard'} />
             </div>
           ))}
         </div>

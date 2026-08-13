@@ -58,4 +58,28 @@ describe('FocusableTile', () => {
     render(<FocusHost entry={entry} onFocus={onFocus} />);
     await waitFor(() => expect(onFocus).toHaveBeenCalledWith(entry, expect.objectContaining({ node: expect.anything() })));
   });
+
+  describe('featured variant', () => {
+    it('renders the capsule-wide art (not the 2:3 cover) when capsule-wide resolves', () => {
+      const wide = {
+        id: 'hades', name: 'Hades', url: 'x', category: 'Action',
+        art: { 'cover-2:3': { url: 'cover.jpg' }, 'capsule-wide': { url: 'capsule.jpg' } },
+      };
+      render(<FocusableTile entry={wide} onSelect={() => {}} variant="featured" />);
+      expect((screen.getByRole('presentation') as HTMLImageElement).src).toContain('capsule.jpg');
+    });
+
+    it('falls back to the 2:3 cover art when neither wide asset resolves, same as the standard tile', () => {
+      const noWideArt = { id: 'hades', name: 'Hades', url: 'x', category: 'Action', art: { 'cover-2:3': { url: 'cover.jpg' } } };
+      render(<FocusableTile entry={noWideArt} onSelect={() => {}} variant="featured" />);
+      expect((screen.getByRole('presentation') as HTMLImageElement).src).toContain('cover.jpg');
+    });
+
+    it('is still a real Norigin focusable with the standard focus-ring wiring', () => {
+      render(<FocusableTile entry={entry} onSelect={() => {}} variant="featured" />);
+      const el = screen.getByRole('button');
+      expect(el.getAttribute('data-focusable')).toBe('true');
+      expect(el.className).toContain('focus-ring');
+    });
+  });
 });

@@ -46,6 +46,22 @@ const WrenchIcon = (
   </svg>
 );
 
+// The real brand mark (brand/loadkit-mark.svg: hexagon + L monogram), inlined rather than
+// imported as a file — electron.vite.config.ts's renderer plugins are just @vitejs/plugin-react
+// + @tailwindcss/vite, no svgr/`?react` loader, so a bare `.svg` import would resolve to a URL
+// string, not a component. Both shapes use `stroke`/`fill="currentColor"` (unchanged from the
+// source asset) so the mark tints with whatever color the parent sets — here that's
+// `text-accent-ink` on the badge below, which is itself a per-theme token paired with `--accent`
+// (tokens.css), so the mark re-skins with every theme swap same as the rest of the chrome.
+const BrandMark = (
+  <svg viewBox="0 0 256 256" className="h-full w-full" fill="none" aria-hidden>
+    <path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z"
+      stroke="currentColor" strokeWidth="17" strokeLinejoin="round" />
+    <polygon points="92,61 120,61 120,141 166,141 166,171 92,171"
+      fill="currentColor" stroke="currentColor" strokeWidth="8" strokeLinejoin="round" />
+  </svg>
+);
+
 export function TopBar({ route, search, updateStatus, onHome, onGames, onSettings, onAccount }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
@@ -58,11 +74,11 @@ export function TopBar({ route, search, updateStatus, onHome, onGames, onSetting
     <header className="sticky top-0 z-20 flex h-header shrink-0 items-center justify-between
       border-b border-line bg-[rgba(9,11,15,0.72)] px-shell backdrop-blur-xl">
       <button onClick={onHome} className="flex items-center gap-2.5 focus-ring rounded-sm2 -mx-1 px-1">
-        <span className="grid h-6 w-6 place-items-center rounded-[7px] bg-accent text-accent-ink
-          shadow-[0_0_16px_var(--accent-glow)]">
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" aria-hidden>
-            <path d="M13 2 4 14h7l-1 8 9-12h-7z" />
-          </svg>
+        <span aria-label="Loadkit"
+          className="grid shrink-0 place-items-center rounded-[7px] bg-accent p-[0.14em] text-accent-ink
+            shadow-[0_0_16px_var(--accent-glow)]"
+          style={{ height: 'calc(var(--header-h) * 0.42)', width: 'calc(var(--header-h) * 0.42)' }}>
+          {BrandMark}
         </span>
         <span className="font-display text-[1.15em] font-bold tracking-[0.16em]">
           LOAD<span className="text-accent">KIT</span>

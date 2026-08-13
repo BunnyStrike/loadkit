@@ -61,8 +61,12 @@ export function Home({ entries, recent, favorites, onOpen }: {
   }, [entries]);
 
   const favoriteIds = favorites;
-  const shelves: { key: string; title: string; items: AppEntry[] }[] = [
-    { key: 'recent', title: 'Recent', items: recentEntries },
+  // Recent's own first tile is the lead item — the most recently played/opened entry — rendered
+  // via FocusableTile's larger 'featured' variant (Shelf's `featuredId`) so the home reads as
+  // more than a flat uniform 2:3 grid. Every other shelf, and every other tile in Recent itself,
+  // stays the standard size.
+  const shelves: { key: string; title: string; items: AppEntry[]; featuredId?: string }[] = [
+    { key: 'recent', title: 'Recent', items: recentEntries, featuredId: recentEntries[0]?.id },
     { key: 'favorites', title: 'Favorites', items: favoriteEntries },
     ...groups.map((g) => ({ key: `cat-${g.cat}`, title: g.cat, items: g.items })),
   ];
@@ -84,7 +88,8 @@ export function Home({ entries, recent, favorites, onOpen }: {
           {shelves.map((s) => (
             <Shelf key={s.key} title={s.title} entries={s.items}
               focusKey={s.key === firstNonEmpty ? HOME_FIRST_SHELF : `shelf-${s.key}`}
-              onSelect={onOpen} onFocusEntry={(e) => setFocused(e)} favoriteIds={favoriteIds} />
+              onSelect={onOpen} onFocusEntry={(e) => setFocused(e)} favoriteIds={favoriteIds}
+              featuredId={s.featuredId} />
           ))}
         </div>
       </div>
