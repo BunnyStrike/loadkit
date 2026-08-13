@@ -1,8 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { DisplayMode } from '@shared/types';
+import { FLAGS } from '@shared/flags';
+import type { FlagSpec } from '@shared/flags';
 import { FocusProvider } from '../lib/FocusProvider';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
 import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
@@ -97,6 +99,26 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
   const modality = useAtomValue(modalityAtom);
   const platform = useAtomValue(platformAtom);
 
+  const [beta, setBeta] = useState(false);
+  const [betaError, setBetaError] = useState<string | null>(null);
+  const [restartNeeded, setRestartNeeded] = useState(false);
+
+  // Optimism is wrong here: the switch only moves once main confirms the write. A switch that
+  // flips before the save succeeds is how a user ends up reporting a state that never existed.
+  const onToggleBeta = async () => {
+    const next = !beta;
+    const res = await window.loadkit.flags.setBeta(next);
+    if (res.ok) {
+      setBeta(next);
+      setBetaError(null);
+      setRestartNeeded(true);
+    } else {
+      setBetaError(res.error);
+    }
+  };
+
+  const betaFeatures = FLAGS.filter((f: FlagSpec) => f.stage === 'beta');
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
@@ -136,6 +158,30 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
             off saves battery, and reduced-motion / low battery are honored either way.
           </p>
           <ToggleRow label="Animated artwork" on={motionEnabled} onPress={() => setMotionEnabled((v) => !v)} />
+        </section>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Beta features</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
+            Try features before they&rsquo;re finished. They may be rough, and they can change or disappear.
+          </p>
+          <ToggleRow label="Beta features" description="Opt in to unfinished features on this device."
+            on={beta} onPress={() => { void onToggleBeta(); }} />
+          {restartNeeded && (
+            <p className="mt-3 text-[0.8em] text-accent">Restart Loadkit to apply.</p>
+          )}
+          {betaError && (
+            <p className="mt-3 text-[0.8em] text-fg">Could not save: {betaError}</p>
+          )}
+          {betaFeatures.length > 0 ? (
+            <ul className="mt-4 space-y-2">
+              {betaFeatures.map((f) => (
+                <li key={f.name} className="text-[0.8em] text-muted">{f.summary}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-4 text-[0.8em] text-muted-2">Nothing is in beta right now.</p>
+          )}
         </section>
 
         <section className="mb-6 rounded-tile border border-line bg-surface/40 p-6">
