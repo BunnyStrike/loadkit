@@ -30,6 +30,10 @@ import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
 import { loadGames } from './games';
 import { joinLibrary } from './library-join';
+import { FLAGS, type FlagName } from '../shared/flags';
+import { resolveFlags } from './flags/resolve';
+import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
+import { registerFlagIpc } from './flags/ipc';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
@@ -683,6 +687,27 @@ function buildAuthAndLibrary() {
   return { auth, library };
 }
 
+/** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
+ *  consumer skip reacting to a mid-session change - toggling beta requires a restart, exactly as
+ *  switching a Steam beta branch does. */
+function buildFlags() {
+  const dir = join(app.getPath('userData'), 'loadkit');
+  mkdirSync(dir, { recursive: true });
+  const path = flagsPath(app.getPath('userData'));
+  const readText = (p: string): string | null =>
+    existsSync(p) ? readFileSync(p).toString() : null;
+  const writeText = (p: string, s: string): void => { writeFileSync(p, s); };
+
+  const flags = Object.freeze(
+    resolveFlags(FLAGS, {
+      betaOptIn: loadBetaOptIn(readText, path),
+      internalUnlocked: process.env.LOADKIT_INTERNAL === '1',
+    }),
+  ) as Record<FlagName, boolean>;
+
+  return { flags, setBeta: (on: boolean) => saveBetaOptIn(writeText, path, on) };
+}
+
 // The webContents intents from the evdev gamepad reader (see gamepad/index.ts) are forwarded
 // to — scoped like loadkit:installProgress's e.sender.send, not a broadcast to every window.
 // Loadkit only ever has the one window open (see the win.focus() comment below), so "the most
@@ -783,6 +808,11 @@ else {
       ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
       artCacheDir(),
     ]);
+    const featureFlags = buildFlags();
+    registerFlagIpc(ipcMain, {
+      getFlags: () => featureFlags.flags,
+      setBeta: featureFlags.setBeta,
+    });
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());

@@ -60,6 +60,10 @@ const baseApi: LoadkitApi = {
     ipcRenderer.on('loadkit:updateStatus', listener);
     return () => ipcRenderer.removeListener('loadkit:updateStatus', listener);
   },
+  flags: {
+    get: () => ipcRenderer.invoke('loadkit:flags:get'),
+    setBeta: (on: boolean) => ipcRenderer.invoke('loadkit:flags:setBeta', on),
+  },
 };
 const api = { ...baseApi, benchmark: benchmarkApi };
 contextBridge.exposeInMainWorld('loadkit', api);

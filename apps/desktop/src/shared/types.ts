@@ -1,3 +1,5 @@
+import type { FlagMap, SetBetaResult } from './flags';
+
 export type OSPlatform = 'linux' | 'macos' | 'windows';
 export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
 export type DisplayMode = 'desktop' | 'handheld' | 'tv';
@@ -97,6 +99,10 @@ export interface LoadkitApi {
   recordLaunch(slug: string): Promise<void>;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
+  flags: {
+    get(): Promise<FlagMap>;
+    setBeta(on: boolean): Promise<SetBetaResult>;
+  };
 }
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)
