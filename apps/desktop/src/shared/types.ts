@@ -127,7 +127,40 @@ export interface LoadkitApi {
   // resolveWindowMode/presentation-store.ts in main. 'auto' defers to platform detection.
   getPresentation(): Promise<Presentation>;
   setPresentation(v: Presentation): Promise<void>;
+  // Apply engine (Task 5): one-tap apply/revert for a recipe's config-edit/artifact steps, backed
+  // by main/apply/index.ts (planRecipe/applyRecipe/revertRecipe/recipeApplyStatus). `installDir`
+  // comes from the caller's LibraryGame.installed.installDir — the apply engine itself never
+  // scans disk to find it.
+  planRecipeApply(input: { recipe: RecipeEntry; installDir: string }): Promise<PlanRecipeApplyResult>;
+  applyRecipe(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<ApplyRecipeResult>;
+  revertRecipe(recipeId: string): Promise<{ ok: boolean }>;
+  recipeApplyStatus(recipe: RecipeEntry): Promise<{ applied: boolean; updatedUpstream: boolean }>;
 }
+
+// Wire-shape mirrors of main/apply/types.ts's PlannedChange/PlanRecipeResult/ApplyResult.
+// Re-declared here (not imported) on purpose: main/apply/types.ts imports RecipeEntry/StepEntry
+// FROM this file, so importing back would be a shared/types <-> main/apply cycle. The preload/
+// renderer boundary only ever needs this JSON-serializable shape, never the apply engine's own
+// module — see main/apply/index.ts's PlanRecipeResult/ApplyResult for the source of truth.
+export type AppliedChange =
+  | { kind: 'config-edit'; stepIndex: number; targetPath: string; before: string | null; after: string; summary: string }
+  | {
+      kind: 'artifact';
+      stepIndex: number;
+      targetPath: string;
+      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      summary: string;
+    };
+
+export interface PlanRecipeApplyResult {
+  planned: AppliedChange[];
+  manual: { stepIndex: number; reason: string }[];
+  refused: { stepIndex: number; reason: string }[];
+}
+
+export type ApplyRecipeResult =
+  | { ok: true; appliedCount: number; manualCount: number }
+  | { ok: false; reason: string };
 
 /** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can
  *  import it without reaching into a main-only module. */

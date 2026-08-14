@@ -27,6 +27,11 @@ const baseApi: LoadkitApi = {
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),
   getPresentation: () => ipcRenderer.invoke('loadkit:getPresentation'),
   setPresentation: (v) => ipcRenderer.invoke('loadkit:setPresentation', v),
+  // Apply engine (Task 5).
+  planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
+  applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
+  revertRecipe: (recipeId) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId),
+  recipeApplyStatus: (recipe) => ipcRenderer.invoke('loadkit:recipeApplyStatus', recipe),
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),

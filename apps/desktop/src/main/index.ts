@@ -70,7 +70,8 @@ import {
 import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
-import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
+import type { InstallProgress, LibraryData, Presentation, RecipeEntry } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -973,6 +974,60 @@ else {
     ipcMain.handle('loadkit:removeManualGame', (_e, id: string) => {
       removeManualGameRecord(manualGamesDeps(), id);
     });
+
+    // --- Task 5: apply-engine IPCs (plan/apply/revert/status a recipe's config-edit/artifact
+    // steps) — DISTINCT region, kept self-contained so a concurrent editor of the handlers
+    // above/below this block doesn't collide with it. Real fs/fetch/sha256, no recipe-supplied
+    // code ever executes (see main/apply/config-edit.ts + artifact.ts: the engine only knows a
+    // fixed vocabulary of key-set / https+sha256-verified-download).
+    const applyPlanDeps = (): PlanRecipeDeps => ({
+      readFile: (p) => (existsSync(p) ? readFileSync(p, 'utf-8') : null),
+      exists: (p) => existsSync(p),
+    });
+    // Same shape as manualGamesDeps() above (userData/loadkit/*.json, fail-soft fs), plus
+    // mkdirSync — journal.ts's JournalFsLike needs it to create userData/loadkit/ itself.
+    const applyJournalDeps = () => {
+      const userDataDir = app.getPath('userData');
+      mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
+      return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } };
+    };
+    const applyEngineDeps = (gameKey: string): ApplyDeps => ({
+      ...applyPlanDeps(),
+      readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
+      writeFileBytes: (p, b) => writeFileSync(p, b),
+      // MUST be idempotent on a missing file (main/apply/index.ts's ApplyDeps.deleteFile doc
+      // note) — {force:true} so a restore-on-failure/revert call for a backup whose write never
+      // actually happened can't throw.
+      deleteFile: (p) => rmSync(p, { force: true }),
+      writeFile: (p, s) => writeFileSync(p, s),
+      fetch: (url) => fetch(url),
+      sha256: (b) => createHash('sha256').update(b).digest('hex'),
+      mkdirSync: (p, o) => mkdirSync(p, o),
+      rename: (from, to) => renameSync(from, to),
+      journal: applyJournalDeps(),
+      gameKey,
+      now: () => new Date().toISOString(),
+    });
+    const applyRevertDeps = (): RevertDeps => ({
+      writeFileBytes: (p, b) => writeFileSync(p, b),
+      deleteFile: (p) => rmSync(p, { force: true }),
+      journal: applyJournalDeps(),
+    });
+    const applyStatusDeps = (): StatusDeps => ({ journal: applyJournalDeps() });
+
+    ipcMain.handle('loadkit:planRecipeApply', (_e, input: { recipe: RecipeEntry; installDir: string }) =>
+      planRecipe(input.recipe, { installDir: input.installDir }, applyPlanDeps())
+    );
+    ipcMain.handle(
+      'loadkit:applyRecipe',
+      (_e, input: { recipe: RecipeEntry; installDir: string; gameKey: string }) =>
+        applyRecipe(input.recipe, { installDir: input.installDir }, applyEngineDeps(input.gameKey))
+    );
+    ipcMain.handle('loadkit:revertRecipe', (_e, recipeId: string) => revertRecipe(recipeId, applyRevertDeps()));
+    ipcMain.handle('loadkit:recipeApplyStatus', (_e, recipe: RecipeEntry) =>
+      recipeApplyStatus(recipe, applyStatusDeps())
+    );
+
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
     ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
