@@ -251,6 +251,33 @@ describe('applyRecipe — ATOMICITY: a mid-recipe write failure restores every t
   });
 });
 
+describe('applyRecipe — same-file config-edit chaining (no silent data loss)', () => {
+  it('composes two config-edits to the SAME file so both keys survive, and revert restores the true original', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'Other=1\n' });
+    const deps = makeDeps(disk);
+    const rec = recipe({
+      steps: [
+        configStep({ configFile: 'options.ini', configKey: 'VSync', configValue: '0' }),
+        configStep({ configFile: 'options.ini', configKey: 'Fullscreen', configValue: 'false' }),
+      ],
+    });
+
+    const result = await applyRecipe(rec, facts, deps);
+
+    expect(result).toEqual({ ok: true, appliedCount: 2, manualCount: 0 });
+    const finalContent = disk.map.get('/games/foo/options.ini')!.toString();
+    // Both edits must survive — the second plan must have seen the first plan's `after`, not
+    // stale on-disk bytes, or the second write silently clobbers the first (the reported bug).
+    expect(finalContent).toContain('VSync=0');
+    expect(finalContent).toContain('Fullscreen=false');
+
+    await revertRecipe('r1', deps);
+    // Backup was keyed off the TRUE original (pre-plan) bytes, so revert must land back on the
+    // pristine file regardless of how many same-file edits were chained on top of it.
+    expect(disk.map.get('/games/foo/options.ini')!.toString()).toBe('Other=1\n');
+  });
+});
+
 // ---------------------------------------------------------------------------------------------
 describe('revertRecipe', () => {
   it('restores backup bytes, deletes a file that did not exist before, and removes the journal record', async () => {

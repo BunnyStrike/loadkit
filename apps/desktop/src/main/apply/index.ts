@@ -22,6 +22,10 @@ export interface PlanRecipeResult {
 export interface ApplyDeps extends PlanRecipeDeps {
   readFileBytes: (p: string) => Buffer | null;
   writeFileBytes: (p: string, b: Buffer) => void;
+  /** MUST be idempotent on a missing file (a no-op, not a throw) — restore-after-failure can call
+   *  this for a `base64:null` backup whose write never actually happened (the writer that threw
+   *  was an EARLIER step than the one that created this path), and Task 5's real fs-backed
+   *  implementation will need `rmSync(p, {force:true})` or an `existsSync` guard to match. */
   deleteFile: (p: string) => void;
   writeFile: (p: string, s: string) => void;
   fetch: (url: string) => Promise<ArtifactFetchResponse>;
@@ -41,6 +45,7 @@ export type ApplyResult =
 
 export interface RevertDeps {
   writeFileBytes: (p: string, b: Buffer) => void;
+  /** Same idempotent-on-missing contract as `ApplyDeps.deleteFile` — see its doc comment. */
   deleteFile: (p: string) => void;
   journal: JournalDeps;
 }
@@ -52,23 +57,43 @@ export interface StatusDeps {
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
  *  pure planners — see their own files). A step `kind` outside Slice 1's fixed vocabulary is not
  *  an error: it is exactly what "presented as manual, never an error" (plan's Global Constraints)
- *  means at the dispatch layer. */
+ *  means at the dispatch layer.
+ *
+ *  CHAINING: two config-edit steps can target the same file (e.g. a recipe setting both VSync
+ *  and Fullscreen in the same options.ini). Each is planned independently against the CURRENT
+ *  planned state of its target — an `overlay` of "content as of the last planned change to this
+ *  path" — not against stale on-disk bytes. Without this, both steps would plan their `after`
+ *  from the same original content and the second step's write would silently clobber the
+ *  first's edit (both keys never coexist even though `applyRecipe` reports success). The overlay
+ *  only affects `readFile`/`exists` as seen by `planConfigEdit`; `planArtifact` never reads files
+ *  so it's untouched. */
 export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanRecipeDeps): PlanRecipeResult {
   const planned: PlannedChange[] = [];
   const manual: { stepIndex: number; reason: string }[] = [];
   const refused: { stepIndex: number; reason: string }[] = [];
 
+  const overlay = new Map<string, string>();
+  const overlayDeps: PlanRecipeDeps = {
+    readFile: (p) => (overlay.has(p) ? (overlay.get(p) as string) : deps.readFile(p)),
+    exists: (p) => overlay.has(p) || deps.exists(p),
+  };
+
   recipe.steps.forEach((step, stepIndex) => {
     const result =
       step.kind === 'config-edit'
-        ? planConfigEdit(step, stepIndex, facts, deps)
+        ? planConfigEdit(step, stepIndex, facts, overlayDeps)
         : step.kind === 'artifact'
           ? planArtifact(step, stepIndex, facts)
           : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
 
-    if (result.status === 'planned') planned.push(result.change);
-    else if (result.status === 'manual') manual.push({ stepIndex, reason: result.reason });
-    else refused.push({ stepIndex, reason: result.reason });
+    if (result.status === 'planned') {
+      planned.push(result.change);
+      if (result.change.kind === 'config-edit') overlay.set(result.change.targetPath, result.change.after);
+    } else if (result.status === 'manual') {
+      manual.push({ stepIndex, reason: result.reason });
+    } else {
+      refused.push({ stepIndex, reason: result.reason });
+    }
   });
 
   return { planned, manual, refused };
