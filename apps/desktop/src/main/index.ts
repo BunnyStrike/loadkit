@@ -907,10 +907,15 @@ else {
     // Shared deps for manual-games-store.ts (same shape the loadkit:launchGame handler below
     // already builds for launchManualGame) — factored out here since Task 3 adds three more
     // call sites (getGameLibrary's merge, addManualGame, removeManualGame).
-    const manualGamesDeps = () => ({
-      userDataDir: app.getPath('userData'),
-      fs: { readFileSync, writeFileSync, existsSync, rmSync },
-    });
+    const manualGamesDeps = () => {
+      const userDataDir = app.getPath('userData');
+      // Defensively ensure <userData>/loadkit/ exists so a write can never silently no-op on
+      // ENOENT (the store swallows write errors). Normally this dir is already created at
+      // app-ready by buildFlags/buildAuthAndLibrary, but don't couple to boot order — a
+      // recursive mkdir on an existing dir is a no-op.
+      mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
+      return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
+    };
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
