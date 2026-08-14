@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { MinecraftState, PrismInstance, Tile } from '@shared/minecraft';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -154,5 +155,28 @@ export function Minecraft({ state, onPin, onUnpin, onLaunch }: {
           ))}
       </div>
     </FocusProvider>
+  );
+}
+
+/**
+ * Route container: owns the IPC round-trip so `Minecraft` above stays a pure render of state.
+ *
+ * Only mounted when `useFlag('minecraftTiles')` is on. That is not merely cosmetic: with the flag
+ * off, main never REGISTERS the `loadkit:minecraft:*` handlers, so every call here would reject.
+ * The renderer gate and the main gate are two halves of the same decision.
+ */
+export function MinecraftRoute() {
+  const [state, setState] = useState<MinecraftState | null>(null);
+
+  useEffect(() => { void window.loadkit.minecraft.state().then(setState); }, []);
+
+  if (!state) return <div className="app-shell screen-in max-w-3xl px-shell pt-7 text-muted">Loading…</div>;
+  return (
+    <Minecraft
+      state={state}
+      onPin={(tile) => { void window.loadkit.minecraft.pin(tile).then(setState); }}
+      onUnpin={(key) => { void window.loadkit.minecraft.unpin(key).then(setState); }}
+      onLaunch={(tile) => { void window.loadkit.minecraft.launch(tile); }}
+    />
   );
 }

@@ -62,13 +62,16 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onHome, onGames, onSettings, onAccount }: {
+export function TopBar({ route, search, updateStatus, onHome, onGames, onMinecraft, onSettings, onAccount }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
   search?: { value: string; onChange: (v: string) => void };
   updateStatus?: UpdateStatus;
   onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
+  /** Omitted when the `minecraftTiles` flag is off, so the button does not exist rather than
+   *  existing and failing — main has not registered the handlers in that case. */
+  onMinecraft?: () => void;
 }) {
   return (
     <header className="sticky top-0 z-20 flex h-header shrink-0 items-center justify-between
@@ -91,6 +94,9 @@ export function TopBar({ route, search, updateStatus, onHome, onGames, onSetting
         <nav className="flex items-center gap-1">
           <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
           <NavButton label="Games" icon={WrenchIcon} active={route === 'games' || route === 'recipe'} onPress={onGames} />
+          {onMinecraft && (
+            <NavButton label="Minecraft" icon={WrenchIcon} active={route === 'minecraft'} onPress={onMinecraft} />
+          )}
           <NavButton label="Settings" icon={GearIcon} active={route === 'settings'} onPress={onSettings} />
           <NavButton label="Account" icon={UserIcon} active={route === 'account' || route === 'login'} onPress={onAccount} />
         </nav>

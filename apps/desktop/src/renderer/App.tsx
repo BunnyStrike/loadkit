@@ -15,6 +15,8 @@ import { Login } from './screens/Login';
 import { Account } from './screens/Account';
 import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
+import { MinecraftRoute } from './screens/Minecraft';
+import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
@@ -28,7 +30,8 @@ type Route =
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
-  | { name: 'recipe'; recipe: RecipeEntry };
+  | { name: 'recipe'; recipe: RecipeEntry }
+  | { name: 'minecraft' };
 
 export function App() {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -125,7 +128,7 @@ export function App() {
         if (r.name === 'recipe') return { name: 'games' };
         if (
           r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
-          r.name === 'account' || r.name === 'games'
+          r.name === 'account' || r.name === 'games' || r.name === 'minecraft'
         ) {
           return { name: 'library' };
         }
@@ -140,6 +143,9 @@ export function App() {
     [],
   );
   useInput(setFamily, onMenu);
+  // Renderer half of the minecraftTiles gate. Its main-process half decides whether the
+  // loadkit:minecraft:* handlers exist at all, so this must agree or the screen 500s.
+  const minecraftEnabled = useFlag('minecraftTiles');
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
@@ -151,6 +157,7 @@ export function App() {
         updateStatus={updateStatus}
         onHome={() => setRoute({ name: 'library' })}
         onGames={() => setRoute({ name: 'games' })}
+        onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
         onSettings={() => setRoute({ name: 'settings' })}
         onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
       />
@@ -172,6 +179,7 @@ export function App() {
           <Games onOpenRecipe={(recipe) => setRoute({ name: 'recipe', recipe })}
             onBack={() => setRoute({ name: 'library' })} />
         )}
+        {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
         {route.name === 'recipe' && (
           <RecipeView recipe={route.recipe} onBack={() => setRoute({ name: 'games' })} />
         )}
