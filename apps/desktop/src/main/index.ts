@@ -37,6 +37,11 @@ import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
+import { gatedHandle } from './flags/ipc';
+import { createMinecraftService } from './minecraft/index';
+import { resolveSource } from './installer/index';
+import type { PrismRunner } from './minecraft/paths';
+import type { Tile } from '../shared/minecraft';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
@@ -716,6 +721,36 @@ function buildFlags() {
   return { flags, betaOptIn, setBeta: (on: boolean) => saveBetaOptIn(writeText, path, on) };
 }
 
+/** The Minecraft/Prism service, built per call because whether Prism is installed can change
+ *  between calls (the user can install it from Loadkit's own catalog without restarting).
+ *
+ *  `prismRunner` comes from the catalog entry's sources[] rather than being assumed per platform:
+ *  the same reason paths.ts takes a runner instead of guessing. If the catalog has no Prism entry
+ *  for this platform there is nothing to launch, so the service is built as not-installed rather
+ *  than throwing. */
+async function buildMinecraft() {
+  const entries = await loadCatalog();
+  const prism = entries.find((e) => e.id === 'prism-launcher');
+  const source = prism ? resolveSource(prism, process.platform) : undefined;
+  const runner = source?.runnerType as PrismRunner | undefined;
+  const installed = prism && runner ? await buildInstaller(() => {}).isInstalled(prism) : false;
+  return createMinecraftService({
+    platform: process.platform,
+    home: os.homedir(),
+    userData: app.getPath('userData'),
+    // Never reached when installed is false - getState() short-circuits before touching paths.
+    prismRunner: runner ?? 'flatpak',
+    prismInstalled: Boolean(installed),
+    listDirs: (dir) => (existsSync(dir)
+      ? readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+      : []),
+    readText: (f) => (existsSync(f) ? readFileSync(f).toString() : null),
+    writeText: (f, str) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, str); },
+    exists: existsSync,
+    spawn: (cmd, args, opts) => spawn(cmd, args, opts as object),
+  });
+}
+
 // The webContents intents from the evdev gamepad reader (see gamepad/index.ts) are forwarded
 // to — scoped like loadkit:installProgress's e.sender.send, not a broadcast to every window.
 // Loadkit only ever has the one window open (see the win.focus() comment below), so "the most
@@ -835,6 +870,18 @@ else {
       getBetaOptIn: () => featureFlags.betaOptIn,
       setBeta: featureFlags.setBeta,
     });
+
+    // Behind the `minecraftTiles` flag, which ships at `internal` stage - so these channels do
+    // not exist for anyone without LOADKIT_INTERNAL=1. gatedHandle's first real consumer.
+    const mc = featureFlags.flags;
+    gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:state',
+      async () => (await buildMinecraft()).getState());
+    gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:pin',
+      async (_e: unknown, tile: Tile) => (await buildMinecraft()).pin(tile));
+    gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:unpin',
+      async (_e: unknown, key: string) => (await buildMinecraft()).unpin(key));
+    gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:launch',
+      async (_e: unknown, tile: Tile) => { (await buildMinecraft()).launch(tile); });
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     // Task 1: presentation (windowed-desktop vs. fullscreen-big-picture) manual override.
     // `setPresentation` persists then immediately applies to every live window (Loadkit only

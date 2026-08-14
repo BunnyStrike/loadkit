@@ -35,3 +35,20 @@ describe('TopBar', () => {
     expect(screen.queryByLabelText('Backspace')).toBeNull();
   });
 });
+
+describe('TopBar — the flag-gated Minecraft entry', () => {
+  // The renderer gate must agree with the main-process one. With `minecraftTiles` off, main
+  // never REGISTERS the loadkit:minecraft:* handlers, so a visible button would be a button
+  // that always rejects. App passes `onMinecraft` only when useFlag('minecraftTiles') is true.
+  it('renders no Minecraft entry when the flag is off (no handler passed)', () => {
+    render(<TopBar route="library" {...nav} />);
+    expect(screen.queryByRole('button', { name: /minecraft/i })).toBeNull();
+  });
+
+  it('renders the entry and routes to it when the flag is on', () => {
+    const onMinecraft = vi.fn();
+    render(<TopBar route="library" {...nav} onMinecraft={onMinecraft} />);
+    fireEvent.click(screen.getByRole('button', { name: /minecraft/i }));
+    expect(onMinecraft).toHaveBeenCalled();
+  });
+});
