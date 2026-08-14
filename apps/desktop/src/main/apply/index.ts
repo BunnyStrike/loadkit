@@ -1,0 +1,160 @@
+import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
+import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
+import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
+import type { FileBackup, MachineFacts, PlannedChange, RecipeEntry } from './types';
+
+/** Deps `planRecipe` needs — just the config-edit planner's read surface. `planArtifact` takes
+ *  no deps at all (see artifact.ts), so this is the full plan-time surface for both kinds. */
+export type PlanRecipeDeps = ConfigEditPlanDeps;
+
+export interface PlanRecipeResult {
+  planned: PlannedChange[];
+  manual: { stepIndex: number; reason: string }[];
+  refused: { stepIndex: number; reason: string }[];
+}
+
+/** Everything `applyRecipe`/`revertRecipe`/`recipeApplyStatus` need, injected — no disk, network,
+ *  or clock access happens except through these. `readFile`/`exists` are the config-edit planner's
+ *  string-view read surface; `readFileBytes`/`writeFileBytes`/`deleteFile` are the byte-accurate
+ *  backup/restore surface (a config file can be non-UTF8-safe to round-trip as a string, and an
+ *  artifact's bytes always are binary) — kept distinct on purpose, mirroring config-edit.ts's own
+ *  string writeFile vs. artifact.ts's Buffer writeFile. */
+export interface ApplyDeps extends PlanRecipeDeps {
+  readFileBytes: (p: string) => Buffer | null;
+  writeFileBytes: (p: string, b: Buffer) => void;
+  deleteFile: (p: string) => void;
+  writeFile: (p: string, s: string) => void;
+  fetch: (url: string) => Promise<ArtifactFetchResponse>;
+  sha256: (b: Buffer) => string;
+  mkdirSync: (p: string, o: { recursive: boolean }) => void;
+  rename: (from: string, to: string) => void;
+  journal: JournalDeps;
+  gameKey: string;
+  /** Injected clock — `new Date()`/`Date.now()` are unavailable in this env for some tooling, and
+   *  a deterministic clock is what makes `appliedAt` assertable in a test in the first place. */
+  now: () => string;
+}
+
+export type ApplyResult =
+  | { ok: true; appliedCount: number; manualCount: number }
+  | { ok: false; reason: string };
+
+export interface RevertDeps {
+  writeFileBytes: (p: string, b: Buffer) => void;
+  deleteFile: (p: string) => void;
+  journal: JournalDeps;
+}
+
+export interface StatusDeps {
+  journal: JournalDeps;
+}
+
+/** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
+ *  pure planners — see their own files). A step `kind` outside Slice 1's fixed vocabulary is not
+ *  an error: it is exactly what "presented as manual, never an error" (plan's Global Constraints)
+ *  means at the dispatch layer. */
+export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanRecipeDeps): PlanRecipeResult {
+  const planned: PlannedChange[] = [];
+  const manual: { stepIndex: number; reason: string }[] = [];
+  const refused: { stepIndex: number; reason: string }[] = [];
+
+  recipe.steps.forEach((step, stepIndex) => {
+    const result =
+      step.kind === 'config-edit'
+        ? planConfigEdit(step, stepIndex, facts, deps)
+        : step.kind === 'artifact'
+          ? planArtifact(step, stepIndex, facts)
+          : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
+
+    if (result.status === 'planned') planned.push(result.change);
+    else if (result.status === 'manual') manual.push({ stepIndex, reason: result.reason });
+    else refused.push({ stepIndex, reason: result.reason });
+  });
+
+  return { planned, manual, refused };
+}
+
+function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes' | 'deleteFile'>): void {
+  if (backup.base64 === null) {
+    deps.deleteFile(backup.path);
+  } else {
+    deps.writeFileBytes(backup.path, Buffer.from(backup.base64, 'base64'));
+  }
+}
+
+/** Plan → back up every planned change's target → write every planned change → journal.
+ *  ATOMICITY is the point of this function: backups are taken for ALL planned targets BEFORE any
+ *  write happens, so if any writer throws partway through, every backup (including ones whose
+ *  write already succeeded) gets restored — the recipe ends either fully applied or not applied
+ *  at all, never half-applied. A `refused` step aborts before any backup/write happens at all
+ *  (we can't safely proceed when even one target is unresolvable). */
+export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: ApplyDeps): Promise<ApplyResult> {
+  const { planned, manual, refused } = planRecipe(recipe, facts, deps);
+
+  if (refused.length > 0) {
+    return {
+      ok: false,
+      reason: refused.map((r) => `step ${r.stepIndex}: ${r.reason}`).join('; '),
+    };
+  }
+
+  // Unique target paths, first-seen order — two planned changes could in principle target the
+  // same file, and it must be backed up only once (a second backup would just capture the
+  // first change's own output, not the true original).
+  const targetPaths = [...new Set(planned.map((c) => c.targetPath))];
+  const backups: FileBackup[] = targetPaths.map((path) => {
+    const bytes = deps.exists(path) ? deps.readFileBytes(path) : null;
+    return { path, base64: bytes ? bytes.toString('base64') : null };
+  });
+
+  try {
+    for (const change of planned) {
+      if (change.kind === 'config-edit') {
+        writeConfigEdit(change, { writeFile: deps.writeFile });
+      } else {
+        await writeArtifact(change, {
+          fetch: deps.fetch,
+          sha256: deps.sha256,
+          writeFile: deps.writeFileBytes,
+          mkdirSync: deps.mkdirSync,
+          rename: deps.rename,
+        });
+      }
+    }
+  } catch (err) {
+    for (const backup of backups) restoreBackup(backup, deps);
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  upsertJournal(deps.journal, {
+    recipeId: recipe.id,
+    gameKey: deps.gameKey,
+    stepsHash: hashSteps(recipe.steps),
+    appliedAt: deps.now(),
+    changes: planned,
+    backups,
+  });
+
+  return { ok: true, appliedCount: planned.length, manualCount: manual.length };
+}
+
+/** No record for `recipeId` → nothing to revert → `{ok:false}` (a no-op success would hide the
+ *  caller asking to revert something that was never applied, e.g. after the journal was cleared
+ *  out from under it). */
+export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<{ ok: boolean }> {
+  const record = readJournal(deps.journal).find((r) => r.recipeId === recipeId);
+  if (!record) return { ok: false };
+
+  for (const backup of record.backups) restoreBackup(backup, deps);
+  removeJournal(deps.journal, recipeId);
+  return { ok: true };
+}
+
+/** `updatedUpstream` compares ONLY `stepsHash` (see hashSteps — steps are the sole source of
+ *  truth), so a recipe's prose (introText/caveatsText/problem/...) can change freely without ever
+ *  flipping this flag; only a step's own action fields do. */
+export function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): { applied: boolean; updatedUpstream: boolean } {
+  const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id);
+  if (!record) return { applied: false, updatedUpstream: false };
+  return { applied: true, updatedUpstream: record.stepsHash !== hashSteps(recipe.steps) };
+}
