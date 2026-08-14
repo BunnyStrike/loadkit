@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Shelf } from './Shelf';
@@ -8,6 +8,16 @@ const entries = [
   { id: 'a', name: 'Alpha', url: 'x', category: 'E', art: { 'cover-2:3': { url: 'c' } } },
   { id: 'b', name: 'Beta', url: 'x', category: 'E', art: { 'cover-2:3': { url: 'c' } } },
 ];
+
+// jsdom gives every element scrollWidth/clientWidth of 0 — stub the track's geometry per-test so
+// the "can this track scroll horizontally" branch in Shelf's wheel handler is exercisable, and
+// replace `scrollBy` (jsdom's own is a no-op) with a spy so the CALL — not any resulting layout —
+// is what gets asserted, matching the brief's "assert the calls, not the resulting scrollLeft".
+function stubTrackGeometry(track: HTMLElement, { scrollWidth, clientWidth }: { scrollWidth: number; clientWidth: number }) {
+  Object.defineProperty(track, 'scrollWidth', { value: scrollWidth, configurable: true });
+  Object.defineProperty(track, 'clientWidth', { value: clientWidth, configurable: true });
+  track.scrollBy = vi.fn();
+}
 
 describe('Shelf', () => {
   it('renders its title, a data-shelf-track, and a tile per entry', () => {
@@ -21,5 +31,54 @@ describe('Shelf', () => {
     const { container } = render(
       <Shelf title="Recent" entries={[]} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
     expect(container.querySelector('[data-shelf-track]')).toBeFalsy();
+  });
+
+  describe('wheel scrolling', () => {
+    // Integration coverage for the real wiring — shelfWheel.test.ts only covers the pure axis
+    // math, which can't see how the result is applied. This is what would have caught both: (1)
+    // React's JSX `onWheel` registers passive, so a `preventDefault()` inside it is silently
+    // ignored — the handler here is attached as a real, non-passive native listener instead, so
+    // `defaultPrevented` on a real dispatched WheelEvent is the only way to prove that; (2) a bare
+    // `scrollLeft +=` would inherit the track's `scroll-smooth` class (animated, ignores
+    // prefers-reduced-motion) — asserting the exact `scrollBy({ left, behavior: 'auto' })` call
+    // proves the explicit override is actually in place.
+    it('translates a vertical wheel into scrollBy({ left, behavior: "auto" }) and cancels the page scroll', () => {
+      const { container } = render(
+        <Shelf title="Recent" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+      const track = container.querySelector('[data-shelf-track]') as HTMLElement;
+      stubTrackGeometry(track, { scrollWidth: 500, clientWidth: 200 });
+
+      const event = new WheelEvent('wheel', { deltaX: 0, deltaY: 120, bubbles: true, cancelable: true });
+      track.dispatchEvent(event);
+
+      expect(track.scrollBy).toHaveBeenCalledWith({ left: 120, behavior: 'auto' });
+      expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('leaves the event alone when the track has no horizontal overflow to scroll', () => {
+      const { container } = render(
+        <Shelf title="Recent" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+      const track = container.querySelector('[data-shelf-track]') as HTMLElement;
+      stubTrackGeometry(track, { scrollWidth: 200, clientWidth: 200 });
+
+      const event = new WheelEvent('wheel', { deltaX: 0, deltaY: 120, bubbles: true, cancelable: true });
+      track.dispatchEvent(event);
+
+      expect(track.scrollBy).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
+
+    it('leaves the event alone when the gesture is already mostly horizontal', () => {
+      const { container } = render(
+        <Shelf title="Recent" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+      const track = container.querySelector('[data-shelf-track]') as HTMLElement;
+      stubTrackGeometry(track, { scrollWidth: 500, clientWidth: 200 });
+
+      const event = new WheelEvent('wheel', { deltaX: 150, deltaY: 40, bubbles: true, cancelable: true });
+      track.dispatchEvent(event);
+
+      expect(track.scrollBy).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
+    });
   });
 });
