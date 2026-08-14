@@ -1,0 +1,91 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+
+export type ContextMenuItem = { label: string; onSelect: () => void; danger?: boolean };
+
+// Same "no themed token for this" idiom RecipeView.tsx/Login.tsx/NoControllerHint.tsx use for
+// warning/destructive text (`var(--danger, #ff5f6d)`) — reused here for the Remove item.
+const DANGER = 'text-[color:var(--danger,#ff5f6d)]';
+
+/**
+ * A right-click context menu, positioned at a viewport point (`x`/`y` — pass `e.clientX/clientY`
+ * directly, since this renders `position: fixed`). Deliberately NOT a Norigin `useFocusable` —
+ * per the slice-2 plan, right-click is a mouse-initiated, desktop-only affordance and must not
+ * become reachable from Game Mode/gamepad navigation. Keyboard support (Arrow/Enter/Escape) is
+ * self-contained: a document-level `keydown` listener, independent of real DOM focus, so it
+ * works the same whether or not focus actually lands inside the menu (jsdom focus() is flaky in
+ * tests, and a floating menu isn't otherwise part of the app's tab order).
+ */
+export function ContextMenu({ x, y, items, onClose }: {
+  x: number; y: number; items: ContextMenuItem[]; onClose: () => void;
+}) {
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [pos, setPos] = useState({ x, y });
+  const [highlighted, setHighlighted] = useState(0);
+
+  // Keep latest items/onClose/highlighted reachable from the mount-once listener below without
+  // re-registering document listeners on every keystroke or every parent re-render.
+  const itemsRef = useRef(items);
+  useEffect(() => { itemsRef.current = items; }, [items]);
+  const highlightedRef = useRef(highlighted);
+  useEffect(() => { highlightedRef.current = highlighted; }, [highlighted]);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
+
+  // Clamp to the viewport once the menu's real size is known — its size depends on its own
+  // content (item count/label length), so a pre-render guess isn't reliable. Runs before paint
+  // (useLayoutEffect, not useEffect) so there's no visible reposition flash off-screen.
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const clampedX = Math.max(0, Math.min(x, window.innerWidth - rect.width));
+    const clampedY = Math.max(0, Math.min(y, window.innerHeight - rect.height));
+    setPos({ x: clampedX, y: clampedY });
+  }, [x, y]);
+
+  const selectIndex = (i: number) => {
+    const item = itemsRef.current[i];
+    if (!item) return;
+    item.onSelect();
+    onCloseRef.current();
+  };
+
+  useEffect(() => {
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) onCloseRef.current();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onCloseRef.current(); return; }
+      const n = itemsRef.current.length;
+      if (n === 0) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); setHighlighted((h) => (h + 1) % n); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setHighlighted((h) => (h - 1 + n) % n); return; }
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectIndex(highlightedRef.current); }
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+    // Mount-once: refs above keep this in sync with the latest items/onClose/highlighted without
+    // tearing down and re-adding the document listeners on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div ref={menuRef} role="menu" style={{ position: 'fixed', left: pos.x, top: pos.y, zIndex: 50 }}
+      className="min-w-[9rem] overflow-hidden rounded-sm2 border border-line-strong bg-surface py-1
+        shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)]">
+      {items.map((item, i) => (
+        <button key={item.label} type="button" role="menuitem" onClick={() => selectIndex(i)}
+          onMouseEnter={() => setHighlighted(i)}
+          className={`block w-full truncate px-3 py-1.5 text-left text-[0.8em] font-medium transition-colors
+            ${i === highlighted ? 'bg-surface-2' : ''}
+            ${item.danger ? DANGER : i === highlighted ? 'text-fg' : 'text-muted'}`}>
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}

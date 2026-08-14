@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type CSSProperties } from 're
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame, LibraryGame, RecipeEntry } from '@shared/types';
 import { CoverArt } from '../components/CoverArt';
+import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
@@ -129,6 +130,16 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   const { ref: removeRef, focused: removeFocused, focusKey: removeFocusKey } = useFocusable({ onEnterPress: remove });
   const onRemoveHoverFocus = useHoverFocus(removeFocusKey);
 
+  // Right-click context menu (mouse-only affordance — see ContextMenu.tsx's header comment on
+  // why it's deliberately not a Norigin focusable). Reuses the exact same launch/openDetails/
+  // remove handlers the tile's own buttons already call; no new launch/remove logic lives here.
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuItems: ContextMenuItem[] = [
+    { label: 'Launch', onSelect: launch },
+    { label: count > 0 ? 'Fixes' : 'Details', onSelect: openDetails },
+  ];
+  if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
+
   if (picking) {
     return (
       <div style={{ width: 'var(--tile)' }}
@@ -148,7 +159,8 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   }
 
   return (
-    <div className="relative" style={{ width: 'var(--tile)' }}>
+    <div className="relative" style={{ width: 'var(--tile)' }}
+      onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
       <button ref={ref} data-focusable="true" onClick={launch} onMouseEnter={onHoverFocus}
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
@@ -203,6 +215,7 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
           hover:bg-surface-2 ${detailsFocused ? 'is-focused' : ''}`}>
         Details
       </button>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
     </div>
   );
 }

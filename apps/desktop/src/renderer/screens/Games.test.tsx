@@ -370,4 +370,96 @@ describe('Games', () => {
       await waitFor(() => expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2));
     });
   });
+
+  // Task 2 (slice 2): right-click context menu. The menu itself is unit-tested in
+  // ContextMenu.test.tsx — these tests only cover how GameTile wires it up: which items appear
+  // for which tile, and that selecting one runs the SAME handler the tile's own buttons call
+  // (no new launch/details/remove logic lives in the context-menu wiring).
+  describe('right-click context menu', () => {
+    it('right-clicking a tile opens a menu with role="menu"', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.contextMenu(tile, { clientX: 40, clientY: 60 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+    });
+
+    it('a manual tile\'s menu has Launch, Details/Fixes, and Remove', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        { installed: { appId: 'm1', name: 'My Game', installDir: '/games/My Game', store: 'manual' }, game: null, applicableRecipes: [] },
+      ]);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
+      expect(labels).toEqual(['Launch', 'Details', 'Remove']);
+    });
+
+    it('a non-manual (Steam) tile\'s menu has NO Remove item', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
+      expect(labels).not.toContain('Remove');
+      // Dead Space has 1 applicable recipe -> the item reads "Fixes", not "Details".
+      expect(labels).toContain('Fixes');
+    });
+
+    it('selecting Launch from the menu calls launchGame with that tile\'s entry, and closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }));
+      expect(window.loadkit.launchGame).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 'Dead Space', store: 'steam' }),
+      );
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('selecting Remove from a manual tile\'s menu calls removeManualGame and re-fetches, and closes the menu', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        { installed: { appId: 'm1', name: 'My Game', installDir: '/games/My Game', store: 'manual' }, game: null, applicableRecipes: [] },
+      ]);
+      (window as any).loadkit.removeManualGame = vi.fn(async () => undefined);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+      await waitFor(() => expect(window.loadkit.removeManualGame).toHaveBeenCalledWith('m1'));
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('Escape closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('an outside click closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('keyboard Arrow+Enter selects the highlighted item', async () => {
+      // Menu order is Launch, Fixes (no Remove — not manual). ArrowDown from the pre-highlighted
+      // first item (Launch) lands on the second (Fixes); Enter selects it — opening the recipe
+      // rather than launching the game.
+      const onOpenRecipe = vi.fn();
+      render(<Games onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.keyDown(document, { key: 'ArrowDown' });
+      fireEvent.keyDown(document, { key: 'Enter' });
+      expect(onOpenRecipe).toHaveBeenCalledOnce();
+      expect(window.loadkit.launchGame).not.toHaveBeenCalled();
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+  });
 });
