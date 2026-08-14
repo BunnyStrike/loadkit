@@ -164,19 +164,15 @@ export function App() {
       if (!action) return;
       e.preventDefault();
       if (action.kind === 'focus-search') {
-        // setRoute's updater runs synchronously (React's eager-state check), so `navigated`
-        // reflects whether we actually left the current route. When we did, SearchField hasn't
-        // mounted yet this tick (it only renders on the library route) — a same-tick setFocus
-        // would find no registered node, so defer one frame until Library has rendered it. When
-        // we're already on library, the field exists now and can focus immediately.
-        let navigated = false;
-        setRoute((r) => {
-          if (r.name === 'library') return r;
-          navigated = true;
-          return { name: 'library' };
-        });
-        if (navigated) requestAnimationFrame(() => setFocus(LIBRARY_SEARCH_FOCUS_KEY));
-        else setFocus(LIBRARY_SEARCH_FOCUS_KEY);
+        // Route to library (no-op if already there), then preset the focus key unconditionally —
+        // no need to special-case "SearchField hasn't mounted yet" here. Norigin's setFocus sets
+        // its internal focusKey even for a not-yet-registered component (getNextFocusKey's
+        // "security check" just echoes the target key back when it finds nothing registered), and
+        // addFocusable's `focusOnPresetKey` check (on by default, per our init() call not opting
+        // out) re-focuses that exact preset key the moment the component registers. So this works
+        // identically whether we were already on library or just navigated there.
+        setRoute((r) => (r.name === 'library' ? r : { name: 'library' }));
+        setFocus(LIBRARY_SEARCH_FOCUS_KEY);
       }
     };
     window.addEventListener('keydown', onKeyDown);

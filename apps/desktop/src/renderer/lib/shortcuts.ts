@@ -20,6 +20,11 @@ export function matchShortcut(e: {
   ctrlKey: boolean;
   metaKey: boolean;
   isTrusted: boolean;
+  // Unused by the current focus-search-only rule set (Ctrl/Cmd+F is allowed from a text input
+  // regardless). Accepted now because a future letter-jump shortcut (a bare letter jumping to
+  // the first tile starting with it) needs to gate on this — plain letters must stay inert while
+  // typing in a field — and threading it through the call site now keeps that addition to just
+  // this function's body.
   targetIsTextInput: boolean;
 }): ShortcutAction | null {
   if (!e.isTrusted) return null;
