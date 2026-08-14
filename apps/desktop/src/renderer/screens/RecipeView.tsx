@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { RecipeEntry, StepEntry } from '@shared/types';
+import type { ApplyRecipeResult, PlanRecipeApplyResult, RecipeEntry, StepEntry } from '@shared/types';
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
@@ -10,6 +10,32 @@ import { useFocusScroll } from '../lib/useFocusScroll';
 // than inventing a new token for one screen.
 const WARN = 'text-[color:var(--danger,#ff5f6d)]';
 const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
+
+// Manual-step tick state used to live in a plain `useState` here, so navigating away (Back, or
+// the global Escape handler) and back reset every checkbox — annoying on a recipe with several
+// manual steps worked through across multiple sessions. There's no apply-engine IPC for this
+// (the journal only tracks automatable config-edit/artifact changes, not free-text manual
+// steps), so rather than add main-process surface for it, it's persisted the same way theme.ts
+// persists its own per-user UI state: localStorage, `loadkit:`-prefixed. Guarded because
+// localStorage can throw in a locked-down webview — losing the tick state is fine; crashing the
+// screen is not.
+function readDoneSteps(recipeId: string): Set<number> {
+  try {
+    const raw = window.localStorage.getItem(`loadkit:recipe-steps-done:${recipeId}`);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((n): n is number => typeof n === 'number')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+function writeDoneSteps(recipeId: string, done: Set<number>): void {
+  try {
+    window.localStorage.setItem(`loadkit:recipe-steps-done:${recipeId}`, JSON.stringify([...done]));
+  } catch {
+    // Best-effort persistence — see readDoneSteps.
+  }
+}
 
 /** Plain text, paragraphs split on blank lines. Text, NOT html — the feed sends plain text
  *  precisely so nothing here needs dangerouslySetInnerHTML. */
@@ -212,14 +238,231 @@ function BackButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: () => void }) {
-  const [done, setDone] = useState<Set<number>>(new Set());
+const APPLY_FOCUS_KEY = 'recipe-apply';
+const CONFIRM_FOCUS_KEY = 'recipe-apply-confirm';
+const CANCEL_FOCUS_KEY = 'recipe-apply-cancel';
+const REVERT_FOCUS_KEY = 'recipe-revert';
+
+/** Header line reflecting `recipeApplyStatus` — not-applied / applied / updated-upstream. Text,
+ *  not just a color chip: this is read by a screen reader too, and the three states need to be
+ *  distinguishable in a bug report screenshot without relying on hue alone. */
+function ApplyStatusLine({ status }: { status: { applied: boolean; updatedUpstream: boolean } | null }) {
+  if (!status) {
+    return <p className="mt-3 text-[0.8em] text-muted-2" data-testid="recipe-apply-status">Checking whether this is already applied…</p>;
+  }
+  if (status.applied && status.updatedUpstream) {
+    return (
+      <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">
+        This fix was updated — re-apply
+      </p>
+    );
+  }
+  if (status.applied) {
+    return <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">Applied</p>;
+  }
+  return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Not applied yet</p>;
+}
+
+function ApplyButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: APPLY_FOCUS_KEY, onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-button"
+      className={`focus-ring rounded-sm2 border border-accent bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-accent transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      {label}
+    </button>
+  );
+}
+
+function RevertButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: REVERT_FOCUS_KEY, onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-revert-button"
+      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Revert
+    </button>
+  );
+}
+
+function ConfirmButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: CONFIRM_FOCUS_KEY, onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-confirm"
+      className={`focus-ring rounded-sm2 border border-accent bg-accent px-4 py-2 font-display text-[0.78em]
+        font-semibold uppercase tracking-wide text-accent-ink transition-colors hover:brightness-110 ${focused ? 'is-focused' : ''}`}>
+      Confirm
+    </button>
+  );
+}
+
+function CancelButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: CANCEL_FOCUS_KEY, onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-cancel"
+      className={`focus-ring rounded-sm2 border border-line bg-surface px-4 py-2 font-display text-[0.78em]
+        font-medium text-muted transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Cancel
+    </button>
+  );
+}
+
+/** The inline "here's what applying will do" panel, opened by ApplyButton. No modal pattern
+ *  exists in this codebase (see AddGameRow in Games.tsx) — this is a plain inline block, same
+ *  idiom, so it stays reachable by the same focus tree instead of a separate layer. */
+function ApplyPreviewPanel({
+  plan, onConfirm, onCancel,
+}: { plan: PlanRecipeApplyResult; onConfirm: () => void; onCancel: () => void }) {
+  // Move focus onto the panel's primary control the instant it mounts — same stranded-focus fix
+  // AddGameRow/RecipeChoice already use elsewhere in this app: the button that opened this panel
+  // (Apply) is about to disappear from the tree, so focus must be explicitly re-targeted.
+  useEffect(() => { setFocus(plan.refused.length > 0 ? CANCEL_FOCUS_KEY : CONFIRM_FOCUS_KEY); }, [plan]);
+
+  if (plan.refused.length > 0) {
+    return (
+      <section className={`mt-4 rounded-tile border ${WARN_BORDER} bg-surface/60 p-4`}>
+        <h2 className={`font-display text-[0.8em] font-semibold uppercase tracking-wider ${WARN}`}>
+          This fix can&apos;t be applied automatically
+        </h2>
+        <ul className="mt-2 space-y-1 text-[0.82em]">
+          {plan.refused.map((r, i) => <li key={i} className={WARN}>{r.reason}</li>)}
+        </ul>
+        <div className="mt-3">
+          <CancelButton onPress={onCancel} />
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="mt-4 rounded-tile border border-line-strong bg-surface/60 p-4">
+      <h2 className="font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">
+        Applying this fix will
+      </h2>
+      {plan.planned.length > 0 ? (
+        <ul className="mt-2 space-y-1 text-[0.85em] text-fg">
+          {plan.planned.map((change, i) => <li key={i}>{change.summary}</li>)}
+        </ul>
+      ) : (
+        <p className="mt-2 text-[0.82em] text-muted">Nothing here can be applied automatically.</p>
+      )}
+      {plan.manual.length > 0 && (
+        <>
+          <h2 className="mt-3 font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">
+            You&apos;ll still do these yourself
+          </h2>
+          <ul className="mt-2 space-y-1 text-[0.85em] text-muted">
+            {plan.manual.map((m, i) => (
+              <li key={i}>Step {m.stepIndex + 1}: {m.reason}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <div className="mt-4 flex gap-2">
+        <ConfirmButton onPress={onConfirm} />
+        <CancelButton onPress={onCancel} />
+      </div>
+    </section>
+  );
+}
+
+/** Small inline tag next to an automated step's body once it's been applied — the manual
+ *  checklist below already has its own `StepToggle`; this is the equivalent signal for a
+ *  config-edit/artifact step, which has no toggle of its own (the apply engine did it, not the
+ *  user ticking a box). */
+function AppliedTag() {
+  return (
+    <span className="mt-1 inline-block rounded-sm2 border border-accent bg-surface px-1.5 py-0.5 text-[0.68em]
+      font-semibold uppercase tracking-wide text-accent">
+      Applied
+    </span>
+  );
+}
+
+export function RecipeView({ recipe, installDir, gameKey, onBack }: {
+  recipe: RecipeEntry; installDir: string; gameKey: string; onBack: () => void;
+}) {
+  const [done, setDone] = useState<Set<number>>(() => readDoneSteps(recipe.id));
   const toggle = (i: number) =>
     setDone((prev) => {
       const next = new Set(prev);
       if (next.has(i)) next.delete(i); else next.add(i);
+      writeDoneSteps(recipe.id, next);
       return next;
     });
+
+  // `status` drives the header (Step 1). `plan` is the apply engine's preview of THIS recipe
+  // against THIS install — fetched eagerly on mount (not only on an Apply click) so the screen
+  // already knows whether to offer Apply at all: a `refused` plan must never present a button
+  // that's guaranteed to fail, and re-running planRecipeApply is free (it's a pure planner, no
+  // disk writes — see main/apply/index.ts's planRecipe doc comment).
+  const [status, setStatus] = useState<{ applied: boolean; updatedUpstream: boolean } | null>(null);
+  const [plan, setPlan] = useState<PlanRecipeApplyResult | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [planning, setPlanning] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [reverting, setReverting] = useState(false);
+  const [applyResult, setApplyResult] = useState<ApplyRecipeResult | null>(null);
+
+  const refreshStatus = () => {
+    window.loadkit.recipeApplyStatus(recipe).then(setStatus).catch(() => setStatus({ applied: false, updatedUpstream: false }));
+  };
+  const refreshPlan = () => {
+    window.loadkit.planRecipeApply({ recipe, installDir })
+      .then(setPlan)
+      // A failed plan degrades to "nothing automatable" rather than crashing the screen — the
+      // read-only checklist below still works regardless.
+      .catch(() => setPlan({ planned: [], manual: [], refused: [] }));
+  };
+  useEffect(() => { refreshStatus(); refreshPlan(); }, [recipe.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleApplyPress = () => {
+    setApplyResult(null);
+    setPlanning(true);
+    window.loadkit.planRecipeApply({ recipe, installDir })
+      .then((p) => { setPlan(p); setPreviewOpen(true); })
+      .catch(() => { setPlan({ planned: [], manual: [], refused: [] }); setPreviewOpen(true); })
+      .finally(() => setPlanning(false));
+  };
+
+  const handleConfirm = () => {
+    setApplying(true);
+    window.loadkit.applyRecipe({ recipe, installDir, gameKey })
+      .then((result) => {
+        setApplyResult(result);
+        setPreviewOpen(false);
+        if (result.ok) { refreshStatus(); refreshPlan(); }
+      })
+      // applyRecipe's own contract resolves {ok:false} on failure rather than throwing, but
+      // guard anyway — a rejected promise here must still degrade quietly, not crash the screen.
+      .catch(() => { setApplyResult({ ok: false, reason: 'Something went wrong applying this fix.' }); setPreviewOpen(false); })
+      .finally(() => {
+        setApplying(false);
+        setFocus(APPLY_FOCUS_KEY);
+      });
+  };
+
+  const handleCancel = () => {
+    setPreviewOpen(false);
+    setFocus(APPLY_FOCUS_KEY);
+  };
+
+  const handleRevert = () => {
+    setReverting(true);
+    window.loadkit.revertRecipe(recipe.id)
+      .then(() => { refreshStatus(); refreshPlan(); })
+      .catch(() => {})
+      .finally(() => setReverting(false));
+  };
+
+  // Which step indices the apply engine has actually written to disk, for the "Applied" tag next
+  // to a config-edit/artifact step's body. Sourced from `plan.planned` (the same preview used for
+  // the confirm dialog) rather than a separate per-step status call — the backend's
+  // `recipeApplyStatus` only returns a recipe-level applied/updatedUpstream pair (see its doc
+  // comment: the journal doesn't track per-step state), so this is the best available signal, and
+  // it's only trusted when `status.applied` AND the recipe hasn't drifted upstream since.
+  const appliedStepIndexes =
+    status?.applied && !status.updatedUpstream && plan ? new Set(plan.planned.map((c) => c.stepIndex)) : new Set<number>();
 
   // A FocusProvider value that was never registered via useFocusable is a dead focus key:
   // smartNavigate looks it up in focusableComponents, finds nothing, and every D-pad/Enter
@@ -235,6 +478,44 @@ export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: ()
       <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
         <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
+
+        {/* One-tap apply/revert (Task 6). Sits right under the header, above prerequisites — the
+            same "you need this before you can even try" ordering as everything below it: know
+            whether this is already applied, and be able to act on it, before reading anything
+            else. `plan === null` means the mount-time planRecipeApply hasn't resolved yet — the
+            button waits for it rather than showing something that might have to be replaced by a
+            refusal a moment later. */}
+        <ApplyStatusLine status={status} />
+        {plan && (
+          <div className="mt-2 flex flex-wrap gap-2">
+            {plan.refused.length === 0 && !previewOpen && (
+              <ApplyButton
+                label={status?.applied && status.updatedUpstream ? 'Re-apply' : status?.applied ? 'Apply again' : 'Apply'}
+                onPress={handleApplyPress}
+              />
+            )}
+            {status?.applied && !previewOpen && <RevertButton onPress={handleRevert} />}
+          </div>
+        )}
+        {planning && <p className="mt-2 text-[0.78em] text-muted-2">Checking what this fix needs…</p>}
+        {applying && <p className="mt-2 text-[0.78em] text-muted-2">Applying…</p>}
+        {reverting && <p className="mt-2 text-[0.78em] text-muted-2">Reverting…</p>}
+        {previewOpen && plan && <ApplyPreviewPanel plan={plan} onConfirm={handleConfirm} onCancel={handleCancel} />}
+        {applyResult && (
+          <p className={`mt-2 text-[0.82em] ${applyResult.ok ? 'text-accent' : WARN}`} data-testid="recipe-apply-result">
+            {applyResult.ok
+              ? `${applyResult.appliedCount} applied, ${applyResult.manualCount} for you`
+              : applyResult.reason}
+          </p>
+        )}
+        {/* Plan came back refused (e.g. an unresolvable path) but this recipe was never applied —
+            explain why Apply isn't offered, same visual weight as the unverified-recipe warning
+            below, since it's the same kind of "don't proceed blind" information. */}
+        {plan && plan.refused.length > 0 && !status?.applied && !previewOpen && (
+          <p className={`mt-2 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+            This fix can&apos;t be applied automatically: {plan.refused.map((r) => r.reason).join('; ')}
+          </p>
+        )}
 
         {/* PREREQUISITES RENDER ABOVE EVERYTHING ELSE, DELIBERATELY. These are things that must
             already be true (install Heroic, sign in to Epic, install the game) — NOT fixes, and
@@ -283,6 +564,9 @@ export function RecipeView({ recipe, onBack }: { recipe: RecipeEntry; onBack: ()
               <div className="min-w-0 flex-1">
                 <StepBody step={step} />
                 {step.note ? <p className="mt-1.5 text-[0.78em] text-muted-2">{step.note}</p> : null}
+                {(step.kind === 'config-edit' || step.kind === 'artifact') && appliedStepIndexes.has(i) && (
+                  <div className="mt-1.5"><AppliedTag /></div>
+                )}
               </div>
             </li>
           ))}

@@ -31,7 +31,7 @@ type Route =
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
-  | { name: 'recipe'; recipe: RecipeEntry }
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string }
   | { name: 'minecraft' };
 
 export function App() {
@@ -179,12 +179,13 @@ export function App() {
             onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
         )}
         {route.name === 'games' && (
-          <Games onOpenRecipe={(recipe) => setRoute({ name: 'recipe', recipe })}
+          <Games onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
             onBack={() => setRoute({ name: 'library' })} />
         )}
         {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
         {route.name === 'recipe' && (
-          <RecipeView recipe={route.recipe} onBack={() => setRoute({ name: 'games' })} />
+          <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
+            onBack={() => setRoute({ name: 'games' })} />
         )}
         {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
         {route.name === 'login' && (

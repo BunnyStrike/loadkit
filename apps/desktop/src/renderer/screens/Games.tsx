@@ -42,9 +42,12 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 // leaf, not a click handler on a shared list — reachable by gamepad the same way every other
 // focusable control on this screen is, not just by mouse.
 function RecipeChoice({
-  gameId, recipe, onOpenRecipe, autoFocus,
-}: { gameId: string; recipe: RecipeEntry; onOpenRecipe: (recipe: RecipeEntry) => void; autoFocus: boolean }) {
-  const open = () => onOpenRecipe(recipe);
+  gameId, recipe, ctx, onOpenRecipe, autoFocus,
+}: {
+  gameId: string; recipe: RecipeEntry; ctx: { installDir: string; gameKey: string };
+  onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void; autoFocus: boolean;
+}) {
+  const open = () => onOpenRecipe(recipe, ctx);
   const { ref, focusKey, focused } = useFocusable({
     focusKey: `${gameId}::recipe-choice::${recipe.id}`,
     onEnterPress: open,
@@ -64,13 +67,20 @@ function RecipeChoice({
 }
 
 function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
-  entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void; onLibraryChange: () => void;
+  entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
   const count = recipes.length;
   const id = compositeId(entry.installed);
   const isManual = entry.installed.store === 'manual';
   const [picking, setPicking] = useState(false);
+  // The apply engine (RecipeView) needs to know WHERE to apply a fix (installDir) and WHICH
+  // game's journal entry it belongs to (gameKey) — neither is on RecipeEntry itself, so both
+  // travel alongside it from here, the one place that actually has the InstalledGame. `gameKey`
+  // is deliberately the same `store:appId` composite as `id` above (compositeId), not a new
+  // format — the apply-engine journal doesn't need a third identity scheme.
+  const ctx = { installDir: entry.installed.installDir, gameKey: id };
   // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
   // more than one expands the tile into a list of choices instead of guessing which the user
   // meant by always opening applicableRecipes[0] — that silently stranded every recipe past
@@ -79,7 +89,7 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   // secondary "Details" affordance's job — same behavior, reached a different way.
   const openDetails = () => {
     if (count === 0) return;
-    if (count === 1) { onOpenRecipe(recipes[0]); return; }
+    if (count === 1) { onOpenRecipe(recipes[0], ctx); return; }
     setPicking(true);
   };
 
@@ -129,7 +139,7 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
         <ul className="mt-2 space-y-1.5">
           {recipes.map((recipe, i) => (
             <li key={recipe.id}>
-              <RecipeChoice gameId={id} recipe={recipe} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
+              <RecipeChoice gameId={id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
             </li>
           ))}
         </ul>
@@ -198,7 +208,8 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
 }
 
 function GamesGrid({ games, onOpenRecipe, onLibraryChange }: {
-  games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry) => void; onLibraryChange: () => void;
+  games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onLibraryChange: () => void;
 }) {
   const { ref, focusKey } = useFocusable({
     focusKey: GRID_FOCUS_KEY, trackChildren: true, saveLastFocusedChild: true,
@@ -304,7 +315,7 @@ export function Games({
   onOpenRecipe,
   onBack,
 }: {
-  onOpenRecipe: (recipe: RecipeEntry) => void;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onBack: () => void;
 }) {
   const [games, setGames] = useState<LibraryGame[] | null>(null);

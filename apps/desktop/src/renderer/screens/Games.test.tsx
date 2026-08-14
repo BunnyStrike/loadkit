@@ -115,7 +115,12 @@ describe('Games', () => {
       await waitFor(() => screen.getByText('Dead Space'));
       fireEvent.click(detailsButton('steam', 'Dead Space'));
       expect(onOpenRecipe).toHaveBeenCalledOnce();
-      expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r0' }));
+      // Second arg is the apply-engine context (installDir/gameKey) threaded from this tile's
+      // own InstalledGame — RecipeView needs it and has no other way to reach it.
+      expect(onOpenRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'r0' }),
+        { installDir: '/games/Dead Space', gameKey: 'steam:Dead Space' },
+      );
       expect(window.loadkit.launchGame).not.toHaveBeenCalled();
     });
 
@@ -148,7 +153,10 @@ describe('Games', () => {
       const second = await screen.findByText('Recipe 1');
       fireEvent.click(second);
       expect(onOpenRecipe).toHaveBeenCalledOnce();
-      expect(onOpenRecipe).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }));
+      expect(onOpenRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'r1' }),
+        { installDir: '/games/Dead Space', gameKey: 'steam:Dead Space' },
+      );
     });
   });
 
