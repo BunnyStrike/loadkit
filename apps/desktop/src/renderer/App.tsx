@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily, RecipeEntry, Session, UpdateStatus } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
@@ -8,6 +8,8 @@ import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
+import { matchShortcut } from './lib/shortcuts';
+import { LIBRARY_SEARCH_FOCUS_KEY } from './lib/focusKeys';
 import { useInput } from './input/useInput';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
@@ -137,6 +139,45 @@ export function App() {
         }
         return r;
       });
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+  useEffect(() => {
+    // Global desktop keyboard shortcuts (Ctrl/Cmd+F -> focus search). Kept as its OWN listener,
+    // separate from the Escape effect above — Escape is couch-safe-open (both real hardware and
+    // InputBridge's synthetic gamepad Escape must pop the route), while shortcuts are real-
+    // keyboard-only (matchShortcut gates on isTrusted), so merging the two would either loosen
+    // the shortcut gate or make Escape start ignoring the gamepad.
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const targetIsTextInput =
+        !!target &&
+        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+      const action = matchShortcut({
+        key: e.key,
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        isTrusted: e.isTrusted,
+        targetIsTextInput,
+      });
+      if (!action) return;
+      e.preventDefault();
+      if (action.kind === 'focus-search') {
+        // setRoute's updater runs synchronously (React's eager-state check), so `navigated`
+        // reflects whether we actually left the current route. When we did, SearchField hasn't
+        // mounted yet this tick (it only renders on the library route) — a same-tick setFocus
+        // would find no registered node, so defer one frame until Library has rendered it. When
+        // we're already on library, the field exists now and can focus immediately.
+        let navigated = false;
+        setRoute((r) => {
+          if (r.name === 'library') return r;
+          navigated = true;
+          return { name: 'library' };
+        });
+        if (navigated) requestAnimationFrame(() => setFocus(LIBRARY_SEARCH_FOCUS_KEY));
+        else setFocus(LIBRARY_SEARCH_FOCUS_KEY);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
