@@ -190,6 +190,87 @@ describe('planConfigEdit — json format', () => {
     if (r.change.kind !== 'config-edit') return;
     expect(JSON.parse(r.change.after)).toEqual({ graphics: { fullscreen: true, vsync: 'false' } });
   });
+
+  it('falls back to manual when the existing file is not valid JSON (would otherwise nuke it)', () => {
+    const deps = fakeDeps({ '/games/foo/settings.json': '{ not json' });
+    const r = planConfigEdit(
+      step({ configFile: 'settings.json', configFormat: 'json', configKey: 'vsync', configValue: 'false' }),
+      0,
+      facts,
+      deps,
+    );
+    expect(r.status).toBe('manual');
+    if (r.status === 'manual') expect(r.reason).toMatch(/not valid JSON/i);
+  });
+
+  it('falls back to manual when the existing file parses to a JSON array, not an object', () => {
+    const deps = fakeDeps({ '/games/foo/settings.json': '[1, 2, 3]' });
+    const r = planConfigEdit(
+      step({ configFile: 'settings.json', configFormat: 'json', configKey: 'vsync', configValue: 'false' }),
+      0,
+      facts,
+      deps,
+    );
+    expect(r.status).toBe('manual');
+  });
+
+  it('falls back to manual when the existing file parses to a scalar, not an object', () => {
+    const deps = fakeDeps({ '/games/foo/settings.json': '42' });
+    const r = planConfigEdit(
+      step({ configFile: 'settings.json', configFormat: 'json', configKey: 'vsync', configValue: 'false' }),
+      0,
+      facts,
+      deps,
+    );
+    expect(r.status).toBe('manual');
+  });
+
+  it('a MISSING file still plans a fresh object (unchanged behavior — only an existing bad file is manual)', () => {
+    const r = planConfigEdit(
+      step({ configFile: 'settings.json', configFormat: 'json', configKey: 'vsync', configValue: 'false' }),
+      0,
+      facts,
+      fakeDeps(),
+    );
+    expect(r.status).toBe('planned');
+    if (r.status !== 'planned') return;
+    if (r.change.kind !== 'config-edit') return;
+    expect(r.change.before).toBeNull();
+    expect(JSON.parse(r.change.after)).toEqual({ vsync: 'false' });
+  });
+});
+
+describe('planConfigEdit — ini/cfg key-prefix collision', () => {
+  // The anchored regex (`^\s*<key>\s*=`) must match the WHOLE key up to `=`, not just a prefix
+  // of it — otherwise setting `vsync` would corrupt an unrelated `vsync_mode` line (and vice
+  // versa). Locks the behavior the code review verified by hand.
+  it('setting "vsync" does not touch an existing "vsync_mode" line — appends instead', () => {
+    const deps = fakeDeps({ '/games/foo/options.ini': 'vsync_mode=adaptive\n' });
+    const r = planConfigEdit(
+      step({ configFile: 'options.ini', configFormat: 'ini', configKey: 'vsync', configValue: '0' }),
+      0,
+      facts,
+      deps,
+    );
+    expect(r.status).toBe('planned');
+    if (r.status !== 'planned') return;
+    if (r.change.kind !== 'config-edit') return;
+    expect(r.change.after).toBe('vsync_mode=adaptive\nvsync=0\n');
+  });
+
+  it('setting "vsync_mode" does not touch an existing "vsync" line — appends instead', () => {
+    const deps = fakeDeps({ '/games/foo/options.ini': 'vsync=1\n' });
+    const r = planConfigEdit(
+      step({ configFile: 'options.ini', configFormat: 'ini', configKey: 'vsync_mode', configValue: 'adaptive' }),
+      0,
+      facts,
+      deps,
+    );
+    expect(r.status).toBe('planned');
+    if (r.status !== 'planned') return;
+    if (r.change.kind !== 'config-edit') return;
+    expect(r.change.after).toBe('vsync=1\nvsync_mode=adaptive\n');
+  });
 });
 
 describe('planConfigEdit — xml format', () => {

@@ -51,18 +51,24 @@ function setIniLikeKey(content: string | null, key: string, value: string): stri
   return next.join('\n') + '\n';
 }
 
-function setJsonKey(content: string | null, key: string, value: string): string {
-  let obj: Record<string, unknown> = {};
-  if (content !== null) {
-    try {
-      const parsed = JSON.parse(content);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        obj = parsed as Record<string, unknown>;
-      }
-    } catch {
-      obj = {};
+/** Parses `content` and returns the plain object it represents, or `undefined` if `content`
+ *  does not parse to a plain object at all (invalid JSON, or valid JSON that's an array/scalar/
+ *  null). Distinct from "file didn't exist" (`content === null`), which the caller handles by
+ *  starting from `{}` — an EXISTING file that isn't a plain object must never be silently
+ *  overwritten (see planConfigEdit's json case: this is the manual-fallback signal). */
+function parseJsonObject(content: string): Record<string, unknown> | undefined {
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
     }
+    return undefined;
+  } catch {
+    return undefined;
   }
+}
+
+function setJsonKeyOnObject(obj: Record<string, unknown>, key: string, value: string): string {
   const parts = key.split('.').filter(Boolean);
   if (parts.length <= 1) {
     obj[key] = value;
@@ -111,9 +117,25 @@ export function planConfigEdit(
     case 'cfg':
       after = setIniLikeKey(before, configKey, configValue);
       break;
-    case 'json':
-      after = setJsonKey(before, configKey, configValue);
+    case 'json': {
+      let obj: Record<string, unknown>;
+      if (before === null) {
+        // No existing file — a fresh { key: value } object is a safe thing to create.
+        obj = {};
+      } else {
+        const parsed = parseJsonObject(before);
+        if (parsed === undefined) {
+          // The file exists but isn't valid JSON, or isn't a plain object (array/scalar/null).
+          // Silently replacing it with { key: value } would nuke whatever the user actually has
+          // there — same "prefer manual over corrupting a file" stance as the xml case and the
+          // path-traversal guard. Refuse to guess; let the user edit it by hand.
+          return { status: 'manual', reason: 'the existing config file is not valid JSON — edit it by hand' };
+        }
+        obj = parsed;
+      }
+      after = setJsonKeyOnObject(obj, configKey, configValue);
       break;
+    }
     case 'xml':
       // XML key/value editing is open-ended (attribute vs. element, namespaces, nesting) — no
       // trivially-safe interpretation of an arbitrary configKey/configValue pair exists, and a
