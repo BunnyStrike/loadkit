@@ -117,6 +117,12 @@ export interface LoadkitApi {
   // URL. `reason` is set on failure: 'unsupported-store' (no launch spec for this store) or
   // 'open-failed' (shell.openExternal rejected — e.g. no handler registered for the protocol).
   launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
+  // Manual add-a-game (Task 3): the native file dialog is the ONLY source of an exec path
+  // (security — no free-text path entry), `addManualGame` re-validates it exists server-side
+  // regardless, and the returned/persisted record feeds getGameLibrary's merge (manual-add.ts).
+  pickGameExecutable(): Promise<string | null>;
+  addManualGame(input: { exec: string; name?: string }): Promise<{ ok: true; game: ManualGame } | { ok: false; reason: string }>;
+  removeManualGame(id: string): Promise<void>;
   // Presentation (windowed-desktop vs. fullscreen-big-picture) manual override — see
   // resolveWindowMode/presentation-store.ts in main. 'auto' defers to platform detection.
   getPresentation(): Promise<Presentation>;

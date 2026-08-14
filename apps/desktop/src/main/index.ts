@@ -1,5 +1,5 @@
-import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage, screen, shell } from 'electron';
-import { join, dirname, resolve, sep } from 'node:path';
+import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, safeStorage, screen, shell } from 'electron';
+import { join, dirname, parse, resolve, sep } from 'node:path';
 import {
   readFileSync,
   writeFileSync,
@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
 import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
@@ -31,7 +31,8 @@ import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
 import { scanEpicGames } from './epic/library-scan';
 import { launchGame, launchManualGame } from './launch/game-launch';
-import { readManualGames } from './manual-games-store';
+import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
+import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames } from './games';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
@@ -903,6 +904,13 @@ else {
     });
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
+    // Shared deps for manual-games-store.ts (same shape the loadkit:launchGame handler below
+    // already builds for launchManualGame) — factored out here since Task 3 adds three more
+    // call sites (getGameLibrary's merge, addManualGame, removeManualGame).
+    const manualGamesDeps = () => ({
+      userDataDir: app.getPath('userData'),
+      fs: { readFileSync, writeFileSync, existsSync, rmSync },
+    });
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
@@ -920,13 +928,34 @@ else {
         homeDir: os.homedir,
         env: (k) => process.env[k],
       });
-      const installed = [...steamInstalled, ...epicInstalled];
+      // Manually-added games (Task 3): mapped via manualGamesToInstalled so appId===ManualGame.id
+      // — the seam loadkit:launchGame's store==='manual' branch resolves back by id. No
+      // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
+      const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
+      const installed = [...steamInstalled, ...epicInstalled, ...manual];
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
       const library = joinLibrary(installed, games, deviceClass);
       if (!root) return library;
       const cacheDir = join(root, 'appcache', 'librarycache');
       return enrichLibraryArt(library, cacheDir, { walk, mtime: (p) => statSync(p).mtimeMs, fetchToCache });
+    });
+    // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
+    // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
+    // called from a non-window context; getAllWindows()[0] covers that.
+    ipcMain.handle('loadkit:pickGameExecutable', async () => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      const r = await dialog.showOpenDialog(win, { properties: ['openFile'] });
+      return r.canceled || !r.filePaths[0] ? null : r.filePaths[0];
+    });
+    ipcMain.handle('loadkit:addManualGame', (_e, input: { exec: string; name?: string }) => {
+      const built = buildManualGame(input, { exists: existsSync, basename: (p) => parse(p).name, makeId: () => randomUUID() });
+      if (!built.ok) return built;
+      persistManualGame(manualGamesDeps(), built.game);
+      return built;
+    });
+    ipcMain.handle('loadkit:removeManualGame', (_e, id: string) => {
+      removeManualGameRecord(manualGamesDeps(), id);
     });
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
