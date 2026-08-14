@@ -17,7 +17,7 @@ function compositeId(installed: InstalledGame): string {
   return `${installed.store}:${installed.appId}`;
 }
 
-const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', epic: 'Epic', gog: 'GOG' };
+const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', epic: 'Epic', gog: 'GOG', manual: 'Added' };
 
 // `Grid` / `FocusableTile` (used by Library) are typed directly to `AppEntry` — they render an
 // app catalog entry, not a Steam install joined to a recipe catalog row. Rather than force a

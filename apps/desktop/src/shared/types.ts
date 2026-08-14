@@ -168,8 +168,19 @@ export interface InstalledGame {
   appId: string;
   name: string;
   installDir: string;
-  store: 'steam' | 'epic' | 'gog';
+  store: 'steam' | 'epic' | 'gog' | 'manual';
   libraryPath?: string;
+}
+
+/** A game the user pointed us at directly (Task 1 of the manual add-a-game feature), rather than
+ *  one a store scanner found on disk. `exec` is the absolute path (or command) launched in place
+ *  of a recipe/store launch; `args` are passed through verbatim. Persisted by
+ *  manual-games-store.ts — this interface is the on-disk record shape, not just an in-memory DTO. */
+export interface ManualGame {
+  id: string;
+  name: string;
+  exec: string;
+  args?: string[];
 }
 
 // Mirrors apps/loadkit-catalog/lib/asset-resolver.ts — separate app, separate deploy, so it is

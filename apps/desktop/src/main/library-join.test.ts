@@ -76,4 +76,18 @@ describe('joinLibrary', () => {
     expect(result[0].game).toBeNull();
     expect(result[0].applicableRecipes).toEqual([]);
   });
+
+  // Task 1 — a manually-added game has no catalog id to key off of at all. Regression guard for
+  // the unknown-store TypeError: before STORE_ID_FIELD/buildLookup had a 'manual' entry,
+  // lookup['manual'] was undefined and `.get()` on it threw inside joinLibrary.
+  it('resolves a manual entry to game: null without throwing', () => {
+    const game = catalogGame({ steamAppId: '1693980' });
+    expect(() => joinLibrary(
+      [installed('manual-1', 'My Own Game', 'manual')], [game], 'steamdeck-lcd')).not.toThrow();
+    const result = joinLibrary(
+      [installed('manual-1', 'My Own Game', 'manual')], [game], 'steamdeck-lcd');
+    expect(result).toHaveLength(1);
+    expect(result[0].game).toBeNull();
+    expect(result[0].applicableRecipes).toEqual([]);
+  });
 });

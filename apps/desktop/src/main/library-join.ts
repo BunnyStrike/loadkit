@@ -9,6 +9,11 @@ const STORE_ID_FIELD = {
   steam: 'steamAppId',
   epic: 'epicId',
   gog: 'gogId',
+  // No GameEntry field carries a manual id (manual games aren't catalog rows), so this maps to
+  // 'id' purely to satisfy the Record — the lookup Map built from it is never populated for
+  // 'manual' (no GameEntry.id happens to equal a manual InstalledGame.appId by construction), so
+  // a manual entry always resolves to game: null. That's the intended behavior, not a bug.
+  manual: 'id',
 } as const satisfies Record<InstalledGame['store'], keyof GameEntry>;
 
 function buildLookup(games: GameEntry[]): Record<InstalledGame['store'], Map<string, GameEntry>> {
