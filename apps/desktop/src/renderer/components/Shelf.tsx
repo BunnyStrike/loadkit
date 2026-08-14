@@ -1,8 +1,10 @@
+import type { WheelEvent } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
 import { FocusableTile } from './FocusableTile';
 import { FocusProvider } from '../lib/FocusProvider';
+import { horizontalWheelDelta } from '../lib/shelfWheel';
 
 export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds, featuredId }: {
   title: string; entries: AppEntry[]; focusKey?: string;
@@ -19,12 +21,24 @@ export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFoc
   const { ref, focusKey } = useFocusable({
     focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
   });
+  // Additive to the controller/keyboard center-scroll (useFocusScroll, focus-driven): the track's
+  // native scrollbar is hidden below, so without this a mouse/trackpad's vertical wheel has no
+  // horizontal overflow to land on and just does nothing over a shelf. Only claims the event when
+  // the gesture is actually vertical-dominant AND the track has horizontal room to spend it on —
+  // see shelfWheel.ts for the (unit-tested) axis logic.
+  const onWheel = (e: WheelEvent<HTMLDivElement>) => {
+    const track = e.currentTarget;
+    const delta = horizontalWheelDelta(e.deltaX, e.deltaY, track.scrollWidth > track.clientWidth);
+    if (delta === null) return;
+    track.scrollLeft += delta;
+    e.preventDefault();
+  };
   if (entries.length === 0) return null;
   return (
     <FocusProvider value={focusKey}>
       <section className="mb-8">
         <h2 className="mb-3 px-shell font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
-        <div ref={ref} data-shelf-track
+        <div ref={ref} data-shelf-track onWheel={onWheel}
           className="flex gap-[var(--gap)] overflow-x-auto scroll-smooth px-shell pb-2
             [scrollbar-width:none] [&::-webkit-scrollbar]:hidden
             [mask-image:linear-gradient(to_right,transparent,#000_var(--pad-shell),#000_calc(100%-var(--pad-shell)),transparent)]">

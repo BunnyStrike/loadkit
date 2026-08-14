@@ -4,6 +4,7 @@ import type { InstalledGame, LibraryGame, RecipeEntry } from '@shared/types';
 import { CoverArt } from '../components/CoverArt';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { useHoverFocus } from '../lib/useHoverFocus';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -84,8 +85,10 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
   };
 
   const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: launch, onFocus: centerOnFocus });
-  const { ref: detailsRef, focused: detailsFocused } = useFocusable({ onEnterPress: openDetails });
+  const { ref, focused, focusKey } = useFocusable({ onEnterPress: launch, onFocus: centerOnFocus });
+  const { ref: detailsRef, focused: detailsFocused, focusKey: detailsFocusKey } = useFocusable({ onEnterPress: openDetails });
+  const onHoverFocus = useHoverFocus(focusKey);
+  const onDetailsHoverFocus = useHoverFocus(detailsFocusKey);
 
   if (picking) {
     return (
@@ -107,7 +110,7 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
 
   return (
     <div className="relative" style={{ width: 'var(--tile)' }}>
-      <button ref={ref} data-focusable="true" onClick={launch}
+      <button ref={ref} data-focusable="true" onClick={launch} onMouseEnter={onHoverFocus}
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
         <div className="relative transition duration-200 group-hover:brightness-[1.08]">
@@ -143,7 +146,7 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
           on top of it via absolute placement, the same corner-overlay trick FocusableTile uses
           for its favorite-star badge. Opens the exact same recipe/detail path the whole tile used
           to open before this task — nothing about that path changed, only how it's reached. */}
-      <button ref={detailsRef} data-focusable="true" onClick={openDetails} data-testid={`game-details-${id}`}
+      <button ref={detailsRef} data-focusable="true" onClick={openDetails} onMouseEnter={onDetailsHoverFocus} data-testid={`game-details-${id}`}
         className={`focus-ring absolute right-2 top-2 z-10 rounded-full border border-line-strong bg-surface/90
           px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
           hover:bg-surface-2 ${detailsFocused ? 'is-focused' : ''}`}>

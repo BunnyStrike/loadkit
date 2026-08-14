@@ -3,6 +3,7 @@ import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-nav
 import type { AppEntry } from '@shared/types';
 import { MotionArt } from './MotionArt';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { useHoverFocus } from '../lib/useHoverFocus';
 import { featuredTileArt } from '../lib/featuredTileArt';
 
 export function FocusableTile({ entry, onSelect, onFocus, favorited, variant = 'standard' }: {
@@ -15,14 +16,15 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited, variant = '
   variant?: 'standard' | 'featured';
 }) {
   const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({
+  const { ref, focused, focusKey } = useFocusable({
     onEnterPress: () => onSelect(entry),
     onFocus: (layout) => { centerOnFocus(layout); onFocus?.(entry, layout); },
   });
+  const onHoverFocus = useHoverFocus(focusKey);
   const featured = variant === 'featured';
   const artKind = featured ? featuredTileArt(entry).kind : 'cover-2:3';
   return (
-    <button ref={ref} data-focusable="true" onClick={() => onSelect(entry)}
+    <button ref={ref} data-focusable="true" onClick={() => onSelect(entry)} onMouseEnter={onHoverFocus}
       className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: featured ? 'calc(var(--tile) * 2 + var(--gap))' : 'var(--tile)' }}>

@@ -64,10 +64,32 @@ body::before {
 /* display type helper */
 .font-display { font-family: var(--font-display); letter-spacing: 0.01em; }
 
-/* subtle scrollbar to match the dark theme */
+/* subtle scrollbar to match the dark theme (visibility is gated below — this only styles one
+   once shown) */
 *::-webkit-scrollbar { width: 10px; height: 10px; }
 *::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 8px; }
 *::-webkit-scrollbar-track { background: transparent; }
+
+/* Main vertical viewport: no visible scrollbar by default — on a TV/gamepad session nothing is
+   ever going to drag it, so a bar just adds visual noise; scrolling there is entirely
+   focus-driven (useFocusScroll's center-scroll). Revealed only under mouse input, read from the
+   `data-whatinput` attribute App.tsx/inputMode.ts already stamps onto <html> (set, but unread by
+   any CSS until now) — real windowed/desktop mouse use is exactly when a draggable bar earns its
+   space. Shelves keep their own scrollbar hidden unconditionally (Shelf.tsx) — they scroll by
+   wheel/focus, never by dragging a bar. */
+[data-scroll-viewport] {
+  scrollbar-width: none;
+}
+[data-scroll-viewport]::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+}
+html[data-whatinput="mouse"] [data-scroll-viewport] {
+  scrollbar-width: thin;
+}
+html[data-whatinput="mouse"] [data-scroll-viewport]::-webkit-scrollbar {
+  width: 10px;
+}
 
 /* ---- Entrance motion ---- */
 @keyframes tileIn { from { opacity: 0; transform: translateY(12px) scale(0.985); } to { opacity: 1; transform: none; } }
