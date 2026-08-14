@@ -107,7 +107,15 @@ export interface LoadkitApi {
   // URL. `reason` is set on failure: 'unsupported-store' (no launch spec for this store) or
   // 'open-failed' (shell.openExternal rejected — e.g. no handler registered for the protocol).
   launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
+  // Presentation (windowed-desktop vs. fullscreen-big-picture) manual override — see
+  // resolveWindowMode/presentation-store.ts in main. 'auto' defers to platform detection.
+  getPresentation(): Promise<Presentation>;
+  setPresentation(v: Presentation): Promise<void>;
 }
+
+/** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can
+ *  import it without reaching into a main-only module. */
+export type Presentation = 'auto' | 'desktop' | 'big-picture';
 
 // APPENDED to existing src/shared/types.ts (do not remove existing types)
 export interface SteamUser {

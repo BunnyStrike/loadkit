@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, Menu, ipcMain, nativeImage, safeStorage, screen, shell } from 'electron';
 import { join, dirname, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -19,8 +19,9 @@ import { createHash, randomBytes } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, type UpdaterHandle } from './updater/index';
 import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
-import { getPlatformInfo, detectDeviceClass, readDmiProductName } from './platform';
+import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
+import { readPresentationOverride, writePresentationOverride } from './presentation-store';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
@@ -61,7 +62,7 @@ import {
 import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
-import type { InstallProgress, LibraryData } from '../shared/types';
+import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -734,10 +735,21 @@ function createWindow(): void {
   //
   // Set LOADKIT_WINDOWED to opt back into a normal 1280x800 window for local dev on a Mac, where
   // forcing fullscreen would be disruptive.
-  const mode = resolveWindowMode(process.env);
+  // Platform + the persisted manual override (Task 1: auto window mode) decide windowed vs.
+  // fullscreen together — see resolveWindowMode's own doc comment for precedence. `detectPlatform`
+  // is called with its explicit-args signature (not the async getPlatformInfo() wrapper) so this
+  // stays synchronous: createWindow is invoked as a bare `() => void` both at startup and from
+  // bench/run.ts's RunDeps.createWindow, and neither call site awaits it.
+  const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+  const override = readPresentationOverride(app.getPath('userData'));
+  const mode = resolveWindowMode({ env: process.env, platform, override });
   const win = new BrowserWindow({
     show: false,
     ...mode,
+    resizable: !mode.fullscreen,
+    // Matches the app shell's dark background token so the frame isn't a flash of white/black
+    // before the renderer paints, in either presentation.
+    backgroundColor: '#0b0d11',
     webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
   });
   const wc = win.webContents;
@@ -822,6 +834,18 @@ else {
       setBeta: featureFlags.setBeta,
     });
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
+    // Task 1: presentation (windowed-desktop vs. fullscreen-big-picture) manual override.
+    // `setPresentation` persists then immediately applies to every live window (Loadkit only
+    // ever has the one — see `activeWebContents`'s doc comment above), mirroring the
+    // `BrowserWindow.getAllWindows()` broadcast idiom already used elsewhere in this file rather
+    // than introducing a new module-level `mainWindow` reference.
+    ipcMain.handle('loadkit:getPresentation', () => readPresentationOverride(app.getPath('userData')));
+    ipcMain.handle('loadkit:setPresentation', (_e, v: Presentation) => {
+      writePresentationOverride(app.getPath('userData'), v);
+      const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+      const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
+      for (const w of BrowserWindow.getAllWindows()) w.setFullScreen(wantFullscreen);
+    });
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
     ipcMain.handle('loadkit:getGameLibrary', async () => {
