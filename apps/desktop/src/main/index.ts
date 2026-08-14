@@ -723,8 +723,10 @@ function buildFlags() {
 let activeWebContents: Electron.WebContents | null = null;
 
 function createWindow(): void {
-  // Fullscreen by default (see resolveWindowMode in ./window.ts): Loadkit is a couch/TV/handheld
-  // launcher, so fullscreen, native-resolution rendering is the intended presentation everywhere.
+  // Window mode is auto-detected (see resolveWindowMode in ./window.ts): fullscreen big-picture in
+  // Game Mode / on controller-devices (Deck, Steam Machine), a resizable window on the desktop, with
+  // a persisted Presentation override. Fullscreen, native-resolution rendering is why the couch path
+  // exists at all:
   //
   // Found 2026-07-29 on a real 4K TV via a Valve Steam Machine in Steam Game Mode: the window was
   // hardcoded to 1280x800 (16:10). That happens to be an EXACT match for a Steam Deck's panel size,
@@ -844,7 +846,12 @@ else {
       writePresentationOverride(app.getPath('userData'), v);
       const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
       const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
-      for (const w of BrowserWindow.getAllWindows()) w.setFullScreen(wantFullscreen);
+      for (const w of BrowserWindow.getAllWindows()) {
+        w.setFullScreen(wantFullscreen);
+        // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
+        // immediately resizable (not stuck non-resizable until the next launch re-derives it).
+        w.setResizable(!wantFullscreen);
+      }
     });
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
