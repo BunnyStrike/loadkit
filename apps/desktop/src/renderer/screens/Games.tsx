@@ -266,7 +266,14 @@ function AddGameRow({
       <input ref={nameRef} data-testid="games-add-name-input"
         className={`focus-ring w-56 rounded-sm2 border border-line bg-surface-2 px-2.5 py-1.5 text-[0.8em] text-fg
           outline-hidden placeholder:text-muted-2 ${nameFocused ? 'is-focused' : ''}`}
-        placeholder="Name" value={name} onChange={(e) => onNameChange(e.target.value)} />
+        placeholder="Name" value={name} onChange={(e) => onNameChange(e.target.value)}
+        // Enter submits, same as clicking Add — a text input doesn't go through Norigin's
+        // onEnterPress (that fires on D-pad/gamepad confirm, not on a native keydown while a
+        // real DOM element holds focus), so without this a keyboard/controller user typing here
+        // has to tab away to "Add" just to confirm. Escape is deliberately left alone — this
+        // screen already has a global back handler and a second, competing Escape here would be
+        // ambiguous (cancel the row vs. leave the screen).
+        onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); onConfirm(); } }} />
       <button ref={confirmRef} data-focusable="true" onClick={onConfirm} data-testid="games-add-confirm"
         className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-3 py-1.5 text-[0.78em]
           font-semibold text-fg transition-colors hover:bg-surface-2 ${confirmFocused ? 'is-focused' : ''}`}>
@@ -351,6 +358,12 @@ export function Games({
         setAddName('');
         setAddError(null);
         loadLibrary();
+        // AddGameRow's name-field focusable is about to unmount; without this, Norigin's
+        // auto-restore sends focus to the nearest surviving ancestor (`games-root`), which then
+        // falls through to ITS default child — landing on the grid instead of back on the button
+        // that opened this flow. Explicit beats implicit here, same reasoning as every other
+        // setFocus call on this screen.
+        setFocus(ADD_GAME_FOCUS_KEY);
       })
       .catch(() => setAddError("Couldn't add that game"));
   };
@@ -359,6 +372,8 @@ export function Games({
     setAddingExec(null);
     setAddName('');
     setAddError(null);
+    // Same auto-restore gap as the confirm path above — Cancel closes the row too.
+    setFocus(ADD_GAME_FOCUS_KEY);
   };
 
   const { ref, focusKey } = useFocusable({

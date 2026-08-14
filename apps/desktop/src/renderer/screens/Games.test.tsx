@@ -281,6 +281,18 @@ describe('Games', () => {
       }));
     });
 
+    it('pressing Enter in the name field submits, same as clicking Add', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: 'Keyboard Confirmed' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'Keyboard Confirmed',
+      }));
+    });
+
     it('a blank/whitespace-only name is sent as undefined so the backend falls back to the basename', async () => {
       render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       await waitFor(() => screen.getByText('Dead Space'));
