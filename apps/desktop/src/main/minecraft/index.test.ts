@@ -101,4 +101,60 @@ describe('createMinecraftService', () => {
     expect(state.tiles).toHaveLength(1);
     expect(state.tiles[0].stale).toBe('instance-missing');
   });
+
+  describe('Steam shortcuts follow the pin', () => {
+    const withStore = (over = {}) => {
+      let stored: string | null = null;
+      return deps({
+        writeText: (_p: string, str: string) => { stored = str; },
+        readText: (p: string) => (p.endsWith('instance.cfg') ? 'name=Vanilla\n' : stored),
+        ...over,
+      });
+    };
+
+    it('writes a Steam shortcut when a tile is pinned', () => {
+      const pinToSteam = vi.fn();
+      const s = createMinecraftService(withStore({ pinToSteam }));
+      const tile = { instanceId: 'vanilla', name: 'My Base', target: { kind: 'world' as const, world: 'MyBase' } };
+      s.pin(tile);
+      expect(pinToSteam).toHaveBeenCalledWith(tile);
+    });
+
+    // The shortcut is keyed by the tile's display NAME, which a key alone does not carry — so
+    // the tile has to be resolved before it is removed from the pins file.
+    it('passes the whole tile to unpin, not just the key', () => {
+      const unpinFromSteam = vi.fn();
+      const s = createMinecraftService(withStore({ unpinFromSteam }));
+      const tile = { instanceId: 'vanilla', name: 'My Base', target: { kind: 'world' as const, world: 'MyBase' } };
+      s.pin(tile);
+      s.unpin('vanilla::world::MyBase');
+      expect(unpinFromSteam).toHaveBeenCalledWith(tile);
+    });
+
+    it('does not touch Steam for a key that was never pinned', () => {
+      const unpinFromSteam = vi.fn();
+      const s = createMinecraftService(withStore({ unpinFromSteam }));
+      s.unpin('nope::instance');
+      expect(unpinFromSteam).not.toHaveBeenCalled();
+    });
+
+    // Writing shortcuts.vdf is Linux-only; on macOS the callback must never fire even if one
+    // is supplied, or the UI's "pinning unavailable" message would be a lie.
+    it('never writes a Steam shortcut where pinning is unavailable', () => {
+      const pinToSteam = vi.fn();
+      const s = createMinecraftService(withStore({ platform: 'darwin', prismRunner: 'brew', pinToSteam }));
+      s.pin({ instanceId: 'vanilla', name: 'V', target: { kind: 'instance' } });
+      expect(pinToSteam).not.toHaveBeenCalled();
+    });
+
+    // The pin must survive a Steam failure: losing both is strictly worse than losing one.
+    it('keeps the pin when writing the Steam shortcut throws', () => {
+      const s = createMinecraftService(withStore({
+        pinToSteam: () => { throw new Error('vdf locked'); },
+      }));
+      const tile = { instanceId: 'vanilla', name: 'My Base', target: { kind: 'instance' as const } };
+      expect(() => s.pin(tile)).toThrow('vdf locked');
+      expect(s.getState().tiles).toHaveLength(1);
+    });
+  });
 });

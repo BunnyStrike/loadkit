@@ -39,6 +39,7 @@ import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
 import { gatedHandle } from './flags/ipc';
 import { createMinecraftService } from './minecraft/index';
+import { tileShortcutSpec } from './minecraft/tiles';
 import { resolveSource } from './installer/index';
 import type { PrismRunner } from './minecraft/paths';
 import type { Tile } from '../shared/minecraft';
@@ -748,6 +749,16 @@ async function buildMinecraft() {
     writeText: (f, str) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, str); },
     exists: existsSync,
     spawn: (cmd, args, opts) => spawn(cmd, args, opts as object),
+    // Supplied only when there IS a Prism catalog entry to build a launch spec from. The
+    // service skips them anyway off Linux; this makes the impossible case unrepresentable
+    // rather than relying on that.
+    ...(prism && runner ? {
+      pinToSteam: (tile: Tile) => {
+        buildSteamService().addTileToSteam(tileShortcutSpec(tile, prism, os.homedir()));
+      },
+      // Removal keys off the tile's display name, exactly as removeFromSteam does for apps.
+      unpinFromSteam: (tile: Tile) => { buildSteamService().removeTileFromSteam(tile.name); },
+    } : {}),
   });
 }
 

@@ -1,5 +1,5 @@
 import type { AppEntry, SteamStatus, AddResult } from '../../shared/types';
-import { buildShortcutEntry } from './shortcut';
+import { buildShortcutEntry, buildTileShortcutEntry, type TileSpec } from './shortcut';
 import { gridAppId, bigPictureAppId } from './appid';
 import { steamLaunchSpec } from './launch';
 import type { ShortcutsObject } from './vdf';
@@ -201,6 +201,34 @@ export function createSteamService(deps: SteamServiceDeps) {
       }
 
       return warnings;
+    },
+    /** Add a pinned Minecraft tile, whose exe/args are already resolved by `tileShortcutSpec`.
+     *
+     *  Separate from `addToSteam` because that one derives its launch spec from a catalog entry
+     *  and cannot express per-tile `--launch`/`--world` arguments. It still goes through the same
+     *  `addEntry` + `writeShortcuts` pair, so shortcuts.vdf keeps exactly one write path.
+     *
+     *  No artwork is pushed: a tile has no catalog entry to resolve art from, so Steam shows its
+     *  default. Deliberate and recorded — a tile that launches with a plain icon beats no tile. */
+    addTileToSteam(spec: TileSpec): AddResult {
+      const warnings: string[] = [];
+      let added = false;
+      for (const u of deps.users) {
+        const obj = readUserShortcuts(u.shortcutsVdf);
+        if (obj == null) { warnings.push(`user ${u.id}: corrupt shortcuts.vdf, skipped`); continue; }
+        deps.ensureDir(u.configDir);
+        writeShortcuts(u.shortcutsVdf, addEntry(obj, buildTileShortcutEntry(spec)));
+        added = true;
+      }
+      return { added, needsSteamRestart: added, warnings };
+    },
+    /** Remove a pinned tile by its display name, mirroring removeFromSteam's name-keyed removal. */
+    removeTileFromSteam(name: string): void {
+      for (const u of deps.users) {
+        const obj = readUserShortcuts(u.shortcutsVdf);
+        if (obj == null) continue;
+        writeShortcuts(u.shortcutsVdf, removeEntry(obj, name));
+      }
     },
     async removeFromSteam(entry: AppEntry): Promise<void> {
       // Removal keys off the AppName, so it works without a launch spec. Only the art
