@@ -46,7 +46,11 @@ function ensureDir(deps: JournalDeps): void {
 }
 
 /** Replace-by-recipeId: re-applying a recipe overwrites its previous entry rather than
- *  accumulating duplicates — only the most recent applied state is ever revertable. */
+ *  accumulating duplicates — only the most recent applied state is ever revertable.
+ *  Keying on recipeId ALONE (not gameKey) is safe: `RecipeEntry.id` is the catalog's
+ *  Recipes `slug` (required + unique + indexed, see apps/loadkit-catalog/collections/Recipes.ts),
+ *  so recipe ids are globally unique and each recipe belongs to exactly one game — two installed
+ *  games can never collide on a recipe id. `gameKey` is stored for display/future game-scoping only. */
 export function upsertJournal(deps: JournalDeps, rec: JournalRecord): void {
   ensureDir(deps);
   const rest = readJournal(deps).filter((r) => r.recipeId !== rec.recipeId);
