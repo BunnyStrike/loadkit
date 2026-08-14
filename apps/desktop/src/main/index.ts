@@ -30,7 +30,8 @@ import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
 import { scanEpicGames } from './epic/library-scan';
-import { launchGame } from './launch/game-launch';
+import { launchGame, launchManualGame } from './launch/game-launch';
+import { readManualGames } from './manual-games-store';
 import { loadGames } from './games';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
@@ -1061,7 +1062,19 @@ else {
     // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.
-    ipcMain.handle('loadkit:launchGame', (_e, installed) => launchGame(installed, shell.openExternal));
+    ipcMain.handle('loadkit:launchGame', (_e, installed) => {
+      if (installed.store === 'manual') {
+        return launchManualGame(installed.appId, {
+          readManualGames: () => readManualGames({
+            userDataDir: app.getPath('userData'),
+            fs: { readFileSync, writeFileSync, existsSync, rmSync },
+          }),
+          exists: existsSync,
+          spawn,
+        });
+      }
+      return launchGame(installed, shell.openExternal);
+    });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
