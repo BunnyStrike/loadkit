@@ -90,4 +90,20 @@ describe('joinLibrary', () => {
     expect(result[0].game).toBeNull();
     expect(result[0].applicableRecipes).toEqual([]);
   });
+
+  // Task 1 review fix — the invariant, not a coincidence. GameEntry.id is MANDATORY (unlike the
+  // optional steamAppId/epicId/gogId), so buildLookup DOES populate lookup['manual'] with every
+  // catalog game keyed by its real id — STORE_ID_FIELD.manual only exists to satisfy the
+  // `satisfies Record<store, keyof GameEntry>` constraint. Without joinLibrary's explicit
+  // `entry.store === 'manual' ? null : …` special-case, a manual InstalledGame whose appId
+  // happens to equal a catalog GameEntry.id (e.g. an id collision, or a future bug that seeds
+  // appId from something id-shaped) would silently "match" that row and inherit its recipes.
+  // This must hold structurally, not by luck of the fixture ids never colliding.
+  it('a manual entry whose appId equals a real catalog GameEntry.id still resolves to game: null', () => {
+    const game = catalogGame({ steamAppId: '1693980' }, [recipe('r1', ['steamdeck-lcd'])]); // id: 'ds'
+    const result = joinLibrary([installed('ds', 'My Own Game', 'manual')], [game], 'steamdeck-lcd');
+    expect(result).toHaveLength(1);
+    expect(result[0].game).toBeNull();
+    expect(result[0].applicableRecipes).toEqual([]);
+  });
 });
