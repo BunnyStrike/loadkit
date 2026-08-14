@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame, LibraryGame, RecipeEntry } from '@shared/types';
 import { CoverArt } from '../components/CoverArt';
@@ -8,6 +8,17 @@ import { useHoverFocus } from '../lib/useHoverFocus';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
+const ADD_GAME_FOCUS_KEY = 'games-add';
+
+// The renderer has no node:path (no Node integration — see electron.vite.config.ts, no
+// `require('path')`/`from 'node:path'` anywhere under src/renderer), and the exec path came
+// from the native dialog (main process) as a plain string, so the "prefill with the file's
+// basename" step in the brief is done by hand here. Splits on BOTH separators since the picked
+// path can be either a Windows or POSIX path depending on the host OS.
+function basenameOf(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
 
 // appIds are only unique WITHIN a store — Steam and Epic each mint their own, so once the
 // library merges both (Task 1/3), a Steam appId and an Epic appId can collide. Every place that
@@ -52,10 +63,13 @@ function RecipeChoice({
   );
 }
 
-function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void }) {
+function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
+  entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry) => void; onLibraryChange: () => void;
+}) {
   const recipes = entry.applicableRecipes;
   const count = recipes.length;
   const id = compositeId(entry.installed);
+  const isManual = entry.installed.store === 'manual';
   const [picking, setPicking] = useState(false);
   // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
   // more than one expands the tile into a list of choices instead of guessing which the user
@@ -89,6 +103,21 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
   const { ref: detailsRef, focused: detailsFocused, focusKey: detailsFocusKey } = useFocusable({ onEnterPress: openDetails });
   const onHoverFocus = useHoverFocus(focusKey);
   const onDetailsHoverFocus = useHoverFocus(detailsFocusKey);
+
+  // Remove is only offered for a manually-added entry — a Steam/Epic/GOG row is owned by that
+  // store, not by manual-games-store.ts, so `removeManualGame` would silently no-op on its id
+  // (a different id space entirely). Fail-soft like `launch` above: a rejected/failed removal
+  // leaves the tile exactly as it was rather than throwing through the focus-navigation tree.
+  const [removeHint, setRemoveHint] = useState<string | null>(null);
+  const remove = () => {
+    setRemoveHint(null);
+    if (!window.loadkit?.removeManualGame) return;
+    window.loadkit.removeManualGame(entry.installed.appId)
+      .then(onLibraryChange)
+      .catch(() => setRemoveHint("Couldn't remove"));
+  };
+  const { ref: removeRef, focused: removeFocused, focusKey: removeFocusKey } = useFocusable({ onEnterPress: remove });
+  const onRemoveHoverFocus = useHoverFocus(removeFocusKey);
 
   if (picking) {
     return (
@@ -137,9 +166,21 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
               {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
             </div>
             {launchHint && <div className="truncate text-[0.68em] text-muted">{launchHint}</div>}
+            {removeHint && <div className="truncate text-[0.68em] text-muted">{removeHint}</div>}
           </div>
         </div>
       </button>
+      {/* Manual-only, same corner-overlay technique as Details (a sibling focusable, not nested
+          inside the primary <button>). Non-manual tiles render nothing here — this must not
+          change anything about a Steam/Epic/GOG tile. */}
+      {isManual && (
+        <button ref={removeRef} data-focusable="true" onClick={remove} onMouseEnter={onRemoveHoverFocus} data-testid={`game-remove-${id}`}
+          className={`focus-ring absolute bottom-2 right-2 z-10 rounded-full border border-line-strong bg-surface/90
+            px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
+            hover:bg-surface-2 ${removeFocused ? 'is-focused' : ''}`}>
+          Remove
+        </button>
+      )}
       {/* Secondary action, mirroring FeaturedHero's Play/Details pair: a real, always-reachable
           Norigin focusable rendered as a SIBLING of the primary button (not nested inside it —
           a <button> inside a <button> is invalid HTML and breaks click targeting) and positioned
@@ -156,7 +197,9 @@ function GameTile({ entry, onOpenRecipe }: { entry: LibraryGame; onOpenRecipe: (
   );
 }
 
-function GamesGrid({ games, onOpenRecipe }: { games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry) => void }) {
+function GamesGrid({ games, onOpenRecipe, onLibraryChange }: {
+  games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry) => void; onLibraryChange: () => void;
+}) {
   const { ref, focusKey } = useFocusable({
     focusKey: GRID_FOCUS_KEY, trackChildren: true, saveLastFocusedChild: true,
   });
@@ -169,11 +212,73 @@ function GamesGrid({ games, onOpenRecipe }: { games: LibraryGame[]; onOpenRecipe
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry.installed)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} onOpenRecipe={onOpenRecipe} />
+            <GameTile entry={entry} onOpenRecipe={onOpenRecipe} onLibraryChange={onLibraryChange} />
           </div>
         ))}
       </div>
     </FocusProvider>
+  );
+}
+
+const ADD_NAME_FOCUS_KEY = 'games-add-name';
+const ADD_CONFIRM_FOCUS_KEY = 'games-add-confirm';
+const ADD_CANCEL_FOCUS_KEY = 'games-add-cancel';
+
+// Mirrors BackButton's useFocusable+focus-ring+onClick pattern exactly — the same real Norigin
+// focusable, just with an async onEnterPress: the native dialog (window.loadkit.pickGameExecutable)
+// is the ONLY source of an exec path (see LoadkitApi.pickGameExecutable's contract), and a
+// canceled dialog resolves null, which is a deliberate no-op — it must NOT call addManualGame.
+function AddGameButton({ onPress, focusKey }: { onPress: () => void; focusKey?: string }) {
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
+  return (
+    <button ref={ref} data-focusable="true" onClick={onPress} data-testid="games-add-button"
+      className={`focus-ring shrink-0 rounded-sm2 border border-line-strong bg-surface px-4 py-2 font-display
+        text-[0.78em] font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2
+        ${focused ? 'is-focused' : ''}`}>
+      Add a game
+    </button>
+  );
+}
+
+// The inline "name this game" step between picking an executable and persisting it. Rendered
+// only once an exec path has been chosen (Games root gates this on `addingExec !== null`).
+// Prefilled with the file's basename by the caller; the confirm/cancel controls are real
+// focusables (SearchField already established that a Norigin `ref` attaches directly to an
+// `<input>`, not just buttons) so the whole row stays controller/keyboard reachable — no modal
+// pattern exists elsewhere in this repo to reuse, so this is a plain inline row per the brief.
+function AddGameRow({
+  exec, name, onNameChange, onConfirm, onCancel, error,
+}: {
+  exec: string; name: string; onNameChange: (v: string) => void; onConfirm: () => void; onCancel: () => void; error: string | null;
+}) {
+  const { ref: nameRef, focused: nameFocused } = useFocusable({ focusKey: ADD_NAME_FOCUS_KEY });
+  const { ref: confirmRef, focused: confirmFocused } = useFocusable({ focusKey: ADD_CONFIRM_FOCUS_KEY, onEnterPress: onConfirm });
+  const { ref: cancelRef, focused: cancelFocused } = useFocusable({ focusKey: ADD_CANCEL_FOCUS_KEY, onEnterPress: onCancel });
+
+  // Move focus onto the name field the instant this row mounts (i.e. the instant a pick
+  // resolves) — otherwise focus is left stranded on the now-unmounted Add button, exactly the
+  // stranded-focus trap RecipeChoice's own autoFocus effect (above) documents and fixes.
+  useEffect(() => { setFocus(ADD_NAME_FOCUS_KEY); }, []);
+
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-2 rounded-sm2 border border-line-strong bg-surface/60 p-3">
+      <span className="min-w-0 max-w-64 truncate text-[0.78em] text-muted" title={exec}>{exec}</span>
+      <input ref={nameRef} data-testid="games-add-name-input"
+        className={`focus-ring w-56 rounded-sm2 border border-line bg-surface-2 px-2.5 py-1.5 text-[0.8em] text-fg
+          outline-hidden placeholder:text-muted-2 ${nameFocused ? 'is-focused' : ''}`}
+        placeholder="Name" value={name} onChange={(e) => onNameChange(e.target.value)} />
+      <button ref={confirmRef} data-focusable="true" onClick={onConfirm} data-testid="games-add-confirm"
+        className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-3 py-1.5 text-[0.78em]
+          font-semibold text-fg transition-colors hover:bg-surface-2 ${confirmFocused ? 'is-focused' : ''}`}>
+        Add
+      </button>
+      <button ref={cancelRef} data-focusable="true" onClick={onCancel} data-testid="games-add-cancel"
+        className={`focus-ring rounded-sm2 border border-line bg-surface px-3 py-1.5 text-[0.78em] font-medium
+          text-muted transition-colors hover:bg-surface-2 ${cancelFocused ? 'is-focused' : ''}`}>
+        Cancel
+      </button>
+      {error && <div className="w-full text-[0.72em] text-muted">{error}</div>}
+    </div>
   );
 }
 
@@ -197,15 +302,64 @@ export function Games({
 }) {
   const [games, setGames] = useState<LibraryGame[] | null>(null);
 
-  useEffect(() => {
-    let live = true;
+  // Lifted out of the mount-only effect it used to be (Task 4) so add/remove can re-run it —
+  // without this, a freshly added or removed manual game only shows up after a restart. The
+  // `live` unmount-guard from the original effect becomes a ref here, since this function now
+  // outlives any single effect invocation and is called imperatively, not just once on mount.
+  const liveRef = useRef(true);
+  useEffect(() => () => { liveRef.current = false; }, []);
+  const loadLibrary = useCallback(() => {
     window.loadkit
       .getGameLibrary()
-      .then((g) => { if (live) setGames(g); })
+      .then((g) => { if (liveRef.current) setGames(g); })
       // Never blocks the screen: a failed scan renders the empty state, not an error dialog.
-      .catch(() => { if (live) setGames([]); });
-    return () => { live = false; };
+      .catch(() => { if (liveRef.current) setGames([]); });
   }, []);
+
+  useEffect(() => { loadLibrary(); }, [loadLibrary]);
+
+  // Add-a-game flow state (Task 4): `addingExec` gates the inline AddGameRow — null means
+  // closed. Kept separate from `addName` deliberately (rather than one `{exec,name} | null`
+  // object) so AddGameRow's mount-focus effect can depend on `addingExec` alone; it only changes
+  // when the row opens/closes, never on every keystroke the way a combined object would.
+  const [addingExec, setAddingExec] = useState<string | null>(null);
+  const [addName, setAddName] = useState('');
+  const [addError, setAddError] = useState<string | null>(null);
+
+  const startAdd = () => {
+    if (!window.loadkit?.pickGameExecutable) return;
+    window.loadkit.pickGameExecutable().then((exec) => {
+      // A canceled dialog resolves null — deliberate no-op, addManualGame must not be called.
+      if (!exec) return;
+      setAddingExec(exec);
+      setAddName(basenameOf(exec));
+      setAddError(null);
+    });
+  };
+
+  const confirmAdd = () => {
+    if (!addingExec) return;
+    const exec = addingExec;
+    // Blank/whitespace-only name falls back to the backend's own basename derivation
+    // (buildManualGame) rather than persisting a whitespace name — the backend's own
+    // `input.name.length > 0` check would otherwise accept a string of pure spaces verbatim.
+    const trimmed = addName.trim();
+    window.loadkit.addManualGame({ exec, name: trimmed.length > 0 ? trimmed : undefined })
+      .then((result) => {
+        if (!result.ok) { setAddError("Couldn't add that game"); return; }
+        setAddingExec(null);
+        setAddName('');
+        setAddError(null);
+        loadLibrary();
+      })
+      .catch(() => setAddError("Couldn't add that game"));
+  };
+
+  const cancelAdd = () => {
+    setAddingExec(null);
+    setAddName('');
+    setAddError(null);
+  };
 
   const { ref, focusKey } = useFocusable({
     focusKey: 'games-root', trackChildren: true, saveLastFocusedChild: true,
@@ -248,11 +402,21 @@ export function Games({
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell screen-in px-shell pt-7">
-        <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Games</h1>
+        {/* "Add a game" is visible in BOTH the empty and populated states below — it's the way
+            OUT of the empty state when neither Steam nor Epic is installed on this device. */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Games</h1>
+          <AddGameButton onPress={startAdd} focusKey={ADD_GAME_FOCUS_KEY} />
+        </div>
         {games.length > 0 && (
           <p className="mt-2 text-[0.85em] text-muted">
             {games.length} installed {games.length === 1 ? 'game' : 'games'}
           </p>
+        )}
+
+        {addingExec && (
+          <AddGameRow exec={addingExec} name={addName} onNameChange={setAddName}
+            onConfirm={confirmAdd} onCancel={cancelAdd} error={addError} />
         )}
 
         {games.length === 0 ? (
@@ -260,12 +424,13 @@ export function Games({
             <p className="font-display text-[1.05em] text-fg">No installed games found.</p>
             <p className="mt-1 text-[0.85em] text-muted">
               Loadkit reads Steam&apos;s and Epic&apos;s library manifests on this device — if
-              neither is installed here, nothing will show until one is.
+              neither is installed here, nothing will show until one is. Or add one directly with
+              the button above.
             </p>
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={games} onOpenRecipe={onOpenRecipe} />
+            <GamesGrid games={games} onOpenRecipe={onOpenRecipe} onLibraryChange={loadLibrary} />
           </div>
         )}
 
