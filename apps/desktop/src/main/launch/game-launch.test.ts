@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { gameLaunchSpec, launchGame } from './game-launch';
+import { gameLaunchSpec, launchGame, launchManualGame } from './game-launch';
+import type { ManualGame } from '../../shared/types';
 
 describe('gameLaunchSpec', () => {
   it('steam → steam://rungameid/<appId>', () => {
@@ -40,5 +41,68 @@ describe('launchGame', () => {
     const result = await launchGame({ store: 'gog' as never, appId: 'x' }, openExternal);
     expect(result).toEqual({ ok: false, reason: 'unsupported-store' });
     expect(openExternal).not.toHaveBeenCalled();
+  });
+});
+
+// A manual game is a direct executable, not a protocol URL, so it needs a real spawn — but
+// still the same no-shell, fire-and-forget primitive runAppImage uses (installer/appimage.ts):
+// detached + stdio:'ignore' + unref, no `shell: true` (that's the injection-safe part: args are
+// never interpolated into a shell string).
+describe('launchManualGame', () => {
+  const game: ManualGame = { id: 'abc123', name: 'My Game', exec: '/home/user/games/mygame', args: ['--fullscreen'] };
+
+  it('found + exists on disk → spawns detached/ignore with no shell, returns ok:true', () => {
+    const child = { on: vi.fn(), unref: vi.fn() };
+    const spawn = vi.fn().mockReturnValue(child);
+    const result = launchManualGame('abc123', {
+      readManualGames: () => [game],
+      exists: () => true,
+      spawn,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(spawn).toHaveBeenCalledWith('/home/user/games/mygame', ['--fullscreen'], { detached: true, stdio: 'ignore' });
+    const opts = spawn.mock.calls[0][2] as Record<string, unknown>;
+    expect(opts).not.toHaveProperty('shell');
+    expect(child.unref).toHaveBeenCalled();
+    expect(child.on).toHaveBeenCalledWith('error', expect.any(Function));
+  });
+
+  it('found, no args → spawns with an empty args array', () => {
+    const child = { on: vi.fn(), unref: vi.fn() };
+    const spawn = vi.fn().mockReturnValue(child);
+    const noArgsGame: ManualGame = { id: 'noargs', name: 'No Args', exec: '/bin/noargs' };
+    launchManualGame('noargs', { readManualGames: () => [noArgsGame], exists: () => true, spawn });
+    expect(spawn).toHaveBeenCalledWith('/bin/noargs', [], { detached: true, stdio: 'ignore' });
+  });
+
+  it('unknown id → ok:false, reason:not-found, spawn never called', () => {
+    const spawn = vi.fn();
+    const result = launchManualGame('missing-id', { readManualGames: () => [game], exists: () => true, spawn });
+    expect(result).toEqual({ ok: false, reason: 'not-found' });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('exec missing on disk → ok:false, reason:missing-executable, spawn never called', () => {
+    const spawn = vi.fn();
+    const result = launchManualGame('abc123', { readManualGames: () => [game], exists: () => false, spawn });
+    expect(result).toEqual({ ok: false, reason: 'missing-executable' });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('a spawn whose child emits an error does not throw out of launchManualGame', () => {
+    const handlers: Record<string, (err: unknown) => void> = {};
+    const child = {
+      on: vi.fn((event: string, cb: (err: unknown) => void) => {
+        handlers[event] = cb;
+        return child;
+      }),
+      unref: vi.fn(),
+    };
+    const spawn = vi.fn().mockReturnValue(child);
+    const result = launchManualGame('abc123', { readManualGames: () => [game], exists: () => true, spawn });
+    expect(result).toEqual({ ok: true });
+    // Simulate the OS reporting the spawn failed (e.g. ENOENT race) after the fact — the error
+    // handler must not throw when invoked.
+    expect(() => handlers.error(new Error('ENOENT'))).not.toThrow();
   });
 });

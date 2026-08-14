@@ -117,6 +117,12 @@ export interface LoadkitApi {
   // URL. `reason` is set on failure: 'unsupported-store' (no launch spec for this store) or
   // 'open-failed' (shell.openExternal rejected — e.g. no handler registered for the protocol).
   launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
+  // Manual add-a-game (Task 3): the native file dialog is the ONLY source of an exec path
+  // (security — no free-text path entry), `addManualGame` re-validates it exists server-side
+  // regardless, and the returned/persisted record feeds getGameLibrary's merge (manual-add.ts).
+  pickGameExecutable(): Promise<string | null>;
+  addManualGame(input: { exec: string; name?: string }): Promise<{ ok: true; game: ManualGame } | { ok: false; reason: string }>;
+  removeManualGame(id: string): Promise<void>;
   // Presentation (windowed-desktop vs. fullscreen-big-picture) manual override — see
   // resolveWindowMode/presentation-store.ts in main. 'auto' defers to platform detection.
   getPresentation(): Promise<Presentation>;
@@ -168,8 +174,19 @@ export interface InstalledGame {
   appId: string;
   name: string;
   installDir: string;
-  store: 'steam' | 'epic' | 'gog';
+  store: 'steam' | 'epic' | 'gog' | 'manual';
   libraryPath?: string;
+}
+
+/** A game the user pointed us at directly (Task 1 of the manual add-a-game feature), rather than
+ *  one a store scanner found on disk. `exec` is the absolute path (or command) launched in place
+ *  of a recipe/store launch; `args` are passed through verbatim. Persisted by
+ *  manual-games-store.ts — this interface is the on-disk record shape, not just an in-memory DTO. */
+export interface ManualGame {
+  id: string;
+  name: string;
+  exec: string;
+  args?: string[];
 }
 
 // Mirrors apps/loadkit-catalog/lib/asset-resolver.ts — separate app, separate deploy, so it is

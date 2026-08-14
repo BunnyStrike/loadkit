@@ -223,4 +223,143 @@ describe('Games', () => {
       expect(vi.mocked(setFocus).mock.calls.at(-1)).toEqual(['games-back']);
     });
   });
+
+  // Task 4: the manual add-a-game UI. `Add a game` sits beside the <h1> in both the empty and
+  // populated states; the flow is native-dialog -> inline name field -> confirm/cancel.
+  describe('add a game', () => {
+    const EXEC = '/home/deck/Games/foo/foo.x86_64';
+
+    beforeEach(() => {
+      (window as any).loadkit.pickGameExecutable = vi.fn(async () => EXEC);
+      (window as any).loadkit.addManualGame = vi.fn(async () => ({
+        ok: true,
+        game: { id: 'm1', name: 'foo.x86_64', exec: EXEC },
+      }));
+    });
+
+    it('is visible in the populated state, beside the header, as a real focusable', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      const button = screen.getByTestId('games-add-button');
+      expect(button.getAttribute('data-focusable')).toBe('true');
+    });
+
+    it('is visible in the empty state too', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText(/no installed games/i));
+      expect(screen.getByTestId('games-add-button')).toBeTruthy();
+    });
+
+    it('picks an executable, prefills the name field with its basename, and adds it on confirm', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await waitFor(() => expect(window.loadkit.pickGameExecutable).toHaveBeenCalledOnce());
+
+      const input = (await screen.findByTestId('games-add-name-input')) as HTMLInputElement;
+      expect(input.value).toBe('foo.x86_64');
+
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'foo.x86_64',
+      }));
+      // Re-fetches so the new manual tile shows up without a restart (mount call + this one).
+      await waitFor(() => expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2));
+    });
+
+    it('a custom name is trimmed and sent as-is', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: '  My Cool Game  ' } });
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'My Cool Game',
+      }));
+    });
+
+    it('pressing Enter in the name field submits, same as clicking Add', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: 'Keyboard Confirmed' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'Keyboard Confirmed',
+      }));
+    });
+
+    it('a blank/whitespace-only name is sent as undefined so the backend falls back to the basename', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: '   ' } });
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: undefined,
+      }));
+    });
+
+    it('a canceled dialog does nothing: no name field, addManualGame never called', async () => {
+      (window as any).loadkit.pickGameExecutable = vi.fn(async () => null);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await waitFor(() => expect(window.loadkit.pickGameExecutable).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId('games-add-name-input')).toBeNull();
+      expect(window.loadkit.addManualGame).not.toHaveBeenCalled();
+    });
+
+    it('Cancel on the name row closes it without calling addManualGame', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await screen.findByTestId('games-add-name-input');
+      fireEvent.click(screen.getByTestId('games-add-cancel'));
+      expect(screen.queryByTestId('games-add-name-input')).toBeNull();
+      expect(window.loadkit.addManualGame).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remove a manual game', () => {
+    const manualGame = (name: string, id: string) => ({
+      installed: { appId: id, name, installDir: `/games/${name}`, store: 'manual' as const },
+      game: null,
+      applicableRecipes: [],
+    });
+
+    beforeEach(() => {
+      (window as any).loadkit.removeManualGame = vi.fn(async () => undefined);
+    });
+
+    it('renders an "Added" badge and a real-focusable remove control for a manual tile', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [manualGame('My Game', 'm1')]);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('My Game'));
+      expect(screen.getByTestId('game-badge-manual:m1').textContent).toBe('Added');
+      const remove = screen.getByTestId('game-remove-manual:m1');
+      expect(remove.getAttribute('data-focusable')).toBe('true');
+    });
+
+    it('does not render a remove control on a non-manual (Steam) tile', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      expect(screen.queryByTestId('game-remove-steam:Dead Space')).toBeNull();
+    });
+
+    it('removing calls removeManualGame with the tile\'s appId and re-fetches the library', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [manualGame('My Game', 'm1')]);
+      render(<Games onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('My Game'));
+      fireEvent.click(screen.getByTestId('game-remove-manual:m1'));
+      await waitFor(() => expect(window.loadkit.removeManualGame).toHaveBeenCalledWith('m1'));
+      // Mount call + the post-remove refresh.
+      await waitFor(() => expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2));
+    });
+  });
 });
