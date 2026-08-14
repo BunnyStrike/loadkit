@@ -22,6 +22,7 @@ import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnosti
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { readPresentationOverride, writePresentationOverride } from './presentation-store';
+import { buildAppMenuTemplate } from './app-menu';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
@@ -771,6 +772,37 @@ async function buildMinecraft() {
 // recently created window" is always the right target.
 let activeWebContents: Electron.WebContents | null = null;
 
+/** Re-derives and applies the Task 3 native-menu decision: a minimal Quit/View/Help menu when
+ *  windowed (desktop), `null` (chromeless) when fullscreen (Game Mode/big-picture) — see
+ *  `buildAppMenuTemplate`'s own doc comment. Called from `createWindow` (initial decision) and
+ *  from `applyPresentation` below (so a runtime Desktop<->Big-Picture toggle adds/removes the
+ *  menu live, not just on next launch). */
+function applyAppMenu(windowed: boolean): void {
+  const template = buildAppMenuTemplate(windowed, {
+    onBigPicture: () => applyPresentation('big-picture'),
+    onOpenSite: () => { shell.openExternal('https://getloadkit.com'); },
+  });
+  Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
+}
+
+/** Persists the Presentation override and applies it to every live window (Loadkit only ever has
+ *  the one — see `activeWebContents`'s doc comment above) — the same effect the
+ *  `loadkit:setPresentation` IPC handler triggers from the renderer's own Presentation control,
+ *  factored out so the native menu's "Big Picture" item can trigger the identical path. Re-applies
+ *  the app-menu decision afterward since fullscreen and menu-presence always move together. */
+function applyPresentation(v: Presentation): void {
+  writePresentationOverride(app.getPath('userData'), v);
+  const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+  const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
+  for (const w of BrowserWindow.getAllWindows()) {
+    w.setFullScreen(wantFullscreen);
+    // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
+    // immediately resizable (not stuck non-resizable until the next launch re-derives it).
+    w.setResizable(!wantFullscreen);
+  }
+  applyAppMenu(!wantFullscreen);
+}
+
 function createWindow(): void {
   // Window mode is auto-detected (see resolveWindowMode in ./window.ts): fullscreen big-picture in
   // Game Mode / on controller-devices (Deck, Steam Machine), a resizable window on the desktop, with
@@ -794,6 +826,8 @@ function createWindow(): void {
   const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
   const override = readPresentationOverride(app.getPath('userData'));
   const mode = resolveWindowMode({ env: process.env, platform, override });
+  // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
+  applyAppMenu(!mode.fullscreen);
   const win = new BrowserWindow({
     show: false,
     ...mode,
@@ -867,6 +901,10 @@ else {
     // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
     // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
     // The app's own UI provides navigation and Escape/Back is already handled in the renderer.
+    // No window/mode exists yet at this point in startup, so this is just a safe placeholder —
+    // `createWindow` (below, still inside this same whenReady) immediately supersedes it with the
+    // real per-mode decision via `applyAppMenu` (Task 3: a minimal menu when windowed, still null
+    // in fullscreen Game Mode/big-picture).
     Menu.setApplicationMenu(null);
     // Allowed roots for the loadkit-art:// handler: Steam's own library-cache art (only if a
     // Steam install was actually found on this machine) and our own art-cache directory (not
@@ -903,17 +941,7 @@ else {
     // `BrowserWindow.getAllWindows()` broadcast idiom already used elsewhere in this file rather
     // than introducing a new module-level `mainWindow` reference.
     ipcMain.handle('loadkit:getPresentation', () => readPresentationOverride(app.getPath('userData')));
-    ipcMain.handle('loadkit:setPresentation', (_e, v: Presentation) => {
-      writePresentationOverride(app.getPath('userData'), v);
-      const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
-      const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
-      for (const w of BrowserWindow.getAllWindows()) {
-        w.setFullScreen(wantFullscreen);
-        // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
-        // immediately resizable (not stuck non-resizable until the next launch re-derives it).
-        w.setResizable(!wantFullscreen);
-      }
-    });
+    ipcMain.handle('loadkit:setPresentation', (_e, v: Presentation) => { applyPresentation(v); });
     ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
     // Shared deps for manual-games-store.ts (same shape the loadkit:launchGame handler below
