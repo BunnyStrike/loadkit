@@ -1,6 +1,19 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
+import { pause, resume } from '@noriginmedia/norigin-spatial-navigation';
 import { ContextMenu } from './ContextMenu';
+
+// The real Norigin engine listens at the WINDOW level for Arrow/Enter (see
+// norigin-spatial-navigation-core's BaseWebAdapter) regardless of DOM event propagation on
+// `document` — jsdom never runs it here (no `init()` in this file), so a regression where
+// ContextMenu forgets to `pause()` it would pass every other test in this file silently. Mocked
+// so pause/resume calls can be asserted directly instead.
+vi.mock('@noriginmedia/norigin-spatial-navigation', () => ({ pause: vi.fn(), resume: vi.fn() }));
+
+beforeEach(() => {
+  vi.mocked(pause).mockClear();
+  vi.mocked(resume).mockClear();
+});
 
 const items = [
   { label: 'Launch', onSelect: vi.fn() },
@@ -77,6 +90,33 @@ describe('ContextMenu', () => {
     fireEvent.keyDown(document, { key: 'Enter' });
     expect(localItems[1].onSelect).toHaveBeenCalledOnce();
     expect(localItems[0].onSelect).not.toHaveBeenCalled();
+  });
+
+  it('pauses Norigin on mount and resumes it on unmount (stops the background grid reacting to Arrow/Enter)', () => {
+    const { unmount } = render(<ContextMenu x={0} y={0} items={items} onClose={vi.fn()} />);
+    expect(pause).toHaveBeenCalledOnce();
+    expect(resume).not.toHaveBeenCalled();
+    unmount();
+    expect(resume).toHaveBeenCalledOnce();
+  });
+
+  it.each(['Escape', 'ArrowDown', 'ArrowUp', 'Enter', ' '])(
+    'stops propagation for a handled key (%s) so it cannot also reach a window-level listener (e.g. App.tsx\'s Escape/back handler)',
+    (key) => {
+      render(<ContextMenu x={0} y={0} items={items} onClose={vi.fn()} />);
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      const stopSpy = vi.spyOn(event, 'stopPropagation');
+      document.dispatchEvent(event);
+      expect(stopSpy).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does NOT stop propagation for a key it does not handle', () => {
+    render(<ContextMenu x={0} y={0} items={items} onClose={vi.fn()} />);
+    const event = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true });
+    const stopSpy = vi.spyOn(event, 'stopPropagation');
+    document.dispatchEvent(event);
+    expect(stopSpy).not.toHaveBeenCalled();
   });
 
   it('clamps position so the menu never renders past the right/bottom viewport edge', () => {

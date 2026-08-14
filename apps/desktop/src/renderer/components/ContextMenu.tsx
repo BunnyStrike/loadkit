@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { pause, resume } from '@noriginmedia/norigin-spatial-navigation';
 
 export type ContextMenuItem = { label: string; onSelect: () => void; danger?: boolean };
 
@@ -50,17 +51,38 @@ export function ContextMenu({ x, y, items, onClose }: {
     onCloseRef.current();
   };
 
+  // Belt-and-suspenders against the SAME keystroke also reaching the background game grid, across
+  // both the mechanisms that could otherwise deliver it there:
+  //
+  // 1. Norigin's own engine listens at the window level for Arrow/Enter regardless of DOM event
+  //    propagation (it's not a React/DOM listener the menu's stopPropagation below can intercept)
+  //    — and `useHoverFocus` already synced Norigin's *current* focus onto the tile that was
+  //    right-clicked, so without this, ArrowDown+Enter here would ALSO move/launch that tile.
+  //    `pause()`/`resume()` (both real exports of `@noriginmedia/norigin-spatial-navigation`,
+  //    re-exported from -core) definitively stop Norigin from reacting while the menu is open,
+  //    regardless of event phase.
+  // 2. App.tsx's global Escape handler IS a window-level DOM `keydown` listener, so `stopPropagation`
+  //    on the keys this menu consumes (below) stops Escape here from also popping the route.
+  useEffect(() => {
+    pause();
+    return () => resume();
+  }, []);
+
   useEffect(() => {
     const onMouseDown = (e: MouseEvent) => {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { onCloseRef.current(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCloseRef.current(); return; }
       const n = itemsRef.current.length;
       if (n === 0) return;
-      if (e.key === 'ArrowDown') { e.preventDefault(); setHighlighted((h) => (h + 1) % n); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); setHighlighted((h) => (h - 1 + n) % n); return; }
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectIndex(highlightedRef.current); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setHighlighted((h) => (h + 1) % n); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); setHighlighted((h) => (h - 1 + n) % n); return; }
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        selectIndex(highlightedRef.current);
+      }
     };
     document.addEventListener('mousedown', onMouseDown);
     document.addEventListener('keydown', onKeyDown);
