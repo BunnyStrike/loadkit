@@ -1,4 +1,5 @@
 import type { FlagState, SetBetaResult } from './flags';
+import type { MinecraftState, Tile } from './minecraft';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
 export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
@@ -102,6 +103,15 @@ export interface LoadkitApi {
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
+  };
+  // Gated behind the `minecraftTiles` flag: with the flag off these channels are NOT registered
+  // in main, so every call rejects. The renderer must check useFlag('minecraftTiles') before
+  // calling, exactly as the flag system intends.
+  minecraft: {
+    state(): Promise<MinecraftState>;
+    pin(tile: Tile): Promise<MinecraftState>;
+    unpin(key: string): Promise<MinecraftState>;
+    launch(tile: Tile): Promise<void>;
   };
   // One-button launch for a scanned InstalledGame (Steam/Epic), via gameLaunchSpec's protocol
   // URL. `reason` is set on failure: 'unsupported-store' (no launch spec for this store) or

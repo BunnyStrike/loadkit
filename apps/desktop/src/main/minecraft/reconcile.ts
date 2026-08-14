@@ -1,10 +1,8 @@
 import type { PrismInstance } from './instances';
 import type { Tile } from './launch';
 
-export interface ReconciledTile {
-  tile: Tile;
-  stale: false | 'instance-missing' | 'world-missing';
-}
+export type { ReconciledTile } from '../../shared/minecraft';
+import type { ReconciledTile } from '../../shared/minecraft';
 
 /** Returns EVERY tile, annotated — never a filtered list. A pin the player made must not
  *  vanish because a world was renamed; the hub shows it as stale and offers to unpin. */

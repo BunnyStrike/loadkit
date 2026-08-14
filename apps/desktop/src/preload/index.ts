@@ -65,6 +65,12 @@ const baseApi: LoadkitApi = {
     get: () => ipcRenderer.invoke('loadkit:flags:get'),
     setBeta: (on: boolean) => ipcRenderer.invoke('loadkit:flags:setBeta', on),
   },
+  minecraft: {
+    state: () => ipcRenderer.invoke('loadkit:minecraft:state'),
+    pin: (tile) => ipcRenderer.invoke('loadkit:minecraft:pin', tile),
+    unpin: (key) => ipcRenderer.invoke('loadkit:minecraft:unpin', key),
+    launch: (tile) => ipcRenderer.invoke('loadkit:minecraft:launch', tile),
+  },
 };
 const api = { ...baseApi, benchmark: benchmarkApi };
 contextBridge.exposeInMainWorld('loadkit', api);

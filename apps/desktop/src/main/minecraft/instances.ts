@@ -1,18 +1,9 @@
 import { join } from 'node:path';
 
-/** One Prism instance as the hub needs it.
- *
- *  `id` is the DIRECTORY name, not the display name, for two reasons: it is what Prism's
- *  `--launch` takes, and it is the only unique thing here. Both instances on the operator's
- *  Steam Machine carry `name=26.2` while their directories are `26.2` and `26.2(1)` — Prism's
- *  auto-suffix for a duplicate name. Anything that identifies an instance by `name` will
- *  conflate them. */
-export interface PrismInstance {
-  id: string;
-  name: string;
-  iconKey?: string;
-  worlds: string[];
-}
+// Declared in src/shared/minecraft.ts (the renderer needs it); re-exported here so callers can
+// keep importing it beside the function that produces it.
+import type { PrismInstance } from '../../shared/minecraft';
+export type { PrismInstance } from '../../shared/minecraft';
 
 export interface InstanceFsDeps {
   listDirs(p: string): string[];

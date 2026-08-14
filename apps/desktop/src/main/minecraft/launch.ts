@@ -2,16 +2,10 @@ import type { PrismRunner } from './paths';
 
 export const PRISM_FLATPAK_ID = 'org.prismlauncher.PrismLauncher';
 
-export type TileTarget =
-  | { kind: 'instance' }
-  | { kind: 'world'; world: string }
-  | { kind: 'server'; address: string };
-
-export interface Tile {
-  instanceId: string;
-  name: string;
-  target: TileTarget;
-}
+// Declared in src/shared/minecraft.ts so the renderer can see them; re-exported here so every
+// existing `from './launch'` import keeps working and there is still one declaration.
+import type { Tile } from '../../shared/minecraft';
+export type { Tile, TileTarget } from '../../shared/minecraft';
 
 /** The id is a directory name that becomes a CLI argument. Same guard posture as
  *  assertFlatpakId/assertWingetId: refuse flag-shaped, blank, whitespace-bearing and
