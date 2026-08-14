@@ -9,10 +9,17 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { betaOptInAtom } from '../lib/flags';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
 import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
+import { presentationAtom } from '../lib/presentation';
+import type { Presentation } from '@shared/types';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
   { label: 'Handheld', value: 'handheld' }, { label: 'TV', value: 'tv' },
+];
+
+const PRESENTATION_OPTIONS: Array<{ label: string; value: Presentation }> = [
+  { label: 'Auto', value: 'auto' }, { label: 'Desktop window', value: 'desktop' },
+  { label: 'Big Picture', value: 'big-picture' },
 ];
 
 function ModeButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
@@ -94,6 +101,7 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [manual, setManual] = useAtom(manualModeAtom);
+  const [presentation, setPresentationAtom] = useAtom(presentationAtom);
   const [theme, setTheme] = useAtom(themeAtom);
   const [motionEnabled, setMotionEnabled] = useAtom(motionEnabledAtom);
   const mode = useAtomValue(displayModeAtom);
@@ -126,6 +134,14 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
 
   const betaFeatures = FLAGS.filter((f: FlagSpec) => f.stage === 'beta');
 
+  // Optimistic like the density buttons above (manualModeAtom) — the window's fullscreen state
+  // has no error-prone side effect worth blocking the click on. Unlike beta, a failed save just
+  // leaves the window wherever it already was, so the failure is swallowed rather than surfaced.
+  const onSetPresentation = (v: Presentation) => {
+    setPresentationAtom(v);
+    window.loadkit.setPresentation(v).catch(() => {});
+  };
+
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
@@ -156,6 +172,18 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
             Currently showing:{' '}
             <span data-testid="detected-mode" className="font-display font-semibold text-accent">{mode}</span>
           </p>
+        </section>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Presentation</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
+            Windowed on desktop, full-screen in Game Mode. Big Picture forces full-screen.
+          </p>
+          <div className="flex flex-wrap gap-2.5">
+            {PRESENTATION_OPTIONS.map((o) => (
+              <ModeButton key={o.value} label={o.label} active={presentation === o.value} onPress={() => onSetPresentation(o.value)} />
+            ))}
+          </div>
         </section>
 
         <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">

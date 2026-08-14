@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { render, screen, fireEvent, within } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Settings } from './Settings';
 import { manualModeAtom, displayModeAtom, platformAtom } from '../input/inputMode';
 import { betaOptInAtom } from '../lib/flags';
+import { presentationAtom } from '../lib/presentation';
 import type { LoadkitApi, PlatformInfo } from '@shared/types';
 
 init({ debug: false });
@@ -112,5 +113,66 @@ describe('Settings beta section', () => {
     setup();
     expect(screen.queryByText(/Prism instance or world/i)).toBeNull();
     expect(screen.getByText(/nothing is in beta/i)).toBeTruthy();
+  });
+});
+
+// A SEPARATE axis from the "Display mode" density section above (manualModeAtom /
+// displayModeAtom) — this section drives window fullscreen state, not UI density, so it gets
+// its own describe block and its buttons are queried scoped to its <section> (both sections
+// have an "Auto" option, so an unscoped getByRole('button', { name: 'Auto' }) would be
+// ambiguous).
+describe('Settings presentation section', () => {
+  const platform: PlatformInfo = {
+    os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
+  };
+
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  afterEach(async () => {
+    // See the beta-section afterEach above for why the queue must drain before unmount.
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    vi.restoreAllMocks();
+  });
+
+  function setup(setPresentation = vi.fn().mockResolvedValue(undefined)) {
+    const store = createStore();
+    store.set(platformAtom, platform);
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn: false }), setBeta: vi.fn() },
+      setPresentation,
+    };
+    render(<Provider store={store}><Settings /></Provider>);
+    const section = screen.getByText('Presentation').closest('section');
+    if (!section) throw new Error('Presentation section not found');
+    return { setPresentation, store, section: within(section) };
+  }
+
+  it('is a distinct section from Display mode', () => {
+    const { section } = setup();
+    expect(section.getByText(/Big Picture forces full-screen/i)).toBeTruthy();
+    // "Display mode" density copy must not have bled into this section.
+    expect(section.queryByText(/density preset/i)).toBeNull();
+  });
+
+  it('calls setPresentation with "auto" from the Auto button', () => {
+    const { setPresentation, store, section } = setup();
+    fireEvent.click(section.getByRole('button', { name: 'Auto' }));
+    expect(setPresentation).toHaveBeenCalledWith('auto');
+    expect(store.get(presentationAtom)).toBe('auto');
+  });
+
+  it('calls setPresentation with "desktop" from the Desktop window button', () => {
+    const { setPresentation, store, section } = setup();
+    fireEvent.click(section.getByRole('button', { name: 'Desktop window' }));
+    expect(setPresentation).toHaveBeenCalledWith('desktop');
+    expect(store.get(presentationAtom)).toBe('desktop');
+  });
+
+  it('calls setPresentation with "big-picture" from the Big Picture button', () => {
+    const { setPresentation, store, section } = setup();
+    fireEvent.click(section.getByRole('button', { name: 'Big Picture' }));
+    expect(setPresentation).toHaveBeenCalledWith('big-picture');
+    expect(store.get(presentationAtom)).toBe('big-picture');
   });
 });

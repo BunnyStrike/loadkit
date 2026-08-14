@@ -6,6 +6,7 @@ import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
+import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { useInput } from './input/useInput';
 import { Library } from './screens/Library';
@@ -40,6 +41,7 @@ export function App() {
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ kind: 'idle' });
   const [platform, setPlatform] = useAtom(platformAtom);
+  const setPresentation = useSetAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
   const theme = useAtomValue(themeAtom);
@@ -82,6 +84,7 @@ export function App() {
   }, []);
   useEffect(() => { refreshCatalog(); }, [refreshCatalog]);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
+  useEffect(() => { window.loadkit.getPresentation().then(setPresentation); }, [setPresentation]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   // useLayoutEffect (not useEffect): the initial applyScale() must run BEFORE the browser
