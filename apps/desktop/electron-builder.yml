@@ -29,4 +29,18 @@ publish:
 # research-derived Epic scanner find nothing. Accepted cost: no Flathub.
 linux: { target: [AppImage], category: Game }
 mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games }
+# PER-USER, NO ELEVATION — pinned 2026-08-22 (LOAD-16 research). These are v26.15.3's
+# defaults (verified in app-builder-lib's installed source: oneClick = `!== false`,
+# perMachine = `=== true`; the NSIS template emits `RequestExecutionLevel user` for
+# per-user), pinned so a future default change can't silently make the installer
+# demand admin. Elevation may still be needed at APPLY time for game files under
+# Program Files — an apply-engine concern, not an install concern.
 win: { target: [nsis] }
+# PER-USER, NO ELEVATION — pinned 2026-08-22 (LOAD-16 research). These are v26.15.3's
+# defaults (verified in app-builder-lib's installed source: oneClick = `!== false`,
+# perMachine = `=== true`; the NSIS template emits `RequestExecutionLevel user` for
+# per-user installs), pinned so a future default change can't silently make the
+# installer demand admin. Elevation may still be needed at APPLY time for game files
+# under Program Files — an apply-engine concern, not an install concern. `nsis` is a
+# TOP-LEVEL key, not a WindowsConfiguration property (checked against scheme.json).
+nsis: { oneClick: true, perMachine: false }
