@@ -42,6 +42,8 @@ export function App() {
   const [entries, setEntries] = useState<AppEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
+  // Whether the entries on screen are live or the bundled offline list — Library says so.
+  const [catalogSource, setCatalogSource] = useState<'live' | 'seed' | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ kind: 'idle' });
@@ -84,6 +86,7 @@ export function App() {
     loadCatalogOnce(() => window.loadkit.getCatalog()).then((r) => {
       setEntries(r.entries);
       setCatalogError(r.error);
+      setCatalogSource(r.source);
       setLoaded(true);
     });
   }, []);
@@ -204,7 +207,7 @@ export function App() {
       <NoControllerHint />
       <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
         {route.name === 'library' && (
-          <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog}
+          <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
             query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
         )}
         {route.name === 'detail' && (

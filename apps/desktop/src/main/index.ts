@@ -734,7 +734,7 @@ function buildFlags() {
  *  for this platform there is nothing to launch, so the service is built as not-installed rather
  *  than throwing. */
 async function buildMinecraft() {
-  const entries = await loadCatalog();
+  const { entries } = await loadCatalog();
   const prism = entries.find((e) => e.id === 'prism-launcher');
   const source = prism ? resolveSource(prism, process.platform) : undefined;
   const runner = source?.runnerType as PrismRunner | undefined;
@@ -942,7 +942,13 @@ else {
     // than introducing a new module-level `mainWindow` reference.
     ipcMain.handle('loadkit:getPresentation', () => readPresentationOverride(app.getPath('userData')));
     ipcMain.handle('loadkit:setPresentation', (_e, v: Presentation) => { applyPresentation(v); });
-    ipcMain.handle('loadkit:getCatalog', () => loadCatalog());
+    // Returns { apps, source } rather than a bare array: the renderer needs to know whether
+    // it is showing the live catalog or the bundled fallback, so it can say so (LOAD-20).
+    // renderer/catalog/load.ts reads both fields — the two shapes are a contract.
+    ipcMain.handle('loadkit:getCatalog', async () => {
+      const { entries, source } = await loadCatalog();
+      return { apps: entries, source };
+    });
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
     // Shared deps for manual-games-store.ts (same shape the loadkit:launchGame handler below
     // already builds for launchManualGame) — factored out here since Task 3 adds three more
@@ -1223,7 +1229,7 @@ else {
     // warnings logged only. Safe to run on every launch — pushArtwork's ART_VERSION stamp makes
     // an already-current grid dir a no-op.
     void loadCatalog()
-      .then((entries) => buildSteamService().refreshArtwork(entries))
+      .then(({ entries }) => buildSteamService().refreshArtwork(entries))
       .then((warnings) => {
         if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
       })

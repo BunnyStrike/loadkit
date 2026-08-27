@@ -7,7 +7,7 @@ afterEach(() => { vi.useRealTimers(); });
 
 describe('loadCatalogOnce', () => {
   it('returns parsed entries on success', async () => {
-    const res = await loadCatalogOnce(() => Promise.resolve(RAW));
+    const res = await loadCatalogOnce(() => Promise.resolve({ apps: RAW, source: 'live' }));
     expect(res.entries.map((e) => e.id)).toEqual(['netflix']);
     expect(res.error).toBeUndefined();
   });
@@ -41,10 +41,35 @@ describe('loadCatalogOnce', () => {
 
   it('does not report a timeout when the request wins the race', async () => {
     vi.useFakeTimers();
-    const pending = loadCatalogOnce(() => Promise.resolve(RAW), 10_000);
+    const pending = loadCatalogOnce(() => Promise.resolve({ apps: RAW, source: 'live' }), 10_000);
     await vi.advanceTimersByTimeAsync(20_000);
     const res = await pending;
     expect(res.error).toBeUndefined();
     expect(res.entries).toHaveLength(1);
+  });
+});
+
+describe("loadCatalogOnce — offline provenance reaches the UI (LOAD-20)", () => {
+  it("reads apps and source out of the IPC payload", async () => {
+    const r = await loadCatalogOnce(async () => ({ apps: RAW, source: "live" }));
+    expect(r.entries).toHaveLength(1);
+    expect(r.source).toBe("live");
+  });
+
+  it("reports source 'seed' so the screen can admit it is showing the bundled list", async () => {
+    const r = await loadCatalogOnce(async () => ({ apps: RAW, source: "seed" }));
+    expect(r.source).toBe("seed");
+    expect(r.entries).toHaveLength(1);
+  });
+
+  it("treats a missing source as unknown rather than inventing 'live'", async () => {
+    const r = await loadCatalogOnce(async () => ({ apps: RAW }));
+    expect(r.source).toBeUndefined();
+  });
+
+  it("still yields no entries (and no false 'live') when the payload is junk", async () => {
+    const r = await loadCatalogOnce(async () => ({ nope: true }));
+    expect(r.entries).toEqual([]);
+    expect(r.source).toBeUndefined();
   });
 });

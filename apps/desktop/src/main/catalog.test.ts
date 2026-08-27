@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fetchLiveCatalog, loadCatalog, __resetCatalogCache } from "./catalog";
 import type { AppEntry } from "../shared/types";
 
@@ -41,20 +41,20 @@ describe("loadCatalog", () => {
     __resetCatalogCache();
     const fetchImpl = vi.fn().mockResolvedValue(res({ apps: LIVE }));
     const readSeed = vi.fn().mockResolvedValue(SEED);
-    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(LIVE);
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual({ entries: LIVE, source: "live" });
     expect(readSeed).not.toHaveBeenCalled();
   });
   it("falls back to seed when the live fetch fails", async () => {
     __resetCatalogCache();
     const fetchImpl = vi.fn().mockRejectedValue(new Error("offline"));
     const readSeed = vi.fn().mockResolvedValue(SEED);
-    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(SEED);
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual({ entries: SEED, source: "seed" });
   });
   it("falls back to the seed — and does not cache — when the feed is degraded", async () => {
     __resetCatalogCache();
     const fetchImpl = vi.fn().mockResolvedValue(res({ apps: [], degraded: true }));
     const readSeed = vi.fn().mockResolvedValue(SEED);
-    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(SEED);
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual({ entries: SEED, source: "seed" });
     await loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 10 });
     expect(fetchImpl).toHaveBeenCalledTimes(2); // retried live, not served from a poisoned cache
   });
@@ -73,8 +73,31 @@ describe("loadCatalog", () => {
       .mockRejectedValueOnce(new Error("offline"))
       .mockResolvedValueOnce(res({ apps: LIVE }));
     const readSeed = vi.fn().mockResolvedValue(SEED);
-    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual(SEED);
-    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 10 })).resolves.toEqual(LIVE);
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 0 })).resolves.toEqual({ entries: SEED, source: "seed" });
+    await expect(loadCatalog({ fetchImpl, readSeed, url: "https://x", now: () => 10 })).resolves.toEqual({ entries: LIVE, source: "live" });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("loadCatalog — the caller must be able to tell live from bundled (LOAD-20)", () => {
+  beforeEach(() => __resetCatalogCache());
+
+  it("reports source 'live' so the UI can stay silent on the happy path", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(res({ apps: LIVE }));
+    const r = await loadCatalog({ fetchImpl, readSeed: async () => SEED, url: "https://x", now: () => 0 });
+    expect(r.source).toBe("live");
+  });
+
+  it("reports source 'seed' on the fallback — the fact the old API threw away", async () => {
+    const fetchImpl = async () => { throw new Error("offline"); };
+    const r = await loadCatalog({ fetchImpl: fetchImpl as never, readSeed: async () => SEED, url: "https://x", now: () => 0 });
+    expect(r.source).toBe("seed");
+  });
+
+  it("keeps reporting 'live' from the TTL cache — a cached success is still a success", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(res({ apps: LIVE }));
+    await loadCatalog({ fetchImpl, readSeed: async () => SEED, url: "https://x", now: () => 1000 });
+    const r = await loadCatalog({ fetchImpl, readSeed: async () => SEED, url: "https://x", now: () => 2000 });
+    expect(r).toEqual({ entries: LIVE, source: "live" });
   });
 });

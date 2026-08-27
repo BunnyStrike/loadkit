@@ -43,8 +43,14 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '' }: {
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source }: {
   entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
+  /** Where `entries` came from. `seed` means the live fetch failed and these are the bundled
+   *  offline list, which the screen must SAY rather than presenting as the live catalog — a
+   *  populated grid used to be indistinguishable from a successful load, which cost real
+   *  debugging time on hardware and could show a list the backend no longer serves (LOAD-20).
+   *  Undefined = unknown; the notice stays hidden rather than guessing. */
+  source?: 'live' | 'seed';
   onOpen: (e: AppEntry) => void; favorites?: string[];
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
    *  through to Home's Recent shelf. Not used on the search-results path. */
@@ -126,6 +132,19 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
             <p className="mt-2 text-[0.85em] text-muted">
               {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
             </p>
+          </div>
+        )}
+
+        {/* Rendered above the grid, not instead of it: the apps ARE usable offline (they are
+            web/flatpak entries with their own launch paths), so the notice explains what the
+            list is rather than replacing it. Hidden entirely on the happy path. */}
+        {!loading && source === 'seed' && entries.length > 0 && (
+          <div
+            role="status"
+            className="mb-6 rounded-tile border border-line bg-surface/40 px-5 py-3 text-[0.85em] text-muted"
+          >
+            Offline — showing the bundled list. These apps ship with Loadkit and may be out of
+            date; it will refresh once the catalog is reachable.
           </div>
         )}
 

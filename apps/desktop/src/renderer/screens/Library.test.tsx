@@ -126,3 +126,31 @@ describe('Library', () => {
     });
   });
 });
+
+describe('Library — offline/bundled catalog is admitted, not passed off as live (LOAD-20)', () => {
+  const entries = [
+    { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', category: 'Entertainment', art: {} },
+  ] as never;
+
+  it('says the list is the bundled offline one when source is seed', () => {
+    const { container } = render(<Library entries={entries} source="seed" onOpen={() => {}} />);
+    expect(container.textContent).toMatch(/offline/i);
+    expect(container.textContent).toMatch(/bundled/i);
+  });
+
+  it('says NOTHING when the catalog is live — the happy path stays quiet', () => {
+    const { container } = render(<Library entries={entries} source="live" onOpen={() => {}} />);
+    expect(container.textContent).not.toMatch(/offline/i);
+    expect(container.textContent).not.toMatch(/bundled/i);
+  });
+
+  it('stays quiet when the source is unknown rather than claiming either way', () => {
+    const { container } = render(<Library entries={entries} onOpen={() => {}} />);
+    expect(container.textContent).not.toMatch(/offline/i);
+  });
+
+  it('still shows the apps while offline — the notice explains them, it does not replace them', () => {
+    const { container } = render(<Library entries={entries} source="seed" onOpen={() => {}} />);
+    expect(container.textContent).toContain('Netflix');
+  });
+});

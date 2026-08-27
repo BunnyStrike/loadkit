@@ -59,11 +59,18 @@ describe('parseCatalog', () => {
     const out = parseCatalog(raw);
     expect(out).toHaveLength(raw.length);
 
-    const installable = ['discord', 'obs', 'retroarch'];
-    for (const id of installable) {
-      const entry = out.find((e) => e.id === id);
-      expect(entry?.sources, `seed.json entry "${id}"`).toBeDefined();
-      expect(entry!.sources!.length, `seed.json entry "${id}"`).toBeGreaterThan(0);
+    // Derived from the DATA, not a hardcoded id list: seed.json is regenerated from the live
+    // published catalog (scripts/refresh-seed.ts), so any hardcoded roster goes stale the moment
+    // the operator publishes an app — `prism-launcher` broke exactly that on 2026-08-26. The
+    // real invariant is symmetrical and survives catalog growth: an entry that HAS sources keeps
+    // them intact, and an entry that has NONE must not be given one.
+    const withSources = raw.filter((r: { sources?: unknown[] }) => Array.isArray(r.sources) && r.sources.length > 0);
+    expect(withSources.length, 'seed.json should contain at least one installable entry').toBeGreaterThan(0);
+
+    for (const r of withSources) {
+      const entry = out.find((e) => e.id === r.id);
+      expect(entry?.sources, `seed.json entry "${r.id}"`).toBeDefined();
+      expect(entry!.sources!.length, `seed.json entry "${r.id}"`).toBeGreaterThan(0);
       for (const source of entry!.sources!) {
         expect(source.platform).toBeTruthy();
         expect(source.runnerType).toBeTruthy();
@@ -71,10 +78,14 @@ describe('parseCatalog', () => {
       }
     }
 
-    // Every OTHER entry (the web/streaming tiles) must come through with NO sources — parsing
-    // must not fabricate one, and stripping-to-[] would be just as wrong as never stripping.
+    // Parsing must not FABRICATE a source for a web/streaming tile — and stripping one to []
+    // would be just as wrong as never stripping.
+    const sourceless = new Set(
+      raw.filter((r: { sources?: unknown[] }) => !Array.isArray(r.sources) || r.sources.length === 0)
+        .map((r: { id: string }) => r.id),
+    );
     for (const entry of out) {
-      if (!installable.includes(entry.id)) expect(entry.sources, `seed.json entry "${entry.id}"`).toBeUndefined();
+      if (sourceless.has(entry.id)) expect(entry.sources, `seed.json entry "${entry.id}"`).toBeUndefined();
     }
   });
 });

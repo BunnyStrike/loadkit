@@ -49,6 +49,17 @@ export async function fetchLiveCatalog(
   return apps as AppEntry[];
 }
 
+/** Where the entries on screen actually came from. The old signature returned a bare array,
+ *  so a seed fallback and a live fetch were indistinguishable to every caller — which is how a
+ *  transient wifi blip once made a bundled list look like a published catalog and produced a
+ *  wrong conclusion during hardware debugging (LOAD-20). The fact was always known here; it
+ *  just had nowhere to go. */
+export type CatalogSource = 'live' | 'seed';
+export interface CatalogResult {
+  entries: AppEntry[];
+  source: CatalogSource;
+}
+
 let cache: { at: number; entries: AppEntry[] } | null = null;
 
 /** Test-only: clear the module-level TTL cache. */
@@ -57,7 +68,11 @@ export function __resetCatalogCache(): void {
 }
 
 /** Live-then-seed catalog load, TTL-cached. A successful live fetch is cached; a seed
- *  fallback is NOT cached (so the next call retries live). Never throws. */
+ *  fallback is NOT cached (so the next call retries live). Never throws.
+ *
+ *  Returns the SOURCE alongside the entries so the UI can say "offline - showing the bundled
+ *  list" instead of presenting stale bundled content as the live catalog. A cached hit still
+ *  reports `live`: it is a real live fetch, just an earlier one. */
 export async function loadCatalog(
   deps: {
     fetchImpl?: typeof fetch;
@@ -65,17 +80,17 @@ export async function loadCatalog(
     url?: string;
     now?: () => number;
   } = {},
-): Promise<AppEntry[]> {
+): Promise<CatalogResult> {
   const now = deps.now ?? Date.now;
-  if (cache && now() - cache.at < TTL_MS) return cache.entries;
+  if (cache && now() - cache.at < TTL_MS) return { entries: cache.entries, source: 'live' };
 
   const url = deps.url ?? DEFAULT_URL;
   try {
     const entries = await fetchLiveCatalog(url, { fetchImpl: deps.fetchImpl });
     cache = { at: now(), entries };
-    return entries;
+    return { entries, source: 'live' };
   } catch (err) {
     console.warn('[loadkit] live catalog fetch failed, using bundled seed:', err);
-    return (deps.readSeed ?? readSeedCatalog)();
+    return { entries: await (deps.readSeed ?? readSeedCatalog)(), source: 'seed' };
   }
 }
