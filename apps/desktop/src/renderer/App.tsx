@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, GlyphFamily, RecipeEntry, Session, UpdateStatus } from '@shared/types';
+import type { AppEntry, GlyphFamily, LibraryGame, RecipeEntry, Session, UpdateStatus } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
@@ -18,6 +18,7 @@ import { Login } from './screens/Login';
 import { Account } from './screens/Account';
 import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
+import { GameDetails } from './screens/GameDetails';
 import { MinecraftRoute } from './screens/Minecraft';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
@@ -33,7 +34,11 @@ type Route =
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
-  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string }
+  // `fromGame` carries the game-details screen this recipe was opened from, so Back can return
+  // there. Carried ON THE ROUTE rather than held in a ref: a ref would survive navigating away
+  // and send Back to a stale screen.
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
+  | { name: 'game-details'; entry: LibraryGame }
   | { name: 'minecraft' };
 
 export function App() {
@@ -220,12 +225,24 @@ export function App() {
         )}
         {route.name === 'games' && (
           <Games onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
+            onOpenGameDetails={(entry) => setRoute({ name: 'game-details', entry })}
             onBack={() => setRoute({ name: 'library' })} />
+        )}
+        {route.name === 'game-details' && (
+          <GameDetails entry={route.entry}
+            onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry })}
+            onLaunch={(entry) => { window.loadkit?.launchGame?.(entry.installed).catch(() => {}); }}
+            onBack={() => setRoute({ name: 'games' })} />
         )}
         {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
         {route.name === 'recipe' && (
+          // Back returns where the user actually came from. Always routing to `games` would
+          // silently discard the game-details screen they opened this recipe from, which reads
+          // as the app losing their place.
           <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-            onBack={() => setRoute({ name: 'games' })} />
+            onBack={() => setRoute(route.fromGame
+              ? { name: 'game-details', entry: route.fromGame }
+              : { name: 'games' })} />
         )}
         {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
         {route.name === 'login' && (

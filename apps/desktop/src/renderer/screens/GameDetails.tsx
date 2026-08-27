@@ -1,0 +1,245 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import type { LibraryGame, RecipeEntry } from '@shared/types';
+import { KNOWN_RECIPE_CATEGORIES } from '@shared/types';
+import { FocusProvider } from '../lib/FocusProvider';
+import { useFocusScroll } from '../lib/useFocusScroll';
+import { CoverArt } from '../components/CoverArt';
+
+// Same "no themed token for this" idiom RecipeView and Login already use, rather than
+// inventing a token for one screen.
+const WARN = 'text-[color:var(--danger,#ff5f6d)]';
+const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
+
+export type RecipeCtx = { installDir: string; gameKey: string };
+
+/** Which section a category belongs to. `fix` and `patch` share one — from a user's point of
+ *  view "something that makes the game work properly" is one idea, and splitting it three ways
+ *  would make a two-recipe game look like a filing cabinet. `mod` is genuinely different: it
+ *  changes the game rather than repairing it. */
+function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
+  if (category === 'fix' || category === 'patch') return 'fixes';
+  if (category === 'mod') return 'mods';
+  return 'unknown';
+}
+
+function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' | 'ok' }) {
+  const cls =
+    tone === 'warn' ? `${WARN} ${WARN_BORDER}`
+      : tone === 'ok' ? 'text-info border-info'
+        : 'text-muted border-line';
+  return (
+    <span className={`rounded-sm2 border px-1.5 py-0.5 text-[0.7em] uppercase tracking-wide ${cls}`}>
+      {children}
+    </span>
+  );
+}
+
+/** A recipe whose category this build does not know. It must still RENDER — silently dropping
+ *  it leaves someone believing they have seen everything that applies to their game, which is
+ *  the same reasoning KNOWN_STEP_KINDS already encodes for steps. It is deliberately NOT
+ *  openable: this build cannot be trusted to render a category it has never heard of. */
+function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
+  return (
+    <li className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+      <div className="font-semibold">{recipe.title}</div>
+      <div className="mt-0.5">This needs a newer version of Loadkit ({recipe.category}).</div>
+    </li>
+  );
+}
+
+function RecipeRow({
+  recipe, ctx, onOpenRecipe, applied, autoFocus,
+}: {
+  recipe: RecipeEntry; ctx: RecipeCtx;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  applied?: { applied: boolean; updatedUpstream: boolean };
+  autoFocus: boolean;
+}) {
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({
+    focusKey: `game-details::recipe::${recipe.id}`,
+    onEnterPress: () => onOpenRecipe(recipe, ctx),
+    focusable: true,
+    autoRestoreFocus: autoFocus,
+    onFocus: centerOnFocus,
+  });
+
+  return (
+    <li>
+      <button
+        ref={ref as React.RefObject<HTMLButtonElement>}
+        type="button"
+        onClick={() => onOpenRecipe(recipe, ctx)}
+        className={`w-full rounded-sm2 border p-2.5 text-left transition
+          ${focused ? 'border-info bg-surface-2' : 'border-line bg-surface'}`}
+      >
+        <div className="flex items-baseline gap-2">
+          <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
+          <Badge>{recipe.category}</Badge>
+          {/* The risk badge is not decoration: a user is about to be shown a tool that works
+              around a copy-protection mechanism, and that should be legible before they open
+              it, not after. */}
+          {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
+          {applied?.applied ? <Badge tone="ok">Applied</Badge> : null}
+        </div>
+        {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
+        {recipe.problem ? (
+          <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
+        ) : null}
+        {applied?.updatedUpstream ? (
+          <div className={`mt-1 text-[0.78em] ${WARN}`}>Updated since you applied it.</div>
+        ) : null}
+      </button>
+    </li>
+  );
+}
+
+function Section({
+  title, recipes, ctx, onOpenRecipe, status, focusOffset,
+}: {
+  title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  status: Record<string, { applied: boolean; updatedUpstream: boolean }>;
+  focusOffset: number;
+}) {
+  if (recipes.length === 0) return null;
+  return (
+    <section className="mt-5">
+      <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">{title}</h2>
+      <ul className="mt-2 space-y-1.5">
+        {recipes.map((recipe, i) => (
+          <RecipeRow key={recipe.id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe}
+            applied={status[recipe.id]} autoFocus={focusOffset === 0 && i === 0} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Everything Loadkit knows about ONE installed game: what can be fixed, patched or modded,
+ *  and whether it has been applied.
+ *
+ *  This screen exists because there was nowhere to look. `GameTile.openDetails()` opened a
+ *  recipe directly at one, expanded an inline picker at more than one, and `return`ed at zero —
+ *  a dead affordance on exactly the games a user is most likely to be asking about. */
+export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
+  entry: LibraryGame;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  onBack: () => void;
+  onLaunch?: (entry: LibraryGame) => void;
+}) {
+  const { installed, game } = entry;
+  const ctx: RecipeCtx = {
+    installDir: installed.installDir,
+    // The SAME `store:appId` composite the tile and the apply journal already use — not a third
+    // identity scheme.
+    gameKey: `${installed.store}:${installed.appId}`,
+  };
+
+  const recipes = entry.applicableRecipes;
+  const fixes = recipes.filter((r) => sectionFor(r.category) === 'fixes');
+  const mods = recipes.filter((r) => sectionFor(r.category) === 'mods');
+  const unknown = recipes.filter((r) => sectionFor(r.category) === 'unknown');
+
+  // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
+  // badge off rather than blanking the screen — the list of what's available is useful even
+  // when we cannot say what has been applied.
+  const [status, setStatus] = useState<Record<string, { applied: boolean; updatedUpstream: boolean }>>({});
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  useEffect(() => {
+    const api = window.loadkit?.recipeApplyStatus;
+    if (!api) return;
+    let cancelled = false;
+    Promise.all(recipes.map((r) =>
+      api(r).then((s) => [r.id, s] as const).catch(() => null)))
+      .then((pairs) => {
+        if (cancelled || !alive.current) return;
+        const next: Record<string, { applied: boolean; updatedUpstream: boolean }> = {};
+        for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
+        setStatus(next);
+      })
+      .catch(() => { /* best-effort, see above */ });
+    return () => { cancelled = true; };
+    // Keyed on the recipe ids rather than the array identity: applicableRecipes is rebuilt on
+    // every library refresh, which would otherwise re-run this on every parent render.
+  }, [recipes.map((r) => r.id).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const launch = useCallback(() => onLaunch?.(entry), [onLaunch, entry]);
+  const { ref: playRef, focused: playFocused } = useFocusable({
+    focusKey: 'game-details::play',
+    onEnterPress: launch,
+  });
+  const { ref: backRef, focused: backFocused } = useFocusable({
+    focusKey: 'game-details::back',
+    onEnterPress: onBack,
+  });
+
+  return (
+    <FocusProvider value="game-details">
+      <div className="mx-auto w-full max-w-[52rem] p-5">
+        <button
+          ref={backRef as React.RefObject<HTMLButtonElement>}
+          type="button"
+          onClick={onBack}
+          className={`rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg' : 'border-line text-muted'}`}
+        >
+          Back
+        </button>
+
+        <header className="mt-4 flex gap-4">
+          {game ? (
+            <CoverArt name={installed.name} art={game.art} kind="cover-2:3" className="w-[7rem] shrink-0" />
+          ) : null}
+          <div className="min-w-0">
+            <h1 className="font-display text-[1.4em] font-semibold leading-tight text-fg">{installed.name}</h1>
+            <div className="mt-1 text-[0.8em] text-muted">{installed.store}</div>
+            {/* The install path is shown because every fix on this screen applies THERE, and a
+                user with two copies (or a game on an SD card) has no other way to tell which
+                one they are about to change. */}
+            <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
+            {onLaunch ? (
+              <button
+                ref={playRef as React.RefObject<HTMLButtonElement>}
+                type="button"
+                onClick={launch}
+                className={`mt-2.5 rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg' : 'border-line text-muted'}`}
+              >
+                Play
+              </button>
+            ) : null}
+          </div>
+        </header>
+
+        <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
+          onOpenRecipe={onOpenRecipe} status={status} focusOffset={0} />
+        <Section title="Mods" recipes={mods} ctx={ctx}
+          onOpenRecipe={onOpenRecipe} status={status} focusOffset={fixes.length} />
+
+        {unknown.length > 0 ? (
+          <section className="mt-5">
+            <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Not supported by this version</h2>
+            <ul className="mt-2 space-y-1.5">
+              {unknown.map((r) => <UnknownCategoryRow key={r.id} recipe={r} />)}
+            </ul>
+          </section>
+        ) : null}
+
+        {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game makes
+            it read as an answer to the question the user asked, rather than as a failure to
+            load something. */}
+        {recipes.length === 0 ? (
+          <p className="mt-6 text-[0.88em] text-muted">
+            Loadkit has no fixes, patches or mods for {installed.name} yet.
+          </p>
+        ) : null}
+      </div>
+    </FocusProvider>
+  );
+}
+
+export { sectionFor, KNOWN_RECIPE_CATEGORIES };

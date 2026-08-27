@@ -6,7 +6,7 @@ const installed = (appId: string, name: string, store: InstalledGame['store'] = 
   ({ appId, name, installDir: `/games/${name}`, store, libraryPath: store === 'steam' ? '/games' : undefined });
 
 const recipe = (id: string, appliesTo: string[]) =>
-  ({ id, title: id, problem: 'p', steps: [], appliesTo, provenance: [], verifiedOn: [] }) as never;
+  ({ id, title: id, category: 'fix', riskClass: 'standard', problem: 'p', steps: [], appliesTo, provenance: [], verifiedOn: [] }) as never;
 
 const catalogGame = (ids: Partial<Pick<GameEntry, 'steamAppId' | 'epicId' | 'gogId'>>, recipes: unknown[] = []): GameEntry =>
   ({ id: 'ds', name: 'Dead Space', art: {}, recipes, ...ids }) as never;

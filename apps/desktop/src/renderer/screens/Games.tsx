@@ -39,43 +39,15 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-// One choice in the expanded picker (more than one applicable recipe). A separate focusable
-// leaf, not a click handler on a shared list — reachable by gamepad the same way every other
-// focusable control on this screen is, not just by mouse.
-function RecipeChoice({
-  gameId, recipe, ctx, onOpenRecipe, autoFocus,
-}: {
-  gameId: string; recipe: RecipeEntry; ctx: { installDir: string; gameKey: string };
-  onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void; autoFocus: boolean;
-}) {
-  const open = () => onOpenRecipe(recipe, ctx);
-  const { ref, focusKey, focused } = useFocusable({
-    focusKey: `${gameId}::recipe-choice::${recipe.id}`,
-    onEnterPress: open,
-  });
-  // The tile's own button (which held focus) unmounts the instant the list of choices
-  // replaces it, so focus has to be explicitly re-targeted onto the first choice — otherwise
-  // it silently falls off the focus tree and every D-pad/Enter press no-ops.
-  useEffect(() => { if (autoFocus) setFocus(focusKey); }, [autoFocus, focusKey]);
-  return (
-    <button ref={ref} data-focusable="true" onClick={open}
-      className={`focus-ring block w-full truncate rounded-sm2 border border-line-strong bg-surface-2
-        px-2.5 py-1.5 text-left text-[0.78em] font-medium text-fg transition-colors hover:bg-surface
-        ${focused ? 'is-focused' : ''}`}>
-      {recipe.title}
-    </button>
-  );
-}
-
-function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
+function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
   entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onOpenGameDetails: (entry: LibraryGame) => void;
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
   const count = recipes.length;
   const id = compositeId(entry.installed);
   const isManual = entry.installed.store === 'manual';
-  const [picking, setPicking] = useState(false);
   // The apply engine (RecipeView) needs to know WHERE to apply a fix (installDir) and WHICH
   // game's journal entry it belongs to (gameKey) — neither is on RecipeEntry itself, so both
   // travel alongside it from here, the one place that actually has the InstalledGame. `gameKey`
@@ -88,10 +60,14 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   // the first, even though the tile's own count promised more than one existed. This used to be
   // the tile's PRIMARY action; now that Enter/click launches the game (below), it's the
   // secondary "Details" affordance's job — same behavior, reached a different way.
+  // Was: `if (count === 0) return;` — a DEAD AFFORDANCE on exactly the games a user is most
+  // likely to be asking about ("what can I do about this one?"). It now always opens the
+  // per-game details screen, which has a real answer for zero recipes as well as for many.
+  // The one-recipe shortcut is kept: opening a details screen listing a single row, to click
+  // the single row, is a step for nothing.
   const openDetails = () => {
-    if (count === 0) return;
     if (count === 1) { onOpenRecipe(recipes[0], ctx); return; }
-    setPicking(true);
+    onOpenGameDetails(entry);
   };
 
   // Primary activation: launch, mirroring FeaturedHero's onPrimaryPress (screens/Games.tsx was
@@ -136,27 +112,9 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuItems: ContextMenuItem[] = [
     { label: 'Launch', onSelect: launch },
-    { label: count > 0 ? 'Fixes' : 'Details', onSelect: openDetails },
+    { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openDetails },
   ];
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
-
-  if (picking) {
-    return (
-      <div style={{ width: 'var(--tile)' }}
-        className="overflow-hidden rounded-tile border border-line-strong bg-surface p-2.5">
-        <div className="truncate font-display text-[0.82em] font-semibold leading-tight text-fg">
-          {entry.installed.name}
-        </div>
-        <ul className="mt-2 space-y-1.5">
-          {recipes.map((recipe, i) => (
-            <li key={recipe.id}>
-              <RecipeChoice gameId={id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe} autoFocus={i === 0} />
-            </li>
-          ))}
-        </ul>
-      </div>
-    );
-  }
 
   return (
     <div className="relative" style={{ width: 'var(--tile)' }}
@@ -220,8 +178,9 @@ function GameTile({ entry, onOpenRecipe, onLibraryChange }: {
   );
 }
 
-function GamesGrid({ games, onOpenRecipe, onLibraryChange }: {
+function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
   games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onOpenGameDetails: (entry: LibraryGame) => void;
   onLibraryChange: () => void;
 }) {
   const { ref, focusKey } = useFocusable({
@@ -236,7 +195,8 @@ function GamesGrid({ games, onOpenRecipe, onLibraryChange }: {
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry.installed)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} onOpenRecipe={onOpenRecipe} onLibraryChange={onLibraryChange} />
+            <GameTile entry={entry} onOpenRecipe={onOpenRecipe}
+              onOpenGameDetails={onOpenGameDetails} onLibraryChange={onLibraryChange} />
           </div>
         ))}
       </div>
@@ -280,8 +240,10 @@ function AddGameRow({
   const { ref: cancelRef, focused: cancelFocused } = useFocusable({ focusKey: ADD_CANCEL_FOCUS_KEY, onEnterPress: onCancel });
 
   // Move focus onto the name field the instant this row mounts (i.e. the instant a pick
-  // resolves) — otherwise focus is left stranded on the now-unmounted Add button, exactly the
-  // stranded-focus trap RecipeChoice's own autoFocus effect (above) documents and fixes.
+  // resolves) — otherwise focus is left stranded on the now-unmounted Add button. (The inline
+  // recipe picker used to hit the same trap and fix it the same way; it was removed when the
+  // per-game details screen replaced it, but the hazard is generic to any control that
+  // unmounts the thing holding focus.)
   useEffect(() => { setFocus(ADD_NAME_FOCUS_KEY); }, []);
 
   return (
@@ -326,9 +288,11 @@ function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: str
 
 export function Games({
   onOpenRecipe,
+  onOpenGameDetails,
   onBack,
 }: {
   onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onOpenGameDetails: (entry: LibraryGame) => void;
   onBack: () => void;
 }) {
   const [games, setGames] = useState<LibraryGame[] | null>(null);
@@ -469,7 +433,8 @@ export function Games({
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={games} onOpenRecipe={onOpenRecipe} onLibraryChange={loadLibrary} />
+            <GamesGrid games={games} onOpenRecipe={onOpenRecipe}
+              onOpenGameDetails={onOpenGameDetails} onLibraryChange={loadLibrary} />
           </div>
         )}
 

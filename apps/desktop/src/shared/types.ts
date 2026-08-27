@@ -253,6 +253,25 @@ export const KNOWN_STEP_KINDS = [
 ] as const;
 export type KnownStepKind = (typeof KNOWN_STEP_KINDS)[number];
 
+/** The categories THIS BUILD can render. Same contract as KNOWN_STEP_KINDS: the backend deploys
+ *  independently, so a newer category will reach an older binary. */
+export const KNOWN_RECIPE_CATEGORIES = ['fix', 'patch', 'mod'] as const;
+export type KnownRecipeCategory = (typeof KNOWN_RECIPE_CATEGORIES)[number];
+
+/** The one serialized artifact shape (apps/loadkit-catalog/lib/game-entry.ts emits exactly
+ *  this). `mutates` names EXISTING files the artifact modifies or replaces; absent/empty means
+ *  it only adds files. `undo` says how to reverse it. Both drive a visible destructive-change
+ *  warning — an artifact that rewrites the game's main executable must not look like one that
+ *  drops a DLL alongside it. */
+export interface ArtifactRef {
+  name: string;
+  originUrl: string;
+  sha256: string;
+  hostedUrl?: string;
+  mutates?: { path: string; condition?: string }[];
+  undo?: string;
+}
+
 export interface StepEntry {
   // Wire data from an independently-deployed service (apps/loadkit-catalog) — a literal union
   // here would assert a guarantee the network does not make. Compare against KNOWN_STEP_KINDS
@@ -280,14 +299,14 @@ export interface StepEntry {
   settingValue?: string;
   deckSetting?: string;
   deckValue?: string;
-  artifact?: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+  artifact?: ArtifactRef;
   artifactDest?: string;
   protonSetting?: string;
   manualText?: string;
   /** A Windows helper EXE that must be run inside the game's Proton prefix — the same
    *  serialized artifact shape `artifact` uses. No apply-engine exists yet; this renders as
    *  instructions, including the sha256, since a user is about to run a downloaded binary. */
-  prefixExecArtifact?: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+  prefixExecArtifact?: ArtifactRef;
   prefixExecArgs?: string;
   prefixExecWorkingDir?: string;
   // prefix-dependency: a Winetricks/Protontricks verb install, NOT an Artifact (see
@@ -307,7 +326,15 @@ export interface StepEntry {
 export interface RecipeEntry {
   id: string;
   title: string;
-  problem: string;
+  /** fix | patch | mod. Wire data — a literal union here would assert a guarantee the network
+   *  does not make, exactly as with StepEntry.kind. Compare against KNOWN_RECIPE_CATEGORIES at
+   *  render time; an unrecognized category must still RENDER (as "needs a newer version"),
+   *  never be dropped, or a user is left believing they have seen everything that applies. */
+  category: string;
+  /** standard | drm-adjacent. Wire data — same reasoning as `category`. Drives the risk badge. */
+  riskClass: string;
+  /** Present for a `fix`; absent for a patch or mod, which have no symptom to state. */
+  problem?: string;
   /** Plain text extracted from the Lexical rich-text fields, paragraphs joined by "\n\n".
    *  caveatsText is REQUIRED product behavior: a recipe must tell the user what it does NOT
    *  fix before they follow it. prerequisitesText is what must already be true before ANY

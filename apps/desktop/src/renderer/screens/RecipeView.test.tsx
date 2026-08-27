@@ -27,6 +27,8 @@ beforeEach(() => {
 const recipe = {
   id: 'ds-stutter',
   title: 'Fix traversal stutter',
+  category: 'fix',
+  riskClass: 'standard',
   problem: 'Stutters when moving between rooms',
   steps: [
     { kind: 'launch-option' as const, launchOption: '-someflag', note: 'why this helps' },

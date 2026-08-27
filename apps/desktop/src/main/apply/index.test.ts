@@ -42,6 +42,8 @@ const artifactStep = (overrides: Partial<StepEntry> = {}): StepEntry => ({
 const recipe = (overrides: Partial<RecipeEntry> = {}): RecipeEntry => ({
   id: 'r1',
   title: 'Fix stutter',
+  category: 'fix',
+  riskClass: 'standard',
   problem: 'Stutter on launch',
   introText: 'This fixes the stutter people see on launch.',
   steps: [configStep()],
