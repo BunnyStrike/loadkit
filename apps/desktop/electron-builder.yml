@@ -28,7 +28,19 @@ publish:
 # ~/.var/app/com.heroicgameslauncher.hgl/... which is what would have made a
 # research-derived Epic scanner find nothing. Accepted cost: no Flathub.
 linux: { target: [AppImage], category: Game }
-mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games }
+# HARDENED RUNTIME pinned on — notarization REQUIRES it ("Enable the Hardened Runtime
+# capability for your app and command line targets", Apple's notarization requirements,
+# read 2026-08-26). electron-builder v26.15.3 already defaults it on for non-MAS builds
+# (MacTargetHelper.js: `hardenedRuntime !== false`), but this is a security posture worth
+# asserting rather than inheriting.
+# Deliberately NO build/entitlements.mac.plist: electron-builder's default template grants
+# exactly Electron's three needs (allow-jit, allow-unsigned-executable-memory,
+# disable-library-validation) and forking it would freeze them — a future Electron needing a
+# fourth would get it upstream while our copy silently did not.
+# The Hardened Runtime does NOT sandbox the filesystem or restrict spawning `brew`/`open`, so
+# it does not fight what Loadkit does. Notarization still needs a paid Developer ID cert;
+# see docs/research/2026-08-26-loadkit-macos-notarization.md for why that is deferred.
+mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games, hardenedRuntime: true }
 # PER-USER, NO ELEVATION — pinned 2026-08-22 (LOAD-16 research). These are v26.15.3's
 # defaults (verified in app-builder-lib's installed source: oneClick = `!== false`,
 # perMachine = `=== true`; the NSIS template emits `RequestExecutionLevel user` for
