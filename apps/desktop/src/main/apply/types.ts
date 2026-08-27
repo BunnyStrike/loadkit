@@ -26,6 +26,18 @@ export type PlannedChange =
       targetPath: string;
       artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
       summary: string;
+    }
+  | {
+      /** A hash-verified archive extracted into a directory. `targetPath` is the DESTINATION
+       *  DIRECTORY, not a file — unlike every other kind, one change writes many paths, and
+       *  which paths cannot be known until the archive is downloaded. That is why writeArchive
+       *  reports its backups through a callback instead of the caller pre-computing them.
+       *  Extraction is not execution: see archive.ts. */
+      kind: 'archive';
+      stepIndex: number;
+      targetPath: string;
+      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      summary: string;
     };
 
 /** The pre-change bytes of one file the apply engine is about to overwrite, captured so

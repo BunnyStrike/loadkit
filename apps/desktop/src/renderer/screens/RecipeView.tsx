@@ -87,6 +87,32 @@ function UnknownStepPlaceholder({ kind }: { kind: string }) {
 
 /** Renders ONE step's payload. Every action the user takes comes from here — prose fields
  *  never restate a step, so this is the only place instructions are displayed. */
+/** Renders the destructive-change warning for an artifact that MODIFIES or REPLACES existing
+ *  files, rather than only adding new ones. Deliberately given the same visual weight as the
+ *  firmware warning: "drops a DLL next to the game" and "rewrites the game's main executable"
+ *  are not the same act and must not look the same.
+ *
+ *  An empty/absent `mutates` renders nothing — an empty warning is worse than none, because it
+ *  looks like the check ran and found something. */
+function MutatesWarning({ artifact }: { artifact?: StepEntry['artifact'] }) {
+  const mutates = artifact?.mutates ?? [];
+  if (mutates.length === 0) return null;
+  return (
+    <div className={`mt-1.5 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-2.5 text-[0.8em] ${WARN}`}>
+      <div className="font-semibold">This changes files the game already has:</div>
+      <ul className="mt-1 space-y-0.5">
+        {mutates.map((m, i) => (
+          <li key={i} className="font-mono text-[0.95em]">
+            {m.path}
+            {m.condition ? <span className="font-sans opacity-80"> — {m.condition}</span> : null}
+          </li>
+        ))}
+      </ul>
+      {artifact?.undo ? <div className="mt-1.5 font-sans">Undo: {artifact.undo}</div> : null}
+    </div>
+  );
+}
+
 function StepBody({ step }: { step: StepEntry }) {
   if (!(KNOWN_STEP_KINDS as readonly string[]).includes(step.kind)) {
     return <UnknownStepPlaceholder kind={step.kind} />;
@@ -142,6 +168,22 @@ function StepBody({ step }: { step: StepEntry }) {
           {/* The hash is shown so the user can verify what they downloaded before running it. */}
           <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.artifact?.sha256}</div>
           {step.artifactDest ? <div className="text-[0.78em] text-muted">→ {step.artifactDest}</div> : null}
+          <MutatesWarning artifact={step.artifact} />
+        </div>
+      );
+    case 'archive':
+      return (
+        <div className="text-[0.88em]">
+          <div className="text-fg">{step.artifact?.name}</div>
+          <a href={step.artifact?.originUrl} className="text-info underline">{step.artifact?.originUrl}</a>
+          {/* Shown for the same reason as on `artifact`: the user can verify what was downloaded.
+              Loadkit checks this hash itself before a single byte is extracted, but printing it
+              lets someone who applies the step by hand do the same. */}
+          <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.artifact?.sha256}</div>
+          <div className="text-[0.78em] text-muted">
+            extracted into {step.artifactDest && step.artifactDest !== '.' ? step.artifactDest : 'the game folder'}
+          </div>
+          <MutatesWarning artifact={step.artifact} />
         </div>
       );
     case 'proton-setting':
@@ -199,6 +241,7 @@ function StepBody({ step }: { step: StepEntry }) {
           {step.prefixExecArgs ? <div className="mt-1 font-mono text-[0.78em] text-muted">args: {step.prefixExecArgs}</div> : null}
           {step.prefixExecWorkingDir ? <div className="text-[0.78em] text-muted">in: {step.prefixExecWorkingDir}</div> : null}
           <div className={`mt-1.5 text-[0.8em] ${WARN}`}>Runs inside the game&apos;s Proton prefix, not on the host system.</div>
+          <MutatesWarning artifact={step.prefixExecArtifact} />
         </div>
       );
     default:

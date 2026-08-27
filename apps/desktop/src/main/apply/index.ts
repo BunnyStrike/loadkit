@@ -1,5 +1,6 @@
 import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
+import { planArchive, writeArchive } from './archive';
 import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
 import type { FileBackup, MachineFacts, PlannedChange, RecipeEntry } from './types';
 
@@ -84,7 +85,9 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
         ? planConfigEdit(step, stepIndex, facts, overlayDeps)
         : step.kind === 'artifact'
           ? planArtifact(step, stepIndex, facts)
-          : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
+          : step.kind === 'archive'
+            ? planArchive(step, stepIndex, facts)
+            : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
 
     if (result.status === 'planned') {
       planned.push(result.change);
@@ -126,16 +129,40 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
   // Unique target paths, first-seen order — two planned changes could in principle target the
   // same file, and it must be backed up only once (a second backup would just capture the
   // first change's own output, not the true original).
-  const targetPaths = [...new Set(planned.map((c) => c.targetPath))];
-  const backups: FileBackup[] = targetPaths.map((path) => {
+  //
+  // `archive` is excluded here and backs up through the callback below instead: its targetPath is
+  // a DIRECTORY, and the files it will write are unknowable until the archive has been
+  // downloaded and verified. Backing up a directory path would record nothing useful and would
+  // make revert try to restore a directory as a file.
+  const backups: FileBackup[] = [];
+  const recordBackup = (b: FileBackup) => {
+    // First-seen wins, for the same reason as the dedupe above: a second backup of a path an
+    // earlier change already wrote would capture that change's OUTPUT as if it were the original.
+    if (!backups.some((existing) => existing.path === b.path)) backups.push(b);
+  };
+  for (const path of new Set(planned.filter((c) => c.kind !== 'archive').map((c) => c.targetPath))) {
     const bytes = deps.exists(path) ? deps.readFileBytes(path) : null;
-    return { path, base64: bytes ? bytes.toString('base64') : null };
-  });
+    recordBackup({ path, base64: bytes ? bytes.toString('base64') : null });
+  }
 
   try {
     for (const change of planned) {
       if (change.kind === 'config-edit') {
         writeConfigEdit(change, { writeFile: deps.writeFile });
+      } else if (change.kind === 'archive') {
+        // Backups arrive through `recordBackup` as the extraction discovers them, each one
+        // BEFORE the file it protects is written — so a failure here, or in any LATER step,
+        // still restores everything this extraction touched. That is what preserves the
+        // all-or-nothing guarantee across a step whose footprint is not known in advance.
+        await writeArchive(change, {
+          fetch: deps.fetch,
+          sha256: deps.sha256,
+          writeFile: deps.writeFileBytes,
+          readFileBytes: deps.readFileBytes,
+          exists: deps.exists,
+          mkdirSync: deps.mkdirSync,
+          rename: deps.rename,
+        }, recordBackup);
       } else {
         await writeArtifact(change, {
           fetch: deps.fetch,

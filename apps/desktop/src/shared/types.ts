@@ -249,7 +249,7 @@ export interface ResolvedAsset {
 export const KNOWN_STEP_KINDS = [
   'launch-option', 'config-edit', 'game-setting', 'deck-performance-setting',
   'artifact', 'proton-setting', 'manual', 'prefix-exec',
-  'prefix-dependency', 'firmware-setting',
+  'prefix-dependency', 'firmware-setting', 'archive',
 ] as const;
 export type KnownStepKind = (typeof KNOWN_STEP_KINDS)[number];
 

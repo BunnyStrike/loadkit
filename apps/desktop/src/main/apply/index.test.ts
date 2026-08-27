@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { deflateRawSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps } from './index';
 import { hashSteps } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
@@ -355,5 +357,144 @@ describe('recipeApplyStatus', () => {
 
     const proseChangedRec = recipe({ introText: 'Totally different prose, same steps.' });
     expect(recipeApplyStatus(proseChangedRec, deps)).toEqual({ applied: true, updatedUpstream: false });
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// archive steps — the all-or-nothing guarantee across a step whose footprint is unknowable
+// until the archive has been downloaded. Spec: docs/superpowers/specs/2026-08-26-loadkit-
+// patches-and-mods-design.md, and the "verified-archive extraction" ticket.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+
+function buildZip(entries: { name: string; data: Buffer }[]): Buffer {
+  const locals: Buffer[] = []; const centrals: Buffer[] = []; let offset = 0;
+  for (const e of entries) {
+    const body = deflateRawSync(e.data);
+    const name = Buffer.from(e.name, 'utf8');
+    const lfh = Buffer.alloc(30);
+    lfh.writeUInt32LE(0x04034b50, 0); lfh.writeUInt16LE(20, 4); lfh.writeUInt16LE(8, 8);
+    lfh.writeUInt32LE(body.length, 18); lfh.writeUInt32LE(e.data.length, 22);
+    lfh.writeUInt16LE(name.length, 26);
+    locals.push(lfh, name, body);
+    const cd = Buffer.alloc(46);
+    cd.writeUInt32LE(0x02014b50, 0); cd.writeUInt16LE(20, 4); cd.writeUInt16LE(20, 6);
+    cd.writeUInt16LE(8, 10); cd.writeUInt32LE(body.length, 20); cd.writeUInt32LE(e.data.length, 24);
+    cd.writeUInt16LE(name.length, 28); cd.writeUInt32LE(offset, 42);
+    centrals.push(cd, name);
+    offset += lfh.length + name.length + body.length;
+  }
+  const localBuf = Buffer.concat(locals); const cdBuf = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12); eocd.writeUInt32LE(localBuf.length, 16);
+  return Buffer.concat([localBuf, cdBuf, eocd]);
+}
+
+const MP_ZIP = buildZip([
+  { name: 'dinput8.dll', data: Buffer.from('MZ-marker') },
+  { name: 'MarkerPatch.ini', data: Buffer.from('CheckLAAPatch = 0\n') },
+]);
+const MP_SHA = createHash('sha256').update(MP_ZIP).digest('hex');
+
+const archiveStep = (overrides: Partial<StepEntry> = {}): StepEntry => ({
+  kind: 'archive',
+  artifact: { name: 'MarkerPatch', originUrl: 'https://origin.example/mp.zip', sha256: MP_SHA },
+  ...overrides,
+});
+
+/** The fake disk's shared `sha256` returns a fixed value for the artifact tests; an archive needs
+ *  a real digest, and a real fetch of the zip bytes. */
+function archiveDisk(files: Record<string, string> = {}) {
+  const disk = fakeDisk(files);
+  disk.fetch = vi.fn(async (url: string) => ({
+    ok: true, status: 200, url,
+    arrayBuffer: async () => MP_ZIP.buffer.slice(MP_ZIP.byteOffset, MP_ZIP.byteOffset + MP_ZIP.length) as ArrayBuffer,
+  }));
+  disk.sha256 = vi.fn((b: Buffer) => createHash('sha256').update(b).digest('hex'));
+  return disk;
+}
+
+describe('applyRecipe — archive steps', () => {
+  it('extracts the archive into the install dir and journals it', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    const result = await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    expect(result.ok).toBe(true);
+    expect(disk.map.get('/games/foo/dinput8.dll')!.toString()).toBe('MZ-marker');
+    expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('CheckLAAPatch = 0\n');
+  });
+
+  it('revert removes every file the archive created', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    expect(disk.map.has('/games/foo/dinput8.dll')).toBe(true);
+
+    await revertRecipe('r1', deps);
+    expect(disk.map.has('/games/foo/dinput8.dll')).toBe(false);
+    expect(disk.map.has('/games/foo/MarkerPatch.ini')).toBe(false);
+  });
+
+  it('revert restores a file the archive OVERWROTE, byte-identical', async () => {
+    const disk = archiveDisk({ '/games/foo/MarkerPatch.ini': 'MY OWN SETTINGS' });
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('CheckLAAPatch = 0\n');
+
+    await revertRecipe('r1', deps);
+    expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('MY OWN SETTINGS');
+  });
+
+  // THE atomicity case this whole design exists for. An archive extracts many files, and its
+  // footprint is not known until it is downloaded — so a failure in a LATER step must still undo
+  // every one of them. Without the backup callback, these files would be stranded on disk while
+  // applyRecipe reported failure.
+  it('a failure in a LATER step rolls back the whole extraction', async () => {
+    const disk = archiveDisk({ '/games/foo/MarkerPatch.ini': 'ORIGINAL' });
+    let calls = 0;
+    const deps = makeDeps(disk, {
+      // The archive fetch succeeds; the second (artifact) step's fetch throws.
+      fetch: vi.fn(async (url: string) => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            ok: true, status: 200, url,
+            arrayBuffer: async () => MP_ZIP.buffer.slice(MP_ZIP.byteOffset, MP_ZIP.byteOffset + MP_ZIP.length) as ArrayBuffer,
+          };
+        }
+        throw new Error('network died');
+      }),
+      sha256: vi.fn((b: Buffer) => createHash('sha256').update(b).digest('hex')),
+    });
+
+    const result = await applyRecipe(
+      recipe({ steps: [archiveStep(), artifactStep()] }), facts, deps,
+    );
+    expect(result.ok).toBe(false);
+
+    // Created file removed, overwritten file restored to its ORIGINAL bytes.
+    expect(disk.map.has('/games/foo/dinput8.dll')).toBe(false);
+    expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('ORIGINAL');
+  });
+
+  it('a refused archive dest aborts before anything is fetched or written', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    const result = await applyRecipe(
+      recipe({ steps: [archiveStep({ artifactDest: '../../etc' })] }), facts, deps,
+    );
+    expect(result.ok).toBe(false);
+    expect(disk.fetch).not.toHaveBeenCalled();
+    expect(disk.map.has('/games/foo/dinput8.dll')).toBe(false);
+  });
+
+  it('a sha256 mismatch leaves the install dir untouched', async () => {
+    const disk = archiveDisk({ '/games/foo/MarkerPatch.ini': 'ORIGINAL' });
+    const deps = makeDeps(disk, { sha256: vi.fn(() => 'not-the-right-hash') });
+    const result = await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    expect(result.ok).toBe(false);
+    expect(disk.map.has('/games/foo/dinput8.dll')).toBe(false);
+    expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('ORIGINAL');
   });
 });
