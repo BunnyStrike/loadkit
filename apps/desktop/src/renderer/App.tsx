@@ -19,6 +19,8 @@ import { Account } from './screens/Account';
 import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
 import { GameDetails } from './screens/GameDetails';
+import { PreLaunch } from './screens/PreLaunch';
+import { resolvePendingForLaunch } from './lib/prelaunch';
 import { MinecraftRoute } from './screens/Minecraft';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
@@ -39,6 +41,7 @@ type Route =
   // and send Back to a stale screen.
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
   | { name: 'game-details'; entry: LibraryGame }
+  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[] }
   | { name: 'minecraft' };
 
 export function App() {
@@ -60,6 +63,36 @@ export function App() {
   const [session, setSession] = useAtom(sessionAtom);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
+
+  /** Actually start the game. The only place launchGame is called from the library path, so the
+   *  tile keeps rendering its own inline failure hint from what this resolves. */
+  const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+    if (!window.loadkit?.launchGame) return { ok: false };
+    try {
+      return await window.loadkit.launchGame(entry.installed);
+    } catch {
+      return { ok: false };
+    }
+  }, []);
+
+  /** THE PRE-LAUNCH POLICY, deliberately in one place rather than duplicated at each call site.
+   *
+   *  Shows the interstitial only when Loadkit knows about applicable fixes the user has neither
+   *  applied nor dismissed. EVERY failure path launches: a missing IPC, a throwing journal read,
+   *  a rejected status call. The interstitial is a courtesy and must never be able to stop
+   *  someone playing a game they own.
+   *
+   *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
+   *  not show its "Couldn't launch" hint. */
+  const requestLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+    const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
+    const pending = await resolvePendingForLaunch(
+      entry.applicableRecipes ?? [], gameKey, window.loadkit?.recipeApplyStatus,
+    );
+    if (pending.length === 0) return doLaunch(entry);
+    setRoute({ name: 'pre-launch', entry, pending });
+    return { ok: true };
+  }, [doLaunch]);
 
   const refreshLibrary = useCallback(() => {
     window.loadkit.getLibrary().then((l) => { setFavorites(l.favorites); setRecent(l.recent); }).catch(() => {});
@@ -226,15 +259,25 @@ export function App() {
         {route.name === 'games' && (
           <Games onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
             onOpenGameDetails={(entry) => setRoute({ name: 'game-details', entry })}
+            onLaunch={requestLaunch}
             onBack={() => setRoute({ name: 'library' })} />
         )}
         {route.name === 'game-details' && (
           <GameDetails entry={route.entry}
             onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry })}
-            onLaunch={(entry) => { window.loadkit?.launchGame?.(entry.installed).catch(() => {}); }}
+            // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
+            // might not know these fixes exist", and on this screen the user is looking straight
+            // at them. Prompting here would be nagging, not helping.
+            onLaunch={(entry) => { void doLaunch(entry); }}
             onBack={() => setRoute({ name: 'games' })} />
         )}
         {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
+        {route.name === 'pre-launch' && (
+          <PreLaunch entry={route.entry} pending={route.pending}
+            onPlay={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
+            onDismissed={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
+            onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry })} />
+        )}
         {route.name === 'recipe' && (
           // Back returns where the user actually came from. Always routing to `games` would
           // silently discard the game-details screen they opened this recipe from, which reads

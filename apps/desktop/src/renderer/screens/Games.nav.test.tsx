@@ -28,7 +28,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     (window as any).loadkit = {
       getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Control', 1)]),
     };
-    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onBack={vi.fn()} />);
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
     // If GameTile's useFocusScroll wiring threw during the real onFocus callback, this focus
     // resolution would never land (and/or the render would blow up) — reaching a real
     // `.is-focused` tile is the proof the centering path is safe under jsdom, same as

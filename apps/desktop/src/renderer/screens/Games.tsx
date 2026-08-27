@@ -39,9 +39,10 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
+function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: LibraryGame) => void;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
@@ -70,17 +71,19 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
     onOpenGameDetails(entry);
   };
 
-  // Primary activation: launch, mirroring FeaturedHero's onPrimaryPress (screens/Games.tsx was
-  // recipe-only before Task 3 wired a real launcher). `window.loadkit.launchGame` never throws
-  // (see LoadkitApi.launchGame's contract) — it resolves `{ok:false, reason}` on an unsupported
-  // store or a failed shell.openExternal — but the `.catch` is kept anyway as a last-resort guard
-  // so a launch attempt can never crash the tile. A failed/unsupported launch degrades quietly: a
-  // small inline hint, not a dialog or a thrown error.
+  // Primary activation: ask the app to launch. The tile no longer calls `launchGame` itself —
+  // App.requestLaunch owns the pre-launch policy (does this game have fixes the user has neither
+  // applied nor dismissed?) so that decision lives in ONE place rather than being duplicated at
+  // every launch site. When it routes to the interstitial it resolves `{ok:true}`, because
+  // nothing failed and the tile must not show a failure hint for it.
+  //
+  // The hint itself is unchanged: a failed or unsupported launch still degrades quietly to a
+  // small inline line, never a dialog or a thrown error. The `.catch` stays as a last-resort
+  // guard so a launch attempt can never crash the tile.
   const [launchHint, setLaunchHint] = useState<string | null>(null);
   const launch = () => {
     setLaunchHint(null);
-    if (!window.loadkit?.launchGame) return;
-    window.loadkit.launchGame(entry.installed)
+    onLaunch(entry)
       .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); })
       .catch(() => setLaunchHint("Couldn't launch"));
   };
@@ -178,9 +181,10 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
   );
 }
 
-function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLibraryChange }: {
+function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: LibraryGame) => void;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onLibraryChange: () => void;
 }) {
   const { ref, focusKey } = useFocusable({
@@ -196,7 +200,8 @@ function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLibraryChange }: 
           <div key={compositeId(entry.installed)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
             <GameTile entry={entry} onOpenRecipe={onOpenRecipe}
-              onOpenGameDetails={onOpenGameDetails} onLibraryChange={onLibraryChange} />
+              onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
+              onLibraryChange={onLibraryChange} />
           </div>
         ))}
       </div>
@@ -289,10 +294,12 @@ function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: str
 export function Games({
   onOpenRecipe,
   onOpenGameDetails,
+  onLaunch,
   onBack,
 }: {
   onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: LibraryGame) => void;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onBack: () => void;
 }) {
   const [games, setGames] = useState<LibraryGame[] | null>(null);
@@ -434,7 +441,8 @@ export function Games({
         ) : (
           <div className="mt-8">
             <GamesGrid games={games} onOpenRecipe={onOpenRecipe}
-              onOpenGameDetails={onOpenGameDetails} onLibraryChange={loadLibrary} />
+              onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
+              onLibraryChange={loadLibrary} />
           </div>
         )}
 
