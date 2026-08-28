@@ -1151,6 +1151,10 @@ else {
     // Losing updates is bad; losing the only input device is far worse.
     const lastVersionPath = join(app.getPath('userData'), 'last-version.json');
     let updater: UpdaterHandle | undefined;
+    // Set once the snapshot handler is registered; called from the updater's emit so the file
+    // never sits stale on the field a broken updater is diagnosed from.
+    let onUpdateStatusChange: (() => void) | undefined;
+    let lastRendererPayload: unknown;
     try {
       // The diagnostics adapter is passed IN rather than assigned here: initUpdater attaches it
       // as its own first statement, before the checkForUpdates() that logs "Checking for update"
@@ -1182,6 +1186,8 @@ else {
         },
         emit: (status) => {
           for (const w of BrowserWindow.getAllWindows()) w.webContents.send('loadkit:updateStatus', status);
+          // Keep the diagnostics snapshot honest about update state — see onUpdateStatusChange.
+          onUpdateStatusChange?.();
         },
         log: (message, err) => {
           console.warn(message, err);
@@ -1203,6 +1209,15 @@ else {
     // Never throws and never blocks the renderer on failure: this is an observability aid, and an
     // app that dies because it could not write its own debug file would be a poor trade.
     ipcMain.handle('loadkit:writeDiagnosticsSnapshot', (_e, renderer: unknown) => {
+      // Cached so main can REWRITE the snapshot later without the renderer asking again. Without
+      // this the file froze at launch+0.7s showing `lastCheck: "checking"` forever — the single
+      // field a broken updater is diagnosed from, permanently stale, because the renderer had no
+      // reason to write again. Found by reading the first snapshot this feature ever produced.
+      lastRendererPayload = renderer;
+      return writeSnapshot(renderer);
+    });
+
+    const writeSnapshot = (renderer: unknown): { path: string } | null => {
       try {
         const p = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
         const r = (renderer ?? {}) as { display?: unknown; input?: unknown };
@@ -1242,7 +1257,14 @@ else {
         console.warn('[loadkit] could not write diagnostics snapshot', err);
         return null;
       }
-    });
+    };
+
+    // Re-write whenever the UPDATER's state changes. That state lives in main and changes long
+    // after the renderer's last write — a check that resolves (or fails) 30s in must not leave
+    // the file claiming "checking".
+    onUpdateStatusChange = () => {
+      if (lastRendererPayload !== undefined) writeSnapshot(lastRendererPayload);
+    };
 
     ipcMain.handle('loadkit:getAppInfo', () => ({
       version: app.getVersion(),
