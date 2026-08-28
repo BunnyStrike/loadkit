@@ -35,6 +35,7 @@ const baseApi: LoadkitApi = {
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
+  writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),
   pickGameExecutable: () => ipcRenderer.invoke('loadkit:pickGameExecutable'),
   addManualGame: (input) => ipcRenderer.invoke('loadkit:addManualGame', input),

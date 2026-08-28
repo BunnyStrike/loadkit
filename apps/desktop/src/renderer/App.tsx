@@ -3,7 +3,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry, GlyphFamily, LibraryGame, RecipeEntry, Session, UpdateStatus } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
-import { platformAtom, modalityAtom, displayModeAtom, applyDomAttrs } from './input/inputMode';
+import { platformAtom, modalityAtom, displayModeAtom, manualModeAtom, applyDomAttrs } from './input/inputMode';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
 import { presentationAtom } from './lib/presentation';
@@ -59,6 +59,8 @@ export function App() {
   const setPresentation = useSetAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
   const mode = useAtomValue(displayModeAtom);
+  // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
+  const manual = useAtomValue(manualModeAtom);
   const theme = useAtomValue(themeAtom);
   const [session, setSession] = useAtom(sessionAtom);
   const [favorites, setFavorites] = useState<string[]>([]);
@@ -161,6 +163,50 @@ export function App() {
       if (raf) cancelAnimationFrame(raf);
     };
   }, [mode]);
+
+  // Write the diagnostics snapshot. This is the file that makes a remote diagnosis possible —
+  // see DiagnosticsSnapshot in shared/types.ts for the two bugs that were undiagnosable without
+  // it. It records what the RENDERER resolved (mode, ui-scale, viewport, gamepads), which is
+  // exactly the half that cannot be inferred from outside the process.
+  //
+  // Re-written whenever those inputs change rather than on a timer: a snapshot is only useful if
+  // it describes the app as it is now, and a timer would either lag reality or churn the disk.
+  useEffect(() => {
+    const write = () => {
+      const api = window.loadkit?.writeDiagnosticsSnapshot;
+      if (!api) return;
+      const pads = typeof navigator?.getGamepads === 'function'
+        ? [...navigator.getGamepads()].filter((p): p is Gamepad => !!p)
+          .map((p) => ({ index: p.index, id: p.id, connected: p.connected }))
+        : [];
+      const scaleVar = shellRef.current
+        ? getComputedStyle(shellRef.current).getPropertyValue('--ui-scale').trim()
+        : '';
+      void api({
+        display: {
+          mode,
+          manualMode: manual,
+          uiScale: Number(scaleVar) || uiScale(window.innerWidth, window.innerHeight, mode),
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          devicePixelRatio: window.devicePixelRatio,
+        },
+        input: { modality, gamepads: pads },
+      }).catch(() => {
+        // Observability must never break the app it observes.
+      });
+    };
+    write();
+    // Gamepad connect/disconnect changes the most interesting field here, so capture both.
+    window.addEventListener('gamepadconnected', write);
+    window.addEventListener('gamepaddisconnected', write);
+    window.addEventListener('resize', write);
+    return () => {
+      window.removeEventListener('gamepadconnected', write);
+      window.removeEventListener('gamepaddisconnected', write);
+      window.removeEventListener('resize', write);
+    };
+  }, [mode, manual, modality]);
   useEffect(() => {
     // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
     // filter isTrusted — this must catch both a real hardware Escape and InputBridge's

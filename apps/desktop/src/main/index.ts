@@ -1197,6 +1197,53 @@ else {
     // `updater` is undefined when initUpdater threw (see the try/catch above) — report that as a
     // FAILED check rather than "never", because it is a real failure and hiding it is how the
     // 2026-08-28 investigation lost two hours.
+    // Writes userData/diagnostics-snapshot.json — the file that makes a remote diagnosis
+    // possible at all. See DiagnosticsSnapshot in shared/types.ts for why this exists.
+    //
+    // Never throws and never blocks the renderer on failure: this is an observability aid, and an
+    // app that dies because it could not write its own debug file would be a poor trade.
+    ipcMain.handle('loadkit:writeDiagnosticsSnapshot', (_e, renderer: unknown) => {
+      try {
+        const p = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+        const r = (renderer ?? {}) as { display?: unknown; input?: unknown };
+        const snapshot = {
+          writtenAt: new Date().toISOString(),
+          app: { version: app.getVersion(), packaged: app.isPackaged },
+          platform: {
+            os: p.os,
+            isSteamDeck: p.isSteamDeck,
+            isGameMode: p.isGameMode,
+            deviceClass: p.deviceClass,
+            screen: p.screen,
+            // The raw inputs the detection is derived from, so a wrong answer is traceable to
+            // its cause rather than just being wrong. XDG_CURRENT_DESKTOP in particular is
+            // unreadable from outside the process on this device.
+            env: {
+              xdgCurrentDesktop: process.env.XDG_CURRENT_DESKTOP,
+              display: process.env.DISPLAY,
+              waylandDisplay: process.env.WAYLAND_DISPLAY,
+              isAppImage: Boolean(process.env.APPIMAGE),
+            },
+          },
+          display: r.display,
+          input: r.input,
+          update: {
+            status: updater?.getStatus() ?? { kind: 'idle' },
+            lastCheck: updater?.getLastCheck() ?? { state: 'failed', detail: 'updater not started' },
+          },
+        };
+        const out = join(app.getPath('userData'), 'diagnostics-snapshot.json');
+        // temp+rename so a reader never sees a half-written file.
+        const tmp = `${out}.tmp`;
+        writeFileSync(tmp, JSON.stringify(snapshot, null, 2));
+        renameSync(tmp, out);
+        return { path: out };
+      } catch (err) {
+        console.warn('[loadkit] could not write diagnostics snapshot', err);
+        return null;
+      }
+    });
+
     ipcMain.handle('loadkit:getAppInfo', () => ({
       version: app.getVersion(),
       updateStatus: updater?.getStatus() ?? { kind: 'idle' },

@@ -83,6 +83,11 @@ export interface LoadkitApi {
    *  from the TopBar's status subscription: the TopBar stays quiet about failures (an offline
    *  device must look normal), while Settings tells the truth to someone who went looking. */
   getAppInfo(): Promise<AppInfo>;
+  /** Renderer-side facts; main merges its own and writes the snapshot file. Fire-and-forget. */
+  writeDiagnosticsSnapshot(renderer: {
+    display: DiagnosticsSnapshot['display'];
+    input: DiagnosticsSnapshot['input'];
+  }): Promise<{ path: string } | null>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;
@@ -379,6 +384,52 @@ export interface LibraryGame {
 /** What the update system wants to say to the user, if anything. `idle` renders nothing.
  *  There is deliberately no error variant - a failed check or download is logged and
  *  otherwise invisible, because an offline device must look completely normal. */
+/** Everything an agent or operator needs to explain what the app is doing, written to
+ *  `userData/diagnostics-snapshot.json` so it can be read with `cat` over SSH.
+ *
+ *  WHY THIS EXISTS. On 2026-08-28 two bugs on the Steam Machine (the UI rendering far too small,
+ *  and "no controller detected" while a controller was in use) could not be diagnosed remotely at
+ *  all. A GUI app launched over SSH into a gamescope session is not displayed; SSH port forwarding
+ *  to that device does not work, so the CDP technique was unavailable; `/proc/<pid>/environ` is
+ *  unreadable; and the updater's only log sink is a diagnostics endpoint with no token configured.
+ *  Every question — what display mode did it resolve? what ui-scale? does the renderer see the
+ *  gamepad? — was unanswerable, and two wrong conclusions were published as a result.
+ *
+ *  So: the app writes down what it believes, and that file is the answer. It is deliberately a
+ *  FILE and not a log stream — a snapshot of current state is what a diagnosis needs, and it
+ *  cannot fill a disk. */
+export interface DiagnosticsSnapshot {
+  writtenAt: string;
+  app: { version: string; packaged: boolean };
+  /** What main detected. `isGameMode` comes from XDG_CURRENT_DESKTOP === 'gamescope', which is
+   *  exactly the value that is unreadable from outside the process. */
+  platform: {
+    os: string;
+    isSteamDeck: boolean;
+    isGameMode: boolean;
+    deviceClass: string;
+    screen: { width: number; height: number };
+    /** The raw env the detection is derived from, so a wrong answer is traceable to its input. */
+    env: { xdgCurrentDesktop?: string; display?: string; waylandDisplay?: string; isAppImage: boolean };
+  };
+  /** What the RENDERER resolved — the numbers that actually decide how big the UI looks. */
+  display: {
+    mode: string;
+    manualMode: string;
+    uiScale: number;
+    innerWidth: number;
+    innerHeight: number;
+    devicePixelRatio: number;
+  };
+  input: {
+    modality: string;
+    /** Straight from navigator.getGamepads(). If this is empty while a pad is plugged in, the
+     *  problem is upstream of our UI and the "no controller" hint is telling the truth. */
+    gamepads: { index: number; id: string; connected: boolean }[];
+  };
+  update: { status: UpdateStatus; lastCheck: AppInfo['lastCheck'] };
+}
+
 /** What Settings shows about this build. `lastCheck.state` is the only place a FAILED update
  *  check is visible anywhere in the product — see updater/index.ts's LastCheck. */
 export interface AppInfo {
