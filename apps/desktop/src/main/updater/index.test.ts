@@ -34,6 +34,7 @@ function harness(over: Partial<Parameters<typeof initUpdater>[0]> = {}) {
     writeLastSeen: (v) => { written.push(v); },
     emit: (s) => { emitted.push(s); },
     log: () => {},
+    now: () => '2026-08-28T00:00:00.000Z',
     ...over,
   });
   return { autoUpdater, emitted, written, handle };
@@ -106,7 +107,7 @@ describe('initUpdater', () => {
     const handle = initUpdater({
       autoUpdater, logger: noopLogger(), platform: 'linux', currentVersion: '0.2.0',
       readLastSeen: () => '0.2.0', writeLastSeen: () => {},
-      emit: () => {}, log: () => {},
+      emit: () => {}, log: () => {}, now: () => '2026-08-28T00:00:00.000Z',
     });
     await new Promise((r) => setImmediate(r));
     expect(handle.getStatus()).toEqual({ kind: 'idle' });
@@ -131,8 +132,70 @@ describe('initUpdater', () => {
       logger: { debug() {}, info: (m) => { lines.push(String(m)); }, warn() {}, error() {} },
       platform: 'linux', currentVersion: '0.2.0',
       readLastSeen: () => '0.2.0', writeLastSeen: () => {},
-      emit: () => {}, log: () => {},
+      emit: () => {}, log: () => {}, now: () => '2026-08-28T00:00:00.000Z',
     });
     expect(lines).toEqual(['Checking for update']);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// lastCheck. A broken updater was completely undiagnosable before this: `deps.log`'s only sink is
+// the diagnostics endpoint, and LOADKIT_DIAGNOSTICS_TOKEN is deliberately unset, so on the Steam
+// Machine every updater log line went nowhere. This is the record that survives that.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+describe('initUpdater — lastCheck', () => {
+  const make = () => {
+    const autoUpdater = fakeAutoUpdater();
+    const handle = initUpdater({
+      autoUpdater, logger: noopLogger(), platform: 'linux', currentVersion: '0.1.8',
+      readLastSeen: () => '0.1.8', writeLastSeen: () => {},
+      emit: () => {}, log: () => {}, now: () => '2026-08-28T00:00:00.000Z',
+    });
+    return { autoUpdater, handle };
+  };
+
+  it('reports `checking` from the moment the check is attempted', () => {
+    // Marked BEFORE checkForUpdates() because that call can hang before its first await ever
+    // resolves. A hung check must not leave Settings saying "never".
+    const { handle } = make();
+    expect(handle.getLastCheck().state).toBe('checking');
+    expect(handle.getLastCheck().at).toBe('2026-08-28T00:00:00.000Z');
+  });
+
+  it('becomes ok when the feed says there is no update', () => {
+    const { autoUpdater, handle } = make();
+    autoUpdater.fire('update-not-available');
+    expect(handle.getLastCheck().state).toBe('ok');
+    expect(handle.getLastCheck().detail).toBeUndefined();
+  });
+
+  it('becomes ok when an update IS available', () => {
+    const { autoUpdater, handle } = make();
+    autoUpdater.fire('update-available', { version: '0.1.9' });
+    expect(handle.getLastCheck().state).toBe('ok');
+  });
+
+  it('becomes failed, with a reason, when the updater errors', () => {
+    const { autoUpdater, handle } = make();
+    autoUpdater.fire('error', new Error('getaddrinfo ENOTFOUND dl.getloadkit.com'));
+    expect(handle.getLastCheck().state).toBe('failed');
+    expect(handle.getLastCheck().detail).toMatch(/ENOTFOUND/);
+  });
+
+  // A settings row is read by a person. A stack trace there helps nobody.
+  it('keeps the reason to one short line', () => {
+    const { autoUpdater, handle } = make();
+    const err = new Error(`${'x'.repeat(400)}\nat someFrame\nat another`);
+    autoUpdater.fire('error', err);
+    const detail = handle.getLastCheck().detail!;
+    expect(detail.length).toBeLessThanOrEqual(140);
+    expect(detail).not.toContain('\n');
+  });
+
+  it('handles a non-Error rejection without throwing', () => {
+    const { autoUpdater, handle } = make();
+    autoUpdater.fire('error', 'plain string failure');
+    expect(handle.getLastCheck().state).toBe('failed');
+    expect(handle.getLastCheck().detail).toBe('plain string failure');
   });
 });

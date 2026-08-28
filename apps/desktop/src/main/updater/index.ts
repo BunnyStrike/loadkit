@@ -32,10 +32,40 @@ export interface UpdaterDeps {
   writeLastSeen(version: string): void;
   emit(status: UpdateStatus): void;
   log(message: string, err?: unknown): void;
+  /** Injected so `lastCheck.at` is assertable in a test. */
+  now(): string;
+}
+
+/** What the last update check actually did.
+ *
+ *  This exists because a broken updater was, until 2026-08-28, COMPLETELY UNDIAGNOSABLE. The only
+ *  sink for `deps.log` is the diagnostics ingest endpoint, and `LOADKIT_DIAGNOSTICS_TOKEN` is
+ *  deliberately unset until an operator mints one — so on the Steam Machine every updater log line
+ *  went nowhere and there was no way to tell "checked and failed" from "never checked at all".
+ *  That is exactly where the 2026-08-28 hardware investigation stalled.
+ *
+ *  Deliberately NOT surfaced in the TopBar. `UpdateStatus` has no error variant on purpose — an
+ *  offline device must look completely normal, and nagging someone about their network is not this
+ *  app's job. Settings is different: the user went there to ask. */
+export interface LastCheck {
+  state: 'never' | 'checking' | 'ok' | 'failed';
+  /** ISO timestamp of the last state change. */
+  at?: string;
+  /** Why it failed, for a human reading Settings. Never shown when the check succeeded. */
+  detail?: string;
 }
 
 export interface UpdaterHandle {
   getStatus(): UpdateStatus;
+  getLastCheck(): LastCheck;
+}
+
+/** A short, human-readable reason. Settings shows this to a person, not a log parser, so it is
+ *  trimmed and capped — a full stack trace in a settings row helps nobody. */
+function describeError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const one = raw.split('\n')[0].trim();
+  return one.length > 140 ? `${one.slice(0, 137)}...` : one;
 }
 
 export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
@@ -56,6 +86,12 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   const canApply = deps.platform !== 'darwin';
 
   let status: UpdateStatus = { kind: 'idle' };
+  let lastCheck: LastCheck = { state: 'never' };
+  const mark = (state: LastCheck['state'], detail?: string): void => {
+    lastCheck = detail === undefined
+      ? { state, at: deps.now() }
+      : { state, at: deps.now(), detail };
+  };
   const set = (next: UpdateStatus): void => {
     status = next;
     deps.emit(next);
@@ -71,22 +107,34 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.autoInstallOnAppQuit = canApply;
   autoUpdater.setFeedURL({ provider: 'generic', url: FEED_URL });
 
-  autoUpdater.on('update-available', (info: { version: string }) =>
+  autoUpdater.on('update-available', (info: { version: string }) => {
+    mark('ok');
     apply(canApply
       ? { type: 'available', version: info.version }
-      : { type: 'manual-only', version: info.version }));
-  autoUpdater.on('update-not-available', () => apply({ type: 'not-available' }));
+      : { type: 'manual-only', version: info.version });
+  });
+  autoUpdater.on('update-not-available', () => {
+    mark('ok');
+    apply({ type: 'not-available' });
+  });
   autoUpdater.on('update-downloaded', (info: { version: string }) =>
     apply({ type: 'downloaded', version: info.version }));
   autoUpdater.on('error', (err: unknown) => {
     deps.log('[loadkit] update failed', err);
+    mark('failed', describeError(err));
     apply({ type: 'error' });
   });
 
+  // `checking` is marked BEFORE the call, not after: electron-updater's checkForUpdates() can hang
+  // before its first await ever resolves (a DNS/network stall — the literal 2026-08-11 failure,
+  // and the suspected 2026-08-28 one). A check that never returns must still leave evidence that
+  // it was attempted, or Settings shows "never" and lies.
+  mark('checking');
   autoUpdater.checkForUpdates().catch((err: unknown) => {
     deps.log('[loadkit] update check failed', err);
+    mark('failed', describeError(err));
     apply({ type: 'error' });
   });
 
-  return { getStatus: () => status };
+  return { getStatus: () => status, getLastCheck: () => lastCheck };
 }

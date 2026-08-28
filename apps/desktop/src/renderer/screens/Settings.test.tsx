@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import type { AppInfo } from '@shared/types';
 import { render, screen, fireEvent, within } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
@@ -174,5 +175,73 @@ describe('Settings presentation section', () => {
     fireEvent.click(section.getByRole('button', { name: 'Big Picture' }));
     expect(setPresentation).toHaveBeenCalledWith('big-picture');
     expect(store.get(presentationAtom)).toBe('big-picture');
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// About. Until 2026-08-28 there was no way to see which build you were running, and a failed
+// update check was invisible everywhere in the product.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+describe('Settings — About', () => {
+  const info = (over: Partial<AppInfo> = {}): AppInfo => ({
+    version: '0.1.8',
+    updateStatus: { kind: 'idle' },
+    lastCheck: { state: 'ok', at: '2026-08-28T00:00:00.000Z' },
+    ...over,
+  });
+  const withInfo = (v: AppInfo | null) => {
+    (window as any).loadkit = v
+      ? { ...(window as any).loadkit, getAppInfo: vi.fn(async () => v) }
+      : { ...(window as any).loadkit, getAppInfo: undefined };
+  };
+
+  it('shows the running version', async () => {
+    withInfo(info());
+    render(<Settings />);
+    expect(await screen.findByText('0.1.8')).toBeTruthy();
+  });
+
+  it('says up to date when the check succeeded and nothing is pending', async () => {
+    withInfo(info());
+    render(<Settings />);
+    expect(await screen.findByText('Up to date')).toBeTruthy();
+  });
+
+  // THE case this section exists for: a failed check used to be invisible everywhere.
+  it('surfaces a FAILED check, with the reason', async () => {
+    withInfo(info({ lastCheck: { state: 'failed', detail: 'ENOTFOUND dl.getloadkit.com' } }));
+    render(<Settings />);
+    expect(await screen.findByText(/Check failed — ENOTFOUND dl\.getloadkit\.com/)).toBeTruthy();
+  });
+
+  it('reassures that a failed check does not affect games or fixes', async () => {
+    withInfo(info({ lastCheck: { state: 'failed' } }));
+    render(<Settings />);
+    expect(await screen.findByText(/games and fixes are unaffected/)).toBeTruthy();
+  });
+
+  it('distinguishes never-checked from checked-and-fine', async () => {
+    withInfo(info({ lastCheck: { state: 'never' } }));
+    render(<Settings />);
+    expect(await screen.findByText('Not checked yet')).toBeTruthy();
+  });
+
+  it('reports a downloaded update as ready to apply', async () => {
+    withInfo(info({ updateStatus: { kind: 'ready', version: '0.1.9' } }));
+    render(<Settings />);
+    expect(await screen.findByText(/0\.1\.9 ready — restart to apply/)).toBeTruthy();
+  });
+
+  it('prefers a pending update over the check result', async () => {
+    withInfo(info({ updateStatus: { kind: 'downloading', version: '0.1.9' }, lastCheck: { state: 'ok' } }));
+    render(<Settings />);
+    expect(await screen.findByText(/Downloading 0\.1\.9/)).toBeTruthy();
+  });
+
+  // An older main process has no such IPC. Say so rather than spinning forever.
+  it('says unavailable when the IPC is missing entirely', async () => {
+    withInfo(null);
+    render(<Settings />);
+    expect(await screen.findAllByText('unavailable')).toHaveLength(2);
   });
 });

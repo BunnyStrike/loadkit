@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { DisplayMode } from '@shared/types';
+import type { AppInfo, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -95,6 +95,66 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
+/** Version + update health.
+ *
+ *  WHY THIS EXISTS: until 2026-08-28 there was no way to see which build you were running, and a
+ *  failed update check was invisible everywhere in the product. On the Steam Machine that meant a
+ *  Steam shortcut had been quietly launching 0.1.0 for weeks while newer builds sat unused, and an
+ *  update check that never downloaded left no evidence at all.
+ *
+ *  The TopBar stays silent about failures on purpose — `UpdateStatus` has no error variant because
+ *  an offline device must look completely normal. Settings is the opposite case: someone came here
+ *  to ask, so it answers honestly. */
+function About() {
+  const [info, setInfo] = useState<AppInfo | null>(null);
+  const [unavailable, setUnavailable] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const api = window.loadkit?.getAppInfo;
+    // An older main process has no such IPC. Say so rather than spinning forever.
+    if (!api) { setUnavailable(true); return; }
+    api()
+      .then((v) => { if (live) setInfo(v); })
+      .catch(() => { if (live) setUnavailable(true); });
+    return () => { live = false; };
+  }, []);
+
+  const updateLine = (): string => {
+    if (!info) return '—';
+    switch (info.updateStatus.kind) {
+      case 'downloading': return `Downloading ${info.updateStatus.version}…`;
+      case 'ready': return `${info.updateStatus.version} ready — restart to apply`;
+      case 'just-updated': return `Updated to ${info.updateStatus.version}`;
+      case 'available-manual': return `${info.updateStatus.version} available to download`;
+      default: break;
+    }
+    // Nothing to install: fall back to what the CHECK did, which is the part that was invisible.
+    switch (info.lastCheck.state) {
+      case 'ok': return 'Up to date';
+      case 'checking': return 'Checking…';
+      case 'failed': return `Check failed${info.lastCheck.detail ? ` — ${info.lastCheck.detail}` : ''}`;
+      default: return 'Not checked yet';
+    }
+  };
+
+  return (
+    <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+      <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">About</h2>
+      <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[0.9em]">
+        <Row label="Version" value={unavailable ? 'unavailable' : (info?.version ?? '—')} />
+        <Row label="Updates" value={unavailable ? 'unavailable' : updateLine()} />
+      </dl>
+      {info?.lastCheck.state === 'failed' ? (
+        <p className="mt-3 text-[0.8em] text-muted">
+          Loadkit could not reach the update server. It will try again next time you open the app —
+          your games and fixes are unaffected.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
 export function Settings({ onBack }: { onBack?: () => void } = {}) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true,
@@ -147,6 +207,8 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
       <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
+
+        <About />
 
         <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
           <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Theme</h2>

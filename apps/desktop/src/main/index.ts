@@ -1162,6 +1162,7 @@ else {
         logger: updaterLogger(diagnostics.log),
         platform: process.platform,
         currentVersion: app.getVersion(),
+        now: () => new Date().toISOString(),
         readLastSeen: () => {
           try {
             if (!existsSync(lastVersionPath)) return null;
@@ -1193,6 +1194,15 @@ else {
     // Tolerates an absent updater: the renderer's header asks for status unconditionally,
     // and an idle status is the honest answer when the updater never came up.
     ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
+    // `updater` is undefined when initUpdater threw (see the try/catch above) — report that as a
+    // FAILED check rather than "never", because it is a real failure and hiding it is how the
+    // 2026-08-28 investigation lost two hours.
+    ipcMain.handle('loadkit:getAppInfo', () => ({
+      version: app.getVersion(),
+      updateStatus: updater?.getStatus() ?? { kind: 'idle' },
+      lastCheck: updater?.getLastCheck()
+        ?? { state: 'failed', detail: 'the updater could not be started' },
+    }));
     // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.

@@ -79,6 +79,10 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<LibraryGame[]>;
+  /** Version + update health, for the About section in Settings. Deliberately a separate call
+   *  from the TopBar's status subscription: the TopBar stays quiet about failures (an offline
+   *  device must look normal), while Settings tells the truth to someone who went looking. */
+  getAppInfo(): Promise<AppInfo>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;
@@ -375,6 +379,18 @@ export interface LibraryGame {
 /** What the update system wants to say to the user, if anything. `idle` renders nothing.
  *  There is deliberately no error variant - a failed check or download is logged and
  *  otherwise invisible, because an offline device must look completely normal. */
+/** What Settings shows about this build. `lastCheck.state` is the only place a FAILED update
+ *  check is visible anywhere in the product — see updater/index.ts's LastCheck. */
+export interface AppInfo {
+  version: string;
+  updateStatus: UpdateStatus;
+  lastCheck: {
+    state: 'never' | 'checking' | 'ok' | 'failed';
+    at?: string;
+    detail?: string;
+  };
+}
+
 export type UpdateStatus =
   | { kind: 'idle' }
   | { kind: 'downloading'; version: string }
