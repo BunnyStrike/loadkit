@@ -21,4 +21,12 @@ describe('uiScale', () => {
     expect(uiScale(1920, 1080, 'desktop')).toBe(1.0);
     expect(uiScale(3840, 2160, 'desktop')).toBeLessThanOrEqual(1.2);
   });
+
+  // PINNED ON PURPOSE. The 2026-09-03 scaling repair changed the MECHANISM (zoom -> scaled
+  // density tokens) and must not change effective density. If this test needs updating, that
+  // is a density decision and belongs in its own change with its own hardware check — see
+  // docs/superpowers/specs/2026-09-03-loadkit-tv-scaling-repair-design.md.
+  it('tv at 4K stays exactly 2.0 across the zoom -> token-scaling rewrite', () => {
+    expect(uiScale(3840, 2160, 'tv')).toBe(2.0);
+  });
 });

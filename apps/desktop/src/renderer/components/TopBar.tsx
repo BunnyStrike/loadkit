@@ -78,7 +78,11 @@ export function TopBar({ route, search, updateStatus, onHome, onGames, onMinecra
       border-b border-line bg-[rgba(9,11,15,0.72)] px-shell backdrop-blur-xl">
       <button onClick={onHome} className="flex items-center gap-2.5 focus-ring rounded-sm2 -mx-1 px-1">
         <span aria-label="Loadkit"
-          className="grid shrink-0 place-items-center rounded-[7px] bg-accent p-[0.14em] text-accent-ink
+          // rounded-[0.467em], not rounded-[7px]: em (not rem) matches this span's inherited
+          // font-size — #root's --font-base, nothing between here and #root overrides it — so
+          // the radius reproduces today's 7px at --font-base:15px/--ui-scale:1 (7/15 = 0.4667,
+          // rounds to 7.005px) and then tracks --font-base like the surrounding rem utilities.
+          className="grid shrink-0 place-items-center rounded-[0.467em] bg-accent p-[0.14em] text-accent-ink
             shadow-[0_0_16px_var(--accent-glow)]"
           style={{ height: 'calc(var(--header-h) * 0.42)', width: 'calc(var(--header-h) * 0.42)' }}>
           {BrandMark}
