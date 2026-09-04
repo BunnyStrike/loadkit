@@ -1,0 +1,41 @@
+import { describe, expect, it } from "vitest";
+import { fingerprint, normaliseMessage, topFrame } from "./fingerprint";
+
+describe("normaliseMessage", () => {
+  it("collapses numbers, ids, urls, quoted strings, case and whitespace", () => {
+    expect(normaliseMessage("Story 812 failed")).toBe("story # failed");
+    expect(normaliseMessage("story 813  FAILED")).toBe("story # failed");
+    expect(normaliseMessage("user 4f9d2a1e-1b2c-4d5e-8f90-abcdef123456 gone")).toBe("user <id> gone");
+    expect(normaliseMessage("fetch https://x.io/a?b=1 -> 500")).toBe("fetch <url> -> #");
+    expect(normaliseMessage('missing field "alt"')).toBe('missing field ""');
+    expect(normaliseMessage("sha deadbeefcafe1234")).toBe("sha <hex>");
+  });
+});
+
+describe("topFrame", () => {
+  const stack = [
+    "Error: boom",
+    "    at parse (/repo/node_modules/foo/index.js:10:5)",
+    "    at pickRecommendations (/repo/apps/revealed-news/lib/products/recommend.ts:66:11)",
+    "    at run (/repo/apps/revealed-news/app/recommend/route.ts:9:3)",
+  ].join("\n");
+  it("returns the first frame inside the app, without line numbers", () => {
+    expect(topFrame(stack, "revealed-news")).toBe("apps/revealed-news/lib/products/recommend.ts pickRecommendations");
+  });
+  it("accepts a packages/ frame and empty when nothing matches", () => {
+    expect(topFrame("Error\n    at x (/repo/packages/newsdesk/src/ask.ts:1:1)", "nope")).toBe("packages/newsdesk/src/ask.ts x");
+    expect(topFrame(undefined, "a")).toBe("");
+    expect(topFrame("Error\n    at y (/repo/node_modules/z.js:1:1)", "a")).toBe("");
+  });
+});
+
+describe("fingerprint", () => {
+  it("is stable across ids and line numbers, distinct across scopes", () => {
+    const a = fingerprint({ app: "x", scope: "s", message: "story 1 failed", error: { stack: "Error\n    at f (/repo/apps/x/a.ts:1:1)" } });
+    const b = fingerprint({ app: "x", scope: "s", message: "story 2 failed", error: { stack: "Error\n    at f (/repo/apps/x/a.ts:99:9)" } });
+    const c = fingerprint({ app: "x", scope: "other", message: "story 1 failed" });
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(a).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
