@@ -55,6 +55,16 @@ export function createInstrumentation(opts: { app: string; logger?: Logger; proc
 
 type Handler<Req extends Request = Request> = (req: Req, ctx?: any) => Promise<Response>;
 
+/** The catch path must never throw over the top of the real error. Reading `req.url` can itself
+ *  fail (a stubbed or proxied request, a value `new URL` refuses), so it never decides the outcome. */
+export function safePath(req: { url?: string }): string {
+  try {
+    return new URL(req.url ?? "").pathname;
+  } catch {
+    return "?";
+  }
+}
+
 /** Wrap a route handler: fresh breadcrumb context per request, a throw is captured (with breadcrumbs) and rethrown. The request type is generic so `NextRequest`-typed route handlers wrap without a cast under `strictFunctionTypes`, while a zero-arg handler still infers `Request`. */
 export function withLog<Req extends Request = Request>(handler: Handler<Req>): Handler<Req> {
   return ((req: Req, ctx?: unknown) =>
@@ -62,7 +72,7 @@ export function withLog<Req extends Request = Request>(handler: Handler<Req>): H
       try {
         return await handler(req, ctx);
       } catch (err) {
-        getLogger().captureError(err, { path: new URL(req.url).pathname, method: req.method });
+        getLogger().captureError(err, { path: safePath(req), method: req.method });
         throw err;
       }
     })) as Handler<Req>;
