@@ -13,7 +13,7 @@ export function normaliseMessage(m: string): string {
     .trim();
 }
 
-const FRAME_RE = /at\s+(?:(\S+)\s+\()?(.+?):\d+:\d+\)?\s*$/;
+const FRAME_RE = /at\s+(?:async\s+)?(?:(\S+)\s+\()?(.+?):\d+:\d+\)?\s*$/;
 
 /** First stack frame inside our own code, as `path fn`, with the repo prefix and line numbers dropped. */
 export function topFrame(stack: string | undefined, app: string): string {

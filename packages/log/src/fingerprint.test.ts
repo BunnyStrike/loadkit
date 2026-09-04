@@ -27,6 +27,10 @@ describe("topFrame", () => {
     expect(topFrame(undefined, "a")).toBe("");
     expect(topFrame("Error\n    at y (/repo/node_modules/z.js:1:1)", "a")).toBe("");
   });
+  it("keeps the function name on async frames", () => {
+    expect(topFrame("Error\n    at async pickRecommendations (/repo/apps/x/a.ts:1:1)", "x")).toBe("apps/x/a.ts pickRecommendations");
+    expect(topFrame("Error\n    at async one (/repo/apps/x/a.ts:1:1)", "x")).not.toBe(topFrame("Error\n    at async two (/repo/apps/x/a.ts:2:2)", "x"));
+  });
 });
 
 describe("fingerprint", () => {
