@@ -1,3 +1,5 @@
+import { scrubText } from "./scrub";
+
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export const LEVEL_RANK: Record<LogLevel, number> = { debug: 0, info: 1, warn: 2, error: 3 };
 export type LogSource = "server" | "cron" | "browser" | "desktop";
@@ -41,6 +43,14 @@ export function shouldShip(e: Pick<LogEvent, "level" | "kind">): boolean {
 }
 
 export function toLogError(err: unknown): LogError {
-  if (err instanceof Error) return { name: err.name, message: err.message, stack: err.stack };
-  return { name: "Error", message: typeof err === "string" ? err : JSON.stringify(err) ?? String(err) };
+  if (err instanceof Error) return { name: err.name, message: err.message, stack: err.stack ? scrubText(err.stack) : undefined };
+  if (typeof err === "string") return { name: "Error", message: err };
+  // A non-Error throw can be circular (or have a throwing toJSON) — stringify must not become the failure.
+  let message: string;
+  try {
+    message = JSON.stringify(err) ?? String(err);
+  } catch {
+    message = String(err);
+  }
+  return { name: "Error", message };
 }
