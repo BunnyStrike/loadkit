@@ -48,7 +48,12 @@ function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: bool
   const { ref, focused } = useFocusable({ onEnterPress: onPress });
   return (
     <button ref={ref} onClick={onPress} aria-label={theme.name}
-      className={`focus-ring relative flex w-[132px] flex-col gap-2.5 rounded-sm2 border p-2.5 text-left transition-colors
+      // w-[8.8em], not w-[132px]: the box's own padding/height (p-2.5, h-9) are rem-based, so a
+      // fixed px width stopped following --font-base once `zoom` was removed. 8.8em resolves off
+      // the button's inherited font-size — #root's --font-base, since nothing between here and
+      // #root sets its own font-size — so it reproduces 132px exactly at the base 15px and then
+      // tracks --font-base (and therefore --ui-scale) the same way the children now do.
+      className={`focus-ring relative flex w-[8.8em] flex-col gap-2.5 rounded-sm2 border p-2.5 text-left transition-colors
         ${active ? 'border-accent' : 'border-line hover:border-line-strong'} ${focused ? 'is-focused' : ''}`}
       style={{ background: theme.swatch.bg }}>
       <div className="flex gap-1.5">

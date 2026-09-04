@@ -420,10 +420,21 @@ export interface DiagnosticsSnapshot {
     innerWidth: number;
     innerHeight: number;
     devicePixelRatio: number;
-    /** `.app-root` rendered width / window.innerWidth. 1 = the shell fills the panel.
-     *  The 2026-09-03 TV bug sat at exactly 0.5 while `uiScale` below still read 2 — that
-     *  field is the INTENT (a CSS variable), this one is the EFFECT. Report both. */
-    measuredFillRatio: number;
+    /** `.app-root` rendered width / window.innerWidth. 1 = the shell fills the panel (this is
+     *  now true by construction, since `.app-root` is unconditionally `width: 100%`). `null`
+     *  means it could not be measured (missing element or a zero-width window) — not a
+     *  catastrophic reading, which `0` used to be indistinguishable from. This field can no
+     *  longer catch the 2026-09-03 TV bug (that class of failure is now structurally
+     *  impossible); `rootFontSize` below is what catches its successor. */
+    measuredFillRatio: number | null;
+    /** `getComputedStyle(document.documentElement).fontSize` — the resolved effect of
+     *  `--ui-scale` actually reaching the density tokens (`html { font-size: var(--font-base) }`
+     *  in tokens.css). `uiScale` above is the INTENT (a CSS variable App.tsx sets); this is the
+     *  EFFECT, and it is the field that goes wrong when a mode's token block doesn't consume the
+     *  scale (--ui-scale set on the wrong element, or a mode with no `:root[data-mode="…"]`
+     *  block) — a state where `uiScale` and `measuredFillRatio` both still read healthy. A bad
+     *  reading looks like `"22px"` at tv/4K when a healthy one is `"44px"`. */
+    rootFontSize: string;
   };
   input: {
     modality: string;

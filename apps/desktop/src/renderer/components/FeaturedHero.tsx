@@ -132,7 +132,11 @@ export function FeaturedHero({ onOpen, favoriteIds }: {
           <div className="absolute inset-0">
             {art.useBlurCoverFallback ? (
               <MotionArt name={entry.name} art={entry.art} kind="cover-2:3" active
-                className="h-full w-full scale-110 blur-[2px]" />
+                // blur-[0.133em], not blur-[2px]: em tracks this element's inherited font-size
+                // (#root's --font-base — nothing between here and #root overrides it), so the
+                // blur reproduces today's 2px at --font-base:15px/--ui-scale:1 (2/15 = 0.1333,
+                // rounds to 1.995px) and then scales with --font-base like the rest of the UI.
+                className="h-full w-full scale-110 blur-[0.133em]" />
             ) : (
               <MotionArt name={entry.name} art={entry.art} kind="hero-wide" active
                 className="absolute inset-0 h-full w-full" />

@@ -142,12 +142,16 @@ export function App() {
     // window (window.innerWidth/innerHeight), which --ui-scale never affects — it's a custom
     // property, not a transform, so setting it on documentElement doesn't change what the
     // browser reports as the window viewport, and can't feed a resize -> rescale -> resize loop.
-    const el = shellRef.current;
-    if (!el) return;
     let raf = 0;
     const applyScale = () => {
       raf = 0;
       const scale = uiScale(window.innerWidth, window.innerHeight, mode);
+      // Guard before it reaches CSS: a non-finite scale would write "--ui-scale: NaN", and
+      // every calc() in tokens.css that multiplies by it becomes invalid-at-computed-value-time
+      // and collapses — ALL seven density tokens at once, not just this one. var(--ui-scale, 1)
+      // would not help here; the fallback only applies when the property is missing, not when
+      // it holds a bad value.
+      if (!Number.isFinite(scale)) return;
       // On documentElement, NOT the shell: the density tokens in tokens.css are declared on
       // :root and read this with calc(). A custom property set on a descendant is invisible
       // to them, so setting it on the shell would silently leave every token unscaled.
@@ -183,9 +187,20 @@ export function App() {
       const scaleVar = getComputedStyle(document.documentElement)
         .getPropertyValue('--ui-scale').trim();
       const rootEl = document.querySelector('.app-root');
+      // null (not 0) for "could not measure" — .app-root is now unconditionally width: 100%
+      // (globals.css), so a genuine reading is always 1.0 by construction and 0 would be
+      // indistinguishable from the one real failure this can still hit (missing element / a
+      // zero-width window, both effectively impossible on the healthy path).
       const measuredFillRatio = rootEl && window.innerWidth > 0
         ? Number((rootEl.getBoundingClientRect().width / window.innerWidth).toFixed(3))
-        : 0;
+        : null;
+      // The effect signal --ui-scale can't be: --ui-scale is the INTENT (a var App.tsx sets),
+      // and it reads correctly even when tokens.css fails to consume it (e.g. a --ui-scale set
+      // on the wrong element, or a mode with no token block). rootFontSize is downstream of the
+      // actual token multiplication (html { font-size: var(--font-base) }), so it is the one
+      // field that goes wrong exactly when the UI is actually unscaled: ~44px is healthy at
+      // tv/4K, ~22px means the density tokens never got the scale.
+      const rootFontSize = getComputedStyle(document.documentElement).fontSize;
       void api({
         display: {
           mode,
@@ -195,6 +210,7 @@ export function App() {
           innerHeight: window.innerHeight,
           devicePixelRatio: window.devicePixelRatio,
           measuredFillRatio,
+          rootFontSize,
         },
         input: { modality, gamepads: pads },
       }).catch(() => {

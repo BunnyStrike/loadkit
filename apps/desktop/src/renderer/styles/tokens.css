@@ -35,6 +35,16 @@
   --gap: calc(14px * var(--ui-scale)); --radius: calc(12px * var(--ui-scale));
   --pad-shell: calc(22px * var(--ui-scale)); --header-h: calc(60px * var(--ui-scale));
 }
+/* desktop: same base density as :root above (176/15/2/18/14/10/40/68), just made scale-aware —
+   uiScale() returns up to 1.2 for desktop, and without this block that bump has nothing to
+   multiply. Values are the :root base verbatim; only the calc() wrapper is new. */
+:root[data-mode="desktop"] {
+  --tile: calc(176px * var(--ui-scale)); --font-base: calc(15px * var(--ui-scale));
+  --overscan: 0px; --focus-width: calc(2px * var(--ui-scale));
+  --gap: calc(18px * var(--ui-scale)); --radius: calc(14px * var(--ui-scale));
+  --radius-sm: calc(10px * var(--ui-scale)); --pad-shell: calc(40px * var(--ui-scale));
+  --header-h: calc(68px * var(--ui-scale));
+}
 :root[data-mode="tv"] {
   --tile: calc(268px * var(--ui-scale)); --font-base: calc(22px * var(--ui-scale));
   --overscan: 5vmin; --focus-width: calc(3px * var(--ui-scale));
