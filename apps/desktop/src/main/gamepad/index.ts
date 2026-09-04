@@ -1,7 +1,7 @@
 // Real (non-injected) wiring of GamepadReader into the running Electron main process. Kept
 // separate from reader.ts so reader.ts stays pure/testable with no direct fs/stream dependency.
 import { createReadStream } from 'node:fs';
-import type { NavIntent } from '../../shared/types';
+import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { createSysfsOps } from './discovery';
 import { GamepadReader, type DeviceHandle } from './reader';
 import { INPUT_EVENT_SIZE } from './struct';
@@ -36,16 +36,27 @@ function openRealDevice(devicePath: string): DeviceHandle | null {
   }
 }
 
+/** What createEvdevGamepadReader hands back: teardown, plus a way to read the reader's
+ *  observability counters for the diagnostics snapshot (see writeDiagnosticsSnapshot in
+ *  main/index.ts and GamepadReaderSnapshot in shared/types.ts). `getState()` is cheap (no
+ *  allocation beyond the returned snapshot object) and safe to call at any time, including on
+ *  non-Linux platforms where the underlying GamepadReader never started — it just reports all
+ *  zeros/empty there. */
+export interface EvdevGamepadReaderHandle {
+  stop(): void;
+  getState(): GamepadReaderSnapshot;
+}
+
 /**
  * Starts an evdev GamepadReader wired to the real filesystem/devices and forwards emitted
  * intents to `onIntent`. No-ops cleanly on non-Linux platforms (GamepadReader.start() handles
- * that). Returns a teardown function that stops polling, hotplug rescanning, and closes any open
- * device handles.
+ * that). Returns a handle exposing `stop()` (halts polling, hotplug rescanning, and closes any
+ * open device handles) and `getState()` (the reader's current observability snapshot).
  *
  * Set LOADKIT_GAMEPAD_DEBUG=1 to log unrecognised evdev button/axis codes — useful for
  * verifying the BUTTON_INTENT/axis mapping in intent-state.ts against a real device.
  */
-export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void): () => void {
+export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void): EvdevGamepadReaderHandle {
   const reader = new GamepadReader({
     platform: process.platform,
     sysfs: createSysfsOps(),
@@ -57,9 +68,12 @@ export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void):
   const unsubscribe = reader.subscribe(onIntent);
   reader.start();
   const pollTimer = process.platform === 'linux' ? setInterval(() => reader.poll(), POLL_INTERVAL_MS) : null;
-  return () => {
-    unsubscribe();
-    if (pollTimer) clearInterval(pollTimer);
-    reader.stop();
+  return {
+    stop: () => {
+      unsubscribe();
+      if (pollTimer) clearInterval(pollTimer);
+      reader.stop();
+    },
+    getState: () => reader.getState(),
   };
 }

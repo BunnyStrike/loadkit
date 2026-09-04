@@ -1246,6 +1246,12 @@ else {
             status: updater?.getStatus() ?? { kind: 'idle' },
             lastCheck: updater?.getLastCheck() ?? { state: 'failed', detail: 'updater not started' },
           },
+          // Referenced before its `const` below in source order, but never called until an IPC
+          // handler fires (after whenReady's synchronous setup — including that declaration —
+          // has already run), so evdevGamepadReader is always initialized by call time. See
+          // GamepadReaderSnapshot in shared/types.ts for what these fields discriminate; on
+          // non-Linux the underlying GamepadReader never started, so this reports empty/zero.
+          gamepadReader: evdevGamepadReader.getState(),
         };
         const out = join(app.getPath('userData'), 'diagnostics-snapshot.json');
         // temp+rename so a reader never sees a half-written file.
@@ -1293,12 +1299,12 @@ else {
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
     // runs ALONGSIDE the renderer's GamepadPoller (still needed for desktop/non-Steam Linux,
     // macOS, Windows), so useInput.ts dedupes if both ever report the same press.
-    const stopGamepadReader = createEvdevGamepadReader((intent) => {
+    const evdevGamepadReader = createEvdevGamepadReader((intent) => {
       if (activeWebContents && !activeWebContents.isDestroyed()) {
         activeWebContents.send('loadkit:gamepadIntent', intent);
       }
     });
-    app.on('before-quit', stopGamepadReader);
+    app.on('before-quit', () => evdevGamepadReader.stop());
     // Background repair, not a user action: re-push corrected artwork (see ART_VERSION in
     // steam/artwork.ts) for any shortcut already in shortcuts.vdf. loadCatalog() is the same
     // live-then-seed loader the loadkit:getCatalog IPC handler uses, called directly here since

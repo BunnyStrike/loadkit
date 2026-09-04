@@ -462,6 +462,50 @@ export interface DiagnosticsSnapshot {
     hintKind: 'unfocused' | 'noPad' | 'silentPad' | null;
   };
   update: { status: UpdateStatus; lastCheck: AppInfo['lastCheck'] };
+  /** Observable state of the main-process evdev gamepad reader (main/gamepad/reader.ts).
+   *  Optional/absent on non-Linux, where no evdev reader runs at all — `input` above (Chromium's
+   *  Gamepad API, read by the renderer) is the only input signal there.
+   *
+   *  WHY THIS EXISTS (2026-09-04): a real, measured failure on a Steam Machine — main holds open
+   *  fds on two emulated Xbox pads, the renderer's modality flips to 'gamepad' exactly once, then
+   *  goes silent (`padCount: 0`) with zero gamepad errors logged — has three possible causes that
+   *  can't be told apart by reading code: (1) Steam re-grabs the device after we open it, so we
+   *  read nothing; (2) our own repeat/dedupe gating in intent-state.ts suppresses emission even
+   *  though events are arriving; (3) intents ARE emitted but sent to a stale `activeWebContents`.
+   *  These fields discriminate the three: `eventsRead` stuck at 0 points at (1); `eventsRead`
+   *  climbing while `intentsEmitted` stays 0 points at (2); `intentsEmitted` climbing while
+   *  `input.modality` above never becomes 'gamepad' points at (3). */
+  gamepadReader?: GamepadReaderSnapshot;
+}
+
+/** See `DiagnosticsSnapshot.gamepadReader` for why this shape exists. Populated by
+ *  `GamepadReader.getState()` in main/gamepad/reader.ts. */
+export interface GamepadReaderSnapshot {
+  /** Devices currently held open (path + the sysfs-reported name it matched on). */
+  devices: { path: string; name: string }[];
+  /** Total raw evdev events read off any open device since the reader started. Stays 0 if Steam
+   *  is grabbing the device out from under us (explanation 1). */
+  eventsRead: number;
+  /** Total NavIntents actually emitted to subscribers (i.e. actually sent toward the renderer).
+   *  If this stays 0 while `eventsRead` climbs, the reader is reading real input but its own
+   *  intent-derivation/dedup logic is swallowing all of it (explanation 2) — that pair is the
+   *  whole point of tracking both counters separately; see the mutation-check test in
+   *  reader.test.ts that confirms they CAN disagree. */
+  intentsEmitted: number;
+  /** The most recently emitted intent and when (per the injected `now()`), or null if none yet. */
+  lastIntent: { intent: NavIntent; at: number } | null;
+  /** When the most recent raw evdev event was read (per the injected `now()`), or null if none
+   *  yet. */
+  lastEventAt: number | null;
+  /** Count of logged failures: sysfs enumeration errors, device open failures, parse errors, and
+   *  device error events. A device's open failure is only counted once (matching the existing
+   *  log-dedup in `logOpenFailureOnce`), not once per rescan attempt. */
+  errors: number;
+  lastError: { message: string; at: number } | null;
+  /** How many hotplug re-enumerations (`GamepadReader.rescan()`) have run, counting the initial
+   *  sweep in `start()` and every periodic/manual rescan since. */
+  rescans: number;
+  lastRescanAt: number | null;
 }
 
 /** What Settings shows about this build. `lastCheck.state` is the only place a FAILED update

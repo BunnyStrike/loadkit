@@ -2,7 +2,7 @@
 // parses each one, re-enumerates periodically for hotplug, and emits NavIntent with the same
 // repeat timing as GamepadPoller. All I/O is injected (see GamepadReaderDeps) so this is
 // testable without any real device or filesystem.
-import type { NavIntent } from '../../shared/types';
+import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { InputEventStreamParser } from './struct';
 import { discoverGamepads, type SysfsOps, type DiscoveredDevice } from './discovery';
 import { DeviceIntentState, RepeatEmitter } from './intent-state';
@@ -36,6 +36,8 @@ interface OpenDevice {
   handle: DeviceHandle;
   parser: InputEventStreamParser;
   state: DeviceIntentState;
+  path: string;
+  name: string;
 }
 
 const DEFAULT_RESCAN_INTERVAL_MS = 3000;
@@ -51,7 +53,42 @@ export class GamepadReader {
   private subscribers = new Set<(intent: NavIntent) => void>();
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
 
+  // Observability counters — see GamepadReaderSnapshot in shared/types.ts for what each one
+  // discriminates. Deliberately plain numbers/nullable scalars updated in place: no allocation
+  // and no logging on the hot paths (handle.onData, poll()) that run per-event/per-tick.
+  private eventsRead = 0;
+  private intentsEmitted = 0;
+  private lastIntent: GamepadReaderSnapshot['lastIntent'] = null;
+  private lastEventAt: number | null = null;
+  private errorCount = 0;
+  private lastError: GamepadReaderSnapshot['lastError'] = null;
+  private rescanCount = 0;
+  private lastRescanAt: number | null = null;
+
   constructor(private deps: GamepadReaderDeps) {}
+
+  private recordError(message: string): void {
+    this.errorCount++;
+    this.lastError = { message, at: this.deps.now() };
+  }
+
+  /** Snapshot of everything this reader has observed since it was constructed — see
+   *  GamepadReaderSnapshot for field meanings. Cheap: just reads back the counters/last-value
+   *  fields already maintained on every event/tick, plus one array build over currently-open
+   *  devices (bounded by device count, not event volume). */
+  getState(): GamepadReaderSnapshot {
+    return {
+      devices: Array.from(this.devices.values(), (d) => ({ path: d.path, name: d.name })),
+      eventsRead: this.eventsRead,
+      intentsEmitted: this.intentsEmitted,
+      lastIntent: this.lastIntent,
+      lastEventAt: this.lastEventAt,
+      errors: this.errorCount,
+      lastError: this.lastError,
+      rescans: this.rescanCount,
+      lastRescanAt: this.lastRescanAt,
+    };
+  }
 
   subscribe(cb: (intent: NavIntent) => void): () => void {
     this.subscribers.add(cb);
@@ -93,11 +130,15 @@ export class GamepadReader {
    * has already torn down, exactly the failure this module exists to route around.
    */
   rescan(): void {
+    this.rescanCount++;
+    this.lastRescanAt = this.deps.now();
     let found: DiscoveredDevice[];
     try {
       found = discoverGamepads(this.deps.sysfs);
     } catch (err) {
-      this.deps.log(`[gamepad] sysfs enumeration failed: ${String(err)}`);
+      const message = `[gamepad] sysfs enumeration failed: ${String(err)}`;
+      this.deps.log(message);
+      this.recordError(message);
       return;
     }
     const seen = new Set(found.map((d) => d.eventName));
@@ -130,16 +171,24 @@ export class GamepadReader {
       handle,
       parser: new InputEventStreamParser(),
       state: new DeviceIntentState({ debug: this.deps.debug, log: this.deps.log }),
+      path: dev.devicePath,
+      name: dev.name,
     };
     handle.onData((chunk) => {
       let events;
       try {
         events = entry.parser.feed(chunk);
       } catch (err) {
-        this.deps.log(`[gamepad] ${dev.name} (${dev.eventName}) parse error: ${String(err)}`);
+        const message = `[gamepad] ${dev.name} (${dev.eventName}) parse error: ${String(err)}`;
+        this.deps.log(message);
+        this.recordError(message);
         return;
       }
-      for (const evt of events) entry.state.apply(evt);
+      for (const evt of events) {
+        this.eventsRead++;
+        this.lastEventAt = this.deps.now();
+        entry.state.apply(evt);
+      }
     });
     handle.onError((err) => {
       this.logOpenFailureOnce(dev, err);
@@ -153,7 +202,11 @@ export class GamepadReader {
     if (this.loggedFailures.has(dev.eventName)) return;
     this.loggedFailures.add(dev.eventName);
     const suffix = err !== undefined ? `: ${String(err)}` : '';
-    this.deps.log(`[gamepad] could not open ${dev.name} (${dev.eventName})${suffix} — skipping`);
+    const message = `[gamepad] could not open ${dev.name} (${dev.eventName})${suffix} — skipping`;
+    this.deps.log(message);
+    // Deliberately follows the same once-per-device dedup as the log line above, not once per
+    // rescan attempt — this counter reflects distinct observed failures, not retry noise.
+    this.recordError(message);
   }
 
   private closeQuietly(dev: OpenDevice): void {
@@ -171,8 +224,13 @@ export class GamepadReader {
    * openDevice's onData callback, independent of this tick.
    */
   poll(): void {
+    const now = this.deps.now();
     const pressed = new Set<NavIntent>();
     for (const dev of this.devices.values()) for (const intent of dev.state.activeIntents()) pressed.add(intent);
-    for (const intent of this.emitter.tick(pressed, this.deps.now())) this.emit(intent);
+    for (const intent of this.emitter.tick(pressed, now)) {
+      this.intentsEmitted++;
+      this.lastIntent = { intent, at: now };
+      this.emit(intent);
+    }
   }
 }
