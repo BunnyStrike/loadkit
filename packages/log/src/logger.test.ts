@@ -74,4 +74,22 @@ describe("createLogger", () => {
     expect(envFromProcess().env).toBe("dev");
     vi.unstubAllEnvs();
   });
+
+  it("writes a transport drop to stdout and never recurses into the transport", async () => {
+    vi.stubEnv("INSIGHTS_URL", "http://insights.test");
+    vi.stubEnv("INSIGHTS_TOKEN", "T");
+    const fetchImpl = vi.fn(async () => new Response("", { status: 401 }));
+    vi.stubGlobal("fetch", fetchImpl);
+    const lines: string[] = [];
+    const log = createLogger({ app: "a", stdout: (l) => lines.push(l) });
+    log.warn("w", "x");
+    await log.flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const parsed = lines.map((l) => JSON.parse(l));
+    expect(parsed[0]).toMatchObject({ level: "warn", scope: "w" });
+    expect(parsed[1]).toMatchObject({ app: "a", level: "warn", scope: "log.transport", message: "dropped events", dropped: 1, reason: "HTTP 401" });
+    expect(lines).toHaveLength(2);
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
 });
