@@ -198,6 +198,122 @@ describe('GamepadReader — device open failures', () => {
   });
 });
 
+describe('GamepadReader — observability (getState)', () => {
+  it('starts with all counters zero/empty and no devices', () => {
+    const reader = new GamepadReader(baseDeps());
+    expect(reader.getState()).toEqual({
+      devices: [],
+      eventsRead: 0,
+      intentsEmitted: 0,
+      lastIntent: null,
+      lastEventAt: null,
+      errors: 0,
+      lastError: null,
+      rescans: 0,
+      lastRescanAt: null,
+    });
+  });
+
+  it('lists currently-open devices by path and name', () => {
+    const pad = fakeHandle();
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    expect(reader.getState().devices).toEqual([{ path: '/dev/input/event14', name: 'Microsoft X-Box 360 pad 0' }]);
+  });
+
+  // THE DISCRIMINATING PAIR. eventsRead and intentsEmitted must be free to disagree — that
+  // disagreement is the entire diagnostic value of tracking both (see GamepadReaderSnapshot's
+  // doc comment in shared/types.ts: it's what separates "Steam is grabbing the device" from "our
+  // own intent-derivation is swallowing real input"). This test uses an evdev code with no
+  // BUTTON_INTENT mapping (see intent-state.ts) — DeviceIntentState.applyKey silently drops it,
+  // so the raw event is unambiguously READ but can never become a NavIntent.
+  it('eventsRead counts every raw evdev event read, independent of whether it produces an intent', () => {
+    const pad = fakeHandle();
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => 42,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    pad.emitData(encodeEvent(EV_KEY, 0x999, 1)); // unmapped code: read, but never becomes an intent
+    pad.emitData(encodeEvent(EV_KEY, 0x999, 0));
+    reader.poll();
+
+    const state = reader.getState();
+    expect(state.eventsRead).toBe(2);
+    expect(state.intentsEmitted).toBe(0);
+    expect(state.lastEventAt).toBe(42);
+    expect(state.lastIntent).toBeNull();
+  });
+
+  it('intentsEmitted counts only actually-emitted intents, and lastIntent carries the injected now()', () => {
+    const pad = fakeHandle();
+    let t = 100;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => t,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    pad.emitData(btnPress(BTN_A));
+    t = 200;
+    reader.poll();
+
+    const state = reader.getState();
+    expect(state.eventsRead).toBe(1);
+    expect(state.intentsEmitted).toBe(1);
+    expect(state.lastIntent).toEqual({ intent: 'confirm', at: 200 });
+  });
+
+  it('counts a sysfs enumeration failure as an error and retains its message', () => {
+    const sysfs: SysfsOps = {
+      listEventDirs: () => { throw new Error('boom'); },
+      readDeviceName: () => null,
+    };
+    const reader = new GamepadReader(baseDeps({ sysfs }));
+    reader.rescan();
+
+    const state = reader.getState();
+    expect(state.errors).toBe(1);
+    expect(state.lastError?.message).toMatch(/sysfs enumeration failed/);
+  });
+
+  it('counts an unopenable device as an error and retains its message', () => {
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => null,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    const state = reader.getState();
+    expect(state.errors).toBe(1);
+    expect(state.lastError?.message).toMatch(/could not open/);
+  });
+
+  it('rescans counts every re-enumeration and records when the last one ran', () => {
+    let t = 1000;
+    const reader = new GamepadReader(baseDeps({ now: () => t }));
+
+    reader.rescan();
+    expect(reader.getState().rescans).toBe(1);
+    expect(reader.getState().lastRescanAt).toBe(1000);
+
+    t = 2000;
+    reader.rescan();
+    expect(reader.getState().rescans).toBe(2);
+    expect(reader.getState().lastRescanAt).toBe(2000);
+  });
+});
+
 describe('GamepadReader — non-Linux platforms', () => {
   for (const platform of ['darwin', 'win32'] as const) {
     it(`no-ops cleanly on ${platform}: never touches sysfs, never opens a device, never throws`, () => {
