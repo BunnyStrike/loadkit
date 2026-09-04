@@ -27,6 +27,28 @@ export const REPEATABLE = new Set<NavIntent>(['up', 'down', 'left', 'right']);
 export const INITIAL_DELAY = 400;
 export const REPEAT_EVERY = 120;
 
+// How long a device may go completely silent while it still has a held intent before
+// GamepadReader force-releases that hold (see reader.ts poll()). Exists to bound a specific
+// measured-on-hardware failure: a d-pad press arrives, the device then stops yielding ANY events
+// (observed: Steam EVIOCGRAB'ing it out from under us, though that root cause is unconfirmed —
+// zero errors, eventsRead frozen), the release event for that press never arrives, and
+// RepeatEmitter — which only drops an intent when it's no longer in the held set — repeats it
+// every REPEAT_EVERY forever. Measured: 1072 extra 'down' intents over 141s with eventsRead
+// stuck, i.e. a permanent latch. The stuck direction then steals focus from every other input
+// (confirmed operator symptom: "the dpad worked again but A never opened anything").
+//
+// DO NOT shrink this to something that "feels more responsive." evdev is edge-triggered: a
+// genuinely held button/axis produces NO further events for as long as it's held (EV_KEY value 2
+// kernel autorepeat exists on SOME devices, but gamepads frequently don't emit it — see the
+// comment on DeviceIntentState below — so it cannot be relied on to distinguish "still held" from
+// "silent because it's jammed"). "Silent for N ms" is therefore indistinguishable from a
+// deliberate hold on nothing but time elapsed, so N must be generous enough that no realistic
+// human hold in a launcher UI ever reaches it. 5000ms is ~40 repeats at REPEAT_EVERY — far more
+// than anyone holds a direction to navigate a menu — while still bounding what used to be an
+// infinite latch. If the user genuinely is still holding, the very next real event
+// (RawInputEvent arriving for that device) re-establishes the hold from scratch.
+export const STALE_HOLD_MS = 5000;
+
 // Same deadzone concept/threshold as GamepadPoller's DEADZONE (0.5 of a [-1, 1] normalized
 // axis), applied here after dividing the raw evdev value by AXIS_MAX.
 export const DEADZONE = 0.5;
@@ -114,6 +136,25 @@ export class DeviceIntentState {
     const set = new Set(this.buttons);
     for (const intent of this.axisIntent.values()) if (intent) set.add(intent);
     return set;
+  }
+
+  /** True if this device currently has ANY held button or axis intent. Cheaper than
+   *  `activeIntents().size > 0` (no Set allocation) — used every poll() tick by GamepadReader's
+   *  stale-hold guard. */
+  hasHeldIntents(): boolean {
+    if (this.buttons.size > 0) return true;
+    for (const intent of this.axisIntent.values()) if (intent) return true;
+    return false;
+  }
+
+  /** Force-clears all held button/axis state without a matching release event. Used ONLY by
+   *  GamepadReader's stale-hold guard (see STALE_HOLD_MS) when a device has gone silent with
+   *  something still held — this is what stops the permanent-repeat latch. Not a substitute for
+   *  a real release: if the device sends a fresh event afterward, held state simply rebuilds from
+   *  that event as normal. */
+  clear(): void {
+    this.buttons.clear();
+    this.axisIntent.clear();
   }
 }
 
