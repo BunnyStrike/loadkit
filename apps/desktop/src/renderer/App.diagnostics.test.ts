@@ -1,0 +1,64 @@
+import { describe, it, expect } from 'vitest';
+import { computeInputDiagnostics } from './App';
+import type { PlatformInfo } from '@shared/types';
+
+// Steam Machine device class — expects a controller (see noControllerHint.ts's
+// CONTROLLER_ONLY_DEVICE_CLASSES), so hintKind should be computed, not null.
+const steamMachine: PlatformInfo = {
+  os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+  deviceClass: 'steam-machine', screen: { width: 3840, height: 2160 },
+};
+// Plain desktop — keyboard/mouse is the expected setup, so the hint (and therefore hintKind)
+// never applies here.
+const desktop: PlatformInfo = {
+  os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+  deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
+};
+
+const pad = { index: 0, id: 'Microsoft X-Box 360 pad 0', connected: true };
+
+describe('computeInputDiagnostics', () => {
+  it('is "unfocused" when the document lacks focus, even with a pad visible', () => {
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: false, gamepads: [pad], modality: 'gamepad',
+    });
+    expect(result.hasFocus).toBe(false);
+    expect(result.padCount).toBe(1);
+    expect(result.hintKind).toBe('unfocused');
+  });
+
+  it('is "noPad" when focused with no gamepad visible', () => {
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: true, gamepads: [], modality: 'keyboard',
+    });
+    expect(result.hasFocus).toBe(true);
+    expect(result.padCount).toBe(0);
+    expect(result.hintKind).toBe('noPad');
+  });
+
+  it('is "silentPad" when focused with a gamepad visible but not (yet) the input source', () => {
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: true, gamepads: [pad], modality: 'mouse',
+    });
+    expect(result.hasFocus).toBe(true);
+    expect(result.padCount).toBe(1);
+    expect(result.hintKind).toBe('silentPad');
+  });
+
+  it('healthy case: is null on a device class that does not expect a controller', () => {
+    const result = computeInputDiagnostics({
+      platform: desktop, hasFocus: true, gamepads: [pad], modality: 'gamepad',
+    });
+    expect(result.hasFocus).toBe(true);
+    expect(result.padCount).toBe(1);
+    expect(result.hintKind).toBeNull();
+  });
+
+  it('carries padCount as the gamepads array length even if trimmed down separately', () => {
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: true, gamepads: [pad, { ...pad, index: 1 }], modality: 'gamepad',
+    });
+    expect(result.padCount).toBe(2);
+    expect(result.gamepads).toHaveLength(2);
+  });
+});

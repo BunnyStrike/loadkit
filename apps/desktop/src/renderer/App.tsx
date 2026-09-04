@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, GlyphFamily, LibraryGame, RecipeEntry, Session, UpdateStatus } from '@shared/types';
+import type {
+  AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, PlatformInfo,
+  RecipeEntry, Session, UpdateStatus,
+} from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
 import { platformAtom, modalityAtom, displayModeAtom, manualModeAtom, applyDomAttrs } from './input/inputMode';
+import { expectsController, selectHintMessageKind } from './input/noControllerHint';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
 import { presentationAtom } from './lib/presentation';
@@ -28,6 +32,29 @@ import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 
 init({ debug: false, visualDebug: false });
+
+/**
+ * Pure mapping from raw browser/platform state to the diagnostics snapshot's `input` block.
+ * Exported (and kept separate from the writing effect below) so the three-way hint
+ * classification is unit-testable without mounting the full App tree — see App.test.tsx.
+ *
+ * `hintKind` reuses `selectHintMessageKind` verbatim rather than re-deriving the unfocused/
+ * noPad/silentPad split, so the snapshot can never disagree with what `NoControllerHint`
+ * actually showed the operator. It's `null` on a device class that doesn't expect a controller
+ * (`expectsController` false) — the hint would never be shown there, so a value would be noise.
+ */
+export function computeInputDiagnostics(input: {
+  platform: PlatformInfo;
+  hasFocus: boolean;
+  gamepads: { index: number; id: string; connected: boolean }[];
+  modality: InputModality;
+}): DiagnosticsSnapshot['input'] {
+  const { platform, hasFocus, gamepads, modality } = input;
+  const hintKind = expectsController(platform)
+    ? selectHintMessageKind({ docFocused: hasFocus, connected: gamepads.length > 0 })
+    : null;
+  return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind };
+}
 
 type Route =
   | { name: 'library' }
@@ -212,22 +239,30 @@ export function App() {
           measuredFillRatio,
           rootFontSize,
         },
-        input: { modality, gamepads: pads },
+        input: computeInputDiagnostics({ platform, hasFocus: document.hasFocus(), gamepads: pads, modality }),
       }).catch(() => {
         // Observability must never break the app it observes.
       });
     };
     write();
     // Gamepad connect/disconnect changes the most interesting field here, so capture both.
+    // `focus`/`blur` are just as load-bearing: `hasFocus` is read fresh on every write, and
+    // without these listeners it would be captured once at startup and read the launch value
+    // forever — precisely the failure that made the 2026-07-30 Steam Machine case undiagnosable
+    // (the last snapshot on that device was written a second after launch and never updated).
     window.addEventListener('gamepadconnected', write);
     window.addEventListener('gamepaddisconnected', write);
     window.addEventListener('resize', write);
+    window.addEventListener('focus', write);
+    window.addEventListener('blur', write);
     return () => {
       window.removeEventListener('gamepadconnected', write);
       window.removeEventListener('gamepaddisconnected', write);
       window.removeEventListener('resize', write);
+      window.removeEventListener('focus', write);
+      window.removeEventListener('blur', write);
     };
-  }, [mode, manual, modality]);
+  }, [mode, manual, modality, platform]);
   useEffect(() => {
     // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
     // filter isTrusted — this must catch both a real hardware Escape and InputBridge's

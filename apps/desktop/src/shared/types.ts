@@ -441,6 +441,25 @@ export interface DiagnosticsSnapshot {
     /** Straight from navigator.getGamepads(). If this is empty while a pad is plugged in, the
      *  problem is upstream of our UI and the "no controller" hint is telling the truth. */
     gamepads: { index: number; id: string; connected: boolean }[];
+    /** `document.hasFocus()`, re-read on every write — including on the window's `focus`/`blur`
+     *  events, not just gamepad connect/resize (see the effect in App.tsx). Measured on a real
+     *  Steam Machine (2026-07-30): Chromium only exposes `navigator.getGamepads()` to a focused
+     *  document, so an unfocused window shows permanent-null gamepads while the OS feeds a live
+     *  pad real input — a `hasFocus` that only captured the launch-time value would misreport
+     *  every later focus loss as "no controller", which is exactly the failure that made this
+     *  undiagnosable in the first place. */
+    hasFocus: boolean;
+    /** Count of non-null pads `navigator.getGamepads()` reports right now. Sourced from the same
+     *  read as `gamepads.length` above, but kept as its own field so it stays present even if
+     *  `gamepads` is ever trimmed down for size. */
+    padCount: number;
+    /** The on-screen banner's own verdict (`selectHintMessageKind` in
+     *  `renderer/input/noControllerHint.ts`), computed here from the SAME inputs so the snapshot
+     *  can never disagree with what `NoControllerHint` actually showed the operator. `null` when
+     *  the device class doesn't expect a controller in the first place (`expectsController` is
+     *  false) — the hint would never be shown, so a value here would be diagnostic noise, not
+     *  signal. */
+    hintKind: 'unfocused' | 'noPad' | 'silentPad' | null;
   };
   update: { status: UpdateStatus; lastCheck: AppInfo['lastCheck'] };
 }
