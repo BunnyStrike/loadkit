@@ -26,13 +26,21 @@
   --ui-scale: 1;
 }
 
+/* Density tokens are multiplied by --ui-scale (set on :root by App.tsx from the real viewport).
+   --overscan is DELIBERATELY NOT scaled: it is already viewport-relative (vmin), so scaling it
+   would double-count and eat the panel. */
 :root[data-mode="handheld"] {
-  --tile: 152px; --font-base: 16px; --overscan: 0px; --focus-width: 3px;
-  --gap: 14px; --radius: 12px; --pad-shell: 22px; --header-h: 60px;
+  --tile: calc(152px * var(--ui-scale)); --font-base: calc(16px * var(--ui-scale));
+  --overscan: 0px; --focus-width: calc(3px * var(--ui-scale));
+  --gap: calc(14px * var(--ui-scale)); --radius: calc(12px * var(--ui-scale));
+  --pad-shell: calc(22px * var(--ui-scale)); --header-h: calc(60px * var(--ui-scale));
 }
 :root[data-mode="tv"] {
-  --tile: 268px; --font-base: 22px; --overscan: 5vmin; --focus-width: 3px;
-  --gap: 30px; --radius: 20px; --radius-sm: 14px; --pad-shell: 56px; --header-h: 92px;
+  --tile: calc(268px * var(--ui-scale)); --font-base: calc(22px * var(--ui-scale));
+  --overscan: 5vmin; --focus-width: calc(3px * var(--ui-scale));
+  --gap: calc(30px * var(--ui-scale)); --radius: calc(20px * var(--ui-scale));
+  --radius-sm: calc(14px * var(--ui-scale)); --pad-shell: calc(56px * var(--ui-scale));
+  --header-h: calc(92px * var(--ui-scale));
 }
 
 @theme inline {

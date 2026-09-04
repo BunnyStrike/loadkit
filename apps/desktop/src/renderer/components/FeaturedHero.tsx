@@ -119,13 +119,9 @@ export function FeaturedHero({ onOpen, favoriteIds }: {
 
   return (
     <div data-hero className="sticky top-0 z-10 overflow-hidden"
-      // 38% of the REAL viewport at any --ui-scale (App.tsx/uiScale.ts scales the whole shell
-      // up to ~2.5x for a 4K TV panel via CSS `zoom`, which also magnifies any px length
-      // resolved from a descendant's own vh — see .app-root's comment in globals.css for the
-      // same pre-divide-then-zoom-cancels-out trick). Without dividing back out here, a `zoom:
-      // 2` tv-mode hero at "38vh" renders ~76% of the panel and pushes the first shelf off
-      // screen, which is exactly the Task-1-review regression this guards against.
-      style={{ height: 'calc(38vh / var(--ui-scale, 1))' }}>
+      // 38% of the real viewport. Until 2026-09-03 this divided by --ui-scale to undo the
+      // shell's `zoom`; there is no shell zoom now, so the division would shrink the hero.
+      style={{ height: '38vh' }}>
       {entry && art && (
         // key={entry.id} remounts this whole layer on every focus change, which is what drives
         // the crossfade below: `.hero-fade` (a ~250ms opacity keyframe, see globals.css) plays on

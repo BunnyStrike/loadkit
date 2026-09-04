@@ -35,21 +35,26 @@ body::before {
 
 #root { position: relative; z-index: 1; }
 
-/* The single React-mounted shell wrapper (App.tsx). Applies --ui-scale (set by App.tsx from
-   window.innerWidth/innerHeight via uiScale.ts) with `zoom`, not `transform: scale`, so it
-   participates in normal layout — every px-based token (tile size, gaps, focus rings) grows
-   together instead of a flat visual stretch.
-   `zoom` scales an element's OWN rendered footprint on top of its computed size, so a plain
-   height:100% would render at 100%*scale and overflow/clip the real window on a 4K panel.
-   Pre-dividing width/height by the same --ui-scale cancels that out: the post-zoom footprint
-   lands back on exactly 100% of the real viewport, filling it without overflow. box-sizing:
-   border-box keeps the overscan padding (below) inside that already-correct footprint rather
-   than adding to it. */
+/* The single React-mounted shell wrapper (App.tsx).
+
+   It does NOT scale itself. Until 2026-09-03 it carried `zoom: var(--ui-scale)` paired with
+   `width/height: calc(100% / var(--ui-scale))` to cancel the zoom's effect on its own
+   footprint. Those two must cancel EXACTLY, and on Electron 43 (Chromium ~140) only the width
+   half applied — so the whole UI rendered at 1/scale in the top-left with unscaled text
+   overflowing its containers. Predicted header right edge 1704px; measured on a real Steam
+   Machine: 1704px.
+
+   Scaling now happens in tokens.css, by multiplying the density tokens by --ui-scale. That has
+   no engine-version-dependent semantics and the layout genuinely reflows (more tiles per row
+   at 4K) rather than being a magnified 1080p picture.
+
+   Do NOT "fix" this by reaching for `transform: scale()`: a transform creates a containing
+   block and would break `position: sticky` on the header. That is why `zoom` was chosen
+   originally, and it is still a real constraint. */
 .app-root {
   box-sizing: border-box;
-  zoom: var(--ui-scale, 1);
-  width: calc(100% / var(--ui-scale, 1));
-  height: calc(100% / var(--ui-scale, 1));
+  width: 100%;
+  height: 100%;
 }
 
 /* No padding here — it sits after Tailwind's utilities in the cascade, so any

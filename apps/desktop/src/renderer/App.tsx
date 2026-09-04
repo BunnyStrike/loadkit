@@ -139,18 +139,19 @@ export function App() {
   // paints, or a 4K/TV panel flashes at scale=1 (tiny) for one frame and then snaps to ~2x.
   useLayoutEffect(() => {
     // Grows the whole shell to fill a real 4K/TV panel (uiScale). Measures the actual OS
-    // window (window.innerWidth/innerHeight) — NOT the zoomed element's own rect — so a
-    // resize triggered by our own `zoom` change can't feed back into the scale calculation.
-    // That's also why `zoom` is applied to this React-mounted shell wrapper and never to
-    // <html>: zooming <html> would change what the browser reports as the window viewport,
-    // creating exactly the resize -> rescale -> resize loop this guards against.
+    // window (window.innerWidth/innerHeight), which --ui-scale never affects — it's a custom
+    // property, not a transform, so setting it on documentElement doesn't change what the
+    // browser reports as the window viewport, and can't feed a resize -> rescale -> resize loop.
     const el = shellRef.current;
     if (!el) return;
     let raf = 0;
     const applyScale = () => {
       raf = 0;
       const scale = uiScale(window.innerWidth, window.innerHeight, mode);
-      el.style.setProperty('--ui-scale', String(scale));
+      // On documentElement, NOT the shell: the density tokens in tokens.css are declared on
+      // :root and read this with calc(). A custom property set on a descendant is invisible
+      // to them, so setting it on the shell would silently leave every token unscaled.
+      document.documentElement.style.setProperty('--ui-scale', String(scale));
     };
     applyScale();
     const onResize = () => {
@@ -179,9 +180,8 @@ export function App() {
         ? [...navigator.getGamepads()].filter((p): p is Gamepad => !!p)
           .map((p) => ({ index: p.index, id: p.id, connected: p.connected }))
         : [];
-      const scaleVar = shellRef.current
-        ? getComputedStyle(shellRef.current).getPropertyValue('--ui-scale').trim()
-        : '';
+      const scaleVar = getComputedStyle(document.documentElement)
+        .getPropertyValue('--ui-scale').trim();
       void api({
         display: {
           mode,
