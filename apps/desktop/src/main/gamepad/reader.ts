@@ -5,7 +5,7 @@
 import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { InputEventStreamParser } from './struct';
 import { discoverGamepads, type SysfsOps, type DiscoveredDevice } from './discovery';
-import { DeviceIntentState, RepeatEmitter } from './intent-state';
+import { DeviceIntentState, RepeatEmitter, STALE_HOLD_MS } from './intent-state';
 
 /** What a caller gets back for one opened device node — deliberately narrow (not "a Node
  *  ReadStream") so tests can supply a fake without touching real fs/streams. */
@@ -38,6 +38,11 @@ interface OpenDevice {
   state: DeviceIntentState;
   path: string;
   name: string;
+  /** When THIS device last produced a raw evdev event (per the injected now()), or null before
+   *  its first event. Separate from GamepadReader's global lastEventAt: the stale-hold guard in
+   *  poll() needs to know per-device silence, not fleet-wide silence — one live pad must not mask
+   *  another device that's gone silent mid-press. */
+  lastEventAt: number | null;
 }
 
 const DEFAULT_RESCAN_INTERVAL_MS = 3000;
@@ -64,6 +69,11 @@ export class GamepadReader {
   private lastError: GamepadReaderSnapshot['lastError'] = null;
   private rescanCount = 0;
   private lastRescanAt: number | null = null;
+  // How many times the stale-hold guard (see STALE_HOLD_MS in intent-state.ts) has force-released
+  // a device's held intents. Should stay at 0 in normal operation — a nonzero/climbing count on
+  // hardware is the evidence that a device really is going silent mid-press (e.g. Steam grabbing
+  // it) and that this guard is what stopped the permanent-repeat latch.
+  private staleHoldReleases = 0;
 
   constructor(private deps: GamepadReaderDeps) {}
 
@@ -87,6 +97,7 @@ export class GamepadReader {
       lastError: this.lastError,
       rescans: this.rescanCount,
       lastRescanAt: this.lastRescanAt,
+      staleHoldReleases: this.staleHoldReleases,
     };
   }
 
@@ -173,6 +184,7 @@ export class GamepadReader {
       state: new DeviceIntentState({ debug: this.deps.debug, log: this.deps.log }),
       path: dev.devicePath,
       name: dev.name,
+      lastEventAt: null,
     };
     handle.onData((chunk) => {
       let events;
@@ -186,7 +198,9 @@ export class GamepadReader {
       }
       for (const evt of events) {
         this.eventsRead++;
-        this.lastEventAt = this.deps.now();
+        const now = this.deps.now();
+        this.lastEventAt = now;
+        entry.lastEventAt = now; // per-device — see the stale-hold guard in poll()
         entry.state.apply(evt);
       }
     });
@@ -209,6 +223,27 @@ export class GamepadReader {
     this.recordError(message);
   }
 
+  /**
+   * The stale-hold guard: a device with a held intent that has produced NO raw evdev event for
+   * STALE_HOLD_MS gets its held state force-cleared. See STALE_HOLD_MS's doc comment in
+   * intent-state.ts for the full mechanism and why this threshold — 5s, not a "responsive"
+   * couple hundred ms — is deliberate (evdev is edge-triggered; a real hold looks identical to a
+   * jammed device until the timeout).
+   *
+   * Naturally fires at most once per occurrence: clearing the held state makes
+   * `hasHeldIntents()` false, so this condition cannot fire again for the same device until a
+   * fresh event repopulates it (which also refreshes `lastEventAt`, restarting the clock).
+   */
+  private releaseIfStale(dev: OpenDevice, now: number): void {
+    if (!dev.state.hasHeldIntents()) return;
+    if (dev.lastEventAt === null || now - dev.lastEventAt < STALE_HOLD_MS) return;
+    dev.state.clear();
+    this.staleHoldReleases++;
+    this.deps.log(
+      `[gamepad] ${dev.name} (${dev.path}) silent for ${STALE_HOLD_MS}ms with a held intent — releasing to stop a permanent repeat`,
+    );
+  }
+
   private closeQuietly(dev: OpenDevice): void {
     try {
       dev.handle.close();
@@ -225,6 +260,7 @@ export class GamepadReader {
    */
   poll(): void {
     const now = this.deps.now();
+    for (const dev of this.devices.values()) this.releaseIfStale(dev, now);
     const pressed = new Set<NavIntent>();
     for (const dev of this.devices.values()) for (const intent of dev.state.activeIntents()) pressed.add(intent);
     for (const intent of this.emitter.tick(pressed, now)) {

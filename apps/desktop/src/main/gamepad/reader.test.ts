@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { GamepadReader, type DeviceHandle, type GamepadReaderDeps } from './reader';
 import type { SysfsOps } from './discovery';
-import { EV_KEY, BTN_A } from './codes';
+import { EV_KEY, EV_ABS, BTN_A, ABS_HAT0Y } from './codes';
+import { REPEAT_EVERY, STALE_HOLD_MS } from './intent-state';
 
 /** A fake device handle whose onData/onError callbacks the test can invoke directly — no real
  *  stream or filesystem involved. */
@@ -211,6 +212,7 @@ describe('GamepadReader — observability (getState)', () => {
       lastError: null,
       rescans: 0,
       lastRescanAt: null,
+      staleHoldReleases: 0,
     });
   });
 
@@ -311,6 +313,138 @@ describe('GamepadReader — observability (getState)', () => {
     reader.rescan();
     expect(reader.getState().rescans).toBe(2);
     expect(reader.getState().lastRescanAt).toBe(2000);
+  });
+});
+
+describe('GamepadReader — stale-hold release', () => {
+  // The measured bug (diagnostics on hardware): eventsRead frozen, zero errors, intentsEmitted
+  // climbing ~7.6/s forever — a d-pad 'down' press whose release never arrives because the
+  // device went completely silent (consistent with Steam EVIOCGRAB'ing it, though that root
+  // cause is unconfirmed and NOT what this fix addresses — see releaseIfStale's doc comment).
+  it('a press with no release stops repeating once the device is silent for STALE_HOLD_MS — bounded, not forever', () => {
+    const pad = fakeHandle();
+    let t = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => t,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    const received: string[] = [];
+    reader.subscribe((intent) => received.push(intent));
+
+    pad.emitData(encodeEvent(EV_ABS, ABS_HAT0Y, 1)); // d-pad down — pressed, never released
+    reader.poll();
+
+    // Poll at the real cadence well past STALE_HOLD_MS with NO further device data.
+    for (let i = 0; i < 50; i++) {
+      t += REPEAT_EVERY;
+      reader.poll();
+    } // t reaches 6000, past the 5000ms threshold
+    const countAfterStale = received.length;
+    expect(countAfterStale).toBeGreaterThan(1); // it DID repeat for a while first — not a regression to zero repeats
+
+    // Keep polling far longer, still with no device data. If the latch were still active this
+    // would keep climbing (the measured bug: 1072 extra intents over 141s with eventsRead frozen).
+    for (let i = 0; i < 100; i++) {
+      t += REPEAT_EVERY;
+      reader.poll();
+    } // t reaches 18000
+    expect(received.length).toBe(countAfterStale); // bounded — stopped, not still repeating
+    expect(reader.getState().staleHoldReleases).toBe(1);
+  });
+
+  // THE TRAP. evdev is edge-triggered: a genuinely held direction produces NO further events
+  // either, so this guard must not fire before STALE_HOLD_MS or it breaks real held-direction
+  // navigation. This test is what stops a future reader from "fixing" the timeout to something
+  // short — see the comment on STALE_HOLD_MS in intent-state.ts.
+  it('THE TRAP — a legitimate hold under STALE_HOLD_MS keeps repeating normally, unreleased', () => {
+    const pad = fakeHandle();
+    let t = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => t,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    const received: string[] = [];
+    reader.subscribe((intent) => received.push(intent));
+
+    pad.emitData(encodeEvent(EV_ABS, ABS_HAT0Y, 1));
+    reader.poll();
+
+    // Poll up to just under STALE_HOLD_MS with no new device data — same silence as a real hold.
+    for (let i = 0; i < 40; i++) {
+      t += REPEAT_EVERY;
+      reader.poll();
+    } // t reaches 4800, < 5000
+
+    expect(reader.getState().staleHoldReleases).toBe(0);
+    expect(received.length).toBeGreaterThan(1); // still actively repeating — never released
+  });
+
+  it('a new event from the device resets its staleness clock — the hold survives', () => {
+    const pad = fakeHandle();
+    let t = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => t,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    pad.emitData(encodeEvent(EV_ABS, ABS_HAT0Y, 1));
+    reader.poll();
+
+    // Almost at the threshold from the original press, then a fresh event arrives.
+    t = 4900;
+    reader.poll();
+    pad.emitData(encodeEvent(EV_ABS, ABS_HAT0Y, 1)); // resets this device's lastEventAt to 4900
+    t = 4900 + 100;
+    reader.poll();
+    expect(reader.getState().staleHoldReleases).toBe(0);
+
+    // STALE_HOLD_MS after the ORIGINAL press (t=5000+) would have released it if the clock hadn't
+    // reset — confirm it's still held here.
+    t = STALE_HOLD_MS + 100;
+    reader.poll();
+    expect(reader.getState().staleHoldReleases).toBe(0);
+
+    // Only STALE_HOLD_MS after the FRESH event (4900) should it actually release.
+    t = 4900 + STALE_HOLD_MS + 100;
+    reader.poll();
+    expect(reader.getState().staleHoldReleases).toBe(1);
+  });
+
+  it('staleHoldReleases increments exactly once per release, not once per poll tick, and logs once', () => {
+    const pad = fakeHandle();
+    const log = vi.fn();
+    let t = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event14: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: () => pad.handle,
+      now: () => t,
+      log,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    pad.emitData(encodeEvent(EV_ABS, ABS_HAT0Y, 1));
+    reader.poll();
+
+    // Cross the threshold, then keep polling MANY more times with the device still silent — a
+    // 120ms tight loop must not re-log/re-count this on every subsequent tick.
+    for (let i = 0; i < 200; i++) {
+      t += REPEAT_EVERY;
+      reader.poll();
+    } // t reaches 24000, ~4.8x past the threshold
+
+    expect(reader.getState().staleHoldReleases).toBe(1);
+    const staleLogCalls = log.mock.calls.filter(([msg]) => String(msg).includes('silent for'));
+    expect(staleLogCalls).toHaveLength(1);
   });
 });
 

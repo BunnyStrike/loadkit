@@ -506,6 +506,13 @@ export interface GamepadReaderSnapshot {
    *  sweep in `start()` and every periodic/manual rescan since. */
   rescans: number;
   lastRescanAt: number | null;
+  /** Count of times the stale-hold guard (STALE_HOLD_MS in main/gamepad/intent-state.ts) has
+   *  force-released a device's held intent because it went silent mid-press — the fix for a
+   *  measured bug where a press with no matching release (device silent, `eventsRead` frozen,
+   *  zero errors — consistent with Steam EVIOCGRAB'ing it, though unconfirmed) repeated forever.
+   *  Should stay 0 in normal operation; nonzero/climbing here is the evidence this is firing on
+   *  real hardware. */
+  staleHoldReleases: number;
 }
 
 /** What Settings shows about this build. `lastCheck.state` is the only place a FAILED update
