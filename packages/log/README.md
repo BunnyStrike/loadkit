@@ -15,3 +15,29 @@ fallback gets persisted — "never write what you did not learn" still belongs t
 - `collectors/` — `fetchSnapshot` (business, pull) + ops-health checks the dashboard runs.
 
 Source-only package (no build step). Verify: `pnpm --filter @novalite/insights typecheck && test`.
+
+## Wiring an app
+
+`apps/<app>/instrumentation.ts` (Next runs `register` once per server start and `onRequestError` on
+every 5xx or server-component throw):
+
+```ts
+import type { Instrumentation } from "next";
+let inst: ReturnType<typeof import("@novalite/log").createInstrumentation> | null = null;
+async function load() {
+  if (!inst) inst = (await import("@novalite/log")).createInstrumentation({ app: process.env.NOVALITE_APP ?? "<app>" });
+  return inst;
+}
+export async function register() {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  (await load()).register();
+}
+export const onRequestError: Instrumentation.onRequestError = async (err, request, context) => {
+  if (process.env.NEXT_RUNTIME !== "nodejs") return;
+  await (await load()).onRequestError(err, request, context);
+};
+```
+
+Route handlers that want per-request breadcrumbs wrap themselves: `export const POST = withLog(async (req) => …)`.
+Env: `INSIGHTS_URL` (`http://novalite-insights:3000` on the box) and `INSIGHTS_TOKEN`. Unset = stdout only.
+`NOVALITE_ENV`, `NOVALITE_RELEASE`, `NOVALITE_APP` are stamped by `pnpm ship`.

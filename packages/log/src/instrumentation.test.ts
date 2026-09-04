@@ -1,0 +1,47 @@
+import { describe, expect, it, vi } from "vitest";
+import { breadcrumb, currentContext } from "./context";
+import type { LogEvent } from "./event";
+import { createInstrumentation, withLog } from "./instrumentation";
+import { createLogger, setDefaultLogger } from "./logger";
+import type { Transport } from "./transport";
+
+function fake() {
+  const shipped: LogEvent[] = [];
+  const t: Transport = { enabled: true, enqueue: (e) => { shipped.push(e); }, flush: async () => {} };
+  return { logger: createLogger({ app: "a", transport: t, stdout: () => {} }), shipped };
+}
+
+describe("createInstrumentation", () => {
+  it("register hooks uncaughtException and unhandledRejection once", () => {
+    const { logger, shipped } = fake();
+    const handlers: Record<string, (e: unknown) => void> = {};
+    const proc = { on: vi.fn((ev: string, fn: (e: unknown) => void) => { handlers[ev] = fn; return proc; }) } as any;
+    const inst = createInstrumentation({ app: "a", logger, proc });
+    inst.register(); inst.register();
+    expect(proc.on).toHaveBeenCalledTimes(3); // uncaughtException, unhandledRejection, beforeExit
+    handlers.uncaughtException!(new Error("boom"));
+    handlers.unhandledRejection!("nope");
+    expect(shipped.map((e) => e.attrs?.hook)).toEqual(["uncaughtException", "unhandledRejection"]);
+  });
+
+  it("onRequestError captures with route context and request id", async () => {
+    const { logger, shipped } = fake();
+    const inst = createInstrumentation({ app: "a", logger });
+    await inst.onRequestError(new Error("500"), { path: "/api/x", method: "POST", headers: { "x-request-id": "rid" } }, { routePath: "/api/x", routeType: "route" });
+    expect(shipped[0]).toMatchObject({ level: "error", message: "500", attrs: { path: "/api/x", method: "POST", routePath: "/api/x", routeType: "route" }, requestId: "rid" });
+  });
+});
+
+describe("withLog", () => {
+  it("runs the handler in a request context and captures a throw", async () => {
+    const { logger, shipped } = fake();
+    setDefaultLogger(logger);
+    const ok = withLog(async () => { breadcrumb("in", {}); return Response.json({ id: currentContext().requestId }); });
+    const res = await ok(new Request("http://x/p", { headers: { "x-request-id": "r7" } }));
+    expect((await res.json()).id).toBe("r7");
+    const bad = withLog(async () => { breadcrumb("before", {}); throw new Error("kaboom"); });
+    await expect(bad(new Request("http://x/q", { method: "POST" }))).rejects.toThrow("kaboom");
+    expect(shipped[0]).toMatchObject({ level: "error", message: "kaboom", attrs: { path: "/q", method: "POST" }, breadcrumbs: [{ scope: "before" }] });
+    setDefaultLogger(null);
+  });
+});
