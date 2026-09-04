@@ -44,4 +44,11 @@ describe("withLog", () => {
     expect(shipped[0]).toMatchObject({ level: "error", message: "kaboom", attrs: { path: "/q", method: "POST" }, breadcrumbs: [{ scope: "before" }] });
     setDefaultLogger(null);
   });
+
+  it("accepts a handler typed on a Request subclass", async () => {
+    class Sub extends Request { extra = 1; }
+    const h = withLog(async (req: Sub) => Response.json({ extra: req.extra }));
+    const res = await h(new Sub("http://x/z"));
+    expect((await res.json()).extra).toBe(1);
+  });
 });

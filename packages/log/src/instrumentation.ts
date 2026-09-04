@@ -53,22 +53,11 @@ export function createInstrumentation(opts: { app: string; logger?: Logger; proc
   };
 }
 
-type Handler = (req: Request, ctx?: any) => Promise<Response>;
+type Handler<Req extends Request = Request> = (req: Req, ctx?: any) => Promise<Response>;
 
-/**
- * Wrap a route handler: fresh breadcrumb context per request, a throw is captured (with breadcrumbs) and rethrown.
- *
- * Deviation from the brief: the brief's signature is `withLog<H extends Handler>(handler: H): H` (a
- * generic passthrough). With that signature, calling `withLog(async () => {...})` — a handler that
- * ignores its `req`/`ctx` params, as the brief's own test does — makes TS infer `H` as the literal
- * zero-arg type `() => Promise<Response>` (fewer-parameter functions are assignable to `Handler`, so
- * the `H extends Handler` constraint is satisfied by that narrower type), and the returned function then
- * type-errors when called with a `Request` argument (TS2554). Fixed by making `withLog` non-generic —
- * it always accepts and returns the fixed `Handler` shape, so the wrapped function is always callable
- * with `(req, ctx?)` regardless of how many params the caller's literal declares.
- */
-export function withLog(handler: Handler): Handler {
-  return (req: Request, ctx?: unknown) =>
+/** Wrap a route handler: fresh breadcrumb context per request, a throw is captured (with breadcrumbs) and rethrown. The request type is generic so `NextRequest`-typed route handlers wrap without a cast under `strictFunctionTypes`, while a zero-arg handler still infers `Request`. */
+export function withLog<Req extends Request = Request>(handler: Handler<Req>): Handler<Req> {
+  return ((req: Req, ctx?: unknown) =>
     runWithContext({ requestId: req.headers.get("x-request-id") ?? undefined }, async () => {
       try {
         return await handler(req, ctx);
@@ -76,5 +65,5 @@ export function withLog(handler: Handler): Handler {
         getLogger().captureError(err, { path: new URL(req.url).pathname, method: req.method });
         throw err;
       }
-    });
+    })) as Handler<Req>;
 }
