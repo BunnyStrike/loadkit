@@ -82,4 +82,42 @@ describe("createTransport", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(onDrop).toHaveBeenCalledWith(1, "timeout after 5000ms");
   });
+  it("drops the OLDEST pending batch once maxPending is exceeded", async () => {
+    const fetchImpl = vi.fn(ok);
+    const onDrop = vi.fn();
+    const t = createTransport({ url: "http://i", token: "T", maxBatch: 1, maxPending: 2, fetchImpl, onDrop });
+    for (let i = 1; i <= 5; i++) t.enqueue(ev(i));
+    expect(onDrop).toHaveBeenCalledTimes(3);
+    expect(onDrop).toHaveBeenCalledWith(1, "pending overflow");
+    await t.flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const sent = fetchImpl.mock.calls.map((c) => JSON.parse(((c as unknown as [string, RequestInit])[1].body as string)).events[0].message);
+    expect(sent).toEqual(["m4", "m5"]);
+  });
+
+  it("defaults the pending bound to 20 batches", async () => {
+    const fetchImpl = vi.fn(ok);
+    const onDrop = vi.fn();
+    const t = createTransport({ url: "http://i", token: "T", maxBatch: 1, fetchImpl, onDrop });
+    for (let i = 1; i <= 20; i++) t.enqueue(ev(i));
+    expect(onDrop).not.toHaveBeenCalled();
+    t.enqueue(ev(21));
+    t.enqueue(ev(22));
+    expect(onDrop.mock.calls).toEqual([[1, "pending overflow"], [1, "pending overflow"]]);
+    await t.flush();
+  });
+
+  it("an onDrop that throws does not reject flush and does not stop the next batch", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("", { status: 401 }))
+      .mockResolvedValue(new Response("{}", { status: 200 }));
+    const onDrop = vi.fn(() => { throw new Error("onDrop is broken"); });
+    const t = createTransport({ url: "http://i", token: "T", maxBatch: 1, fetchImpl: fetchImpl as unknown as typeof fetch, onDrop });
+    t.enqueue(ev(1));
+    await expect(t.flush()).resolves.toBeUndefined();
+    expect(onDrop).toHaveBeenCalledWith(1, "HTTP 401");
+    t.enqueue(ev(2));
+    await expect(t.flush()).resolves.toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
 });

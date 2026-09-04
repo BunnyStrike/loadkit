@@ -46,6 +46,26 @@ describe("createLogger", () => {
     expect(shipped[0]!.error!.stack).toContain("TypeError");
   });
 
+  it("scrubs the shipped error.stack, not just the message", () => {
+    const { t, shipped } = fakeTransport();
+    const log = createLogger({ app: "a", transport: t, stdout: () => {} });
+    log.captureError(new Error("key sk_live_abcdefghijklmnop for a@b.co"));
+    const stack = shipped[0]!.error!.stack!;
+    expect(stack).not.toContain("sk_live");
+    expect(stack).not.toContain("a@b.co");
+    expect(stack).toContain("[redacted]");
+    expect(shipped[0]!.message).not.toContain("sk_live");
+  });
+
+  it("survives a circular non-Error throw instead of throwing out of the logger", () => {
+    const { t, shipped } = fakeTransport();
+    const log = createLogger({ app: "a", transport: t, stdout: () => {} });
+    const circular: Record<string, unknown> = { a: 1 };
+    circular.self = circular;
+    expect(() => log.captureError(circular)).not.toThrow();
+    expect(shipped[0]!.error).toMatchObject({ name: "Error", message: "[object Object]" });
+  });
+
   it("softFail returns the fallback and emits a warn with the error", async () => {
     const { t, shipped } = fakeTransport();
     const log = createLogger({ app: "a", transport: t, stdout: () => {} });
@@ -67,29 +87,35 @@ describe("createLogger", () => {
   });
 
   it("envFromProcess reads NOVALITE_* and INSIGHTS_*", () => {
-    vi.stubEnv("NOVALITE_ENV", "prod"); vi.stubEnv("NOVALITE_RELEASE", "sha1"); vi.stubEnv("NOVALITE_APP", "z");
-    vi.stubEnv("INSIGHTS_URL", "http://i"); vi.stubEnv("INSIGHTS_TOKEN", "t");
-    expect(envFromProcess()).toEqual({ env: "prod", release: "sha1", app: "z", url: "http://i", token: "t" });
-    vi.stubEnv("NOVALITE_ENV", "weird");
-    expect(envFromProcess().env).toBe("dev");
-    vi.unstubAllEnvs();
+    try {
+      vi.stubEnv("NOVALITE_ENV", "prod"); vi.stubEnv("NOVALITE_RELEASE", "sha1"); vi.stubEnv("NOVALITE_APP", "z");
+      vi.stubEnv("INSIGHTS_URL", "http://i"); vi.stubEnv("INSIGHTS_TOKEN", "t");
+      expect(envFromProcess()).toEqual({ env: "prod", release: "sha1", app: "z", url: "http://i", token: "t" });
+      vi.stubEnv("NOVALITE_ENV", "weird");
+      expect(envFromProcess().env).toBe("dev");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("writes a transport drop to stdout and never recurses into the transport", async () => {
-    vi.stubEnv("INSIGHTS_URL", "http://insights.test");
-    vi.stubEnv("INSIGHTS_TOKEN", "T");
-    const fetchImpl = vi.fn(async () => new Response("", { status: 401 }));
-    vi.stubGlobal("fetch", fetchImpl);
-    const lines: string[] = [];
-    const log = createLogger({ app: "a", stdout: (l) => lines.push(l) });
-    log.warn("w", "x");
-    await log.flush();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    const parsed = lines.map((l) => JSON.parse(l));
-    expect(parsed[0]).toMatchObject({ level: "warn", scope: "w" });
-    expect(parsed[1]).toMatchObject({ app: "a", level: "warn", scope: "log.transport", message: "dropped events", dropped: 1, reason: "HTTP 401" });
-    expect(lines).toHaveLength(2);
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
+    try {
+      vi.stubEnv("INSIGHTS_URL", "http://insights.test");
+      vi.stubEnv("INSIGHTS_TOKEN", "T");
+      const fetchImpl = vi.fn(async () => new Response("", { status: 401 }));
+      vi.stubGlobal("fetch", fetchImpl);
+      const lines: string[] = [];
+      const log = createLogger({ app: "a", stdout: (l) => lines.push(l) });
+      log.warn("w", "x");
+      await log.flush();
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      const parsed = lines.map((l) => JSON.parse(l));
+      expect(parsed[0]).toMatchObject({ level: "warn", scope: "w" });
+      expect(parsed[1]).toMatchObject({ app: "a", level: "warn", scope: "log.transport", message: "dropped events", dropped: 1, reason: "HTTP 401" });
+      expect(lines).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
   });
 });

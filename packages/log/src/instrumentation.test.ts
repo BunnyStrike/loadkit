@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { breadcrumb, currentContext } from "./context";
 import type { LogEvent } from "./event";
-import { createInstrumentation, withLog } from "./instrumentation";
+import { createInstrumentation, safePath, withLog } from "./instrumentation";
 import { createLogger, setDefaultLogger } from "./logger";
 import type { Transport } from "./transport";
 
@@ -50,5 +50,34 @@ describe("withLog", () => {
     const h = withLog(async (req: Sub) => Response.json({ extra: req.extra }));
     const res = await h(new Sub("http://x/z"));
     expect((await res.json()).extra).toBe(1);
+  });
+});
+
+describe("safePath", () => {
+  it("returns the pathname of a real request", () => {
+    expect(safePath(new Request("https://x.io/a/b?c=1"))).toBe("/a/b");
+  });
+  it("returns ? rather than throwing when url is missing or unparseable", () => {
+    expect(safePath({})).toBe("?");
+    expect(safePath({ url: "not a url" })).toBe("?");
+  });
+  it("returns ? when reading req.url throws", () => {
+    const req = new Request("https://x.io/a");
+    Object.defineProperty(req, "url", { get() { throw new Error("no url here"); } });
+    expect(() => safePath(req)).not.toThrow();
+    expect(safePath(req)).toBe("?");
+  });
+  it("withLog still captures the error when the path cannot be read", async () => {
+    const { logger, shipped } = fake();
+    setDefaultLogger(logger);
+    try {
+      const req = new Request("https://x.io/a", { method: "POST" });
+      Object.defineProperty(req, "url", { get() { throw new Error("no url here"); } });
+      const handler = withLog(async () => { throw new Error("route blew up"); });
+      await expect(handler(req)).rejects.toThrow("route blew up");
+      expect(shipped[0]).toMatchObject({ level: "error", message: "route blew up", attrs: { path: "?", method: "POST" } });
+    } finally {
+      setDefaultLogger(null);
+    }
   });
 });

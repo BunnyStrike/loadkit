@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fingerprint, normaliseMessage, topFrame } from "./fingerprint";
+import { scrubText } from "./scrub";
 
 describe("normaliseMessage", () => {
   it("collapses numbers, ids, urls, quoted strings, case and whitespace", () => {
@@ -41,5 +42,23 @@ describe("fingerprint", () => {
     expect(a).toBe(b);
     expect(a).not.toBe(c);
     expect(a).toMatch(/^[0-9a-f]{40}$/);
+  });
+});
+
+describe("scrubbing a stack does not move the fingerprint", () => {
+  const frameLine = "    at f (/repo/apps/x/a.ts:1:1)";
+  it("leaves a frame line byte-for-byte identical", () => {
+    expect(scrubText(frameLine)).toBe(frameLine);
+  });
+  it("keeps topFrame and fingerprint identical after the stack goes through scrubText", () => {
+    const stack = ["Error: key sk_live_abcdefghijklmnop for a@b.co", frameLine, "    at g (/repo/packages/log/src/b.ts:2:2)"].join("\n");
+    const scrubbed = scrubText(stack);
+    expect(scrubbed).not.toContain("sk_live");
+    expect(scrubbed).not.toContain("a@b.co");
+    expect(topFrame(scrubbed, "x")).toBe(topFrame(stack, "x"));
+    expect(topFrame(scrubbed, "x")).toBe("apps/x/a.ts f");
+    expect(fingerprint({ app: "x", scope: "s", message: "m", error: { stack: scrubbed } })).toBe(
+      fingerprint({ app: "x", scope: "s", message: "m", error: { stack } }),
+    );
   });
 });

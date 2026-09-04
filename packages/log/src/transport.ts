@@ -6,6 +6,8 @@ export interface TransportOpts {
   maxBatch?: number;
   flushMs?: number;
   timeoutMs?: number;
+  /** How many batches may wait behind the one being sent before the oldest is dropped. */
+  maxPending?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   onDrop?: (count: number, reason: string) => void;
@@ -20,11 +22,13 @@ export interface Transport {
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function createTransport(opts: TransportOpts = {}): Transport {
-  const { url, token, maxBatch = 50, flushMs = 2000, timeoutMs = 5000, fetchImpl = fetch, sleep = defaultSleep, onDrop } = opts;
+  const { url, token, maxBatch = 50, flushMs = 2000, timeoutMs = 5000, maxPending = 20, fetchImpl = fetch, sleep = defaultSleep, onDrop } = opts;
   const enabled = Boolean(url && token);
   const endpoint = enabled ? `${url!.replace(/\/+$/, "")}/api/events` : "";
   let queue: LogEvent[] = [];
   let timer: ReturnType<typeof setTimeout> | null = null;
+  /** Batches waiting behind the one being sent. Bounded: an insights outage must not grow the heap. */
+  const pending: LogEvent[][] = [];
   let inflight: Promise<void> = Promise.resolve();
 
   async function post(batch: LogEvent[]): Promise<string | null> {
@@ -60,7 +64,22 @@ export function createTransport(opts: TransportOpts = {}): Transport {
     if (queue.length === 0) return;
     const batch = queue;
     queue = [];
-    inflight = inflight.then(() => send(batch)).catch(() => undefined);
+    pending.push(batch);
+    if (pending.length > maxPending) {
+      const oldest = pending.shift()!;
+      // `enqueue` runs on the caller's own path — a throwing onDrop must not become the app's exception.
+      try {
+        onDrop?.(oldest.length, "pending overflow");
+      } catch {
+        // A logger that throws is worse than a lost drop notice.
+      }
+    }
+    // One chained step per drain. A step whose batch was dropped finds nothing left and no-ops,
+    // so the chain always sends exactly what is still in `pending`.
+    inflight = inflight.then(() => {
+      const next = pending.shift();
+      return next ? send(next) : undefined;
+    }).catch(() => undefined);
   }
 
   return {
