@@ -5,6 +5,7 @@ export interface TransportOpts {
   token?: string;
   maxBatch?: number;
   flushMs?: number;
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   onDrop?: (count: number, reason: string) => void;
@@ -19,7 +20,7 @@ export interface Transport {
 const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export function createTransport(opts: TransportOpts = {}): Transport {
-  const { url, token, maxBatch = 50, flushMs = 2000, fetchImpl = fetch, sleep = defaultSleep, onDrop } = opts;
+  const { url, token, maxBatch = 50, flushMs = 2000, timeoutMs = 5000, fetchImpl = fetch, sleep = defaultSleep, onDrop } = opts;
   const enabled = Boolean(url && token);
   const endpoint = enabled ? `${url!.replace(/\/+$/, "")}/api/events` : "";
   let queue: LogEvent[] = [];
@@ -27,16 +28,21 @@ export function createTransport(opts: TransportOpts = {}): Transport {
   let inflight: Promise<void> = Promise.resolve();
 
   async function post(batch: LogEvent[]): Promise<string | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetchImpl(endpoint, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify({ events: batch }),
+        signal: controller.signal,
       });
       if (res.ok) return null;
       return `HTTP ${res.status}`;
     } catch (err) {
-      return err instanceof Error ? err.message : String(err);
+      return controller.signal.aborted ? `timeout after ${timeoutMs}ms` : err instanceof Error ? err.message : String(err);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

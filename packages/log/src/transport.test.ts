@@ -66,4 +66,20 @@ describe("createTransport", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(onDrop).toHaveBeenCalledWith(1, "HTTP 401");
   });
+
+  it("aborts a stalled request after timeoutMs, retries once, then drops", async () => {
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    const sleep = vi.fn(() => Promise.resolve());
+    const onDrop = vi.fn();
+    const t = createTransport({ url: "http://i", token: "T", timeoutMs: 5000, fetchImpl: fetchImpl as unknown as typeof fetch, sleep, onDrop });
+    t.enqueue(ev(1));
+    const flushed = t.flush();
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.advanceTimersByTimeAsync(5000);
+    await flushed;
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(onDrop).toHaveBeenCalledWith(1, "timeout after 5000ms");
+  });
 });
