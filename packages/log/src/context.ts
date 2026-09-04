@@ -13,6 +13,11 @@ export interface LogContext {
 }
 
 const als = new AsyncLocalStorage<LogContext>();
+/**
+ * Fallback for code that runs outside `runWithContext` (startup, `tsx scripts/*` crons). ONE shared
+ * buffer for the whole process: concurrent unwrapped callers interleave here, so only a wrapped
+ * request gets isolated breadcrumbs. Wrap request handlers with `withLog` to get isolation.
+ */
 const processContext: LogContext = { requestId: "process", breadcrumbs: [] };
 
 export function currentContext(): LogContext {
@@ -29,8 +34,11 @@ export function runWithContext<T>(init: Partial<LogContext>, fn: () => T): T {
   return als.run(ctx, fn);
 }
 
+/** Attach tenant/user to the CURRENT request context. Outside a run this is a no-op — the shared
+ *  process context must never be stamped with one caller's identity. */
 export function setContext(patch: { tenant?: string; userId?: string }): void {
-  const ctx = currentContext();
+  const ctx = als.getStore();
+  if (!ctx) return;
   if (patch.tenant !== undefined) ctx.tenant = patch.tenant;
   if (patch.userId !== undefined) ctx.userId = patch.userId;
 }

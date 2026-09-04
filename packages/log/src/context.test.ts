@@ -31,4 +31,12 @@ describe("context", () => {
       expect(takeBreadcrumbs()[0]?.attrs).toEqual({ token: "[redacted]", model: "m" });
     });
   });
+  it("setContext outside a run is a no-op and never stamps the process context", () => {
+    setContext({ tenant: "leak", userId: "leak" });
+    expect(currentContext().tenant).toBeUndefined();
+    expect(currentContext().userId).toBeUndefined();
+    runWithContext({}, () => {
+      expect(currentContext().tenant).toBeUndefined();
+    });
+  });
 });
