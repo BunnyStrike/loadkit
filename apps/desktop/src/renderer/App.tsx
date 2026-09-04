@@ -182,6 +182,10 @@ export function App() {
         : [];
       const scaleVar = getComputedStyle(document.documentElement)
         .getPropertyValue('--ui-scale').trim();
+      const rootEl = document.querySelector('.app-root');
+      const measuredFillRatio = rootEl && window.innerWidth > 0
+        ? Number((rootEl.getBoundingClientRect().width / window.innerWidth).toFixed(3))
+        : 0;
       void api({
         display: {
           mode,
@@ -190,6 +194,7 @@ export function App() {
           innerWidth: window.innerWidth,
           innerHeight: window.innerHeight,
           devicePixelRatio: window.devicePixelRatio,
+          measuredFillRatio,
         },
         input: { modality, gamepads: pads },
       }).catch(() => {

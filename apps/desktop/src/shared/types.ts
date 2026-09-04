@@ -420,6 +420,10 @@ export interface DiagnosticsSnapshot {
     innerWidth: number;
     innerHeight: number;
     devicePixelRatio: number;
+    /** `.app-root` rendered width / window.innerWidth. 1 = the shell fills the panel.
+     *  The 2026-09-03 TV bug sat at exactly 0.5 while `uiScale` below still read 2 — that
+     *  field is the INTENT (a CSS variable), this one is the EFFECT. Report both. */
+    measuredFillRatio: number;
   };
   input: {
     modality: string;
