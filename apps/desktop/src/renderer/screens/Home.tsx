@@ -4,15 +4,16 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { AppEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { focusedEntryAtom } from '../lib/focusedEntry';
-import { FeaturedHero } from '../components/FeaturedHero';
 import { Shelf } from '../components/Shelf';
 
 const HOME_FIRST_SHELF = 'home-first-shelf';
 
 /**
- * Steam Big Picture-style browse: a pinned, focus-following hero above Recent / Favorites /
- * per-category shelves. Replaces Library's old flat category-grid browse view — search still
- * uses the plain Grid (see Library.tsx), this screen is only the no-query browse branch.
+ * Steam Big Picture-style browse: Recent / Favorites / per-category shelves, activated directly
+ * (no intermediate hero banner — its OPEN/DETAILS buttons duplicated what activating a tile
+ * already does, and it ate vertical space better spent on tiles; removed 2026-09-04). Replaces
+ * Library's old flat category-grid browse view — search still uses the plain Grid (see
+ * Library.tsx), this screen is only the no-query browse branch.
  */
 export function Home({ entries, recent, favorites, onOpen }: {
   entries: AppEntry[];
@@ -75,15 +76,6 @@ export function Home({ entries, recent, favorites, onOpen }: {
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="screen-in">
-        {/* `onOpen` navigates to the Detail screen — the hero's "Details" action always calls
-            it, and its primary action falls through to it whenever the focused entry isn't
-            confirmed installed (see FeaturedHero's own doc comment for the installed/not-
-            installed split). Up from the first shelf's row reaches the hero's two buttons
-            through Norigin's ordinary geometry-based navigation: they render above the shelves
-            in the DOM/layout and register as focusables under this screen's own FocusProvider
-            (below), the same way FocusableTile does inside Shelf's — no extra setFocus wiring
-            needed for that direction. */}
-        <FeaturedHero onOpen={onOpen} favoriteIds={favoriteIds} />
         <div className="pt-6">
           {shelves.map((s) => (
             <Shelf key={s.key} title={s.title} entries={s.items}

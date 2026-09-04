@@ -117,10 +117,11 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   const failed = !loading && !!error && entries.length === 0;
   useEffect(() => { if (failed) setFocus(RETRY_FOCUS_KEY); }, [failed]);
 
-  // Home (the no-query browse view) puts its own pinned FeaturedHero directly under the TopBar,
-  // Steam Big Picture-style — a "Library" heading above it would push the hero down and defeat
-  // the point. Every other branch (loading skeleton, failed load, search results/no-results)
-  // still wants the heading, so it's gated to exactly the one case that renders Home.
+  // Home (the no-query browse view) puts its Recent/Favorites/category shelves directly under
+  // the TopBar, Steam Big Picture-style — a "Library" heading above them would just be dead
+  // vertical space on a screen that's already scoped by the top bar. Every other branch (loading
+  // skeleton, failed load, search results/no-results) still wants the heading, so it's gated to
+  // exactly the one case that renders Home.
   const browsing = !loading && !failed && !query;
 
   return (

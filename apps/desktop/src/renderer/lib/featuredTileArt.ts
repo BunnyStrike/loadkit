@@ -9,7 +9,7 @@ export interface FeaturedTileArt {
  * kind purpose-built for a horizontal featured tile, ~2.14:1) first, `hero-wide` (~3.1:1, still
  * meaningfully wider than the standard 2:3 cover) next, falling back to the ordinary `cover-2:3`
  * when neither resolves — most seed entries today. Same "a ref-only asset (no `url` yet) is
- * absent" rule CoverArt/MotionArt/heroArt already apply: `entry.art[kind]?.url`, never
+ * absent" rule CoverArt/MotionArt already apply: `entry.art[kind]?.url`, never
  * `entry.art[kind]` alone, so a not-yet-locally-resolved wide asset doesn't win over a cover
  * that actually has something to show.
  */

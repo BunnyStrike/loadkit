@@ -10,15 +10,14 @@ const entries = [
 ];
 
 describe('Home', () => {
-  it('renders category shelves and a favorites shelf, and reflects the focused entry in the hero', async () => {
+  it('renders category shelves and a favorites shelf', async () => {
     render(<Home entries={entries} recent={[]} favorites={['celeste']} onOpen={() => {}} />);
     // getByRole('heading', ...), not getByText: 'Action' also appears as the category badge on
     // the Hades tile itself (FocusableTile renders entry.category as an overlay), so a plain
     // text query would match twice — the shelf's <h2> title is the actual thing under test.
     expect(screen.getByRole('heading', { name: 'Action' })).toBeInTheDocument();
     expect(screen.getByText('Favorites')).toBeInTheDocument();
-    // hero shows the auto-focused entry's name (there are 2 nodes: shelf tile + hero) -> at least one
-    await waitFor(() => expect(screen.getAllByText('Hades').length).toBeGreaterThanOrEqual(1));
+    await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
   });
 
   it('shows a Recent shelf built from recent slugs, newest first', () => {

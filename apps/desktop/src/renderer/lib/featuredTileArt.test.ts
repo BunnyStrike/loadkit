@@ -29,7 +29,7 @@ describe('featuredTileArt', () => {
     expect(featuredTileArt(makeEntry({}))).toEqual({ kind: 'cover-2:3' });
   });
 
-  it('treats a ref-only wide asset (no url resolved yet) as absent, same as CoverArt/MotionArt/heroArt', () => {
+  it('treats a ref-only wide asset (no url resolved yet) as absent, same as CoverArt/MotionArt', () => {
     const entry = makeEntry({
       'capsule-wide': { ref: 'asset://pending' },
       'hero-wide': { ref: 'asset://pending-2' },

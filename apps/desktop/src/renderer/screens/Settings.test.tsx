@@ -30,7 +30,8 @@ describe('Settings beta section', () => {
   };
 
   // window.loadkit is global: leaving a stub behind leaks into every later suite in this file
-  // and any that shares the environment. Restore pattern per components/FeaturedHero.test.tsx.
+  // and any that shares the environment. Restore in afterEach, same pattern used anywhere else
+  // in this codebase that stubs window.loadkit for a test.
   const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
   afterEach(async () => {
     // Drain the queue BEFORE Testing Library unmounts. Norigin answers each focus notification

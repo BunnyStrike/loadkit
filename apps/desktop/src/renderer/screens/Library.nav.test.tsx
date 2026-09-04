@@ -45,12 +45,10 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
     ];
     render(<Library entries={motionEntries} onOpen={() => {}} />);
 
-    // Scoped to shelf tiles ([data-shelf-track]): browse is Home now, which pins a FeaturedHero
-    // above the shelves that deliberately echoes the focused entry's motion art too (the
-    // crossfade — see FeaturedHero.tsx's unconditional `active`), so the whole-screen count is
-    // legitimately 2 once a tile with a motionUrl is focused. The invariant this test actually
-    // guards — Norigin's single global current-focus-key meaning at most one TILE plays motion
-    // at a time — is scoped to the shelf, not the hero's separate, always-on echo.
+    // Scoped to shelf tiles ([data-shelf-track]): browse is Home now, whose shelves are the only
+    // place motion art can mount. The invariant this test actually guards — Norigin's single
+    // global current-focus-key meaning at most one TILE plays motion at a time — is scoped to
+    // the shelf regardless.
     const videos = () => Array.from(document.querySelectorAll('[data-shelf-track] [data-testid="motion"]'));
 
     await waitFor(() => expect(videos()).toHaveLength(1));
