@@ -16,6 +16,7 @@ import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
 import { LIBRARY_SEARCH_FOCUS_KEY } from './lib/focusKeys';
+import { nextTab, routeForTab } from './lib/tabs';
 import { useInput } from './input/useInput';
 import { navTrace, trailingThrottle } from './input/navTrace';
 import { Library } from './screens/Library';
@@ -383,10 +384,20 @@ export function App() {
     () => setRoute((r) => (r.name === 'settings' ? { name: 'library' } : { name: 'settings' })),
     [],
   );
-  useInput(setFamily, onMenu);
   // Renderer half of the minecraftTiles gate. Its main-process half decides whether the
-  // loadkit:minecraft:* handlers exist at all, so this must agree or the screen 500s.
+  // loadkit:minecraft:* handlers exist at all, so this must agree or the screen 500s. Read
+  // before useInput because the bumper handler below needs it (Minecraft is a tab stop only
+  // when its button is actually in the top bar).
   const minecraftEnabled = useFlag('minecraftTiles');
+  // Bumpers cycle the top bar's tabs (see lib/tabs.ts). Every tab route is field-less, so the
+  // name alone is a complete Route; the cast narrows the string routeForTab returns.
+  const signedIn = !!session;
+  const onTab = useCallback((dir: -1 | 1) => setRoute((r) => {
+    const tab = nextTab(r.name, dir, { minecraftEnabled });
+    if (!tab) return r;
+    return { name: routeForTab(tab, { signedIn }) } as Route;
+  }), [minecraftEnabled, signedIn]);
+  useInput(setFamily, onMenu, onTab);
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
