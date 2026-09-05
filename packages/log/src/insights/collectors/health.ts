@@ -41,7 +41,20 @@ export async function checkReachability(opts: {
   const start = nowMs();
   try {
     const status = await probe(domain, proxyHost, timeoutMs);
-    return { reachable: status >= 100 && status < 400, status, latencyMs: nowMs() - start };
+    // ANSWERED, not "answered the way I like". A 404 means the server accepted the connection,
+    // completed the request and replied — it is up. Treating 4xx as down marked `lfs` (a Git LFS
+    // endpoint) and `convene-cms` (a Payload API root) permanently DOWN for legitimately having
+    // nothing at `/`, and an ops brief that is wrong about three of its four alarms stops being
+    // read.
+    //
+    // 5xx STAYS down, and that is the case worth keeping: Caddy answers 502/503 when a container
+    // is stopped, which is the failure this alert exists to catch.
+    //
+    // Widening past 4xx does NOT hide a missing app, which was the obvious worry. Measured through
+    // this probe's own path on 2026-09-05: an app with no container at all (`assets`) fails the
+    // CONNECTION and lands in the catch below as unreachable — it does not 404. Healthy apps
+    // answered 307 (insights) and 404 (lfs, convene-cms).
+    return { reachable: status >= 100 && status < 500, status, latencyMs: nowMs() - start };
   } catch (err) {
     return { reachable: false, error: err instanceof Error ? err.message : String(err) };
   }

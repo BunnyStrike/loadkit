@@ -19,11 +19,28 @@ describe("checkReachability (caddy-routed)", () => {
     expect(r.status).toBe(308);
   });
 
-  it("treats 4xx/5xx as unreachable", async () => {
-    expect((await checkReachability({ domain: "d", probe: async () => 404 })).reachable).toBe(false);
-    expect((await checkReachability({ domain: "d", probe: async () => 502 })).reachable).toBe(false);
+  it("treats a 4xx as REACHABLE — the server answered, which is what the word means", async () => {
+    // Changed deliberately on 2026-09-05; this used to assert 404 => unreachable. Two live apps
+    // answer 404 at `/` for correct reasons — `lfs` is a Git LFS endpoint and `convene-cms` is a
+    // Payload API root — and both were reported DOWN forever, so ops_brief cried wolf on three of
+    // its four alarms.
+    expect((await checkReachability({ domain: "d", probe: async () => 404 })).reachable).toBe(true);
+    expect((await checkReachability({ domain: "d", probe: async () => 401 })).reachable).toBe(true);
   });
 
+  it("keeps 5xx DOWN — that is Caddy answering for a container that is not running", async () => {
+    // The case the alert exists for. Widening to include 5xx would make it useless.
+    expect((await checkReachability({ domain: "d", probe: async () => 502 })).reachable).toBe(false);
+    expect((await checkReachability({ domain: "d", probe: async () => 503 })).reachable).toBe(false);
+    expect((await checkReachability({ domain: "d", probe: async () => 500 })).reachable).toBe(false);
+  });
+
+  /**
+   * The property that makes widening to 4xx safe. An app with NO container does not answer 404 —
+   * it fails the connection, measured through this probe's own path on 2026-09-05 (`assets` gave a
+   * connection failure while `lfs`/`convene-cms` gave 404 and `insights` gave 307). If this ever
+   * starts reporting reachable, the widening above has become a hole.
+   */
   it("unreachable (never throws) when the probe rejects", async () => {
     const r = await checkReachability({ domain: "d", probe: async () => { throw new Error("EPROTO"); } });
     expect(r.reachable).toBe(false);
