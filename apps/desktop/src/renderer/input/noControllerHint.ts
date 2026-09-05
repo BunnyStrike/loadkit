@@ -54,7 +54,7 @@ export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayo
  * config.
  *
  * `desktopLayout` is the newer, more specific diagnosis for what otherwise looks like `noPad`:
- * measured on a Valve Steam Machine (2026-09-0x) that Steam assigns a non-Steam shortcut
+ * measured on a Valve Steam Machine (2026-09-04) that Steam assigns a non-Steam shortcut
  * `AllowDesktopConfig = 1` and never clears it for an Electron app, so the desktop layout stays
  * active forever — every button/trigger becomes a mouse/keyboard event, Chromium never sees a
  * gamepad (`connected: false`), yet the main-process evdev reader's device nodes for the emulated
@@ -65,6 +65,21 @@ export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayo
  * precedence over `noPad` (i.e. only replaces what would otherwise be the least-specific message)
  * — a `connected: true` pad still gets the existing `silentPad` diagnosis, which is already a more
  * specific claim (a live pad IS visible, Steam is just routing input elsewhere) than this one.
+ *
+ * `sawNonGamepadInputSinceLaunch` is a REQUIRED fourth condition, not decoration: without it,
+ * `readerDevicesOpen > 0 && readerIntentsEmitted === 0` is also exactly what a perfectly healthy,
+ * untouched session looks like — Steam's evdev nodes for the emulated pad open within a second of
+ * ANY Game Mode launch (regardless of AllowDesktopConfig), and "zero intents emitted" is true of
+ * every session until the very first button press. Past the grace window, an operator who simply
+ * hasn't touched their (working) pad yet would otherwise get told to flip a Steam setting that was
+ * never wrong — worse than the old `noPad` message it replaces, because it fires for everyone, not
+ * just the broken case. The actual desktop-layout signature is not "no input" (a healthy launch has
+ * that too) but "input arriving as mouse/keyboard instead of gamepad" — a trackpad drives mouse
+ * motion, triggers become clicks, buttons become keys. `sawNonGamepadInputSinceLaunch` names that:
+ * it is true only once the renderer has observed a REAL (non-synthetic) keydown/mousemove/
+ * mousedown/wheel event since launch (see useInput.ts, which sets `sawNonGamepadInputAtom` off the
+ * same listeners that already drive `modalityAtom`). A healthy, untouched session — no input of any
+ * kind — correctly falls through to `noPad`, exactly as before this feature existed.
  */
 export function selectHintMessageKind(input: {
   docFocused: boolean;
@@ -72,9 +87,13 @@ export function selectHintMessageKind(input: {
   isGameMode: boolean;
   readerDevicesOpen: number;
   readerIntentsEmitted: number;
+  sawNonGamepadInputSinceLaunch: boolean;
 }): HintMessageKind {
   if (!input.docFocused) return 'unfocused';
   if (input.connected) return 'silentPad';
-  const desktopLayout = input.isGameMode && input.readerDevicesOpen > 0 && input.readerIntentsEmitted === 0;
+  const desktopLayout = input.isGameMode
+    && input.readerDevicesOpen > 0
+    && input.readerIntentsEmitted === 0
+    && input.sawNonGamepadInputSinceLaunch;
   return desktopLayout ? 'desktopLayout' : 'noPad';
 }

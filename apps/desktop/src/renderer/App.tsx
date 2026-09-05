@@ -6,7 +6,9 @@ import type {
   RecipeEntry, Session, UpdateStatus,
 } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
-import { platformAtom, modalityAtom, displayModeAtom, manualModeAtom, applyDomAttrs } from './input/inputMode';
+import {
+  platformAtom, modalityAtom, displayModeAtom, manualModeAtom, sawNonGamepadInputAtom, applyDomAttrs,
+} from './input/inputMode';
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
@@ -48,6 +50,11 @@ init({ debug: false, visualDebug: false });
  * every existing caller/test that predates the main-process reader stats IPC keeps working
  * unchanged; the real value comes from `window.loadkit.getGamepadReaderStats()` (see the write()
  * effect below).
+ *
+ * `sawNonGamepadInputSinceLaunch` defaults to `false` for the same reason — an omitted value must
+ * never accidentally select `desktopLayout`. See `selectHintMessageKind` in
+ * `input/noControllerHint.ts` for why this condition exists at all: `readerStats` alone cannot
+ * tell a genuinely broken session apart from a healthy one that simply hasn't been touched yet.
  */
 export function computeInputDiagnostics(input: {
   platform: PlatformInfo;
@@ -55,8 +62,13 @@ export function computeInputDiagnostics(input: {
   gamepads: { index: number; id: string; connected: boolean }[];
   modality: InputModality;
   readerStats?: { devices: number; intentsEmitted: number };
+  sawNonGamepadInputSinceLaunch?: boolean;
 }): DiagnosticsSnapshot['input'] {
-  const { platform, hasFocus, gamepads, modality, readerStats = { devices: 0, intentsEmitted: 0 } } = input;
+  const {
+    platform, hasFocus, gamepads, modality,
+    readerStats = { devices: 0, intentsEmitted: 0 },
+    sawNonGamepadInputSinceLaunch = false,
+  } = input;
   const hintKind = expectsController(platform)
     ? selectHintMessageKind({
         docFocused: hasFocus,
@@ -64,6 +76,7 @@ export function computeInputDiagnostics(input: {
         isGameMode: platform.isGameMode,
         readerDevicesOpen: readerStats.devices,
         readerIntentsEmitted: readerStats.intentsEmitted,
+        sawNonGamepadInputSinceLaunch,
       })
     : null;
   return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind };
@@ -98,6 +111,7 @@ export function App() {
   const [platform, setPlatform] = useAtom(platformAtom);
   const setPresentation = useSetAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
+  const sawNonGamepadInput = useAtomValue(sawNonGamepadInputAtom);
   const mode = useAtomValue(displayModeAtom);
   // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
   const manual = useAtomValue(manualModeAtom);
@@ -260,7 +274,10 @@ export function App() {
           measuredFillRatio,
           rootFontSize,
         },
-        input: computeInputDiagnostics({ platform, hasFocus: document.hasFocus(), gamepads: pads, modality, readerStats: rs }),
+        input: computeInputDiagnostics({
+          platform, hasFocus: document.hasFocus(), gamepads: pads, modality, readerStats: rs,
+          sawNonGamepadInputSinceLaunch: sawNonGamepadInput,
+        }),
       })).catch(() => {
         // Observability must never break the app it observes.
       });
@@ -283,7 +300,7 @@ export function App() {
       window.removeEventListener('focus', write);
       window.removeEventListener('blur', write);
     };
-  }, [mode, manual, modality, platform]);
+  }, [mode, manual, modality, platform, sawNonGamepadInput]);
   useEffect(() => {
     // Global Back/Escape: pops detail/settings back to Library. Deliberately does NOT
     // filter isTrusted — this must catch both a real hardware Escape and InputBridge's

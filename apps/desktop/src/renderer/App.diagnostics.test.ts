@@ -75,12 +75,44 @@ describe('computeInputDiagnostics', () => {
       expect(result.hintKind).toBe('noPad');
     });
 
-    it('is "desktopLayout" when the reader has devices open but has emitted no intents, under Game Mode', () => {
+    it('is "desktopLayout" when the reader has devices open, has emitted no intents, under Game Mode, AND non-gamepad input has been observed since launch', () => {
+      const result = computeInputDiagnostics({
+        platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
+        readerStats: { devices: 1, intentsEmitted: 0 },
+        sawNonGamepadInputSinceLaunch: true,
+      });
+      expect(result.hintKind).toBe('desktopLayout');
+    });
+
+    // Regression test for the reviewer's "fresh-launch misfire" finding: a healthy, untouched
+    // session ALSO has devices open + zero intents (Steam's evdev nodes open within a second of
+    // any Game Mode launch, and nothing has been pressed yet) — without
+    // `sawNonGamepadInputSinceLaunch` defaulting to false, every fresh launch would misreport
+    // desktopLayout.
+    it('healthy launch, untouched — reader signature present but sawNonGamepadInputSinceLaunch omitted (defaults false) — stays "noPad"', () => {
       const result = computeInputDiagnostics({
         platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
         readerStats: { devices: 1, intentsEmitted: 0 },
       });
-      expect(result.hintKind).toBe('desktopLayout');
+      expect(result.hintKind).toBe('noPad');
+    });
+
+    it('healthy launch, untouched — reader signature present, sawNonGamepadInputSinceLaunch explicitly false — stays "noPad"', () => {
+      const result = computeInputDiagnostics({
+        platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
+        readerStats: { devices: 1, intentsEmitted: 0 },
+        sawNonGamepadInputSinceLaunch: false,
+      });
+      expect(result.hintKind).toBe('noPad');
+    });
+
+    it('is never "desktopLayout" once intents have actually been emitted, even with non-gamepad input observed', () => {
+      const result = computeInputDiagnostics({
+        platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
+        readerStats: { devices: 1, intentsEmitted: 3 },
+        sawNonGamepadInputSinceLaunch: true,
+      });
+      expect(result.hintKind).toBe('noPad');
     });
   });
 });

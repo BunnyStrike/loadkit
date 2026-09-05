@@ -2,7 +2,7 @@ import { useEffect } from 'react';
 import { useSetAtom } from 'jotai';
 import { GamepadPoller } from './GamepadPoller';
 import { InputBridge } from './InputBridge';
-import { modalityAtom } from './inputMode';
+import { modalityAtom, sawNonGamepadInputAtom } from './inputMode';
 import { glyphFamily } from './glyphs';
 import type { GlyphFamily, NavIntent } from '@shared/types';
 
@@ -15,6 +15,7 @@ const DEDUPE_WINDOW_MS = 40;
 
 export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => void) {
   const setModality = useSetAtom(modalityAtom);
+  const setSawNonGamepadInput = useSetAtom(sawNonGamepadInputAtom);
   useEffect(() => {
     const bridge = new InputBridge(window);
     bridge.onMenu(onMenu);
@@ -34,20 +35,31 @@ export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => 
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
     const unsubEvdev = window.loadkit?.onGamepadIntent?.(dispatch);
     const onConnect = (e: GamepadEvent) => onGlyphFamily(glyphFamily(e.gamepad.id));
-    const onMouse = () => setModality('mouse');
+    const onMouse = () => { setModality('mouse'); setSawNonGamepadInput(true); };
+    // mousedown/wheel don't drive modality resolution today (mousemove already covers the common
+    // case), but they're still definitive proof of non-gamepad input — a trackpad tap or a scroll
+    // with no preceding mousemove (e.g. a touch-style trackpad) must still count. See
+    // noControllerHint.ts's `desktopLayout` discriminator: this is the ONLY thing that tells a
+    // healthy, merely-untouched launch apart from Steam actually feeding the desktop layout.
+    const onNonGamepadInput = () => setSawNonGamepadInput(true);
     // InputBridge drives Norigin by dispatching SYNTHETIC keydown events (isTrusted === false).
     // Real hardware key presses have isTrusted === true. Without this guard, every gamepad nav
-    // would immediately flip modality back to 'keyboard', breaking glyphs/mode resolution.
-    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; setModality('keyboard'); };
+    // would immediately flip modality back to 'keyboard', breaking glyphs/mode resolution — and
+    // would falsely mark a gamepad-only session as having seen non-gamepad input.
+    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; setModality('keyboard'); setSawNonGamepadInput(true); };
     window.addEventListener('gamepadconnected', onConnect);
     window.addEventListener('mousemove', onMouse, { passive: true });
+    window.addEventListener('mousedown', onNonGamepadInput, { passive: true });
+    window.addEventListener('wheel', onNonGamepadInput, { passive: true });
     window.addEventListener('keydown', onKey);
     poller.start();
     return () => {
       unsub(); unsubEvdev?.(); poller.stop();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMouse);
+      window.removeEventListener('mousedown', onNonGamepadInput);
+      window.removeEventListener('wheel', onNonGamepadInput);
       window.removeEventListener('keydown', onKey);
     };
-  }, [onGlyphFamily, onMenu, setModality]);
+  }, [onGlyphFamily, onMenu, setModality, setSawNonGamepadInput]);
 }

@@ -31,6 +31,16 @@ const DEFAULT_PLATFORM: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isS
 export const modalityAtom = atom<InputModality>('mouse');
 export const manualModeAtom = atom<'auto' | DisplayMode>('auto');
 export const platformAtom = atom<PlatformInfo>(DEFAULT_PLATFORM);
+/** Sticky: true once a REAL (isTrusted) mouse/keyboard event has fired since launch — set by
+ *  useInput.ts's mousemove/mousedown/wheel/keydown listeners, the same events that drive
+ *  `modalityAtom`. Distinct from `modalityAtom` on purpose: that atom's initial value is
+ *  `'mouse'` as a startup placeholder (see DEFAULT_PLATFORM above for the parallel case), so a
+ *  session where nothing has been touched yet would already read `modality === 'mouse'` and
+ *  falsely look identical to one where the pad genuinely acts as a mouse. This atom starts
+ *  `false` and only ever flips true from an observed event, so it can safely gate
+ *  `noControllerHint.ts`'s `desktopLayout` diagnosis (see the reader-devices-open-but-silent
+ *  discriminator there) without misfiring on a healthy, merely-untouched launch. */
+export const sawNonGamepadInputAtom = atom<boolean>(false);
 export const displayModeAtom = atom((get) => resolveDisplayMode({
   manual: get(manualModeAtom), modality: get(modalityAtom), platform: get(platformAtom),
 }));
