@@ -1,0 +1,182 @@
+import {
+  ROOT_FOCUS_KEY, doesFocusableExist, getCurrentFocusKey, setFocus,
+} from '@noriginmedia/norigin-spatial-navigation';
+import type { NavIntent, NavTraceEntry, NavFocusState } from '@shared/types';
+
+/** How many trail entries the snapshot keeps. Enough to see the whole sequence that led to a
+ *  lost selector (a handful of presses, a route change, the press that went nowhere) without
+ *  the file growing without bound. */
+export const NAV_TRACE_CAP = 40;
+
+/** When `focusAfter` is sampled, relative to the press. Deliberately PAST Norigin's
+ *  AUTO_RESTORE_FOCUS_DELAY (300ms, `norigin-spatial-navigation-core`): when the focused
+ *  element unmounts, Norigin restores focus to its parent on a 300ms debounce, and sampling
+ *  before that lands would record the transient "nothing focused" state as the outcome of the
+ *  press when the library was about to fix it on its own. */
+export const FOCUS_SETTLE_MS = 350;
+
+const DIRECTION_INTENTS: ReadonlySet<NavIntent> = new Set<NavIntent>(['up', 'down', 'left', 'right']);
+
+export interface NavTraceDeps {
+  getCurrentFocusKey(): string | null | undefined;
+  doesFocusableExist(focusKey: string): boolean;
+  setFocus(focusKey: string): void;
+  /** Whether ANY element on screen currently carries the `.is-focused` class — the visible
+   *  selector. This is deliberately a DOM read, not a Norigin read: Norigin can hold a focus key
+   *  that names a container (an empty screen root, a shelf) or a key no component has, and in
+   *  both states its own API says "something is focused" while the operator sees nothing. */
+  ringVisible(): boolean;
+  now(): number;
+  setTimeout(cb: () => void, ms: number): unknown;
+}
+
+/**
+ * The renderer's navigation trail + focus-loss safety net, both feeding the diagnostics
+ * snapshot (`nav` block — see DiagnosticsSnapshot in shared/types.ts).
+ *
+ * WHY THIS EXISTS (2026-09-04, Loadkit 0.1.19 on a Steam Machine): "I lose the nav selector
+ * and it disappears until I use mouse mode to select something." Norigin has exactly one
+ * behaviour for a D-pad press when nothing is focused: `smartNavigate` aborts (no `forceFocus`
+ * container, so nothing to navigate from), and it stays that way until something calls
+ * `setFocus` — which in this app only a mouse hover (`useHoverFocus`) does. There are several
+ * ways to reach that state (a focused element unmounting with no registered parent, a screen
+ * root delegating to zero focusable children, a container key whose FocusProvider changed
+ * underneath its children) and the code alone cannot say which one the operator hit. The trail
+ * records, per press, what was focused before and 350ms after, so the snapshot answers it.
+ *
+ * The safety net (`recoverFocusIfLost`) is deliberately narrow: only a DIRECTION intent, and
+ * only when no `.is-focused` element exists anywhere on screen. Re-entering focus on a
+ * confirm/back press would fire `onEnterPress` on a component the operator never saw selected.
+ */
+export class NavTrace {
+  private entries: NavTraceEntry[] = [];
+  private listeners = new Set<() => void>();
+  private route: string | null = null;
+  private intents = 0;
+  private recoveries = 0;
+
+  constructor(private readonly deps: NavTraceDeps) {}
+
+  /** Records a route change as its own entry so the trail shows "pressed A, route became
+   *  detail, focus went from tile X to null" as three legible lines. */
+  setRoute(name: string): void {
+    if (name === this.route) return;
+    this.route = name;
+    this.push({ kind: 'route', route: name });
+  }
+
+  recordIntent(intent: NavIntent): void {
+    this.intents += 1;
+    const entry = this.push({ kind: 'intent', intent });
+    this.deps.setTimeout(() => {
+      entry.focusAfter = this.current();
+      entry.ringAfter = this.deps.ringVisible();
+      this.emit();
+    }, FOCUS_SETTLE_MS);
+  }
+
+  /**
+   * The safety net. Returns true when it re-entered focus (and recorded a `recover` entry), so
+   * the caller can decide whether the press that triggered it should also navigate. Called
+   * BEFORE the intent is forwarded, so a press with nothing selected brings the selector back
+   * instead of being swallowed silently.
+   *
+   * Two recoverable states, resolved through Norigin's own APIs rather than by guessing keys:
+   * - Norigin holds a key that still exists (a container, or a leaf whose ring isn't rendered):
+   *   `setFocus(thatKey)` re-runs delegation (`getNextFocusKey`), which walks down to a real
+   *   child by last-focused/preferred/geometry.
+   * - Norigin holds nothing, or a key no component has: `setFocus(ROOT_FOCUS_KEY)` takes the
+   *   library's forced-focus path, which picks the top-left-most container flagged
+   *   `forceFocus` — every screen root in this app sets that flag for exactly this reason.
+   */
+  recoverFocusIfLost(intent: NavIntent): boolean {
+    if (!DIRECTION_INTENTS.has(intent)) return false;
+    if (this.deps.ringVisible()) return false;
+    const key = this.current();
+    const target = key && this.deps.doesFocusableExist(key) ? key : ROOT_FOCUS_KEY;
+    this.recoveries += 1;
+    this.push({ kind: 'recover', intent, target });
+    this.deps.setFocus(target);
+    return true;
+  }
+
+  focusState(): NavFocusState {
+    const current = this.current();
+    return {
+      route: this.route,
+      current,
+      exists: current !== null && this.deps.doesFocusableExist(current),
+      ringVisible: this.deps.ringVisible(),
+      intents: this.intents,
+      recoveries: this.recoveries,
+    };
+  }
+
+  /** Oldest first. A copy — the snapshot writer serialises it after this returns, and the
+   *  settle timers above mutate entries in place. */
+  list(): NavTraceEntry[] {
+    return this.entries.map((e) => ({ ...e }));
+  }
+
+  /** Fires on every new entry and on every settled `focusAfter`, so a snapshot written from the
+   *  callback carries the outcome of the press, not just the press. */
+  subscribe(cb: () => void): () => void {
+    this.listeners.add(cb);
+    return () => { this.listeners.delete(cb); };
+  }
+
+  private current(): string | null {
+    const k = this.deps.getCurrentFocusKey();
+    return typeof k === 'string' && k.length > 0 ? k : null;
+  }
+
+  private push(partial: Omit<NavTraceEntry, 'at' | 'focusBefore' | 'ringBefore'>): NavTraceEntry {
+    const entry: NavTraceEntry = {
+      at: this.deps.now(),
+      focusBefore: this.current(),
+      ringBefore: this.deps.ringVisible(),
+      ...partial,
+    };
+    this.entries.push(entry);
+    if (this.entries.length > NAV_TRACE_CAP) this.entries.splice(0, this.entries.length - NAV_TRACE_CAP);
+    this.emit();
+    return entry;
+  }
+
+  private emit(): void {
+    for (const cb of this.listeners) cb();
+  }
+}
+
+/**
+ * Trailing throttle: the first call schedules `fn` after `ms`; calls during the wait are
+ * coalesced into that one run (they do NOT push it back — a debounce would never fire under a
+ * held D-pad's 120ms repeats). Used so a burst of presses costs one snapshot write, and that
+ * write lands after FOCUS_SETTLE_MS has filled in `focusAfter`.
+ */
+export function trailingThrottle(fn: () => void, ms: number, timers: {
+  setTimeout(cb: () => void, ms: number): unknown;
+} = globalThis): () => void {
+  let pending = false;
+  return () => {
+    if (pending) return;
+    pending = true;
+    timers.setTimeout(() => { pending = false; fn(); }, ms);
+  };
+}
+
+/** `.is-focused` is what every focusable in this app renders while Norigin says it is focused
+ *  (tiles, nav buttons, actions, keyboard keys, the search field — see tokens.css). */
+export function isFocusRingVisible(doc: Document = document): boolean {
+  return doc.querySelector('.is-focused') !== null;
+}
+
+/** The one instance the app uses, wired to the real Norigin singleton and the real DOM. */
+export const navTrace = new NavTrace({
+  getCurrentFocusKey,
+  doesFocusableExist,
+  setFocus: (k) => { setFocus(k); },
+  ringVisible: () => isFocusRingVisible(),
+  now: () => Date.now(),
+  setTimeout: (cb, ms) => setTimeout(cb, ms),
+});

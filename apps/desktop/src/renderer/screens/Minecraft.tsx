@@ -65,7 +65,7 @@ export function Minecraft({ state, onPin, onUnpin, onLaunch }: {
   onUnpin: (key: string) => void;
   onLaunch: (tile: Tile) => void;
 }) {
-  const { ref, focusKey } = useFocusable({ trackChildren: true, saveLastFocusedChild: true });
+  const { ref, focusKey } = useFocusable({ trackChildren: true, saveLastFocusedChild: true, forceFocus: true });
   const dupes = collidingNames(state.instances);
 
   if (state.status !== 'ok') {

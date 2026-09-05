@@ -215,7 +215,7 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
   const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
 
   const { ref, focusKey } = useFocusable({
-    focusKey: 'benchmark-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'benchmark-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
 

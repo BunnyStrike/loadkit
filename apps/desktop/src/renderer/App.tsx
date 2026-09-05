@@ -17,6 +17,7 @@ import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
 import { LIBRARY_SEARCH_FOCUS_KEY } from './lib/focusKeys';
 import { useInput } from './input/useInput';
+import { navTrace, trailingThrottle } from './input/navTrace';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
 import { Settings } from './screens/Settings';
@@ -63,13 +64,19 @@ export function computeInputDiagnostics(input: {
   modality: InputModality;
   readerStats?: { devices: number; intentsEmitted: number };
   sawNonGamepadInputSinceLaunch?: boolean;
+  /** Any controller input has driven the UI (Chromium pad or evdev intent). Mirrors the banner's
+   *  own show/hide gate (`shouldShowNoControllerHint`): once true the banner is gone, so
+   *  `hintKind` is null — reporting the classifier without its gate is how 0.1.19's snapshot
+   *  read `hintKind: noPad` beside 50 emitted intents and no banner on screen. */
+  everInputSeen?: boolean;
 }): DiagnosticsSnapshot['input'] {
   const {
     platform, hasFocus, gamepads, modality,
     readerStats = { devices: 0, intentsEmitted: 0 },
     sawNonGamepadInputSinceLaunch = false,
+    everInputSeen = false,
   } = input;
-  const hintKind = expectsController(platform)
+  const hintKind = expectsController(platform) && !everInputSeen
     ? selectHintMessageKind({
         docFocused: hasFocus,
         connected: gamepads.length > 0,
@@ -79,7 +86,7 @@ export function computeInputDiagnostics(input: {
         sawNonGamepadInputSinceLaunch,
       })
     : null;
-  return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind };
+  return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind, everInputSeen };
 }
 
 type Route =
@@ -100,6 +107,9 @@ type Route =
 export function App() {
   const shellRef = useRef<HTMLDivElement>(null);
   const [route, setRoute] = useState<Route>({ name: 'library' });
+  // Route changes are trail entries (see navTrace.ts): a lost selector almost always straddles
+  // one, and the trail is unreadable without knowing which screen each press landed on.
+  useEffect(() => { navTrace.setRoute(route.name); }, [route.name]);
   const [entries, setEntries] = useState<AppEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
@@ -277,7 +287,11 @@ export function App() {
         input: computeInputDiagnostics({
           platform, hasFocus: document.hasFocus(), gamepads: pads, modality, readerStats: rs,
           sawNonGamepadInputSinceLaunch: sawNonGamepadInput,
+          // useInput's dispatch is the single funnel for both pad sources, so "any intent ever
+          // recorded" is exactly "any controller input ever drove the UI".
+          everInputSeen: navTrace.focusState().intents > 0,
         }),
+        nav: { focus: navTrace.focusState(), trail: navTrace.list() },
       })).catch(() => {
         // Observability must never break the app it observes.
       });
@@ -293,7 +307,13 @@ export function App() {
     window.addEventListener('resize', write);
     window.addEventListener('focus', write);
     window.addEventListener('blur', write);
+    // Every press and every settled `focusAfter` schedules ONE write per 750ms window (trailing,
+    // so a held D-pad's repeats coalesce and the write lands after FOCUS_SETTLE_MS has filled in
+    // the outcome). Without this the renderer's half of the snapshot froze at launch — 0.1.19's
+    // file still said `hintKind: noPad` an hour into a session that had emitted 50 intents.
+    const unsubTrace = navTrace.subscribe(trailingThrottle(write, 750));
     return () => {
+      unsubTrace();
       window.removeEventListener('gamepadconnected', write);
       window.removeEventListener('gamepaddisconnected', write);
       window.removeEventListener('resize', write);

@@ -3,6 +3,7 @@ import { useSetAtom } from 'jotai';
 import { GamepadPoller } from './GamepadPoller';
 import { InputBridge } from './InputBridge';
 import { modalityAtom, sawNonGamepadInputAtom } from './inputMode';
+import { navTrace } from './navTrace';
 import { glyphFamily } from './glyphs';
 import type { GlyphFamily, NavIntent } from '@shared/types';
 
@@ -27,6 +28,14 @@ export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => 
       if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return;
       lastFired.set(intent, now);
       setModality('gamepad');
+      // Safety net + trail, in that order (see navTrace.ts). When nothing on screen is drawn as
+      // selected, a direction press re-enters focus through Norigin's own delegation instead of
+      // being aborted by smartNavigate with no origin — the "selector vanished until I hovered
+      // something" state reported on a Steam Machine (0.1.19). That press is still forwarded:
+      // Norigin's setFocus is async, so the keydown below usually resolves against the recovered
+      // key; when it doesn't, the cost is one press that only brought the selector back.
+      navTrace.recoverFocusIfLost(intent);
+      navTrace.recordIntent(intent);
       bridge.handleIntent(intent);
     };
     const unsub = poller.subscribe(dispatch);

@@ -115,4 +115,25 @@ describe('computeInputDiagnostics', () => {
       expect(result.hintKind).toBe('noPad');
     });
   });
+
+  it('is null once any controller input has driven the UI — the banner is gone, so there is nothing to classify', () => {
+    // 0.1.19 on a Steam Machine: Chromium never sees the pad in Game Mode (gamepads: []), yet
+    // 50 evdev intents had navigated the UI and the banner was correctly hidden — while this
+    // function still reported `noPad`. everInputSeen is the banner's own gate.
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: true, gamepads: [], modality: 'gamepad',
+      readerStats: { devices: 2, intentsEmitted: 50 }, everInputSeen: true,
+    });
+    expect(result.hintKind).toBeNull();
+    expect(result.everInputSeen).toBe(true);
+  });
+
+  it('defaults everInputSeen to false and still classifies when nothing has been pressed', () => {
+    const result = computeInputDiagnostics({
+      platform: steamMachine, hasFocus: true, gamepads: [], modality: 'gamepad',
+      readerStats: { devices: 2, intentsEmitted: 0 },
+    });
+    expect(result.everInputSeen).toBe(false);
+    expect(result.hintKind).toBe('noPad');
+  });
 });
