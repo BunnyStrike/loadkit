@@ -14,12 +14,19 @@ import type { GlyphFamily, NavIntent } from '@shared/types';
 // evdev's own 120ms REPEAT_EVERY, so a genuine held-button repeat still comes through.
 const DEDUPE_WINDOW_MS = 40;
 
-export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => void) {
+/** `onTab` receives the bumpers (LB = -1, RB = +1). Optional so harness/test callers that only
+ *  care about the mouse/keyboard listeners need not wire it; App.tsx always does. */
+export function useInput(
+  onGlyphFamily: (f: GlyphFamily) => void,
+  onMenu: () => void,
+  onTab?: (dir: -1 | 1) => void,
+) {
   const setModality = useSetAtom(modalityAtom);
   const setSawNonGamepadInput = useSetAtom(sawNonGamepadInputAtom);
   useEffect(() => {
     const bridge = new InputBridge(window);
     bridge.onMenu(onMenu);
+    if (onTab) bridge.onTab(onTab);
     const poller = new GamepadPoller();
     const lastFired = new Map<NavIntent, number>();
     const dispatch = (intent: NavIntent) => {
@@ -70,5 +77,5 @@ export function useInput(onGlyphFamily: (f: GlyphFamily) => void, onMenu: () => 
       window.removeEventListener('wheel', onNonGamepadInput);
       window.removeEventListener('keydown', onKey);
     };
-  }, [onGlyphFamily, onMenu, setModality, setSawNonGamepadInput]);
+  }, [onGlyphFamily, onMenu, onTab, setModality, setSawNonGamepadInput]);
 }

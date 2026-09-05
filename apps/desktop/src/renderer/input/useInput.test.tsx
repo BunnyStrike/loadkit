@@ -99,3 +99,24 @@ describe('useInput — sawNonGamepadInputAtom sourcing', () => {
     expect(store.get(sawNonGamepadInputAtom)).toBe(true);
   });
 });
+
+describe('useInput — bumpers reach onTab', () => {
+  // The 0.1.22 nav trail on a Steam Machine showed `tabNext` presses arriving and doing nothing:
+  // both sources decoded the bumpers and InputBridge had an `onTab` hook, but no subscriber.
+  it('forwards an evdev-delivered tabNext/tabPrev to onTab as +1/-1', () => {
+    let emit: ((i: import('@shared/types').NavIntent) => void) | undefined;
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      onGamepadIntent: (cb: (i: import('@shared/types').NavIntent) => void) => { emit = cb; return () => {}; },
+      getGamepadReaderStats: () => Promise.resolve({ devices: 0, eventsRead: 0, intentsEmitted: 0 }),
+    };
+    const onTab = vi.fn();
+    const store = createStore();
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn(), onTab), { wrapper: wrap(store) });
+    emit!('tabNext');
+    emit!('tabPrev');
+    expect(onTab.mock.calls).toEqual([[1], [-1]]);
+    unmount();
+    delete (window as unknown as { loadkit?: unknown }).loadkit;
+  });
+});
+
