@@ -84,7 +84,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // screen is mounted regardless of catalog size, so it's always a safe target.
   //
   // Gated to entries.length === 0: when entries exist, browse is Home now, and Home owns initial
-  // focus itself (setFocus('home-first-shelf'), below via its own mount effect). An earlier
+  // focus itself (setFocus(shelfFocusKey(firstNonEmpty)), via its own mount effect). An earlier
   // version of this fired unconditionally and had to be a useLayoutEffect to reliably beat Home's
   // plain useEffect (React fires child effects before parent effects on mount, so an unconditional
   // parent effect here would otherwise race Home's and could win, silently stealing focus back to

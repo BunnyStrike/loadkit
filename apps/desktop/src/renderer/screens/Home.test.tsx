@@ -25,8 +25,25 @@ describe('Home', () => {
     await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
     expect(doesFocusableExist('shelf-recent')).toBe(false);
     expect(doesFocusableExist('shelf-favorites')).toBe(false);
-    // The populated category shelf is the first non-empty one and carries the home-first key.
-    expect(doesFocusableExist('home-first-shelf')).toBe(true);
+    // The populated category shelf is registered under its own stable key.
+    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+  });
+
+  it('a Recent shelf arriving after the catalog gets its own key and does not take over the category shelf\'s', async () => {
+    // Norigin registers a focus key once, at mount. The previous scheme moved a single
+    // `home-first-shelf` key to whichever shelf was first non-empty, so when Recent arrived a
+    // moment after the catalog it registered under the category shelf's key, overwriting it —
+    // two mounted shelves, one registration, tiles parented to a key their shelf no longer held.
+    const { rerender } = render(<Home entries={entries} recent={[]} favorites={[]} onOpen={() => {}} />);
+    await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
+    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+    expect(doesFocusableExist('shelf-recent')).toBe(false);
+
+    rerender(<Home entries={entries} recent={[{ slug: 'celeste', at: '2026-08-10' }]} favorites={[]} onOpen={() => {}} />);
+    await waitFor(() => expect(screen.getByText('Recent')).toBeInTheDocument());
+    expect(doesFocusableExist('shelf-recent')).toBe(true);
+    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+    expect(doesFocusableExist('home-first-shelf')).toBe(false);
   });
 
   it('shows a Recent shelf built from recent slugs, newest first', () => {
