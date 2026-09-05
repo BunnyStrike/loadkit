@@ -55,6 +55,7 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createEvdevGamepadReader } from './gamepad/index';
+import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -1369,11 +1370,23 @@ else {
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
     // runs ALONGSIDE the renderer's GamepadPoller (still needed for desktop/non-Steam Linux,
     // macOS, Windows), so useInput.ts dedupes if both ever report the same press.
-    const evdevGamepadReader = createEvdevGamepadReader((intent) => {
-      if (activeWebContents && !activeWebContents.isDestroyed()) {
-        activeWebContents.send('loadkit:gamepadIntent', intent);
-      }
-    });
+    //
+    // Wrapped in createGamepadIntentForwarder so the diagnostics snapshot's gamepadReader fields
+    // (eventsRead/intentsEmitted/lastIntent) keep advancing while the pad is actually in use,
+    // instead of freezing at whatever they were at launch (see that module's doc comment — the
+    // snapshot is otherwise only rewritten on renderer-side state changes, and once modality is
+    // 'gamepad' further intents change nothing renderer-side). `rewriteSnapshot` reuses
+    // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
+    // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
+    // ~1k events/s doesn't turn into a disk write per event.
+    const evdevGamepadReader = createEvdevGamepadReader(createGamepadIntentForwarder({
+      sendToRenderer: (intent) => {
+        if (activeWebContents && !activeWebContents.isDestroyed()) {
+          activeWebContents.send('loadkit:gamepadIntent', intent);
+        }
+      },
+      rewriteSnapshot: () => onUpdateStatusChange?.(),
+    }));
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never
