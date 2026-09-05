@@ -26,6 +26,10 @@ import { buildAppMenuTemplate } from './app-menu';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
+import {
+  steamForceInputPlan, forceSteamInput, createFocusRefireThrottle, STEAM_FORCE_INPUT_RELEASE_URL,
+  type SteamForceInputPlan,
+} from './steam/force-input';
 import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
@@ -803,6 +807,40 @@ function applyPresentation(v: Presentation): void {
   applyAppMenu(!wantFullscreen);
 }
 
+// --- Steam Input force-apply: the universal fix for the SteamOS Game Mode controller bug ---
+// See src/main/steam/force-input.ts for the pure decision/fire functions and the on-hardware
+// measurement of why this exists at all. Computed once at module load (env/platform never change
+// mid-process): `null` on every non-Linux dev machine and on any launch that isn't via Steam
+// itself (no SteamAppId in env), which is the expected, inert state outside a real Steam Machine/
+// Deck Game Mode session.
+const steamForceInputPlanValue: SteamForceInputPlan | null = steamForceInputPlan(process.env, process.platform);
+// Module state (not per-window) purely for the diagnostics snapshot — Loadkit only ever has one
+// window, so there is nothing per-window to track here.
+let steamForceInputState: {
+  lastFiredAt: number | null;
+  via: string | null;
+  ok: boolean | null;
+  count: number;
+} = { lastFiredAt: null, via: null, ok: null, count: 0 };
+// Guards the startup timer against firing more than once across repeated createWindow() calls
+// (app.on('activate') can recreate the window later in the same process).
+let steamForceInputStartupTimer: ReturnType<typeof setTimeout> | null = null;
+const steamForceInputFocusThrottle = createFocusRefireThrottle();
+
+/** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
+ *  its own doc comment) — this only records the result for the diagnostics snapshot. */
+function fireSteamForceInput(target: { url: string }): void {
+  void forceSteamInput(target, { openExternal: (url) => shell.openExternal(url) }).then((result) => {
+    steamForceInputState = {
+      lastFiredAt: Date.now(),
+      via: result.via,
+      ok: result.ok,
+      count: steamForceInputState.count + 1,
+    };
+    if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
+  });
+}
+
 function createWindow(): void {
   // Window mode is auto-detected (see resolveWindowMode in ./window.ts): fullscreen big-picture in
   // Game Mode / on controller-devices (Deck, Steam Machine), a resizable window on the desktop, with
@@ -864,6 +902,26 @@ function createWindow(): void {
     // suppresses that, so no extra `focus`/`blur` wiring is needed for the recovery case.
     win.focus();
     win.webContents.focus();
+    // Steam Input force-apply (see src/main/steam/force-input.ts): fire once ~1500ms after the
+    // window is first shown. Steam logs its own controller-layout activation ~1-2s after launch
+    // (measured on-hardware); firing after that wins the race rather than being overwritten by
+    // it. `steamForceInputPlanValue` is null on non-Linux/non-Steam-launched runs, so this is a
+    // no-op there. Guarded by `steamForceInputStartupTimer` so a later `activate`-triggered
+    // `createWindow()` call in the same process doesn't schedule a second startup timer.
+    if (steamForceInputPlanValue && !steamForceInputStartupTimer) {
+      steamForceInputStartupTimer = setTimeout(() => {
+        if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue);
+      }, 1500);
+    }
+  });
+  // Re-fire on focus, throttled to at most once per 5s (steamForceInputFocusThrottle):
+  // Steam re-evaluates the active controller layout on focus changes, e.g. after the user opens
+  // the Steam overlay/menu and returns to Loadkit — the layout it applied on the way out is not
+  // guaranteed to still be ours on the way back in.
+  win.on('focus', () => {
+    if (steamForceInputPlanValue && steamForceInputFocusThrottle.tryFire()) {
+      fireSteamForceInput(steamForceInputPlanValue);
+    }
   });
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL']);
@@ -1139,6 +1197,12 @@ else {
       console.warn('[loadkit] diagnostics init failed', err);
     }
     app.on('before-quit', () => { void diagnostics.flush(); });
+    // Steam Input release (see src/main/steam/force-input.ts): give input control back to
+    // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
+    // no-op off a real Steam-launched-us session).
+    app.on('before-quit', () => {
+      if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
+    });
     // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
     // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
     //
@@ -1252,6 +1316,12 @@ else {
           // GamepadReaderSnapshot in shared/types.ts for what these fields discriminate; on
           // non-Linux the underlying GamepadReader never started, so this reports empty/zero.
           gamepadReader: evdevGamepadReader.getState(),
+          // See DiagnosticsSnapshot.steamForceInput in shared/types.ts for why this exists: the
+          // only way to confirm on real hardware that steam://forceinputappid/<AppID> actually
+          // fired (and how). `appId` reflects the plan even before any fire has happened yet.
+          steamForceInput: steamForceInputPlanValue
+            ? { appId: steamForceInputPlanValue.appId, ...steamForceInputState }
+            : null,
         };
         const out = join(app.getPath('userData'), 'diagnostics-snapshot.json');
         // temp+rename so a reader never sees a half-written file.

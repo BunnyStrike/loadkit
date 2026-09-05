@@ -53,6 +53,14 @@ export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayo
  * (the window not taking focus; see createWindow() in main/index.ts), not the user's Steam Input
  * config.
  *
+ * NOTE (2026-09-04): main/steam/force-input.ts now fires `steam://forceinputappid/<AppID>` at
+ * startup/focus specifically to prevent Steam from ever assigning the desktop layout in the
+ * first place (the actual, universal fix — see that module's own doc comment for the on-hardware
+ * measurement). This hint and its `desktopLayout` diagnosis remain correct and are NOT redundant:
+ * they are what still fires if the force-apply call itself fails (no `steam` on PATH, no
+ * `SteamAppId` in env because Steam didn't launch us, `-ifrunning` racing Steam's own activation
+ * and losing) — i.e. the fallback diagnosis for the fix's own failure mode, not a duplicate of it.
+ *
  * `desktopLayout` is the newer, more specific diagnosis for what otherwise looks like `noPad`:
  * measured on a Valve Steam Machine (2026-09-04) that Steam assigns a non-Steam shortcut
  * `AllowDesktopConfig = 1` and never clears it for an Electron app, so the desktop layout stays
