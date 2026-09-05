@@ -69,38 +69,102 @@ describe('DeviceIntentState — d-pad (ABS_HAT0X/Y)', () => {
   });
 });
 
-describe('DeviceIntentState — left stick deadzone (ABS_X/Y)', () => {
+// A real button/HAT event is what unlocks stick-axis intents below (see the "stick axes gated"
+// suite) — every test in THIS suite sends one first so it is exercising the deadzone math, not
+// the gate. See the gate's own suite for jitter-with-no-unlock coverage.
+function unlocked(): DeviceIntentState {
+  const state = new DeviceIntentState();
+  state.apply(key(BTN_A, 1));
+  state.apply(key(BTN_A, 0)); // released — 'confirm' must not linger into activeIntents() below
+  return state;
+}
+
+describe('DeviceIntentState — left stick deadzone (ABS_X/Y), once unlocked by a button/HAT event', () => {
   const threshold = Math.round(AXIS_MAX * 0.5);
 
   it('produces no intent inside the deadzone', () => {
-    const state = new DeviceIntentState();
+    const state = unlocked();
     state.apply(abs(ABS_X, threshold - 1000));
     expect(state.activeIntents().size).toBe(0);
   });
 
   it('produces a directional intent once past the deadzone', () => {
-    const right = new DeviceIntentState();
+    const right = unlocked();
     right.apply(abs(ABS_X, threshold));
     expect(right.activeIntents()).toEqual(new Set(['right']));
 
-    const left = new DeviceIntentState();
+    const left = unlocked();
     left.apply(abs(ABS_X, -threshold));
     expect(left.activeIntents()).toEqual(new Set(['left']));
 
-    const down = new DeviceIntentState();
+    const down = unlocked();
     down.apply(abs(ABS_Y, threshold));
     expect(down.activeIntents()).toEqual(new Set(['down']));
 
-    const up = new DeviceIntentState();
+    const up = unlocked();
     up.apply(abs(ABS_Y, -threshold));
     expect(up.activeIntents()).toEqual(new Set(['up']));
   });
 
   it('tracks X and Y independently (diagonal hold)', () => {
-    const state = new DeviceIntentState();
+    const state = unlocked();
     state.apply(abs(ABS_X, threshold));
     state.apply(abs(ABS_Y, -threshold));
     expect(state.activeIntents()).toEqual(new Set(['right', 'up']));
+  });
+});
+
+// Regression coverage for the 0.1.18 hardware finding: every Game Mode launch produces a burst of
+// ABS stick/gyro jitter on the emulated pad in the first ~1s, occasionally crossing DEADZONE, with
+// no button/HAT event anywhere near it — that jitter alone (not a human) emitted a spurious
+// directional intent at launch and, pre-STALE_HOLD_MS, could latch into a permanent-repeat
+// runaway. This suite is what a mutation check on the gate (removing `if (!this.sawButtonOrHat)
+// return;`) turns red.
+describe('DeviceIntentState — stick axes gated behind a real button/HAT event (launch-burst fix)', () => {
+  const threshold = Math.round(AXIS_MAX * 0.5);
+
+  it('a device fed ONLY stick-axis jitter crossing the deadzone emits no intents at all', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_X, threshold));
+    state.apply(abs(ABS_Y, -threshold));
+    expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('the same axis motion emits directional intents after one BTN_SOUTH (BTN_A) press', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_X, threshold)); // jitter before the button — must be ignored
+    expect(state.activeIntents().size).toBe(0);
+    state.apply(key(BTN_A, 1));
+    state.apply(key(BTN_A, 0));
+    state.apply(abs(ABS_X, threshold)); // same motion, now unlocked
+    expect(state.activeIntents()).toEqual(new Set(['right']));
+  });
+
+  it('a HAT (d-pad) event alone unlocks the stick, with no button ever pressed', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_HAT0X, 1));
+    state.apply(abs(ABS_HAT0X, 0)); // back to neutral — HAT intent itself must not linger
+    state.apply(abs(ABS_Y, threshold));
+    expect(state.activeIntents()).toEqual(new Set(['down']));
+  });
+
+  it('HAT-derived and button-derived intents stay unconditional — they never need unlocking', () => {
+    const hat = new DeviceIntentState();
+    hat.apply(abs(ABS_HAT0X, -1));
+    expect(hat.activeIntents()).toEqual(new Set(['left']));
+
+    const button = new DeviceIntentState();
+    button.apply(key(BTN_A, 1));
+    expect(button.activeIntents()).toEqual(new Set(['confirm']));
+  });
+
+  it('the unlock is sticky — later stick jitter still emits after the button/HAT is long released', () => {
+    const state = new DeviceIntentState();
+    state.apply(key(BTN_A, 1));
+    state.apply(key(BTN_A, 0));
+    for (let i = 0; i < 50; i++) state.apply(abs(ABS_X, i % 2 === 0 ? threshold - 2000 : threshold - 1500));
+    state.apply(abs(ABS_X, threshold));
+    expect(state.activeIntents()).toEqual(new Set(['right']));
   });
 });
 

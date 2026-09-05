@@ -96,6 +96,11 @@ const STICK_AXES: AxisSlot[] = [
 export class DeviceIntentState {
   private buttons = new Set<NavIntent>();
   private axisIntent = new Map<number, NavIntent | null>();
+  // Gate for stick-axis-derived intents (see applyAbs's stick branch below). False until this
+  // device has produced at least one recognized EV_KEY (button) or HAT (ABS_HAT0X/ABS_HAT0Y)
+  // event; sticky true afterward — a device that has proven it sends real button/HAT events
+  // doesn't need to keep proving it.
+  private sawButtonOrHat = false;
 
   constructor(private opts?: { debug?: boolean; log?: DebugLogger }) {}
 
@@ -111,6 +116,7 @@ export class DeviceIntentState {
       if (this.opts?.debug) this.opts.log?.(`[gamepad] unrecognised EV_KEY code=0x${code.toString(16)} value=${value}`);
       return;
     }
+    this.sawButtonOrHat = true;
     if (value === 0) this.buttons.delete(intent);
     else this.buttons.add(intent);
   }
@@ -118,11 +124,24 @@ export class DeviceIntentState {
   private applyAbs(code: number, value: number): void {
     const hat = HAT_AXES.find((a) => a.code === code);
     if (hat) {
+      this.sawButtonOrHat = true;
       this.axisIntent.set(code, value < 0 ? hat.negative : value > 0 ? hat.positive : null);
       return;
     }
     const stick = STICK_AXES.find((a) => a.code === code);
     if (stick) {
+      // Gate: ignore left-stick (and, were it ever wired, right-stick ABS_RX/ABS_RY) motion
+      // until a real button/HAT event has proven this device is actually being touched. Every
+      // Steam Game Mode launch produces a burst of ABS stick/gyro jitter on the emulated pad in
+      // the first ~1s (hundreds of near-centre events, occasionally crossing DEADZONE) with no
+      // corresponding button/HAT event — that jitter, not a human, was what emitted one spurious
+      // directional intent at launch (measured: `intentsEmitted: 1`, `lastIntent: down@launch+2s`)
+      // and, before the stale-hold release existed, latched into a 1,073-intent permanent-repeat
+      // runaway (see STALE_HOLD_MS above) that produced 0.1.16's misleading diagnostics. A human
+      // pressing a real button or the d-pad within the first genuine interaction is what this
+      // gate waits for — HAT and button intents themselves stay unconditional (see the two
+      // branches above), so a d-pad-only session unlocks itself with no prior button needed.
+      if (!this.sawButtonOrHat) return;
       const norm = value / AXIS_MAX;
       const dir = norm <= -DEADZONE ? stick.negative : norm >= DEADZONE ? stick.positive : null;
       this.axisIntent.set(code, dir);
