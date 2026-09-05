@@ -100,6 +100,12 @@ export interface LoadkitApi {
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
   onGamepadIntent(cb: (intent: NavIntent) => void): () => void;
+  /** Small poll-friendly snapshot of the main-process evdev gamepad reader — `devices` is a
+   *  COUNT (unlike GamepadReaderSnapshot.devices, an array), because this exists for one thing:
+   *  NoControllerHint's `desktopLayout` case (see noControllerHint.ts). Devices open with zero
+   *  intents ever emitted is the signature of Steam feeding a Desktop layout — the emulated pad
+   *  node exists but Steam never routes real button/HAT events to it. */
+  getGamepadReaderStats(): Promise<{ devices: number; eventsRead: number; intentsEmitted: number }>;
   signIn(email: string, password: string): Promise<AuthResult>;
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
@@ -459,7 +465,7 @@ export interface DiagnosticsSnapshot {
      *  the device class doesn't expect a controller in the first place (`expectsController` is
      *  false) — the hint would never be shown, so a value here would be diagnostic noise, not
      *  signal. */
-    hintKind: 'unfocused' | 'noPad' | 'silentPad' | null;
+    hintKind: 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayout' | null;
   };
   update: { status: UpdateStatus; lastCheck: AppInfo['lastCheck'] };
   /** Observable state of the main-process evdev gamepad reader (main/gamepad/reader.ts).

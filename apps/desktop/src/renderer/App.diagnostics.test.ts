@@ -61,4 +61,26 @@ describe('computeInputDiagnostics', () => {
     expect(result.padCount).toBe(2);
     expect(result.gamepads).toHaveLength(2);
   });
+
+  describe('readerStats -> desktopLayout', () => {
+    const gameMode: PlatformInfo = {
+      os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: true,
+      deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 },
+    };
+
+    it('defaults readerStats to "nothing open" when omitted — never selects desktopLayout', () => {
+      const result = computeInputDiagnostics({
+        platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
+      });
+      expect(result.hintKind).toBe('noPad');
+    });
+
+    it('is "desktopLayout" when the reader has devices open but has emitted no intents, under Game Mode', () => {
+      const result = computeInputDiagnostics({
+        platform: gameMode, hasFocus: true, gamepads: [], modality: 'keyboard',
+        readerStats: { devices: 1, intentsEmitted: 0 },
+      });
+      expect(result.hintKind).toBe('desktopLayout');
+    });
+  });
 });

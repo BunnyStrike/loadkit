@@ -35,24 +35,46 @@ export function shouldShowNoControllerHint(input: {
   return expectsController(input.platform) && !input.everInputSeen && input.pastGrace;
 }
 
-/** Which of the three on-screen diagnostic messages applies. */
-export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad';
+/** Which of the four on-screen diagnostic messages applies. */
+export type HintMessageKind = 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayout';
 
 /**
- * Picks the message variant from the two orthogonal facts that matter: whether the DOCUMENT
- * (window) currently has focus, and whether a gamepad object is visible at all.
+ * Picks the message variant from the facts that matter: whether the DOCUMENT (window) currently
+ * has focus, whether a gamepad object is visible at all (Chromium's view), and whether the
+ * main-process evdev reader has gamepad device nodes open that have never produced an intent.
  *
- * `docFocused` is checked FIRST and short-circuits the other two variants. Measured on a real
- * Valve Steam Machine (2026-07-30, CDP): `document.hasFocus() === false` while the OS held a live
+ * `docFocused` is checked FIRST and short-circuits every other variant. Measured on a real Valve
+ * Steam Machine (2026-07-30, CDP): `document.hasFocus() === false` while the OS held a live
  * controller open and fed it 1.1MB of real input in 45s — Chromium only exposes
  * `navigator.getGamepads()` to a focused document (deliberate, documented behaviour), so an
  * unfocused window sees `connected: false` forever regardless of how many real pads exist. Without
  * this check first, that case would render as "no controller detected -> go fix Steam Input",
  * which sends the operator to fix a Steam setting that was never broken — the actual bug is ours
  * (the window not taking focus; see createWindow() in main/index.ts), not the user's Steam Input
- * config. Once focused, the existing connected/silent distinction still applies unchanged.
+ * config.
+ *
+ * `desktopLayout` is the newer, more specific diagnosis for what otherwise looks like `noPad`:
+ * measured on a Valve Steam Machine (2026-09-0x) that Steam assigns a non-Steam shortcut
+ * `AllowDesktopConfig = 1` and never clears it for an Electron app, so the desktop layout stays
+ * active forever — every button/trigger becomes a mouse/keyboard event, Chromium never sees a
+ * gamepad (`connected: false`), yet the main-process evdev reader's device nodes for the emulated
+ * `Microsoft X-Box 360 pad`s ARE open (Steam still creates them) and simply never receive a
+ * button/HAT event. `readerDevicesOpen > 0 && readerIntentsEmitted === 0` under Game Mode is that
+ * exact signature, and it names the actual fix (turn off "Use Desktop Configuration in Launcher")
+ * instead of the generic, previously-ineffective "choose a Gamepad template" advice. It takes
+ * precedence over `noPad` (i.e. only replaces what would otherwise be the least-specific message)
+ * — a `connected: true` pad still gets the existing `silentPad` diagnosis, which is already a more
+ * specific claim (a live pad IS visible, Steam is just routing input elsewhere) than this one.
  */
-export function selectHintMessageKind(input: { docFocused: boolean; connected: boolean }): HintMessageKind {
+export function selectHintMessageKind(input: {
+  docFocused: boolean;
+  connected: boolean;
+  isGameMode: boolean;
+  readerDevicesOpen: number;
+  readerIntentsEmitted: number;
+}): HintMessageKind {
   if (!input.docFocused) return 'unfocused';
-  return input.connected ? 'silentPad' : 'noPad';
+  if (input.connected) return 'silentPad';
+  const desktopLayout = input.isGameMode && input.readerDevicesOpen > 0 && input.readerIntentsEmitted === 0;
+  return desktopLayout ? 'desktopLayout' : 'noPad';
 }

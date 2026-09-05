@@ -20,10 +20,21 @@ const CONNECTED_WITH_INPUT: GamepadPollerStatus = {
   connected: true, padCount: 2, id: 'Microsoft X-Box 360 pad 2', mapping: 'standard', nonStandard: false, hasInput: true,
 };
 
-function renderHint(platform: PlatformInfo, getStatus: () => GamepadPollerStatus) {
+const NO_READER_SIGNAL = { devices: 0, eventsRead: 0, intentsEmitted: 0 };
+const DESKTOP_LAYOUT_READER_SIGNAL = { devices: 1, eventsRead: 0, intentsEmitted: 0 };
+
+function renderHint(
+  platform: PlatformInfo,
+  getStatus: () => GamepadPollerStatus,
+  getReaderStats: () => Promise<{ devices: number; eventsRead: number; intentsEmitted: number }> = async () => NO_READER_SIGNAL,
+) {
   const store = createStore();
   store.set(platformAtom, platform);
-  return render(<Provider store={store}><NoControllerHint getStatus={getStatus} graceMs={5000} pollIntervalMs={500} /></Provider>);
+  return render(
+    <Provider store={store}>
+      <NoControllerHint getStatus={getStatus} getReaderStats={getReaderStats} graceMs={5000} pollIntervalMs={500} />
+    </Provider>,
+  );
 }
 
 let hasFocusSpy: ReturnType<typeof vi.spyOn>;
@@ -148,6 +159,41 @@ describe('NoControllerHint', () => {
       hasFocusSpy.mockReturnValue(true);
       act(() => { window.dispatchEvent(new Event('focus')); });
       expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/No controller detected/);
+    });
+  });
+
+  describe('desktopLayout — Steam feeding the desktop layout instead of the gamepad', () => {
+    it('shows the desktopLayout message when the reader reports devices open but zero intents emitted', async () => {
+      renderHint(gameMode, () => DISCONNECTED, async () => DESKTOP_LAYOUT_READER_SIGNAL);
+      // First timer tick past the grace period AND lets the async getReaderStats() poll resolve
+      // (advanceTimersByTimeAsync flushes the microtask its .then() is queued on).
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      const hint = screen.getByTestId('no-controller-hint');
+      expect(hint.textContent).toMatch(/Use Desktop Configuration in Launcher/);
+      expect(hint.textContent).not.toMatch(/No controller detected/);
+    });
+
+    it('takes precedence over noPad: same platform/status, only the reader signal differs', async () => {
+      // Baseline: no reader signal -> the pre-existing noPad message.
+      renderHint(gameMode, () => DISCONNECTED, async () => NO_READER_SIGNAL);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.getByTestId('no-controller-hint').textContent).toMatch(/No controller detected/);
+    });
+
+    it('does NOT show desktopLayout when a pad IS connected (silentPad still applies)', async () => {
+      renderHint(gameMode, () => CONNECTED_SILENT, async () => DESKTOP_LAYOUT_READER_SIGNAL);
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      const hint = screen.getByTestId('no-controller-hint');
+      expect(hint.textContent).toMatch(/Controller detected/);
+      expect(hint.textContent).not.toMatch(/Use Desktop Configuration in Launcher/);
+    });
+
+    it('does NOT show once real input has been seen, even with the desktopLayout reader signal', async () => {
+      let status: GamepadPollerStatus = CONNECTED_WITH_INPUT;
+      renderHint(gameMode, () => status, async () => DESKTOP_LAYOUT_READER_SIGNAL);
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); }); // hasInput -> sticky
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+      expect(screen.queryByTestId('no-controller-hint')).toBeNull();
     });
   });
 });

@@ -1305,6 +1305,14 @@ else {
       }
     });
     app.on('before-quit', () => evdevGamepadReader.stop());
+    // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
+    // this to learn whether the main-process reader has gamepad device nodes open that have never
+    // produced an intent — the signature of Steam feeding a Desktop layout rather than the
+    // gamepad. `devices` is deliberately just a count here, not the full array getState() returns.
+    ipcMain.handle('loadkit:getGamepadReaderStats', () => {
+      const state = evdevGamepadReader.getState();
+      return { devices: state.devices.length, eventsRead: state.eventsRead, intentsEmitted: state.intentsEmitted };
+    });
     // Background repair, not a user action: re-push corrected artwork (see ART_VERSION in
     // steam/artwork.ts) for any shortcut already in shortcuts.vdf. loadCatalog() is the same
     // live-then-seed loader the loadkit:getCatalog IPC handler uses, called directly here since

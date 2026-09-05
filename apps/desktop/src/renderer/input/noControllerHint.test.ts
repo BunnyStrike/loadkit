@@ -40,15 +40,52 @@ describe('shouldShowNoControllerHint', () => {
   });
 });
 
+// Baseline reader stats that never trigger 'desktopLayout' on their own — either field alone
+// zeroes out the condition (`readerDevicesOpen > 0 && readerIntentsEmitted === 0`).
+const noReaderSignal = { readerDevicesOpen: 0, readerIntentsEmitted: 0 };
+// A reader that HAS satisfied the desktopLayout signature: devices open, nothing ever emitted.
+const desktopLayoutSignal = { readerDevicesOpen: 1, readerIntentsEmitted: 0 };
+
 describe('selectHintMessageKind', () => {
   it('is "unfocused" whenever the document is not focused, even with a pad connected', () => {
-    expect(selectHintMessageKind({ docFocused: false, connected: false })).toBe('unfocused');
-    expect(selectHintMessageKind({ docFocused: false, connected: true })).toBe('unfocused');
+    expect(selectHintMessageKind({ docFocused: false, connected: false, isGameMode: true, ...noReaderSignal })).toBe('unfocused');
+    expect(selectHintMessageKind({ docFocused: false, connected: true, isGameMode: true, ...noReaderSignal })).toBe('unfocused');
   });
-  it('is "noPad" when focused with no gamepad visible', () => {
-    expect(selectHintMessageKind({ docFocused: true, connected: false })).toBe('noPad');
+  it('is "unfocused" even when the desktopLayout signature is also present — focus is checked first', () => {
+    expect(selectHintMessageKind({ docFocused: false, connected: false, isGameMode: true, ...desktopLayoutSignal })).toBe('unfocused');
+  });
+  it('is "noPad" when focused with no gamepad visible and no reader signal', () => {
+    expect(selectHintMessageKind({ docFocused: true, connected: false, isGameMode: true, ...noReaderSignal })).toBe('noPad');
+  });
+  it('is "noPad" (not desktopLayout) outside Game Mode, even with the reader signal present', () => {
+    expect(selectHintMessageKind({ docFocused: true, connected: false, isGameMode: false, ...desktopLayoutSignal })).toBe('noPad');
   });
   it('is "silentPad" when focused with a gamepad visible', () => {
-    expect(selectHintMessageKind({ docFocused: true, connected: true })).toBe('silentPad');
+    expect(selectHintMessageKind({ docFocused: true, connected: true, isGameMode: true, ...noReaderSignal })).toBe('silentPad');
+  });
+  it('is "silentPad" (not desktopLayout) when a pad IS connected, even with the reader signal present — desktopLayout only supersedes noPad', () => {
+    expect(selectHintMessageKind({ docFocused: true, connected: true, isGameMode: true, ...desktopLayoutSignal })).toBe('silentPad');
+  });
+
+  describe('desktopLayout — Steam feeding the desktop layout instead of the gamepad', () => {
+    it('is selected when Game Mode + focused + reader has devices open but zero intents emitted', () => {
+      expect(selectHintMessageKind({ docFocused: true, connected: false, isGameMode: true, ...desktopLayoutSignal })).toBe('desktopLayout');
+    });
+    it('takes precedence over noPad: same inputs that would otherwise be noPad become desktopLayout', () => {
+      const withoutReaderSignal = selectHintMessageKind({ docFocused: true, connected: false, isGameMode: true, ...noReaderSignal });
+      const withReaderSignal = selectHintMessageKind({ docFocused: true, connected: false, isGameMode: true, ...desktopLayoutSignal });
+      expect(withoutReaderSignal).toBe('noPad');
+      expect(withReaderSignal).toBe('desktopLayout');
+    });
+    it('is NOT selected when eventsRead/intents have actually been emitted (readerIntentsEmitted > 0)', () => {
+      expect(selectHintMessageKind({
+        docFocused: true, connected: false, isGameMode: true, readerDevicesOpen: 1, readerIntentsEmitted: 3,
+      })).toBe('noPad');
+    });
+    it('is NOT selected when no reader devices are open at all', () => {
+      expect(selectHintMessageKind({
+        docFocused: true, connected: false, isGameMode: true, readerDevicesOpen: 0, readerIntentsEmitted: 0,
+      })).toBe('noPad');
+    });
   });
 });

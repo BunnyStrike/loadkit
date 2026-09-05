@@ -39,19 +39,32 @@ init({ debug: false, visualDebug: false });
  * classification is unit-testable without mounting the full App tree — see App.test.tsx.
  *
  * `hintKind` reuses `selectHintMessageKind` verbatim rather than re-deriving the unfocused/
- * noPad/silentPad split, so the snapshot can never disagree with what `NoControllerHint`
- * actually showed the operator. It's `null` on a device class that doesn't expect a controller
- * (`expectsController` false) — the hint would never be shown there, so a value would be noise.
+ * noPad/silentPad/desktopLayout split, so the snapshot can never disagree with what
+ * `NoControllerHint` actually showed the operator. It's `null` on a device class that doesn't
+ * expect a controller (`expectsController` false) — the hint would never be shown there, so a
+ * value would be noise.
+ *
+ * `readerStats` defaults to "nothing open, nothing emitted" (never selects `desktopLayout`) so
+ * every existing caller/test that predates the main-process reader stats IPC keeps working
+ * unchanged; the real value comes from `window.loadkit.getGamepadReaderStats()` (see the write()
+ * effect below).
  */
 export function computeInputDiagnostics(input: {
   platform: PlatformInfo;
   hasFocus: boolean;
   gamepads: { index: number; id: string; connected: boolean }[];
   modality: InputModality;
+  readerStats?: { devices: number; intentsEmitted: number };
 }): DiagnosticsSnapshot['input'] {
-  const { platform, hasFocus, gamepads, modality } = input;
+  const { platform, hasFocus, gamepads, modality, readerStats = { devices: 0, intentsEmitted: 0 } } = input;
   const hintKind = expectsController(platform)
-    ? selectHintMessageKind({ docFocused: hasFocus, connected: gamepads.length > 0 })
+    ? selectHintMessageKind({
+        docFocused: hasFocus,
+        connected: gamepads.length > 0,
+        isGameMode: platform.isGameMode,
+        readerDevicesOpen: readerStats.devices,
+        readerIntentsEmitted: readerStats.intentsEmitted,
+      })
     : null;
   return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind };
 }
@@ -228,7 +241,15 @@ export function App() {
       // field that goes wrong exactly when the UI is actually unscaled: ~44px is healthy at
       // tv/4K, ~22px means the density tokens never got the scale.
       const rootFontSize = getComputedStyle(document.documentElement).fontSize;
-      void api({
+      // Async (an IPC round-trip), unlike everything else gathered above — defaults to "nothing
+      // open, nothing emitted" on failure or absence so a broken/missing reader never blocks the
+      // rest of this snapshot from being written (same "observability must never break the app it
+      // observes" contract as the outer .catch below).
+      const readerStatsApi = window.loadkit?.getGamepadReaderStats;
+      const readerStats = readerStatsApi
+        ? readerStatsApi().catch(() => ({ devices: 0, eventsRead: 0, intentsEmitted: 0 }))
+        : Promise.resolve({ devices: 0, eventsRead: 0, intentsEmitted: 0 });
+      void readerStats.then((rs) => api({
         display: {
           mode,
           manualMode: manual,
@@ -239,8 +260,8 @@ export function App() {
           measuredFillRatio,
           rootFontSize,
         },
-        input: computeInputDiagnostics({ platform, hasFocus: document.hasFocus(), gamepads: pads, modality }),
-      }).catch(() => {
+        input: computeInputDiagnostics({ platform, hasFocus: document.hasFocus(), gamepads: pads, modality, readerStats: rs }),
+      })).catch(() => {
         // Observability must never break the app it observes.
       });
     };
