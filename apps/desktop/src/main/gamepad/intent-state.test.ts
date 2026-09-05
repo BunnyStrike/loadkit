@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX } from './intent-state';
+import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX, FIRST_AXIS_ENGAGE } from './intent-state';
 import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y } from './codes';
 import type { RawInputEvent } from './struct';
 
@@ -69,9 +69,10 @@ describe('DeviceIntentState — d-pad (ABS_HAT0X/Y)', () => {
   });
 });
 
-// A real button/HAT event is what unlocks stick-axis intents below (see the "stick axes gated"
-// suite) — every test in THIS suite sends one first so it is exercising the deadzone math, not
-// the gate. See the gate's own suite for jitter-with-no-unlock coverage.
+// A real button/HAT event is what switches a device from FIRST_AXIS_ENGAGE over to the normal
+// DEADZONE (see the "first-axis-engage threshold" suite below) — every test in THIS suite sends
+// one first so it is exercising the deadzone math, not the first-engage threshold. See that
+// suite for pre-button/HAT coverage.
 function unlocked(): DeviceIntentState {
   const state = new DeviceIntentState();
   state.apply(key(BTN_A, 1));
@@ -118,29 +119,49 @@ describe('DeviceIntentState — left stick deadzone (ABS_X/Y), once unlocked by 
 // ABS stick/gyro jitter on the emulated pad in the first ~1s, occasionally crossing DEADZONE, with
 // no button/HAT event anywhere near it — that jitter alone (not a human) emitted a spurious
 // directional intent at launch and, pre-STALE_HOLD_MS, could latch into a permanent-repeat
-// runaway. This suite is what a mutation check on the gate (removing `if (!this.sawButtonOrHat)
-// return;`) turns red.
-describe('DeviceIntentState — stick axes gated behind a real button/HAT event (launch-burst fix)', () => {
+// runaway. A hard gate behind button/HAT (the original f44195d1 fix) killed that burst but also
+// blocked a legitimate first stick push — a new user whose first action is the stick sees nothing
+// until they press a button, which reads as a broken controller (review finding, hint-evdev
+// round 2). This suite covers the FIRST_AXIS_ENGAGE threshold that replaced the gate: it must
+// still reject the measured jitter, but must NOT block a deliberate first push.
+describe('DeviceIntentState — first-axis-engage threshold before a real button/HAT event', () => {
   const threshold = Math.round(AXIS_MAX * 0.5);
+  const jitter = Math.round(AXIS_MAX * 0.1); // measured launch-burst ceiling: ≤~0.1 of full range
+  const jitterExcursion = Math.round(AXIS_MAX * 0.55); // measured: "only occasionally" crosses 0.5
+  const firstPush = Math.round(AXIS_MAX * 0.95); // measured: a deliberate push reaches near-full deflection
 
-  it('a device fed ONLY stick-axis jitter crossing the deadzone emits no intents at all', () => {
+  it('a fresh device fed ONLY measured jitter (≤0.1, plus one 0.55 excursion) emits no intents', () => {
     const state = new DeviceIntentState();
-    state.apply(abs(ABS_X, threshold));
-    state.apply(abs(ABS_Y, -threshold));
+    for (let i = 0; i < 20; i++) state.apply(abs(ABS_X, i % 2 === 0 ? jitter : -jitter));
+    state.apply(abs(ABS_Y, jitterExcursion)); // crosses old 0.5 DEADZONE but not FIRST_AXIS_ENGAGE
     expect(state.activeIntents().size).toBe(0);
   });
 
-  it('the same axis motion emits directional intents after one BTN_SOUTH (BTN_A) press', () => {
+  it('the pre-button/HAT threshold is exactly FIRST_AXIS_ENGAGE, not DEADZONE', () => {
+    const below = new DeviceIntentState();
+    below.apply(abs(ABS_X, Math.round(AXIS_MAX * FIRST_AXIS_ENGAGE) - 1));
+    expect(below.activeIntents().size).toBe(0);
+
+    const atOrAbove = new DeviceIntentState();
+    atOrAbove.apply(abs(ABS_X, Math.round(AXIS_MAX * FIRST_AXIS_ENGAGE)));
+    expect(atOrAbove.activeIntents()).toEqual(new Set(['right']));
+  });
+
+  it('a deliberate first push (0.95), before any button/HAT, emits a directional intent — the regression this round fixes', () => {
     const state = new DeviceIntentState();
-    state.apply(abs(ABS_X, threshold)); // jitter before the button — must be ignored
-    expect(state.activeIntents().size).toBe(0);
-    state.apply(key(BTN_A, 1));
-    state.apply(key(BTN_A, 0));
-    state.apply(abs(ABS_X, threshold)); // same motion, now unlocked
+    state.apply(abs(ABS_X, firstPush));
     expect(state.activeIntents()).toEqual(new Set(['right']));
   });
 
-  it('a HAT (d-pad) event alone unlocks the stick, with no button ever pressed', () => {
+  it('after one BTN_SOUTH (BTN_A) press, a 0.6 deflection emits — normal deadzone restored', () => {
+    const state = new DeviceIntentState();
+    state.apply(key(BTN_A, 1));
+    state.apply(key(BTN_A, 0));
+    state.apply(abs(ABS_X, Math.round(AXIS_MAX * 0.6)));
+    expect(state.activeIntents()).toEqual(new Set(['right']));
+  });
+
+  it('a HAT (d-pad) event alone switches the device to normal deadzone, with no button ever pressed', () => {
     const state = new DeviceIntentState();
     state.apply(abs(ABS_HAT0X, 1));
     state.apply(abs(ABS_HAT0X, 0)); // back to neutral — HAT intent itself must not linger
@@ -148,7 +169,7 @@ describe('DeviceIntentState — stick axes gated behind a real button/HAT event 
     expect(state.activeIntents()).toEqual(new Set(['down']));
   });
 
-  it('HAT-derived and button-derived intents stay unconditional — they never need unlocking', () => {
+  it('HAT-derived and button-derived intents stay unconditional — never subject to any axis threshold', () => {
     const hat = new DeviceIntentState();
     hat.apply(abs(ABS_HAT0X, -1));
     expect(hat.activeIntents()).toEqual(new Set(['left']));
@@ -158,7 +179,7 @@ describe('DeviceIntentState — stick axes gated behind a real button/HAT event 
     expect(button.activeIntents()).toEqual(new Set(['confirm']));
   });
 
-  it('the unlock is sticky — later stick jitter still emits after the button/HAT is long released', () => {
+  it('the switch to normal deadzone is sticky — later stick jitter still emits after the button/HAT is long released', () => {
     const state = new DeviceIntentState();
     state.apply(key(BTN_A, 1));
     state.apply(key(BTN_A, 0));
