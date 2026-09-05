@@ -76,6 +76,13 @@ export function normalizeExe(raw: string, realpath: (p: string) => string): stri
   }
 }
 
+// This module only FINDS Loadkit's own shortcut entry (for refreshSelfArtwork's icon/grid-art
+// backfill) — it never WRITES one. The operator adds Loadkit to Steam manually (see RUNBOOK.md,
+// "Loadkit's own Steam tile"), and that manual add is what determines AllowDesktopConfig for the
+// entry today. See the longer comment in ./shortcut.ts for why that field matters (measured
+// 2026-09-0x: Steam defaults it to true and never clears it for an Electron app, which starves the
+// emulated gamepad devices of all input) and why a future self-add-to-Steam feature must set it to
+// false directly rather than reusing buildShortcutEntry/buildTileShortcutEntry.
 export function findSelfShortcuts(
   ownExe: string,
   users: SteamUser[],
