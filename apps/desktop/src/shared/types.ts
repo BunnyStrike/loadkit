@@ -482,6 +482,21 @@ export interface DiagnosticsSnapshot {
    *  climbing while `intentsEmitted` stays 0 points at (2); `intentsEmitted` climbing while
    *  `input.modality` above never becomes 'gamepad' points at (3). */
   gamepadReader?: GamepadReaderSnapshot;
+  /** Observable state of the Steam Input force-apply path (main/steam/force-input.ts): the
+   *  `steam://forceinputappid/<AppID>` call that is the universal fix for the SteamOS Game Mode
+   *  desktop-layout bug (see `desktopLayout` in noControllerHint.ts's selector comment — that hint
+   *  is the fallback for when THIS mechanism fails). `null` when `steamForceInputPlan` found
+   *  nothing to do at all (non-Linux, or Steam did not launch us — no `SteamAppId` in env), which
+   *  is the expected, non-broken state on every dev machine and on any non-Steam launch. When a
+   *  plan exists, `appId` is always populated even before the first fire — `lastFiredAt`/`via`/
+   *  `ok`/`count` are what confirm it actually happened on real hardware. */
+  steamForceInput: {
+    appId: string | null;
+    lastFiredAt: number | null;
+    via: string | null;
+    ok: boolean | null;
+    count: number;
+  } | null;
 }
 
 /** See `DiagnosticsSnapshot.gamepadReader` for why this shape exists. Populated by
