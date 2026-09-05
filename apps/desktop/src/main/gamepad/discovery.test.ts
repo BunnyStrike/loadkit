@@ -48,4 +48,15 @@ describe('discoverGamepads', () => {
     expect(isGamepadName('8BitDo SN30 Pro')).toBe(true);
     expect(isGamepadName('SynPS/2 Synaptics TouchPad')).toBe(false);
   });
+
+  // Measured on a Valve Steam Machine (2026-09-0x): these Puck endpoints are the physical Steam
+  // Controller's raw HID/dongle nodes, owned exclusively by Steam Input — opening them is pure
+  // waste (blocked reads). A real "Microsoft X-Box 360 pad N" (the emulated device Loadkit must
+  // actually read) must keep matching regardless.
+  it('excludes "Valve Software Steam Controller Puck" (the raw HID endpoint Steam Input owns)', () => {
+    expect(isGamepadName('Valve Software Steam Controller Puck')).toBe(false);
+  });
+  it('still matches "Microsoft X-Box 360 pad 1" (Steam Input\'s emulated pad Loadkit must read)', () => {
+    expect(isGamepadName('Microsoft X-Box 360 pad 1')).toBe(true);
+  });
 });

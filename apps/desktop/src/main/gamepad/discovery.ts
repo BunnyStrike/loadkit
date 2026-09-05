@@ -22,7 +22,13 @@ export const GAMEPAD_NAME_PATTERNS: RegExp[] = [
   /dualsense/i,
   /nintendo.*(pro controller|joy-con)/i,
   /8bitdo/i,
-  /steam (controller|virtual gamepad)/i,
+  // Steam Controller / Steam Virtual Gamepad — but NOT a "Puck". Measured on a Valve Steam
+  // Machine (2026-09-0x): "Valve Software Steam Controller Puck" names the physical controller's
+  // raw HID/dongle endpoints (8 of them on this box) — Steam Input owns those exclusively, they
+  // never emit to us, and opening them is pure waste (blocked reads that never resolve). The
+  // negative lookahead excludes any name containing "puck" while still matching a real "Steam
+  // Controller"/"Steam Virtual Gamepad" name that doesn't say Puck.
+  /^(?!.*\bpuck\b).*steam (controller|virtual gamepad)/i,
 ];
 
 export function isGamepadName(name: string): boolean {
