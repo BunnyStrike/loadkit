@@ -4,15 +4,19 @@ import type { SysfsOps } from './discovery';
 import { EV_KEY, EV_ABS, BTN_A, ABS_HAT0Y } from './codes';
 import { REPEAT_EVERY, STALE_HOLD_MS } from './intent-state';
 
-/** A fake device handle whose onData/onError callbacks the test can invoke directly — no real
- *  stream or filesystem involved. */
+/** A fake device handle whose onData/onError/onEnd/onClose callbacks the test can invoke
+ *  directly — no real stream or filesystem involved. */
 function fakeHandle() {
   let dataCb: ((chunk: Buffer) => void) | undefined;
   let errorCb: ((err: Error) => void) | undefined;
+  let endCb: (() => void) | undefined;
+  let closeCb: (() => void) | undefined;
   const close = vi.fn();
   const handle: DeviceHandle = {
     onData: (cb) => { dataCb = cb; },
     onError: (cb) => { errorCb = cb; },
+    onEnd: (cb) => { endCb = cb; },
+    onClose: (cb) => { closeCb = cb; },
     close,
   };
   return {
@@ -20,6 +24,8 @@ function fakeHandle() {
     close,
     emitData: (chunk: Buffer) => dataCb?.(chunk),
     emitError: (err: Error) => errorCb?.(err),
+    emitEnd: () => endCb?.(),
+    emitClose: () => closeCb?.(),
   };
 }
 
@@ -197,6 +203,136 @@ describe('GamepadReader — device open failures', () => {
     expect(() => pad.emitError(new Error('device disappeared'))).not.toThrow();
     expect(pad.close).toHaveBeenCalledTimes(1);
   });
+
+  // The bug fixed alongside onEnd/onClose below: the error path deleted the device from
+  // `this.devices` but never cleared `loggedFailures` for its eventName, unlike rescan()'s vanish
+  // branch — so a device that errored and later reappeared under the SAME eventName (a real
+  // hotplug re-open, not a rename) stayed permanently silenced instead of getting to log its next
+  // failure, same as any other reappearing device.
+  it('a device that errors and reappears under the SAME eventName logs its next failure (loggedFailures cleared)', () => {
+    const log = vi.fn();
+    const firstOpen = fakeHandle();
+    let openCount = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event256: 'Microsoft X-Box 360 pad 1' }),
+      // First open succeeds (errors later); every reopen after that fails outright, so the
+      // SECOND logged failure is unambiguously the reappearance-after-error, not a second
+      // successful open.
+      openDevice: () => { openCount++; return openCount === 1 ? firstOpen.handle : null; },
+      log,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan(); // opens successfully (openCount 1), no log yet
+    firstOpen.emitError(new Error('device disappeared')); // error path: 1st log + must clear loggedFailures
+    reader.rescan(); // reappears under the same eventName, open fails (openCount 2)
+
+    // Two distinct occasions logged: the runtime error, then the reappearance's open failure.
+    // Without clearing loggedFailures on the error path, this second log would be suppressed by
+    // the existing once-per-device dedup and this count would stay at 1.
+    const openFailureLogs = log.mock.calls.filter(([msg]) => String(msg).includes('could not open'));
+    expect(openFailureLogs).toHaveLength(2);
+  });
+});
+
+describe('GamepadReader — stream end/close', () => {
+  // The measured bug: openRealDevice only ever wired 'data'/'error', so a device stream that
+  // ended or closed with NO error at all left the device listed in `this.devices` and mute
+  // forever — the next rescan saw it "still open" and never reopened it.
+  it('an unsolicited stream "end" closes the device, drops it, and counts a streamEnd', () => {
+    const pad = fakeHandle();
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event256: 'Microsoft X-Box 360 pad 1' }),
+      openDevice: () => pad.handle,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    expect(reader.getState().devices).toHaveLength(1);
+
+    expect(() => pad.emitEnd()).not.toThrow();
+
+    expect(pad.close).toHaveBeenCalledTimes(1);
+    expect(reader.getState().devices).toHaveLength(0);
+    expect(reader.getState().streamEnds).toBe(1);
+  });
+
+  it('an unsolicited stream "close" (no prior end/error) is handled the same way', () => {
+    const pad = fakeHandle();
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event256: 'Microsoft X-Box 360 pad 1' }),
+      openDevice: () => pad.handle,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    expect(() => pad.emitClose()).not.toThrow();
+
+    expect(pad.close).toHaveBeenCalledTimes(1);
+    expect(reader.getState().devices).toHaveLength(0);
+    expect(reader.getState().streamEnds).toBe(1);
+  });
+
+  it('a device that ends its stream reappears cleanly on the next rescan', () => {
+    const oldPad = fakeHandle();
+    const newPad = fakeHandle();
+    let opened = 0;
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event256: 'Microsoft X-Box 360 pad 1' }),
+      openDevice: () => (opened++ === 0 ? oldPad.handle : newPad.handle),
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    oldPad.emitEnd();
+    expect(reader.getState().devices).toHaveLength(0);
+
+    reader.rescan(); // same eventName, still listed by sysfs -> reopens
+    expect(reader.getState().devices).toEqual([{ path: '/dev/input/event256', name: 'Microsoft X-Box 360 pad 1' }]);
+
+    const received: string[] = [];
+    reader.subscribe((intent) => received.push(intent));
+    newPad.emitData(btnPress(BTN_A));
+    reader.poll();
+    expect(received).toEqual(['confirm']);
+  });
+
+  // The guard that matters: GamepadReader's OWN teardown (rescan's vanish branch, stop()) also
+  // calls handle.close() — which, on the REAL stream, fires 'close' too. That must NOT be
+  // double-counted as a streamEnd or re-trigger cleanup for an entry already gone.
+  it("does not count a streamEnd for the reader's OWN close() during a vanish (no double-counting)", () => {
+    const oldPad = fakeHandle();
+    let currentNames: Record<string, string> = { event256: 'Microsoft X-Box 360 pad 1' };
+    const deps = baseDeps({
+      sysfs: { listEventDirs: () => Object.keys(currentNames), readDeviceName: (d) => currentNames[d] ?? null },
+      openDevice: () => oldPad.handle,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+
+    currentNames = {}; // device vanishes from sysfs
+    reader.rescan(); // closeQuietly() calls oldPad.close(), deletes it from this.devices
+    expect(oldPad.close).toHaveBeenCalledTimes(1);
+    expect(reader.getState().streamEnds).toBe(0);
+
+    // The real stream's 'close' event still fires asynchronously after our own close() call —
+    // simulate that arriving late, after this entry is already gone from `this.devices`.
+    expect(() => oldPad.emitClose()).not.toThrow();
+    expect(reader.getState().streamEnds).toBe(0); // not double-counted
+    expect(reader.getState().devices).toHaveLength(0);
+  });
+
+  it('does not count a streamEnd for the reader\'s own close() during stop()', () => {
+    const pad = fakeHandle();
+    const deps = baseDeps({
+      sysfs: fakeSysfs({ event256: 'Microsoft X-Box 360 pad 1' }),
+      openDevice: () => pad.handle,
+    });
+    const reader = new GamepadReader(deps);
+    reader.rescan();
+    reader.stop();
+    expect(pad.close).toHaveBeenCalledTimes(1);
+
+    expect(() => pad.emitClose()).not.toThrow();
+    expect(reader.getState().streamEnds).toBe(0);
+  });
 });
 
 describe('GamepadReader — observability (getState)', () => {
@@ -213,6 +349,7 @@ describe('GamepadReader — observability (getState)', () => {
       rescans: 0,
       lastRescanAt: null,
       staleHoldReleases: 0,
+      streamEnds: 0,
     });
   });
 

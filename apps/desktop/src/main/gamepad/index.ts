@@ -19,13 +19,26 @@ function openRealDevice(devicePath: string): DeviceHandle | null {
   try {
     const stream = createReadStream(devicePath, { highWaterMark: READ_CHUNK_SIZE });
     let errorCb: ((err: Error) => void) | undefined;
+    let endCb: (() => void) | undefined;
+    let closeCb: (() => void) | undefined;
     stream.on('error', (err) => errorCb?.(err));
+    // A device node reaching 'end' or 'close' with no error at all is real — see DeviceHandle's
+    // onEnd/onClose doc comments and GamepadReader's handling of both, which treats this exactly
+    // like an error: close quietly, drop it, let the next rescan reopen it.
+    stream.on('end', () => endCb?.());
+    stream.on('close', () => closeCb?.());
     return {
       onData: (cb) => {
         stream.on('data', (chunk) => cb(chunk as Buffer));
       },
       onError: (cb) => {
         errorCb = cb;
+      },
+      onEnd: (cb) => {
+        endCb = cb;
+      },
+      onClose: (cb) => {
+        closeCb = cb;
       },
       close: () => {
         stream.close();

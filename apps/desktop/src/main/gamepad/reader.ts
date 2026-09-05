@@ -12,6 +12,16 @@ import { DeviceIntentState, RepeatEmitter, STALE_HOLD_MS } from './intent-state'
 export interface DeviceHandle {
   onData(cb: (chunk: Buffer) => void): void;
   onError(cb: (err: Error) => void): void;
+  /** The underlying stream ended (no more data will ever arrive) without an `error`. A silent
+   *  `end` is a real failure mode here, not graceful EOF: evdev device nodes don't naturally
+   *  reach EOF while the device exists, so this fires when the device disappears out from under
+   *  us in a way that never surfaces as `error` (see GamepadReader's handling, which treats it
+   *  exactly like one). */
+  onEnd(cb: () => void): void;
+  /** The underlying stream closed. Fires both for an unsolicited close (the device vanished) and
+   *  as a side effect of THIS class's own `close()` call during teardown — GamepadReader's handler
+   *  guards against reacting to its own teardown (see the `devices.get(...) !== entry` check). */
+  onClose(cb: () => void): void;
   close(): void;
 }
 
@@ -74,6 +84,11 @@ export class GamepadReader {
   // hardware is the evidence that a device really is going silent mid-press (e.g. Steam grabbing
   // it) and that this guard is what stopped the permanent-repeat latch.
   private staleHoldReleases = 0;
+  // How many times an open device's stream ended/closed on its own (not via our own close() call
+  // during rescan()'s vanish branch or stop()) — see openOne's onEnd/onClose wiring. Distinct from
+  // `errorCount`: this is a graceful-looking stream termination with no `error` event at all, which
+  // is exactly the failure mode a device silently vanishing without ever erroring would produce.
+  private streamEnds = 0;
 
   constructor(private deps: GamepadReaderDeps) {}
 
@@ -98,6 +113,7 @@ export class GamepadReader {
       rescans: this.rescanCount,
       lastRescanAt: this.lastRescanAt,
       staleHoldReleases: this.staleHoldReleases,
+      streamEnds: this.streamEnds,
     };
   }
 
@@ -208,7 +224,26 @@ export class GamepadReader {
       this.logOpenFailureOnce(dev, err);
       this.closeQuietly(entry);
       this.devices.delete(dev.eventName);
+      // Matches rescan()'s vanish branch: gone means a future reappearance under the same
+      // eventName is a NEW occurrence and must be able to log again, not stay permanently
+      // silenced by a failure logged for a device that no longer exists.
+      this.loggedFailures.delete(dev.eventName);
     });
+    // A stream ending/closing with no `error` at all is the same practical failure — the device
+    // is gone and must be dropped so the next rescan can reopen it. Guarded on `this.devices.get
+    // (dev.eventName) === entry` so this never reacts to OUR OWN closeQuietly() calls (rescan's
+    // vanish branch, stop()) — those already delete the entry from `this.devices` first, so by the
+    // time (or if) the resulting `close` event fires, the identity check fails and this is a no-op.
+    const onStreamTerminated = (): void => {
+      if (this.devices.get(dev.eventName) !== entry) return;
+      this.streamEnds++;
+      this.deps.log(`[gamepad] ${dev.name} (${dev.eventName}) stream ended — will retry next rescan`);
+      this.closeQuietly(entry);
+      this.devices.delete(dev.eventName);
+      this.loggedFailures.delete(dev.eventName);
+    };
+    handle.onEnd(onStreamTerminated);
+    handle.onClose(onStreamTerminated);
     this.devices.set(dev.eventName, entry);
   }
 

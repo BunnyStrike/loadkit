@@ -513,6 +513,11 @@ export interface GamepadReaderSnapshot {
    *  Should stay 0 in normal operation; nonzero/climbing here is the evidence this is firing on
    *  real hardware. */
   staleHoldReleases: number;
+  /** Count of times an open device's stream ended/closed on its own, with no `error` event at
+   *  all — a device vanishing in a way that never surfaces as an error. Distinct from `errors`:
+   *  this only counts a graceful-looking stream termination, and a device counted here is dropped
+   *  from `devices` so the next hotplug rescan can reopen it. Should stay 0 in normal operation. */
+  streamEnds: number;
 }
 
 /** What Settings shows about this build. `lastCheck.state` is the only place a FAILED update
