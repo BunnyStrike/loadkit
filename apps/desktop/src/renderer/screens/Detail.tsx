@@ -102,7 +102,7 @@ export function Detail({ entry, platform, onBack, favorited, onToggleFavorite }:
   onBack: () => void; favorited?: boolean; onToggleFavorite?: (on: boolean) => void;
 }) {
   const { ref, focusKey } = useFocusable({
-    focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'detail-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
 

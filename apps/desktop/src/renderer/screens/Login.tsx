@@ -60,7 +60,7 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
   // FocusProvider without ever calling useFocusable for it. Give it a real root, matching every
   // other screen.
   const { ref, focusKey } = useFocusable({
-    focusKey: 'login-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'login-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
 
   // Login previously called setFocus NOWHERE — this is the worst case of the fleet-wide

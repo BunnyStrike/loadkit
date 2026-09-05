@@ -65,7 +65,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   const favSet = useMemo(() => new Set(favorites ?? []), [favorites]);
 
   const { ref, focusKey } = useFocusable({
-    focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
 
   // Unconditional focus on mount, matching every other screen (Detail.tsx, Settings.tsx,

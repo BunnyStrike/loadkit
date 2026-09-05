@@ -1285,7 +1285,7 @@ else {
     const writeSnapshot = (renderer: unknown): { path: string } | null => {
       try {
         const p = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
-        const r = (renderer ?? {}) as { display?: unknown; input?: unknown };
+        const r = (renderer ?? {}) as { display?: unknown; input?: unknown; nav?: unknown };
         const snapshot = {
           writtenAt: new Date().toISOString(),
           app: { version: app.getVersion(), packaged: app.isPackaged },
@@ -1307,6 +1307,10 @@ else {
           },
           display: r.display,
           input: r.input,
+          // Renderer-owned, like display/input; see DiagnosticsSnapshot.nav. Passed through
+          // verbatim so a reader-activity rewrite (the throttled main-side rewrite) carries the
+          // last trail the renderer sent rather than dropping it.
+          nav: r.nav,
           update: {
             status: updater?.getStatus() ?? { kind: 'idle' },
             lastCheck: updater?.getLastCheck() ?? { state: 'failed', detail: 'updater not started' },

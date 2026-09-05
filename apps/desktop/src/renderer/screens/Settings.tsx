@@ -162,7 +162,7 @@ function About() {
 
 export function Settings({ onBack }: { onBack?: () => void } = {}) {
   const { ref, focusKey } = useFocusable({
-    focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [manual, setManual] = useAtom(manualModeAtom);

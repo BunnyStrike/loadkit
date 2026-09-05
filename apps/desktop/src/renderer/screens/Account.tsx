@@ -36,7 +36,7 @@ export function Account({ session, onBack, onSignedOut }: {
   // delegates if it already has a registered focusable child at the moment setFocus resolves —
   // targeting the real leaf directly is the safe version of "give this screen an initial focus."
   const { ref, focusKey } = useFocusable({
-    focusKey: 'account-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'account-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
   useEffect(() => { setFocus(SIGNOUT_FOCUS_KEY); }, []);
 

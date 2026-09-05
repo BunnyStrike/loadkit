@@ -87,6 +87,7 @@ export interface LoadkitApi {
   writeDiagnosticsSnapshot(renderer: {
     display: DiagnosticsSnapshot['display'];
     input: DiagnosticsSnapshot['input'];
+    nav?: DiagnosticsSnapshot['nav'];
   }): Promise<{ path: string } | null>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
@@ -466,7 +467,21 @@ export interface DiagnosticsSnapshot {
      *  false) — the hint would never be shown, so a value here would be diagnostic noise, not
      *  signal. */
     hintKind: 'unfocused' | 'noPad' | 'silentPad' | 'desktopLayout' | null;
+    /** True once any controller input has driven the UI this session — a Chromium-visible pad
+     *  OR an evdev-delivered intent (the Game Mode path, where Chromium never sees the pad).
+     *  While true, `hintKind` is null: the banner is not on screen, so a classification of it
+     *  would describe something the operator cannot see. Added after 0.1.19's snapshot read
+     *  `hintKind: noPad` with 50 intents emitted and no banner showing — the classifier was
+     *  being reported without the show/hide decision that gates it. */
+    everInputSeen: boolean;
   };
+  /** The renderer's navigation trail and current focus state — see `NavTrace` in
+   *  renderer/input/navTrace.ts for why. Absent only from snapshots written before the renderer
+   *  mounted. Read this when the operator reports the selector vanishing: `focus.current`
+   *  names what Norigin holds, `focus.exists` says whether any component owns that key,
+   *  `focus.ringVisible` whether anything on screen is drawn as selected, and `trail` is the
+   *  last NAV_TRACE_CAP presses/route changes with focus sampled before and 350ms after each. */
+  nav?: { focus: NavFocusState; trail: NavTraceEntry[] };
   update: { status: UpdateStatus; lastCheck: AppInfo['lastCheck'] };
   /** Observable state of the main-process evdev gamepad reader (main/gamepad/reader.ts).
    *  Optional/absent on non-Linux, where no evdev reader runs at all — `input` above (Chromium's
@@ -561,3 +576,35 @@ export type UpdateStatus =
   /** macOS only: a new version exists but cannot be applied to an unsigned build
    *  (Squirrel.Mac verifies the code signature), so we point at the download page. */
   | { kind: 'available-manual'; version: string };
+
+/** One line of the navigation trail (`DiagnosticsSnapshot.nav.trail`). `focusBefore` is
+ *  Norigin's current focus key when the entry was recorded; `focusAfter` is the same read taken
+ *  FOCUS_SETTLE_MS later (absent until then), past the library's 300ms auto-restore debounce so
+ *  the recorded outcome is the one the operator saw. `ringBefore`/`ringAfter` are whether ANY
+ *  `.is-focused` element existed in the DOM at those moments — the visible selector — which is
+ *  the read that distinguishes "focus is on an invisible container" from "focus is on a tile". */
+export interface NavTraceEntry {
+  at: number;
+  kind: 'intent' | 'route' | 'recover';
+  intent?: NavIntent;
+  route?: string;
+  /** `recover` entries only: the key the safety net re-entered focus through — a still-existing
+   *  current key, or Norigin's ROOT_FOCUS_KEY for the forced-focus path. */
+  target?: string;
+  focusBefore: string | null;
+  ringBefore: boolean;
+  focusAfter?: string | null;
+  ringAfter?: boolean;
+}
+
+/** `DiagnosticsSnapshot.nav.focus` — see NavTraceEntry for the field semantics; `intents` and
+ *  `recoveries` are session totals (presses forwarded to Norigin, and presses that found no
+ *  visible selector and re-entered focus instead). */
+export interface NavFocusState {
+  route: string | null;
+  current: string | null;
+  exists: boolean;
+  ringVisible: boolean;
+  intents: number;
+  recoveries: number;
+}

@@ -512,7 +512,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   // press silently no-ops (only the global Escape/B listener still works). Matches
   // Detail.tsx:40-43 / Settings.tsx:70-73 — a real root, tracked children, focused on mount.
   const { ref, focusKey } = useFocusable({
-    focusKey: 'recipe-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'recipe-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
 

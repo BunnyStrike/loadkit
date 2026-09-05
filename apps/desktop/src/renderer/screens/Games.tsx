@@ -372,7 +372,7 @@ export function Games({
   };
 
   const { ref, focusKey } = useFocusable({
-    focusKey: 'games-root', trackChildren: true, saveLastFocusedChild: true,
+    focusKey: 'games-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
 
   // Unconditional root focus on mount, matching every other screen (Detail.tsx:40-43,
