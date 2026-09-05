@@ -252,6 +252,46 @@ describe('NoControllerHint', () => {
     });
   });
 
+  describe('Fix — evdev-delivered intents count as controller input (window.loadkit.onGamepadIntent)', () => {
+    afterEach(() => {
+      delete (window as unknown as { loadkit?: unknown }).loadkit;
+    });
+
+    it('hides the hint once an evdev intent arrives, even though the Chromium-side status never reports input', async () => {
+      let deliver: ((intent: string) => void) | undefined;
+      (window as unknown as { loadkit: unknown }).loadkit = {
+        onGamepadIntent: (cb: (intent: string) => void) => { deliver = cb; return () => {}; },
+      };
+      renderHint(gameMode, () => DISCONNECTED);
+      await advance(4000); // still inside grace
+      expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+      expect(deliver).toBeTypeOf('function');
+      act(() => { deliver!('confirm'); });
+      await advance(1000); // past grace now — must stay hidden, not show "No controller detected"
+      expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+    });
+
+    it('still shows past grace when window.loadkit.onGamepadIntent never delivers anything', async () => {
+      (window as unknown as { loadkit: unknown }).loadkit = {
+        onGamepadIntent: () => () => {},
+      };
+      renderHint(gameMode, () => DISCONNECTED);
+      await advance(5000);
+      expect(screen.getByTestId('no-controller-hint')).toBeTruthy();
+    });
+
+    it('stays hidden across a later silent/disconnected status, same as the Chromium-hasInput sticky behaviour', async () => {
+      let deliver: ((intent: string) => void) | undefined;
+      (window as unknown as { loadkit: unknown }).loadkit = {
+        onGamepadIntent: (cb: (intent: string) => void) => { deliver = cb; return () => {}; },
+      };
+      renderHint(gameMode, () => DISCONNECTED);
+      act(() => { deliver!('down'); });
+      await advance(5000);
+      expect(screen.queryByTestId('no-controller-hint')).toBeNull();
+    });
+  });
+
   describe('reader-stats poll pauses when there is nothing to diagnose (MINOR 1)', () => {
     it('never calls getReaderStats at all on a device class that never expects a controller', async () => {
       const getReaderStats = vi.fn(async () => DESKTOP_LAYOUT_READER_SIGNAL);

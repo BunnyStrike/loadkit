@@ -122,6 +122,21 @@ export function NoControllerHint({
     return () => clearInterval(id);
   }, [everInputSeen, pollIntervalMs, readStatus]);
 
+  // Fix (2026-09-04): an intent delivered through the main-process evdev reader is controller
+  // input too, and must flip `everInputSeen` the same as a Chromium-visible pad does above.
+  // `readStatus`'s `hasInput` comes ONLY from `navigator.getGamepads()` (GamepadPoller), which is
+  // exactly the source Steam Game Mode's Chromium build never populates for the desktop layout's
+  // successor state — see this file's class-level doc comment and useInput.ts, which bypasses
+  // the Gamepad API on purpose for that reason. Measured on hardware (Loadkit 0.1.18): the
+  // operator navigated and opened items with the evdev-delivered intents (`intentsEmitted: 1`,
+  // `padCount: 0`), yet this banner stayed on screen forever because `hasInput` never went true.
+  // Guarded the same way useInput.ts guards `window.loadkit?.onGamepadIntent` — undefined in
+  // test/harness contexts where the preload script never ran.
+  useEffect(() => {
+    const unsub = window.loadkit?.onGamepadIntent?.(() => setEverInputSeen(true));
+    return () => unsub?.();
+  }, []);
+
   // Separate poll for the main-process reader stats (an async IPC round-trip, unlike readStatus's
   // synchronous Gamepad API read). Stops on the same sticky stop-once-input-seen condition, AND
   // when this device class could never show the banner at all (`controllerExpected`), AND while
