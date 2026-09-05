@@ -97,6 +97,20 @@ export class NavTrace {
     this.recoveries += 1;
     this.push({ kind: 'recover', intent, target });
     this.deps.setFocus(target);
+    // Stage two. Re-entering through a registered key is a no-op when that key is a container
+    // with no focusable children — Norigin's getNextFocusKey returns the container itself and
+    // the ring stays hidden. Measured (0.1.20 trail): 17 recoveries via `shelf-recent`, an
+    // empty shelf, every one landing back on it. So if the selector is still not drawn once the
+    // settle window has passed, take the forced-focus path, which restarts delegation from the
+    // screen root instead of from the dead container.
+    if (target !== ROOT_FOCUS_KEY) {
+      this.deps.setTimeout(() => {
+        if (this.deps.ringVisible()) return;
+        this.recoveries += 1;
+        this.push({ kind: 'recover', intent, target: ROOT_FOCUS_KEY });
+        this.deps.setFocus(ROOT_FOCUS_KEY);
+      }, FOCUS_SETTLE_MS);
+    }
     return true;
   }
 

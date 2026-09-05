@@ -6,7 +6,7 @@ import { FocusableTile } from './FocusableTile';
 import { FocusProvider } from '../lib/FocusProvider';
 import { horizontalWheelDelta } from '../lib/shelfWheel';
 
-export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds, featuredId }: {
+interface ShelfProps {
   title: string; entries: AppEntry[]; focusKey?: string;
   onSelect: (e: AppEntry) => void;
   onFocusEntry: (e: AppEntry, layout: FocusableComponentLayout) => void;
@@ -17,7 +17,25 @@ export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFoc
    *  Shelf on the screen, is unaffected; the row is still a plain flex track, so a wider first
    *  tile doesn't change Norigin's geometry-based D-pad nav or the center-scroll wiring. */
   featuredId?: string;
-}) {
+}
+
+/**
+ * An empty shelf renders nothing AND registers nothing. The guard lives in this wrapper, above
+ * the component that calls `useFocusable`, on purpose: a hook call followed by `return null`
+ * still registers a Norigin focusable with no DOM node (Norigin warns: "Component added without
+ * a node reference … may cause lost focus"), whose layout is all zeros — i.e. at the top-left
+ * corner, "above" every real tile. Measured on a Steam Machine (0.1.20 nav trail, 2026-09-05):
+ * pressing UP from the first shelf's tile sent focus to `shelf-recent` (empty), an invisible,
+ * childless container, and every press after that bounced between it and the equally empty
+ * `shelf-favorites` — the "selector vanished until I hovered something" report. Hooks can't be
+ * called conditionally, so the split is the only way to make an empty shelf not exist to Norigin.
+ */
+export function Shelf(props: ShelfProps) {
+  if (props.entries.length === 0) return null;
+  return <ShelfBody {...props} />;
+}
+
+function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds, featuredId }: ShelfProps) {
   const { ref, focusKey } = useFocusable({
     focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
   });
@@ -49,14 +67,9 @@ export function Shelf({ title, entries, focusKey: focusKeyParam, onSelect, onFoc
     };
     track.addEventListener('wheel', onWheel, { passive: false });
     return () => track.removeEventListener('wheel', onWheel);
-    // `entries.length` is in deps (not just `ref`) because a Shelf whose `entries` starts empty
-    // renders no `<div ref={ref}>` at all (the `return null` below) — `ref.current` is null on
-    // that first run, so the effect must re-run once the track actually mounts. `ref` itself is a
-    // stable object identity across re-renders (Norigin/React ref semantics), so it alone would
-    // never re-trigger this effect for that 0 -> N transition (e.g. Home.tsx's Favorites shelf,
-    // which starts empty and later gets its first item without remounting — same `key`).
-  }, [ref, entries.length]);
-  if (entries.length === 0) return null;
+    // ShelfBody only mounts with entries (see Shelf above), so the track exists on the first run;
+    // a shelf going 0 -> N mounts a fresh ShelfBody rather than re-running this.
+  }, [ref]);
   return (
     <FocusProvider value={focusKey}>
       <section className="mb-8">

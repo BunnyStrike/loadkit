@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { Shelf } from './Shelf';
 init({ debug: false });
 
@@ -31,6 +31,16 @@ describe('Shelf', () => {
     const { container } = render(
       <Shelf title="Recent" entries={[]} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
     expect(container.querySelector('[data-shelf-track]')).toBeFalsy();
+  });
+  it('registers NO Norigin focusable when empty — a node-less focusable sits at (0,0) and steals D-pad focus', () => {
+    // Measured on a Steam Machine (0.1.20 nav trail): UP from the first real tile landed on the
+    // empty `shelf-recent`, an invisible container with no children, and focus was stuck there.
+    render(<Shelf title="Recent" focusKey="shelf-recent" entries={[]} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+    expect(doesFocusableExist('shelf-recent')).toBe(false);
+  });
+  it('registers its focus key once it has entries', () => {
+    render(<Shelf title="Recent" focusKey="shelf-with-items" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+    expect(doesFocusableExist('shelf-with-items')).toBe(true);
   });
 
   describe('wheel scrolling', () => {

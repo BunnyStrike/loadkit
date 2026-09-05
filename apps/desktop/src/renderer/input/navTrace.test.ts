@@ -118,6 +118,31 @@ describe('NavTrace — recoverFocusIfLost (the safety net)', () => {
     expect(trace.focusState().recoveries).toBe(1);
   });
 
+  it('escalates to the forced-focus path when re-entering through the held key leaves no ring after the settle window (a childless container)', () => {
+    const { trace, setFocus, state, timers, runTimers } = harness({ focus: 'shelf-recent', existing: ['shelf-recent'], ring: false });
+    expect(trace.recoverFocusIfLost('up')).toBe(true);
+    expect(setFocus).toHaveBeenCalledTimes(1);
+    expect(setFocus).toHaveBeenCalledWith('shelf-recent');
+    expect(timers).toHaveLength(1);
+    expect(timers[0].ms).toBe(FOCUS_SETTLE_MS);
+    // Norigin's getNextFocusKey(container-with-no-children) returned the container itself.
+    state.ring = false;
+    runTimers();
+    expect(setFocus).toHaveBeenCalledTimes(2);
+    expect(setFocus).toHaveBeenLastCalledWith(ROOT_FOCUS_KEY);
+    expect(trace.focusState().recoveries).toBe(2);
+    expect(trace.list().map((e) => e.target)).toEqual(['shelf-recent', ROOT_FOCUS_KEY]);
+  });
+
+  it('does not escalate when the first re-entry drew a selector', () => {
+    const { trace, setFocus, state, runTimers } = harness({ focus: 'detail-root', existing: ['detail-root'], ring: false });
+    trace.recoverFocusIfLost('down');
+    state.ring = true; // delegation reached a real child
+    runTimers();
+    expect(setFocus).toHaveBeenCalledTimes(1);
+    expect(trace.focusState().recoveries).toBe(1);
+  });
+
   it("falls back to Norigin's forced-focus path when nothing is focused", () => {
     const { trace, setFocus } = harness({ focus: null, ring: false });
     expect(trace.recoverFocusIfLost('up')).toBe(true);

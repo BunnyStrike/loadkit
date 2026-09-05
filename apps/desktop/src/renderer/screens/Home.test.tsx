@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { Home } from './Home';
 init({ debug: false });
 
@@ -18,6 +18,15 @@ describe('Home', () => {
     expect(screen.getByRole('heading', { name: 'Action' })).toBeInTheDocument();
     expect(screen.getByText('Favorites')).toBeInTheDocument();
     await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
+  });
+
+  it('empty Recent/Favorites shelves do not exist to Norigin — nothing invisible for UP to land on', async () => {
+    render(<Home entries={entries} recent={[]} favorites={[]} onOpen={() => {}} />);
+    await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
+    expect(doesFocusableExist('shelf-recent')).toBe(false);
+    expect(doesFocusableExist('shelf-favorites')).toBe(false);
+    // The populated category shelf is the first non-empty one and carries the home-first key.
+    expect(doesFocusableExist('home-first-shelf')).toBe(true);
   });
 
   it('shows a Recent shelf built from recent slugs, newest first', () => {
