@@ -1,5 +1,5 @@
 import {
-  ROOT_FOCUS_KEY, doesFocusableExist, getCurrentFocusKey, setFocus,
+  ROOT_FOCUS_KEY, SpatialNavigation, doesFocusableExist, getCurrentFocusKey, setFocus,
 } from '@noriginmedia/norigin-spatial-navigation';
 import type { NavIntent, NavTraceEntry, NavFocusState } from '@shared/types';
 
@@ -26,6 +26,8 @@ export interface NavTraceDeps {
    *  that names a container (an empty screen root, a shelf) or a key no component has, and in
    *  both states its own API says "something is focused" while the operator sees nothing. */
   ringVisible(): boolean;
+  /** Keys of registered focusables that have NO DOM node — see `nodelessFocusableKeys`. */
+  nodeless(): string[];
   now(): number;
   setTimeout(cb: () => void, ms: number): unknown;
 }
@@ -116,6 +118,7 @@ export class NavTrace {
 
   focusState(): NavFocusState {
     const current = this.current();
+    const nodeless = this.deps.nodeless();
     return {
       route: this.route,
       current,
@@ -123,6 +126,8 @@ export class NavTrace {
       ringVisible: this.deps.ringVisible(),
       intents: this.intents,
       recoveries: this.recoveries,
+      nodeless: nodeless.length,
+      nodelessSample: nodeless.slice(0, 5),
     };
   }
 
@@ -185,12 +190,34 @@ export function isFocusRingVisible(doc: Document = document): boolean {
   return doc.querySelector('.is-focused') !== null;
 }
 
+/**
+ * Keys of every registered Norigin focusable whose `node` is missing — a component that called
+ * `useFocusable` and then did not render the element its `ref` was for. Norigin itself warns
+ * about this at registration ("may cause lost focus"), and it is exactly what it does: such a
+ * focusable has layout (0,0), sits "above" every real element for UP/LEFT, and draws no ring.
+ * Two real instances so far (an empty Shelf; the Games tile's manual-only Remove button), both
+ * found by trail-reading on hardware. This turns that into a number in the snapshot and a test
+ * assertion, so the next one is caught before it ships. Reads a private field of the singleton;
+ * the shape is checked defensively and a mismatch reports nothing rather than throwing.
+ */
+export function nodelessFocusableKeys(): string[] {
+  const registry = (SpatialNavigation as unknown as { focusableComponents?: unknown }).focusableComponents;
+  if (!registry || typeof registry !== 'object') return [];
+  const out: string[] = [];
+  for (const [key, comp] of Object.entries(registry as Record<string, { node?: unknown }>)) {
+    if (key === ROOT_FOCUS_KEY) continue;
+    if (!comp || comp.node === null || comp.node === undefined) out.push(key);
+  }
+  return out;
+}
+
 /** The one instance the app uses, wired to the real Norigin singleton and the real DOM. */
 export const navTrace = new NavTrace({
   getCurrentFocusKey,
   doesFocusableExist,
   setFocus: (k) => { setFocus(k); },
   ringVisible: () => isFocusRingVisible(),
+  nodeless: nodelessFocusableKeys,
   now: () => Date.now(),
   setTimeout: (cb, ms) => setTimeout(cb, ms),
 });

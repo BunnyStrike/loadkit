@@ -17,19 +17,26 @@ const RETRY_FOCUS_KEY = 'library-retry';
  * resolve to a state the user can act on.
  */
 function CatalogError({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: RETRY_FOCUS_KEY, onEnterPress: () => onRetry?.() });
   return (
     <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
       <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load your library.</p>
       <p className="mt-1 text-[0.85em] text-muted">{message}</p>
-      {onRetry && (
-        <button ref={ref} onClick={onRetry}
-          className={`focus-ring mt-5 rounded-sm2 border border-line bg-surface px-5 py-2
-            font-display text-[0.82em] uppercase tracking-wider ${focused ? 'is-focused' : ''}`}>
-          Try again
-        </button>
-      )}
+      {onRetry && <RetryButton onRetry={onRetry} />}
     </div>
+  );
+}
+
+// Its own component so the Norigin registration exists only when the button does: a hook paired
+// with a conditional `<button ref>` registers a node-less focusable (layout 0,0, no ring) that
+// steals D-pad focus — the empty-Shelf / Games Remove-button bug class.
+function RetryButton({ onRetry }: { onRetry: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: RETRY_FOCUS_KEY, onEnterPress: onRetry });
+  return (
+    <button ref={ref} onClick={onRetry}
+      className={`focus-ring mt-5 rounded-sm2 border border-line bg-surface px-5 py-2
+        font-display text-[0.82em] uppercase tracking-wider ${focused ? 'is-focused' : ''}`}>
+      Try again
+    </button>
   );
 }
 

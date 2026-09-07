@@ -6,7 +6,7 @@ import { NavTrace, NAV_TRACE_CAP, FOCUS_SETTLE_MS, trailingThrottle, isFocusRing
  *  registered keys; `ring` is whether an `.is-focused` element is on screen. Timers are
  *  captured, not run, so each test decides when `focusAfter` settles. */
 function harness(init: { focus?: string | null; existing?: string[]; ring?: boolean } = {}) {
-  const state = { focus: init.focus ?? null, existing: new Set(init.existing ?? []), ring: init.ring ?? false, now: 1000 };
+  const state = { focus: init.focus ?? null, existing: new Set(init.existing ?? []), ring: init.ring ?? false, now: 1000, nodeless: [] as string[] };
   const timers: { cb: () => void; ms: number }[] = [];
   const setFocus = vi.fn((k: string) => { state.focus = k; });
   const trace = new NavTrace({
@@ -14,6 +14,7 @@ function harness(init: { focus?: string | null; existing?: string[]; ring?: bool
     doesFocusableExist: (k) => state.existing.has(k),
     setFocus,
     ringVisible: () => state.ring,
+    nodeless: () => state.nodeless,
     now: () => state.now,
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
   });
@@ -89,7 +90,10 @@ describe('NavTrace — the trail', () => {
     const { trace, state } = harness({ focus: 'ghost', existing: ['tile-a'], ring: false });
     expect(trace.focusState()).toEqual({
       route: null, current: 'ghost', exists: false, ringVisible: false, intents: 0, recoveries: 0,
+      nodeless: 0, nodelessSample: [],
     });
+    state.nodeless = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+    expect(trace.focusState()).toMatchObject({ nodeless: 7, nodelessSample: ['a', 'b', 'c', 'd', 'e'] });
     state.focus = 'tile-a'; state.ring = true;
     trace.recordIntent('right');
     expect(trace.focusState()).toMatchObject({ current: 'tile-a', exists: true, ringVisible: true, intents: 1 });

@@ -39,6 +39,28 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
+/**
+ * The manual-only Remove overlay, as its OWN component so that `useFocusable` runs only when the
+ * button is actually rendered. It used to be a hook inside GameTile paired with `{isManual && (
+ * <button ref={removeRef} …>)}` — which registered a Norigin focusable with NO DOM node for every
+ * Steam/Epic/GOG tile. A node-less focusable has layout (0,0), "above" every real tile, and no
+ * ring to draw, so on a 164-game library UP from the top row landed on one and the D-pad was dead
+ * from then on (Steam Machine, 0.1.23 nav trail, 2026-09-07: 44 net recoveries bouncing between
+ * two such keys). Same bug class as the empty Shelf, same cure: mount the hook only with the DOM.
+ */
+function RemoveButton({ id, onPress }: { id: string; onPress: () => void }) {
+  const { ref, focused, focusKey } = useFocusable({ onEnterPress: onPress });
+  const onHover = useHoverFocus(focusKey);
+  return (
+    <button ref={ref} data-focusable="true" onClick={onPress} onMouseEnter={onHover} data-testid={`game-remove-${id}`}
+      className={`focus-ring absolute bottom-2 right-2 z-10 rounded-full border border-line-strong bg-surface/90
+        px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
+        hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      Remove
+    </button>
+  );
+}
+
 function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: LibraryGame) => void;
@@ -106,8 +128,6 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
       .then(onLibraryChange)
       .catch(() => setRemoveHint("Couldn't remove"));
   };
-  const { ref: removeRef, focused: removeFocused, focusKey: removeFocusKey } = useFocusable({ onEnterPress: remove });
-  const onRemoveHoverFocus = useHoverFocus(removeFocusKey);
 
   // Right-click context menu (mouse-only affordance — see ContextMenu.tsx's header comment on
   // why it's deliberately not a Norigin focusable). Reuses the exact same launch/openDetails/
@@ -156,14 +176,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
       {/* Manual-only, same corner-overlay technique as Details (a sibling focusable, not nested
           inside the primary <button>). Non-manual tiles render nothing here — this must not
           change anything about a Steam/Epic/GOG tile. */}
-      {isManual && (
-        <button ref={removeRef} data-focusable="true" onClick={remove} onMouseEnter={onRemoveHoverFocus} data-testid={`game-remove-${id}`}
-          className={`focus-ring absolute bottom-2 right-2 z-10 rounded-full border border-line-strong bg-surface/90
-            px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
-            hover:bg-surface-2 ${removeFocused ? 'is-focused' : ''}`}>
-          Remove
-        </button>
-      )}
+      {isManual && <RemoveButton id={id} onPress={remove} />}
       {/* Secondary action, mirroring FeaturedHero's Play/Details pair: a real, always-reachable
           Norigin focusable rendered as a SIBLING of the primary button (not nested inside it —
           a <button> inside a <button> is invalid HTML and breaks click targeting) and positioned

@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Library } from './Library';
+import { nodelessFocusableKeys } from '../input/navTrace';
 
 // jsdom has no layout engine, so geometry-based spatial navigation (which tile ArrowRight lands
 // on) can't be exercised here — that's covered separately by Library.nav.test.tsx using the real
@@ -98,6 +99,12 @@ describe('Library', () => {
   });
 
   describe('failed catalog load', () => {
+    it('with no onRetry, registers no node-less focusable for the absent button', () => {
+      render(<Library entries={[]} loading={false} error="offline" onOpen={() => {}} />);
+      expect(screen.getByText(/Couldn.t load your library/)).toBeInTheDocument();
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
     // The shipped bug: `loading` meant "the promise hasn't settled", so a request that never
     // settled left the skeleton grid up forever with nothing to press. There must always be a
     // reachable way out.

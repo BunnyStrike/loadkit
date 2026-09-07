@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame } from '@shared/types';
 import { Games } from './Games';
+import { nodelessFocusableKeys } from '../input/navTrace';
 
 // Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
 // Library.nav.test.tsx, ...) — Games builds its own focusable tiles rather than reusing
@@ -43,6 +44,21 @@ const detailsButton = (store: InstalledGame['store'], appId: string) =>
   screen.getByTestId(`game-details-${store}:${appId}`);
 
 describe('Games', () => {
+  it('a store-game library registers NO node-less focusable — the Remove overlay is only a focusable when it is rendered', async () => {
+    // Steam Machine, 0.1.23, 164 games: every non-manual tile registered a Remove focusable
+    // with no DOM node (layout 0,0, no ring). UP from the top row landed on one and the D-pad
+    // was dead. Mutation-checked: restore the hook inside GameTile and this fails.
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+      libraryGame('Dead Space', 1, 'steam'), libraryGame('Alan Wake 2', 0, 'epic'), libraryGame('Mine', 0, 'manual'),
+    ]);
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Alan Wake 2')).toBeInTheDocument());
+    expect(nodelessFocusableKeys()).toEqual([]);
+    // The manual tile's Remove button is a real, rendered focusable.
+    expect(screen.getByTestId('game-remove-manual:Mine')).toBeInTheDocument();
+    expect(screen.queryByTestId('game-remove-steam:Dead Space')).toBeNull();
+  });
+
   it('lists every installed game, including ones with no catalog row', async () => {
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
     await waitFor(() => expect(screen.getByText('Dead Space')).toBeTruthy());

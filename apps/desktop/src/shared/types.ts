@@ -614,4 +614,8 @@ export interface NavFocusState {
   ringVisible: boolean;
   intents: number;
   recoveries: number;
+  /** Registered focusables with no DOM node (a `useFocusable` whose element was not rendered).
+   *  Anything above 0 is a bug that will eat D-pad focus; `nodelessSample` names up to five. */
+  nodeless: number;
+  nodelessSample: string[];
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { Home } from './Home';
+import { nodelessFocusableKeys } from '../input/navTrace';
 init({ debug: false });
 
 const entries = [
@@ -25,6 +26,7 @@ describe('Home', () => {
     await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
     expect(doesFocusableExist('shelf-recent')).toBe(false);
     expect(doesFocusableExist('shelf-favorites')).toBe(false);
+    expect(nodelessFocusableKeys()).toEqual([]);
     // The populated category shelf is registered under its own stable key.
     expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
   });
