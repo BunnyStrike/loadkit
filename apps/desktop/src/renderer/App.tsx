@@ -12,6 +12,7 @@ import {
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
 import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
+import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
@@ -28,6 +29,7 @@ import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
 import { GameDetails } from './screens/GameDetails';
 import { PreLaunch } from './screens/PreLaunch';
+import { UsageReport } from './screens/UsageReport';
 import { resolvePendingForLaunch } from './lib/prelaunch';
 import { MinecraftRoute } from './screens/Minecraft';
 import { useFlag } from './lib/flags';
@@ -130,6 +132,11 @@ export function App() {
   const [session, setSession] = useAtom(sessionAtom);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
+  // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
+  // this from main - so a slow or missing IPC never shows the first-run screen. Read above every
+  // other hook and branched on only in the returned JSX below (never before the hooks), or a
+  // build with the screen showing would call fewer hooks than one without it.
+  const [telemetry, setTelemetry] = useAtom(telemetryAtom);
 
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
@@ -401,79 +408,88 @@ export function App() {
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
-      <TopBar
-        route={route.name}
-        // Only the library is searchable, so the box only exists there — Steam-style, in the
-        // header rather than between the nav and the first tile.
-        search={route.name === 'library' ? { value: query, onChange: setQuery } : undefined}
-        updateStatus={updateStatus}
-        onHome={() => setRoute({ name: 'library' })}
-        onGames={() => setRoute({ name: 'games' })}
-        onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
-        onSettings={() => setRoute({ name: 'settings' })}
-        onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
-      />
-      <NoControllerHint />
-      <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
-        {route.name === 'library' && (
-          <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
-            query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
-        )}
-        {route.name === 'detail' && (
-          // `nodePlatform` is process.platform as reported by the main process (IPC
-          // getPlatformInfo). Detail resolves the entry's install source against it — the same
-          // question installer/index.ts asks — instead of assuming Linux.
-          <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'library' })}
-            favorited={favorites.includes(route.entry.id)}
-            onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
-        )}
-        {route.name === 'games' && (
-          <Games onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
-            onOpenGameDetails={(entry) => setRoute({ name: 'game-details', entry })}
-            onLaunch={requestLaunch}
-            onBack={() => setRoute({ name: 'library' })} />
-        )}
-        {route.name === 'game-details' && (
-          <GameDetails entry={route.entry}
-            onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry })}
-            // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
-            // might not know these fixes exist", and on this screen the user is looking straight
-            // at them. Prompting here would be nagging, not helping.
-            onLaunch={(entry) => { void doLaunch(entry); }}
-            onBack={() => setRoute({ name: 'games' })} />
-        )}
-        {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
-        {route.name === 'pre-launch' && (
-          <PreLaunch entry={route.entry} pending={route.pending}
-            onPlay={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
-            onDismissed={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
-            onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry })} />
-        )}
-        {route.name === 'recipe' && (
-          // Back returns where the user actually came from. Always routing to `games` would
-          // silently discard the game-details screen they opened this recipe from, which reads
-          // as the app losing their place.
-          <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-            onBack={() => setRoute(route.fromGame
-              ? { name: 'game-details', entry: route.fromGame }
-              : { name: 'games' })} />
-        )}
-        {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
-        {route.name === 'login' && (
-          <Login onBack={() => setRoute({ name: 'library' })}
-            onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
-        )}
-        {route.name === 'account' && session && (
-          <Account session={session} onBack={() => setRoute({ name: 'library' })}
-            onSignedOut={() => { setSession(null); setFavorites([]); setRecent([]); setRoute({ name: 'library' }); }} />
-        )}
-        {route.name === 'account' && !session && (
-          <Login onBack={() => setRoute({ name: 'library' })}
-            onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
-        )}
-      </main>
-      <ButtonHintBar family={family}
-        hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+      {/* Shown once, before Home, until the user answers — replaces TopBar AND the route area so
+       *  nothing else is reachable (and nothing is sent) until the choice is made. Every hook
+       *  above this point still runs on every render; only the JSX branches. */}
+      {!telemetry.decided ? (
+        <UsageReport onDecided={(enabled) => setTelemetry({ ...telemetry, decided: true, enabled })} />
+      ) : (
+        <>
+          <TopBar
+            route={route.name}
+            // Only the library is searchable, so the box only exists there — Steam-style, in the
+            // header rather than between the nav and the first tile.
+            search={route.name === 'library' ? { value: query, onChange: setQuery } : undefined}
+            updateStatus={updateStatus}
+            onHome={() => setRoute({ name: 'library' })}
+            onGames={() => setRoute({ name: 'games' })}
+            onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
+            onSettings={() => setRoute({ name: 'settings' })}
+            onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
+          />
+          <NoControllerHint />
+          <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
+            {route.name === 'library' && (
+              <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
+                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
+            )}
+            {route.name === 'detail' && (
+              // `nodePlatform` is process.platform as reported by the main process (IPC
+              // getPlatformInfo). Detail resolves the entry's install source against it — the same
+              // question installer/index.ts asks — instead of assuming Linux.
+              <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'library' })}
+                favorited={favorites.includes(route.entry.id)}
+                onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
+            )}
+            {route.name === 'games' && (
+              <Games onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
+                onOpenGameDetails={(entry) => setRoute({ name: 'game-details', entry })}
+                onLaunch={requestLaunch}
+                onBack={() => setRoute({ name: 'library' })} />
+            )}
+            {route.name === 'game-details' && (
+              <GameDetails entry={route.entry}
+                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry })}
+                // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
+                // might not know these fixes exist", and on this screen the user is looking straight
+                // at them. Prompting here would be nagging, not helping.
+                onLaunch={(entry) => { void doLaunch(entry); }}
+                onBack={() => setRoute({ name: 'games' })} />
+            )}
+            {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
+            {route.name === 'pre-launch' && (
+              <PreLaunch entry={route.entry} pending={route.pending}
+                onPlay={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
+                onDismissed={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
+                onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry })} />
+            )}
+            {route.name === 'recipe' && (
+              // Back returns where the user actually came from. Always routing to `games` would
+              // silently discard the game-details screen they opened this recipe from, which reads
+              // as the app losing their place.
+              <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
+                onBack={() => setRoute(route.fromGame
+                  ? { name: 'game-details', entry: route.fromGame }
+                  : { name: 'games' })} />
+            )}
+            {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
+            {route.name === 'login' && (
+              <Login onBack={() => setRoute({ name: 'library' })}
+                onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
+            )}
+            {route.name === 'account' && session && (
+              <Account session={session} onBack={() => setRoute({ name: 'library' })}
+                onSignedOut={() => { setSession(null); setFavorites([]); setRecent([]); setRoute({ name: 'library' }); }} />
+            )}
+            {route.name === 'account' && !session && (
+              <Login onBack={() => setRoute({ name: 'library' })}
+                onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
+            )}
+          </main>
+          <ButtonHintBar family={family}
+            hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+        </>
+      )}
     </div>
   );
 }

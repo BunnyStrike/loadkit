@@ -1,11 +1,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { AppInfo } from '@shared/types';
-import { render, screen, fireEvent, within } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { Settings } from './Settings';
 import { manualModeAtom, displayModeAtom, platformAtom } from '../input/inputMode';
 import { betaOptInAtom } from '../lib/flags';
+import { telemetryAtom } from '../lib/telemetry';
 import { presentationAtom } from '../lib/presentation';
 import type { LoadkitApi, PlatformInfo } from '@shared/types';
 
@@ -115,6 +116,63 @@ describe('Settings beta section', () => {
     setup();
     expect(screen.queryByText(/Prism instance or world/i)).toBeNull();
     expect(screen.getByText(/nothing is in beta/i)).toBeTruthy();
+  });
+});
+
+describe('Settings usage report section', () => {
+  const platform: PlatformInfo = {
+    os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
+  };
+
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  afterEach(async () => {
+    // See the beta-section afterEach above for why the queue must drain before unmount.
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    vi.restoreAllMocks();
+  });
+
+  function setup({
+    setEnabled = vi.fn().mockResolvedValue({ ok: true }),
+    resetInstallId = vi.fn().mockResolvedValue({ ok: true }),
+    get = vi.fn().mockResolvedValue({ decided: true, enabled: true, installId: 'id' }),
+    enabled = true,
+  }: {
+    setEnabled?: ReturnType<typeof vi.fn>;
+    resetInstallId?: ReturnType<typeof vi.fn>;
+    get?: ReturnType<typeof vi.fn>;
+    enabled?: boolean;
+  } = {}) {
+    const store = createStore();
+    store.set(platformAtom, platform);
+    // The state as loadTelemetryInto would have seeded it at boot.
+    store.set(telemetryAtom, { decided: true, enabled, installId: 'id' });
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn: false }), setBeta: vi.fn() },
+      telemetry: { get, setEnabled, resetInstallId },
+    };
+    render(<Provider store={store}><Settings /></Provider>);
+    return { setEnabled, resetInstallId, get, store };
+  }
+
+  const usageSwitch = () => screen.getByRole('switch', { name: /usage report/i });
+
+  it('renders the Usage report switch from the atom and only flips after main confirms', async () => {
+    const { setEnabled, store } = setup({ enabled: true });
+    expect(usageSwitch()).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(usageSwitch());
+    expect(setEnabled).toHaveBeenCalledWith(false);
+    // Optimism would be wrong here: the switch must not flip before main confirms.
+    await waitFor(() => expect(usageSwitch()).toHaveAttribute('aria-checked', 'false'));
+    expect(store.get(telemetryAtom).enabled).toBe(false);
+  });
+
+  it('Reset install id calls main and shows the confirmation line', async () => {
+    const { resetInstallId } = setup();
+    fireEvent.click(screen.getByText(/reset install id/i));
+    await waitFor(() => expect(resetInstallId).toHaveBeenCalled());
+    expect(await screen.findByText(/new id/i)).toBeInTheDocument();
   });
 });
 

@@ -5,8 +5,10 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { AppInfo, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
+import { HEARTBEAT_FIELDS, NEVER_SENT } from '@shared/telemetry';
 import { FocusProvider } from '../lib/FocusProvider';
 import { betaOptInAtom } from '../lib/flags';
+import { telemetryAtom } from '../lib/telemetry';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
 import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
 import { presentationAtom } from '../lib/presentation';
@@ -40,6 +42,19 @@ function BackButton({ onPress }: { onPress: () => void }) {
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
         font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
       Back
+    </button>
+  );
+}
+
+/** Generic secondary button — same shape as BackButton, but with a caller-supplied label so it
+ *  can be reused for other one-shot actions (e.g. Reset install id) without another near-copy. */
+function ActionButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
+        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
+      {label}
     </button>
   );
 }
@@ -199,6 +214,35 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
 
   const betaFeatures = FLAGS.filter((f: FlagSpec) => f.stage === 'beta');
 
+  // The SAVED telemetry state, seeded at boot from loadkit:telemetry:get (or the fail-closed
+  // default if that never resolved). Same discipline as beta above: optimism is wrong here too,
+  // so the switch only moves once main confirms the write.
+  const [telemetry, setTelemetry] = useAtom(telemetryAtom);
+  const [telemetryError, setTelemetryError] = useState<string | null>(null);
+  const [resetNote, setResetNote] = useState<string | null>(null);
+
+  const onToggleTelemetry = async () => {
+    const next = !telemetry.enabled;
+    const res = await window.loadkit.telemetry.setEnabled(next);
+    if (res.ok) {
+      setTelemetry({ ...telemetry, enabled: next });
+      setTelemetryError(null);
+    } else {
+      setTelemetryError(res.error);
+    }
+  };
+
+  const onResetInstallId = async () => {
+    const res = await window.loadkit.telemetry.resetInstallId();
+    if (res.ok) {
+      const fresh = await window.loadkit.telemetry.get();
+      setTelemetry(fresh);
+      setResetNote('New id from now on.');
+    } else {
+      setTelemetryError(res.error);
+    }
+  };
+
   // Optimistic like the density buttons above (manualModeAtom) — the window's fullscreen state
   // has no error-prone side effect worth blocking the click on. Unlike beta, a failed save just
   // leaves the window wherever it already was, so the failure is swallowed rather than surfaced.
@@ -284,6 +328,17 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
           ) : (
             <p className="mt-4 text-[0.8em] text-muted-2">Nothing is in beta right now.</p>
           )}
+        </section>
+
+        <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
+          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Usage report</h2>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">One small anonymous report a day so installs can be counted. It sends {HEARTBEAT_FIELDS.join(', ')}. It never sends {NEVER_SENT.join(', ')}.</p>
+          <ToggleRow label="Send usage report" on={telemetry.enabled} onPress={() => void onToggleTelemetry()} />
+          {telemetryError && <p className="mt-2 text-[0.8em] text-danger">{telemetryError}</p>}
+          <div className="mt-4 flex items-center gap-4">
+            <ActionButton label="Reset install id" onPress={() => void onResetInstallId()} />
+            {resetNote && <span className="text-[0.8em] text-muted">{resetNote}</span>}
+          </div>
         </section>
 
         <section className="mb-6 rounded-tile border border-line bg-surface/40 p-6">
