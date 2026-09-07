@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { GameDetails } from './GameDetails';
 
@@ -34,6 +35,43 @@ beforeEach(() => {
 });
 
 describe('GameDetails', () => {
+  // The on-device failure (Steam Machine, 0.1.25, Dead Space 2 details): nothing focused on
+  // mount and no registered root, so the D-pad was dead on exactly the screen the pass tests.
+  describe('focus', () => {
+    const focusedEl = () => document.querySelector('.is-focused');
+
+    it('focuses the first fix row on mount', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      expect(focusedEl()!.textContent).toContain('Recipe a');
+    });
+
+    it('with no recipes, focuses Play; with no Play either, Back', async () => {
+      const { unmount } = render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()?.textContent).toBe('Play'));
+      unmount();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()?.textContent).toBe('Back'));
+    });
+
+    it('registers a real root under the key its children are grouped by, and nothing node-less', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      expect(doesFocusableExist('game-details-root')).toBe(true);
+      expect(doesFocusableExist('game-details')).toBe(false);
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
+    it('recovers from a lost focus through its root — the exact on-device state (mutation-checked: drop forceFocus and this fails)', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      setFocus('no-such-component');
+      await waitFor(() => expect(focusedEl()).toBeNull());
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+    });
+  });
+
   it('groups fixes and patches together, and mods separately', async () => {
     render(<GameDetails
       entry={game([
