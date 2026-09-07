@@ -34,6 +34,9 @@ export interface UpdaterDeps {
   log(message: string, err?: unknown): void;
   /** Injected so `lastCheck.at` is assertable in a test. */
   now(): string;
+  /** Telemetry's record of what the last update did (src/main/telemetry/last-update.ts). Optional:
+   *  the updater must keep working with no telemetry wired at all. */
+  recordUpdate?(e: { to: string | null; result: 'ok' | 'failed' }): void;
 }
 
 /** What the last update check actually did.
@@ -87,6 +90,7 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
 
   let status: UpdateStatus = { kind: 'idle' };
   let lastCheck: LastCheck = { state: 'never' };
+  let lastAvailable: string | null = null;
   const mark = (state: LastCheck['state'], detail?: string): void => {
     lastCheck = detail === undefined
       ? { state, at: deps.now() }
@@ -108,6 +112,7 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.setFeedURL({ provider: 'generic', url: FEED_URL });
 
   autoUpdater.on('update-available', (info: { version: string }) => {
+    lastAvailable = info.version;
     mark('ok');
     apply(canApply
       ? { type: 'available', version: info.version }
@@ -117,11 +122,14 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
     mark('ok');
     apply({ type: 'not-available' });
   });
-  autoUpdater.on('update-downloaded', (info: { version: string }) =>
-    apply({ type: 'downloaded', version: info.version }));
+  autoUpdater.on('update-downloaded', (info: { version: string }) => {
+    deps.recordUpdate?.({ to: info.version, result: 'ok' });
+    apply({ type: 'downloaded', version: info.version });
+  });
   autoUpdater.on('error', (err: unknown) => {
     deps.log('[loadkit] update failed', err);
     mark('failed', describeError(err));
+    deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
     apply({ type: 'error' });
   });
 
@@ -133,6 +141,7 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.checkForUpdates().catch((err: unknown) => {
     deps.log('[loadkit] update check failed', err);
     mark('failed', describeError(err));
+    deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
     apply({ type: 'error' });
   });
 

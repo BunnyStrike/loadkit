@@ -199,3 +199,40 @@ describe('initUpdater — lastCheck', () => {
     expect(handle.getLastCheck().detail).toBe('plain string failure');
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// recordUpdate. Optional telemetry hook: the updater must keep working with none wired at all,
+// but when it is, it reports what actually happened - the outcome of a download, or a failure
+// against the last version we knew was available.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+describe('initUpdater — recordUpdate', () => {
+  it('records the update outcome for telemetry: ok on downloaded, failed on error with the last available version', () => {
+    const recorded: { to: string | null; result: 'ok' | 'failed' }[] = [];
+    const { autoUpdater } = harness({ recordUpdate: (e) => { recorded.push(e); } });
+    autoUpdater.fire('update-available', { version: '0.1.24' });
+    autoUpdater.fire('error', new Error('boom'));
+    autoUpdater.fire('update-downloaded', { version: '0.1.24' });
+    expect(recorded).toEqual([{ to: '0.1.24', result: 'failed' }, { to: '0.1.24', result: 'ok' }]);
+  });
+
+  it('error before any available version records to: null', () => {
+    const recorded: { to: string | null; result: 'ok' | 'failed' }[] = [];
+    const { autoUpdater } = harness({ recordUpdate: (e) => { recorded.push(e); } });
+    autoUpdater.fire('error', new Error('boom'));
+    expect(recorded).toEqual([{ to: null, result: 'failed' }]);
+  });
+
+  it('a rejected checkForUpdates() records failed with the last available version', async () => {
+    const recorded: { to: string | null; result: 'ok' | 'failed' }[] = [];
+    const autoUpdater = fakeAutoUpdater();
+    autoUpdater.checkForUpdates = vi.fn().mockRejectedValue(new Error('offline'));
+    initUpdater({
+      autoUpdater, logger: noopLogger(), platform: 'linux', currentVersion: '0.2.0',
+      readLastSeen: () => '0.2.0', writeLastSeen: () => {},
+      emit: () => {}, log: () => {}, now: () => '2026-08-28T00:00:00.000Z',
+      recordUpdate: (e) => { recorded.push(e); },
+    });
+    await new Promise((r) => setImmediate(r));
+    expect(recorded).toEqual([{ to: null, result: 'failed' }]);
+  });
+});
