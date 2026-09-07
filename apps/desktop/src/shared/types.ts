@@ -120,6 +120,10 @@ export interface LoadkitApi {
   /** "Restart to update": install the downloaded update now. See `InstallUpdateResult` for what
    *  comes back; on success the app is quitting by the time the promise resolves. */
   installUpdateNow(): Promise<InstallUpdateResult>;
+  /** Quit the app. Exists because in Game Mode there is no window chrome, no native menu and no
+   *  keyboard: without an in-app control the only way out was Steam's own Exit Game. Resolves
+   *  true when the quit was requested (the benchmark quit guard may still hold it). */
+  quit(): Promise<boolean>;
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;

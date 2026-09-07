@@ -361,6 +361,15 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
             <Row label="Input" value={modality} />
             <Row label="Resolved mode" value={mode} />
           </dl>
+          {/* The one way out in Game Mode that is not Steam's overlay: no chrome, no native menu,
+              no keyboard there, and the operator could not find a way to quit (2026-09-07). Goes
+              through main's app.quit() so a pending update still applies on the way out. */}
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <ActionButton label="Quit Loadkit" onPress={() => { void window.loadkit?.quit?.(); }} />
+            {platform.isGameMode ? (
+              <span className="text-[0.78em] text-muted">Or press the Steam button and choose Exit Game.</span>
+            ) : null}
+          </div>
         </section>
 
         {onBack && <BackButton onPress={onBack} />}
