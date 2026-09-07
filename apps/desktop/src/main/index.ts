@@ -45,6 +45,8 @@ import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
 import { gatedHandle } from './flags/ipc';
+import { initTelemetry, type TelemetryHandle } from './telemetry/index';
+import { registerTelemetryIpc } from './telemetry/ipc';
 import { createMinecraftService } from './minecraft/index';
 import { tileShortcutSpec } from './minecraft/tiles';
 import { resolveSource } from './installer/index';
@@ -1198,6 +1200,34 @@ else {
       console.warn('[loadkit] diagnostics init failed', err);
     }
     app.on('before-quit', () => { void diagnostics.flush(); });
+    // Telemetry (opt-in usage reporting, LOAD telemetry Tasks 1-9). Wrapped exactly like
+    // diagnostics above: a throw building the schedule/reporter must not take the gamepad reader
+    // (further down whenReady) down with it. Falls back to a no-op handle — decided:true,
+    // enabled:false so a broken init reads as "opted out", never as "undecided" (which would keep
+    // reprompting) nor as silently on.
+    let telemetry: TelemetryHandle = {
+      getState: () => ({ decided: true, enabled: false, installId: '' }),
+      decide() {}, setEnabled() {}, resetInstallId() {}, start() {}, onQuit() {}, recordUpdate() {},
+    };
+    try {
+      const telemetryPlatform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+      const telemetryOverride = readPresentationOverride(app.getPath('userData'));
+      telemetry = initTelemetry({
+        userData: app.getPath('userData'),
+        appVersion: app.getVersion(),
+        platform: process.platform,
+        deviceClass: telemetryPlatform.deviceClass,
+        fullscreen: resolveWindowMode({ env: process.env, platform: telemetryPlatform, override: telemetryOverride }).fullscreen,
+        locale: app.getLocale(),
+        sessionId: randomUUID(),
+        log: (m) => diagnostics.log.warn('telemetry', { message: m }),
+      });
+    } catch (err) {
+      console.warn('[loadkit] telemetry init failed', err);
+    }
+    registerTelemetryIpc(ipcMain, telemetry);
+    telemetry.start();
+    app.on('before-quit', () => telemetry.onQuit());
     // Steam Input release (see src/main/steam/force-input.ts): give input control back to
     // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
     // no-op off a real Steam-launched-us session).
@@ -1258,6 +1288,7 @@ else {
           console.warn(message, err);
           diagnostics.log.error('update.failed', { message, err: String(err) });
         },
+        recordUpdate: (e) => telemetry.recordUpdate(e),
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);

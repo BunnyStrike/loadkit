@@ -78,6 +78,12 @@ const baseApi: LoadkitApi = {
     get: () => ipcRenderer.invoke('loadkit:flags:get'),
     setBeta: (on: boolean) => ipcRenderer.invoke('loadkit:flags:setBeta', on),
   },
+  telemetry: {
+    get: () => ipcRenderer.invoke('loadkit:telemetry:get'),
+    decide: (on: boolean) => ipcRenderer.invoke('loadkit:telemetry:decide', on),
+    setEnabled: (on: boolean) => ipcRenderer.invoke('loadkit:telemetry:setEnabled', on),
+    resetInstallId: () => ipcRenderer.invoke('loadkit:telemetry:resetInstallId'),
+  },
   minecraft: {
     state: () => ipcRenderer.invoke('loadkit:minecraft:state'),
     pin: (tile) => ipcRenderer.invoke('loadkit:minecraft:pin', tile),
