@@ -215,14 +215,14 @@ describe('initUpdater — recordUpdate', () => {
     expect(recorded).toEqual([{ to: '0.1.24', result: 'failed' }, { to: '0.1.24', result: 'ok' }]);
   });
 
-  it('error before any available version records to: null', () => {
+  it('error before any available version records nothing', () => {
     const recorded: { to: string | null; result: 'ok' | 'failed' }[] = [];
     const { autoUpdater } = harness({ recordUpdate: (e) => { recorded.push(e); } });
     autoUpdater.fire('error', new Error('boom'));
-    expect(recorded).toEqual([{ to: null, result: 'failed' }]);
+    expect(recorded).toEqual([]);
   });
 
-  it('a rejected checkForUpdates() records failed with the last available version', async () => {
+  it('a rejected checkForUpdates() before any available version records nothing (offline launch is not an update failure)', async () => {
     const recorded: { to: string | null; result: 'ok' | 'failed' }[] = [];
     const autoUpdater = fakeAutoUpdater();
     autoUpdater.checkForUpdates = vi.fn().mockRejectedValue(new Error('offline'));
@@ -233,6 +233,6 @@ describe('initUpdater — recordUpdate', () => {
       recordUpdate: (e) => { recorded.push(e); },
     });
     await new Promise((r) => setImmediate(r));
-    expect(recorded).toEqual([{ to: null, result: 'failed' }]);
+    expect(recorded).toEqual([]);
   });
 });

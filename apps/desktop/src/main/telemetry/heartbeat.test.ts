@@ -16,4 +16,13 @@ describe('buildHeartbeat', () => {
     expect(hb.lastUpdate).toBeNull();
     expect(hb.platform).toBe('linux');
   });
+  it('clamps a malformed timezone to UTC and a malformed locale to en', () => {
+    const hb = buildHeartbeat({ ...base, timezone: '; DROP TABLE', locale: '!!!' });
+    expect(hb.timezone).toBe('UTC');
+    expect(hb.locale).toBe('en');
+  });
+  it('normalizes an underscore locale like en_US to en-US before validating', () => {
+    const hb = buildHeartbeat({ ...base, locale: 'en_US' });
+    expect(hb.locale).toBe('en-US');
+  });
 });

@@ -9,7 +9,7 @@ import { cleanExitFrom, markSessionEnd, markSessionStart, sessionMarkerPath } fr
 import { lastUpdatePath, readLastUpdate, writeLastUpdate } from './last-update';
 import { buildHeartbeat } from './heartbeat';
 import { TELEMETRY_ENDPOINT, createTelemetryReporter } from './reporter';
-import { createTelemetrySchedule } from './schedule';
+import { createTelemetrySchedule, lastSentPath } from './schedule';
 import type { TelemetryIpcDeps } from './ipc';
 
 export interface TelemetryOptions {
@@ -40,8 +40,11 @@ export function initTelemetry(o: TelemetryOptions): TelemetryHandle {
   const statePath = telemetryStatePath(o.userData);
   const markerPath = sessionMarkerPath(o.userData);
   const updatePath = lastUpdatePath(o.userData);
+  const sentPath = lastSentPath(o.userData);
 
-  let { id: installId, minted } = resolveInstallId({ read: () => readText(idPath), write: (id) => writeText(idPath, id), generate: randomUUID });
+  const installIdResult = resolveInstallId({ read: () => readText(idPath), write: (id) => writeText(idPath, id), generate: randomUUID });
+  let installId = installIdResult.id;
+  const { minted } = installIdResult;
   let consent: ConsentState = loadConsent(readText, statePath);
   const { markerExisted } = markSessionStart({ exists: existsSync, write: writeText }, markerPath, o.sessionId);
   const cleanExit = cleanExitFrom({ markerExisted, firstRun: minted });
@@ -56,6 +59,14 @@ export function initTelemetry(o: TelemetryOptions): TelemetryHandle {
     }),
     send: (hb) => reporter.send(hb),
     setTimeout, setInterval, clearTimeout, clearInterval,
+    readLastSent: () => {
+      const raw = readText(sentPath);
+      if (raw === null) return null;
+      const n = Number(raw);
+      return Number.isFinite(n) ? n : null;
+    },
+    writeLastSent: (at) => writeText(sentPath, String(at)),
+    now: () => Date.now(),
   });
 
   const getState = (): TelemetryState => ({ decided: consent.decided, enabled: consent.decided ? consent.enabled : false, installId });
@@ -63,7 +74,7 @@ export function initTelemetry(o: TelemetryOptions): TelemetryHandle {
     getState,
     decide(on) { consent = saveConsent(writeText, statePath, on, now); if (on) schedule.sendNow(); },
     setEnabled(on) { consent = saveConsent(writeText, statePath, on, now); if (on) schedule.sendNow(); },
-    resetInstallId() { installId = resetInstallId({ write: (id) => writeText(idPath, id), generate: randomUUID }); minted = true; },
+    resetInstallId() { installId = resetInstallId({ write: (id) => writeText(idPath, id), generate: randomUUID }); },
     start: () => schedule.start(),
     onQuit() { schedule.stop(); markSessionEnd({ remove: unlinkSync }, markerPath); },
     recordUpdate: (e) => writeLastUpdate(writeText, updatePath, { from: o.appVersion, to: e.to, result: e.result, at: now() }),

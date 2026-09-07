@@ -1,6 +1,11 @@
 import type { DeviceClassSlug } from '../../shared/types';
 import type { LastUpdate } from './last-update';
 
+// Mirrors the catalog's own TZ_RE / LOCALE_RE (apps/loadkit-catalog/lib/telemetry-handlers.ts) so
+// the desktop never sends what the catalog would reject as malformed - clamp here, not there.
+const TZ_RE = /^[A-Za-z0-9_+\-/]{1,64}$/;
+const LOCALE_RE = /^[A-Za-z0-9-]{2,16}$/;
+
 export interface Heartbeat {
   installId: string;
   appVersion: string;
@@ -30,6 +35,7 @@ export interface HeartbeatInputs {
  *  describes exactly these keys. */
 export function buildHeartbeat(i: HeartbeatInputs): Heartbeat {
   const platform = i.platform === 'darwin' || i.platform === 'win32' ? i.platform : 'linux';
+  const normalizedLocale = i.locale.replace(/_/g, '-');
   return {
     installId: i.installId,
     appVersion: i.appVersion,
@@ -38,7 +44,7 @@ export function buildHeartbeat(i: HeartbeatInputs): Heartbeat {
     presentation: i.fullscreen ? 'big-picture' : 'desktop',
     cleanExit: i.cleanExit,
     lastUpdate: i.lastUpdate ? { from: i.lastUpdate.from, to: i.lastUpdate.to, result: i.lastUpdate.result } : null,
-    timezone: i.timezone,
-    locale: i.locale,
+    timezone: TZ_RE.test(i.timezone) ? i.timezone : 'UTC',
+    locale: LOCALE_RE.test(normalizedLocale) ? normalizedLocale : 'en',
   };
 }

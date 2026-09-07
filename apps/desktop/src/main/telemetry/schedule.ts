@@ -1,26 +1,53 @@
+import { join } from 'node:path';
 import type { Heartbeat } from './heartbeat';
+import type { SendOutcome } from './reporter';
+
+/** Under `loadkit/`, beside telemetry-id. Holds the epoch ms of the last successful send, as
+ *  plain text - the persisted half of "once a day": the interval timer alone restarts on every
+ *  launch, so a relaunch inside MIN_GAP_MS needs this to know a send already happened. */
+export function lastSentPath(userData: string): string {
+  return join(userData, 'loadkit', 'telemetry-sent');
+}
 
 export const INITIAL_DELAY_MS = 10_000;
 export const INTERVAL_MS = 86_400_000;
+/** A relaunch inside this window of the last successful send must not send again, even though
+ *  the initial-delay timer fires again on every launch. */
+export const MIN_GAP_MS = 20 * 3_600_000;
 
 export interface ScheduleDeps {
   isEnabled(): boolean;
   build(): Heartbeat;
-  send(hb: Heartbeat): Promise<unknown>;
+  send(hb: Heartbeat): Promise<SendOutcome>;
   setTimeout: typeof setTimeout;
   setInterval: typeof setInterval;
   clearTimeout: typeof clearTimeout;
   clearInterval: typeof clearInterval;
+  /** Epoch ms of the last successful send, or null if there has never been one. */
+  readLastSent(): number | null;
+  writeLastSent(at: number): void;
+  now(): number;
 }
 
 /** The consent check happens at every tick, not at start: turning the report off in Settings
- *  stops the next send without a restart, and turning it on sends within the initial delay. */
+ *  stops the next send without a restart, and turning it on sends within the initial delay.
+ *
+ *  The tick also enforces "once a day" against wall-clock time, not just the interval timer: a
+ *  relaunch inside MIN_GAP_MS of the last successful send is skipped, or every restart within a
+ *  day would otherwise resend (the initial-delay timer starts fresh on every launch). `sendNow`
+ *  (Settings' "Keep on" / toggle-on) ignores the gap — a person acting in Settings expects an
+ *  immediate send, not "come back in 20 hours". */
 export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(): void; sendNow(): void } {
   let initial: ReturnType<typeof setTimeout> | null = null;
   let interval: ReturnType<typeof setInterval> | null = null;
+  const send = async () => {
+    const outcome = await d.send(d.build());
+    if (outcome === 'sent') d.writeLastSent(d.now());
+  };
   const tick = () => {
     if (!d.isEnabled()) return;
-    void d.send(d.build());
+    if (d.now() - (d.readLastSent() ?? 0) < MIN_GAP_MS) return;
+    void send();
   };
   return {
     start() {
@@ -34,6 +61,9 @@ export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(
       initial = null;
       interval = null;
     },
-    sendNow: tick,
+    sendNow() {
+      if (!d.isEnabled()) return;
+      void send();
+    },
   };
 }

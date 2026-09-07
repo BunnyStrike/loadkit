@@ -1207,7 +1207,14 @@ else {
     // reprompting) nor as silently on.
     let telemetry: TelemetryHandle = {
       getState: () => ({ decided: true, enabled: false, installId: '' }),
-      decide() {}, setEnabled() {}, resetInstallId() {}, start() {}, onQuit() {}, recordUpdate() {},
+      // decide/setEnabled/resetInstallId THROW: they're consent writes, and a no-op here would
+      // report ok:false to nobody while quietly failing to record consent. Throwing makes
+      // registerTelemetryIpc's attempt() answer { ok: false, error }, so Settings shows the
+      // failure instead of claiming success it did not deliver.
+      decide() { throw new Error('telemetry unavailable'); },
+      setEnabled() { throw new Error('telemetry unavailable'); },
+      resetInstallId() { throw new Error('telemetry unavailable'); },
+      start() {}, onQuit() {}, recordUpdate() {},
     };
     try {
       const telemetryPlatform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());

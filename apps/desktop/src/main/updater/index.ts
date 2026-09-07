@@ -35,7 +35,9 @@ export interface UpdaterDeps {
   /** Injected so `lastCheck.at` is assertable in a test. */
   now(): string;
   /** Telemetry's record of what the last update did (src/main/telemetry/last-update.ts). Optional:
-   *  the updater must keep working with no telemetry wired at all. */
+   *  the updater must keep working with no telemetry wired at all. Only called when an update was
+   *  actually in flight (`lastAvailable !== null`) — a plain offline/failed check with nothing ever
+   *  seen available is not an update failure and records nothing. */
   recordUpdate?(e: { to: string | null; result: 'ok' | 'failed' }): void;
 }
 
@@ -129,7 +131,9 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.on('error', (err: unknown) => {
     deps.log('[loadkit] update failed', err);
     mark('failed', describeError(err));
-    deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
+    // An offline device where no update was ever seen available is not an update failure —
+    // only record when one was actually in flight.
+    if (lastAvailable !== null) deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
     apply({ type: 'error' });
   });
 
@@ -141,7 +145,9 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.checkForUpdates().catch((err: unknown) => {
     deps.log('[loadkit] update check failed', err);
     mark('failed', describeError(err));
-    deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
+    // Same rule as the 'error' handler: a plain failed check (e.g. offline, never having seen
+    // an available version) is not an update failure.
+    if (lastAvailable !== null) deps.recordUpdate?.({ to: lastAvailable, result: 'failed' });
     apply({ type: 'error' });
   });
 
