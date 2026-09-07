@@ -1,5 +1,6 @@
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
+import type { TelemetryResult, TelemetryState } from './telemetry';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
 export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
@@ -119,6 +120,12 @@ export interface LoadkitApi {
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
+  };
+  telemetry: {
+    get(): Promise<TelemetryState>;
+    decide(on: boolean): Promise<TelemetryResult>;
+    setEnabled(on: boolean): Promise<TelemetryResult>;
+    resetInstallId(): Promise<TelemetryResult>;
   };
   // Gated behind the `minecraftTiles` flag: with the flag off these channels are NOT registered
   // in main, so every call rejects. The renderer must check useFlag('minecraftTiles') before
