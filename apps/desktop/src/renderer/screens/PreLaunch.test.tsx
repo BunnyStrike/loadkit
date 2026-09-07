@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { PreLaunch } from './PreLaunch';
 import { readDismissed } from '../lib/prelaunch';
@@ -62,6 +63,12 @@ describe('PreLaunch', () => {
 
   // THE constraint. On a couch device the default action of a screen the user did not ask for
   // must be "carry on with what I pressed".
+  it('registers a real, force-focusable root and nothing node-less, so a lost focus can recover here', () => {
+    render(<PreLaunch entry={entry} pending={[recipe('a')]} onPlay={vi.fn()} onViewFixes={vi.fn()} onDismissed={vi.fn()} />);
+    expect(doesFocusableExist('pre-launch-root')).toBe(true);
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
   it('targets Play anyway with focus on mount', () => {
     renderIt([recipe('a')]);
     expect(vi.mocked(setFocus)).toHaveBeenCalledWith('pre-launch::play');

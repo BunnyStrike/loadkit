@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -48,20 +48,22 @@ function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
   );
 }
 
+export const recipeRowFocusKey = (recipeId: string): string => `game-details::recipe::${recipeId}`;
+
 function RecipeRow({
-  recipe, ctx, onOpenRecipe, applied, autoFocus,
+  recipe, ctx, onOpenRecipe, applied,
 }: {
   recipe: RecipeEntry; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   applied?: { applied: boolean; updatedUpstream: boolean };
-  autoFocus: boolean;
 }) {
   const centerOnFocus = useFocusScroll();
+  // An earlier version passed `autoRestoreFocus: autoFocus` here believing it meant "focus me
+  // on mount". It does not (it is Norigin's unmount-restore-to-parent switch), which is one of
+  // the reasons nothing on this screen was ever focused. Mount focus is the screen's job below.
   const { ref, focused } = useFocusable({
-    focusKey: `game-details::recipe::${recipe.id}`,
+    focusKey: recipeRowFocusKey(recipe.id),
     onEnterPress: () => onOpenRecipe(recipe, ctx),
-    focusable: true,
-    autoRestoreFocus: autoFocus,
     onFocus: centerOnFocus,
   });
 
@@ -70,9 +72,10 @@ function RecipeRow({
       <button
         ref={ref as React.RefObject<HTMLButtonElement>}
         type="button"
+        data-focusable="true"
         onClick={() => onOpenRecipe(recipe, ctx)}
-        className={`w-full rounded-sm2 border p-2.5 text-left transition
-          ${focused ? 'border-info bg-surface-2' : 'border-line bg-surface'}`}
+        className={`focus-ring w-full rounded-sm2 border p-2.5 text-left transition
+          ${focused ? 'border-info bg-surface-2 is-focused' : 'border-line bg-surface'}`}
       >
         <div className="flex items-baseline gap-2">
           <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
@@ -96,21 +99,20 @@ function RecipeRow({
 }
 
 function Section({
-  title, recipes, ctx, onOpenRecipe, status, focusOffset,
+  title, recipes, ctx, onOpenRecipe, status,
 }: {
   title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   status: Record<string, { applied: boolean; updatedUpstream: boolean }>;
-  focusOffset: number;
 }) {
   if (recipes.length === 0) return null;
   return (
     <section className="mt-5">
       <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">{title}</h2>
       <ul className="mt-2 space-y-1.5">
-        {recipes.map((recipe, i) => (
+        {recipes.map((recipe) => (
           <RecipeRow key={recipe.id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe}
-            applied={status[recipe.id]} autoFocus={focusOffset === 0 && i === 0} />
+            applied={status[recipe.id]} />
         ))}
       </ul>
     </section>
@@ -179,14 +181,32 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
     onEnterPress: onBack,
   });
 
+  // A REGISTERED root, like every other screen. Until 2026-09-07 this screen's FocusProvider
+  // named a key ("game-details") nothing had registered, and nothing was focused on mount: the
+  // tile that was pressed had unmounted, Norigin held a key with no owner, every D-pad press was
+  // aborted, and the safety net's forced-focus fallback found no container to land on. Measured
+  // on the Steam Machine with the Dead Space 2 details page open (0.1.25 nav trail: 13
+  // recoveries via SN:ROOT, all no-ops). `forceFocus` is what gives that fallback a target.
+  const { ref: rootRef, focusKey: rootKey } = useFocusable({
+    focusKey: 'game-details-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
+  });
+  // Mount focus targets a LEAF the user can act on, in the order they read the page: the first
+  // fix, else the first mod, else Play, else Back. Same reasoning as Library.tsx: a container
+  // only delegates if a child is registered at that instant, so aim at the child.
+  const initialFocusKey = fixes[0] ? recipeRowFocusKey(fixes[0].id)
+    : mods[0] ? recipeRowFocusKey(mods[0].id)
+      : onLaunch ? 'game-details::play' : 'game-details::back';
+  useEffect(() => { setFocus(initialFocusKey); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   return (
-    <FocusProvider value="game-details">
-      <div className="mx-auto w-full max-w-[52rem] p-5">
+    <FocusProvider value={rootKey}>
+      <div ref={rootRef} className="mx-auto w-full max-w-[52rem] p-5">
         <button
           ref={backRef as React.RefObject<HTMLButtonElement>}
           type="button"
+          data-focusable="true"
           onClick={onBack}
-          className={`rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg' : 'border-line text-muted'}`}
+          className={`focus-ring rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg is-focused' : 'border-line text-muted'}`}
         >
           Back
         </button>
@@ -206,8 +226,9 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
               <button
                 ref={playRef as React.RefObject<HTMLButtonElement>}
                 type="button"
+                data-focusable="true"
                 onClick={launch}
-                className={`mt-2.5 rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg' : 'border-line text-muted'}`}
+                className={`focus-ring mt-2.5 rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
               >
                 Play
               </button>
@@ -216,9 +237,9 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
         </header>
 
         <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
-          onOpenRecipe={onOpenRecipe} status={status} focusOffset={0} />
+          onOpenRecipe={onOpenRecipe} status={status} />
         <Section title="Mods" recipes={mods} ctx={ctx}
-          onOpenRecipe={onOpenRecipe} status={status} focusOffset={fixes.length} />
+          onOpenRecipe={onOpenRecipe} status={status} />
 
         {unknown.length > 0 ? (
           <section className="mt-5">

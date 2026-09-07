@@ -32,6 +32,13 @@ export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: 
     onDismissed();
   };
 
+  // A registered root with forceFocus, so the D-pad safety net's fallback has somewhere to land
+  // on this screen too (the FocusProvider used to name an unregistered key — see GameDetails).
+  // Play anyway still takes mount focus explicitly below; the root never steals it.
+  const { ref: rootRef, focusKey: rootKey } = useFocusable({
+    focusKey: 'pre-launch-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
+    preferredChildFocusKey: PLAY_FOCUS_KEY,
+  });
   const { ref: playRef, focused: playFocused } = useFocusable({
     focusKey: PLAY_FOCUS_KEY, onEnterPress: play,
   });
@@ -50,8 +57,8 @@ export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: 
     } ${primary ? 'font-semibold' : ''}`;
 
   return (
-    <FocusProvider value="pre-launch">
-      <div className="mx-auto flex min-h-full w-full max-w-[34rem] flex-col justify-center p-6">
+    <FocusProvider value={rootKey}>
+      <div ref={rootRef} className="mx-auto flex min-h-full w-full max-w-[34rem] flex-col justify-center p-6">
         <h1 className="font-display text-[1.15em] font-semibold leading-tight text-fg">
           {pendingSummary(entry.installed.name, pending.length)}
         </h1>
