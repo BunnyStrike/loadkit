@@ -1,4 +1,4 @@
-import type { UpdateStatus } from '../../shared/types';
+import type { InstallUpdateResult, UpdateStatus } from '../../shared/types';
 import type { UpdaterLoggerLike } from '../diagnostics/logger';
 import { nextStatus, justUpdatedVersion, type UpdaterEvent } from './state';
 
@@ -20,6 +20,10 @@ export interface AutoUpdaterLike {
   setFeedURL(options: { provider: 'generic'; url: string }): void;
   on(event: string, listener: (...args: any[]) => void): void;
   checkForUpdates(): Promise<unknown>;
+  /** electron-updater: install the downloaded update and quit. `isSilent` skips the platform's
+   *  install UI; `isForceRunAfter` makes electron-updater spawn the NEW binary itself — which is
+   *  exactly what must NOT happen when Steam launched us (see installNow below). */
+  quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void;
 }
 
 export interface UpdaterDeps {
@@ -39,6 +43,13 @@ export interface UpdaterDeps {
    *  actually in flight (`lastAvailable !== null`) — a plain offline/failed check with nothing ever
    *  seen available is not an update failure and records nothing. */
   recordUpdate?(e: { to: string | null; result: 'ok' | 'failed' }): void;
+  /** The Steam app id Steam launched us under (`SteamAppId` in the env, via steamForceInputPlan),
+   *  or null when Steam did not launch us. Decides HOW "Restart to update" relaunches: through
+   *  Steam, or through electron-updater's own spawn. */
+  steamAppId?: string | null;
+  /** Effect: ask Steam to relaunch us after we exit (src/main/steam/relaunch.ts). Returns whether
+   *  the request was scheduled. Required when `steamAppId` is set. */
+  scheduleSteamRelaunch?(appId: string): boolean;
 }
 
 /** What the last update check actually did.
@@ -63,6 +74,8 @@ export interface LastCheck {
 export interface UpdaterHandle {
   getStatus(): UpdateStatus;
   getLastCheck(): LastCheck;
+  /** "Restart to update" — see InstallUpdateResult in shared/types.ts. Never throws. */
+  installNow(): InstallUpdateResult;
 }
 
 /** A short, human-readable reason. Settings shows this to a person, not a log parser, so it is
@@ -151,5 +164,32 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
     apply({ type: 'error' });
   });
 
-  return { getStatus: () => status, getLastCheck: () => lastCheck };
+  // "Restart to update". Two ways back into the app, chosen by who launched us:
+  //  - Steam did (Game Mode shortcut): quit-and-install with NO self-relaunch, and have Steam
+  //    start us again. electron-updater's own relaunch would come up outside Steam — no window
+  //    in Game Mode, no controller (measured on the Steam Machine, 2026-09-04/05). Ordered
+  //    relaunch-first on purpose: the detached relauncher only fires after a delay, and if
+  //    quitAndInstall then throws we report `failed` and the app keeps running — Steam's
+  //    rungameid on a still-running app is a harmless "bring to front".
+  //  - Anything else: electron-updater's silent install with its own relaunch.
+  // A failure leaves everything exactly as before the press: still `ready`, still applying on
+  // quit. This is a courtesy button, and a courtesy that can wedge a couch app is worse than none.
+  const installNow = (): InstallUpdateResult => {
+    if (status.kind !== 'ready') return { kind: 'not-ready' };
+    const steamAppId = deps.steamAppId ?? null;
+    try {
+      if (steamAppId !== null) {
+        const scheduled = deps.scheduleSteamRelaunch?.(steamAppId) ?? false;
+        if (!scheduled) deps.log('[loadkit] could not schedule the Steam relaunch; the update will still apply, relaunch Loadkit from Steam');
+        autoUpdater.quitAndInstall(true, false);
+        return { kind: 'installing', via: 'steam' };
+      }
+      autoUpdater.quitAndInstall(true, true);
+      return { kind: 'installing', via: 'self' };
+    } catch (err) {
+      deps.log('[loadkit] install-now failed; the update will apply on quit', err);
+      return { kind: 'failed', detail: describeError(err) };
+    }
+  };
+  return { getStatus: () => status, getLastCheck: () => lastCheck, installNow };
 }

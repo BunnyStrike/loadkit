@@ -69,6 +69,7 @@ const baseApi: LoadkitApi = {
   toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
   getUpdateStatus: () => ipcRenderer.invoke('loadkit:getUpdateStatus'),
+  installUpdateNow: () => ipcRenderer.invoke('loadkit:installUpdateNow'),
   onUpdateStatus: (cb) => {
     const listener = (_e: unknown, s: UpdateStatus) => cb(s);
     ipcRenderer.on('loadkit:updateStatus', listener);

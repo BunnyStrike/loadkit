@@ -12,6 +12,7 @@ import { telemetryAtom } from '../lib/telemetry';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
 import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
 import { presentationAtom } from '../lib/presentation';
+import { useInstallNow } from '../components/UpdateStatusLine';
 import type { Presentation } from '@shared/types';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
@@ -128,6 +129,9 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
 function About() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  // "Restart to update", reachable here as well as in the header — the header line is easy to
+  // miss on a TV and this is where someone comes to ask about updates.
+  const install = useInstallNow();
 
   useEffect(() => {
     let live = true;
@@ -144,7 +148,9 @@ function About() {
     if (!info) return '—';
     switch (info.updateStatus.kind) {
       case 'downloading': return `Downloading ${info.updateStatus.version}…`;
-      case 'ready': return `${info.updateStatus.version} ready — restart to apply`;
+      case 'ready': return install.state === 'idle'
+        ? `${info.updateStatus.version} ready — restart to apply`
+        : install.text(info.updateStatus.version);
       case 'just-updated': return `Updated to ${info.updateStatus.version}`;
       case 'available-manual': return `${info.updateStatus.version} available to download`;
       default: break;
@@ -165,6 +171,11 @@ function About() {
         <Row label="Version" value={unavailable ? 'unavailable' : (info?.version ?? '—')} />
         <Row label="Updates" value={unavailable ? 'unavailable' : updateLine()} />
       </dl>
+      {info?.updateStatus.kind === 'ready' && install.state !== 'installing' ? (
+        <div className="mt-4">
+          <ActionButton label="Restart to update" onPress={install.press} />
+        </div>
+      ) : null}
       {info?.lastCheck.state === 'failed' ? (
         <p className="mt-3 text-[0.8em] text-muted">
           Loadkit could not reach the update server. It will try again next time you open the app —
