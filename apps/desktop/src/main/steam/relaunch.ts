@@ -12,15 +12,32 @@ import { spawn as nodeSpawn } from 'node:child_process';
  * Machine: the window is never shown in Game Mode and the pad is dead. So when Steam launched
  * us, "Restart to update" must quit WITHOUT self-relaunch and ask Steam to start us again.
  *
- * HOW. `steam -ifrunning steam://rungameid/<AppId>` — the same command family as the
- * force-input fix, proven on hardware (2026-09-04). It must arrive AFTER we have exited: while
- * the app is still running, Steam treats the URL as "bring it to the front" and starts nothing.
- * So it is sent by a detached shell that sleeps first and outlives our process.
+ * HOW, and what the first hardware run taught (2026-09-07, 0.1.26 → 0.1.27 on the Steam
+ * Machine). The request is `steam -ifrunning steam://rungameid/<AppId>` — the same command
+ * family as the force-input fix, proven on hardware. Two things about WHEN it is sent:
+ *
+ * 1. It must arrive AFTER our process is gone. While the app is still alive Steam treats the
+ *    URL as "bring it to the front" and starts nothing. The first version slept a fixed 5 s;
+ *    the app took more than 30 s to exit after the install, so the request landed on a
+ *    still-running app and did nothing. Now the relauncher WAITS for our pid (and for any
+ *    `Loadkit` process) to disappear, up to a cap, then settles briefly, then asks.
+ * 2. It must OUTLIVE our process tree. A detached `sh` child of the app is still inside the
+ *    process group Steam's launch wrapper tears down on exit, so it died with us and nothing
+ *    reached Steam (no launch line in Steam's own logs). So the relauncher is started as a
+ *    transient user service through `systemd-run --user`, which lives under the user's
+ *    systemd, not under Steam. A detached shell remains only as the fallback when systemd-run
+ *    is missing or refuses (a distro without a user manager) — it can still work when the
+ *    launch wrapper is lenient, and it costs nothing when it is not.
  */
 
-/** Long enough for electron-updater to move the new AppImage into place and for our process to
- *  be gone by the time Steam looks; short enough to feel like a restart, not a crash. */
-export const STEAM_RELAUNCH_DELAY_S = 5;
+/** Upper bound on how long the relauncher waits for the app to exit. Well past the ~30 s exit
+ *  observed on hardware; if the app is still there after this, something else is wrong and a
+ *  relaunch request would only focus it — harmless. */
+export const RELAUNCH_MAX_WAIT_S = 120;
+
+/** Pause after the last Loadkit process is gone, so electron-updater's in-place file move and
+ *  Steam's own end-of-session bookkeeping have both landed before the launch request. */
+export const RELAUNCH_SETTLE_S = 3;
 
 /** Steam app ids are decimal integers (a non-Steam shortcut's is the low 32 bits of its
  *  64-bit id, e.g. 3219050300). Anything else is refused rather than interpolated into a shell. */
@@ -28,36 +45,102 @@ export function steamRunGameUrl(appId: string): string | null {
   return /^\d{1,20}$/.test(appId) ? `steam://rungameid/${appId}` : null;
 }
 
-/** Pure: the argv of the detached relauncher, or null for an id that must not be used. */
-export function steamRelaunchCommand(
+/** The shell program the relauncher runs. Pure. `pid` is OUR main-process pid; `processName`
+ *  is what `pgrep -x` should also wait on (the AppImage's process name), so a pid the shell
+ *  cannot see (a pid namespace between us and the user session) still degrades to "wait until
+ *  no Loadkit is running" rather than firing early. */
+export function steamRelaunchScript(
   appId: string,
-  delaySeconds: number = STEAM_RELAUNCH_DELAY_S,
-): { file: string; args: string[] } | null {
+  pid: number,
+  opts: { processName?: string; maxWaitSeconds?: number; settleSeconds?: number } = {},
+): string | null {
   const url = steamRunGameUrl(appId);
-  if (!url) return null;
-  const delay = Math.max(0, Math.floor(delaySeconds));
-  // `exec` so the shell is replaced by steam and nothing lingers; the URL contains only the
-  // digits validated above, so quoting is belt-and-braces, not a security boundary.
-  return { file: 'sh', args: ['-c', `sleep ${delay}; exec steam -ifrunning "${url}"`] };
+  if (!url || !Number.isInteger(pid) || pid <= 0) return null;
+  const name = (opts.processName ?? 'Loadkit').replace(/[^A-Za-z0-9._-]/g, '');
+  const maxWait = Math.max(1, Math.floor(opts.maxWaitSeconds ?? RELAUNCH_MAX_WAIT_S));
+  const settle = Math.max(0, Math.floor(opts.settleSeconds ?? RELAUNCH_SETTLE_S));
+  return (
+    `i=0; while { kill -0 ${pid} 2>/dev/null || pgrep -x ${name} >/dev/null 2>&1; } && [ $i -lt ${maxWait} ]; ` +
+    `do sleep 1; i=$((i+1)); done; sleep ${settle}; exec steam -ifrunning "${url}"`
+  );
+}
+
+export interface RelaunchCommand { file: string; args: string[] }
+
+/** The two ways to start the script, in preference order. Pure. */
+export function steamRelaunchCommands(
+  appId: string,
+  pid: number,
+  unitSuffix: string,
+  opts?: Parameters<typeof steamRelaunchScript>[2],
+): { primary: RelaunchCommand; fallback: RelaunchCommand } | null {
+  const script = steamRelaunchScript(appId, pid, opts);
+  if (!script) return null;
+  const suffix = unitSuffix.replace(/[^A-Za-z0-9._-]/g, '') || 'x';
+  return {
+    // `--collect` so a failed unit does not linger in `systemctl --user` forever; `--quiet` so
+    // the "Running as unit …" line does not end up in whatever captured our stdout.
+    primary: { file: 'systemd-run', args: ['--user', '--collect', '--quiet', `--unit=loadkit-relaunch-${suffix}`, '/bin/sh', '-c', script] },
+    fallback: { file: 'sh', args: ['-c', script] },
+  };
+}
+
+export interface RelaunchChild {
+  unref(): void;
+  on(event: 'error' | 'exit', cb: (arg: unknown) => void): unknown;
 }
 
 export interface SteamRelaunchDeps {
-  spawn: (file: string, args: string[], opts: { detached: true; stdio: 'ignore' }) => { unref(): void };
+  spawn: (file: string, args: string[], opts: { detached: true; stdio: 'ignore' }) => RelaunchChild;
+  pid: number;
+  now: () => number;
+  log?: (message: string) => void;
 }
 
-/** Effect: spawn the detached relauncher. Never throws — a failure here must not turn an
- *  update-in-progress into a stuck app, so the caller gets `false` and the update still applies
- *  on quit exactly as it would have without this feature. */
-export function scheduleSteamRelaunch(
-  appId: string,
-  deps: SteamRelaunchDeps = { spawn: (f, a, o) => nodeSpawn(f, a, o) },
-): boolean {
-  const cmd = steamRelaunchCommand(appId);
-  if (!cmd) return false;
+const defaultDeps = (): SteamRelaunchDeps => ({
+  spawn: (f, a, o) => nodeSpawn(f, a, o),
+  pid: process.pid,
+  now: () => Date.now(),
+});
+
+/**
+ * Effect: start the relauncher. Tries the systemd transient service first; if that spawn fails
+ * outright (ENOENT) or exits non-zero (no user manager, D-Bus refused), starts the detached
+ * shell instead. Never throws — a failure here must not turn an update-in-progress into a stuck
+ * app; the caller gets `false` and the update still applies on quit exactly as it would have
+ * without this feature. Returns true when SOMETHING was started; which one, and any fallback,
+ * goes to `deps.log`.
+ */
+export function scheduleSteamRelaunch(appId: string, deps: SteamRelaunchDeps = defaultDeps()): boolean {
+  const cmds = steamRelaunchCommands(appId, deps.pid, String(deps.now()));
+  if (!cmds) return false;
+  const opts = { detached: true as const, stdio: 'ignore' as const };
+  const startFallback = (why: string): boolean => {
+    deps.log?.(`[loadkit] steam relaunch: systemd-run ${why}; using a detached shell instead`);
+    try {
+      deps.spawn(cmds.fallback.file, cmds.fallback.args, opts).unref();
+      return true;
+    } catch {
+      return false;
+    }
+  };
   try {
-    deps.spawn(cmd.file, cmd.args, { detached: true, stdio: 'ignore' }).unref();
+    const child = deps.spawn(cmds.primary.file, cmds.primary.args, opts);
+    let settled = false;
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      startFallback(`failed to start (${String((err as Error)?.message ?? err)})`);
+    });
+    child.on('exit', (code) => {
+      if (settled) return;
+      settled = true;
+      if (code !== 0 && code !== null) startFallback(`exited ${String(code)}`);
+    });
+    child.unref();
+    deps.log?.('[loadkit] steam relaunch scheduled as a transient user service');
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    return startFallback(`threw (${String((err as Error)?.message ?? err)})`);
   }
 }
