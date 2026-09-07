@@ -168,6 +168,14 @@ describe('Settings usage report section', () => {
     expect(store.get(telemetryAtom).enabled).toBe(false);
   });
 
+  it('Quit Loadkit asks main to quit — the only in-app exit in Game Mode', () => {
+    const quit = vi.fn(async () => true);
+    (window as any).loadkit = { ...(window as any).loadkit, quit };
+    render(<Settings />);
+    fireEvent.click(screen.getByText('Quit Loadkit'));
+    expect(quit).toHaveBeenCalledTimes(1);
+  });
+
   it('Reset install id calls main and shows the confirmation line', async () => {
     const { resetInstallId } = setup();
     fireEvent.click(screen.getByText(/reset install id/i));

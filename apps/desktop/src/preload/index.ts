@@ -70,6 +70,7 @@ const baseApi: LoadkitApi = {
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
   getUpdateStatus: () => ipcRenderer.invoke('loadkit:getUpdateStatus'),
   installUpdateNow: () => ipcRenderer.invoke('loadkit:installUpdateNow'),
+  quit: () => ipcRenderer.invoke('loadkit:quit'),
   onUpdateStatus: (cb) => {
     const listener = (_e: unknown, s: UpdateStatus) => cb(s);
     ipcRenderer.on('loadkit:updateStatus', listener);
