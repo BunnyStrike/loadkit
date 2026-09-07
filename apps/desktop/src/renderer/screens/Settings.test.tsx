@@ -291,6 +291,24 @@ describe('Settings — About', () => {
     expect(await screen.findByText(/0\.1\.9 ready — restart to apply/)).toBeTruthy();
   });
 
+  it('offers Restart to update only when an update is ready, and presses through to main', async () => {
+    const installUpdateNow = vi.fn(async () => ({ kind: 'installing', via: 'self' }));
+    withInfo(info({ updateStatus: { kind: 'ready', version: '0.1.9' } }));
+    (window as any).loadkit.installUpdateNow = installUpdateNow;
+    render(<Settings />);
+    const btn = await screen.findByText('Restart to update');
+    fireEvent.click(btn);
+    expect(installUpdateNow).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Restarting to update to 0\.1\.9/)).toBeTruthy();
+  });
+
+  it('has no Restart to update row when nothing is ready', async () => {
+    withInfo(info());
+    render(<Settings />);
+    expect(await screen.findByText('Up to date')).toBeTruthy();
+    expect(screen.queryByText('Restart to update')).toBeNull();
+  });
+
   it('prefers a pending update over the check result', async () => {
     withInfo(info({ updateStatus: { kind: 'downloading', version: '0.1.9' }, lastCheck: { state: 'ok' } }));
     render(<Settings />);

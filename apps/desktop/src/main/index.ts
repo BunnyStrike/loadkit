@@ -30,6 +30,7 @@ import {
   steamForceInputPlan, forceSteamInput, createFocusRefireThrottle, STEAM_FORCE_INPUT_RELEASE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
+import { scheduleSteamRelaunch } from './steam/relaunch';
 import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
@@ -1296,6 +1297,10 @@ else {
           diagnostics.log.error('update.failed', { message, err: String(err) });
         },
         recordUpdate: (e) => telemetry.recordUpdate(e),
+        // "Restart to update" relaunches through Steam when Steam launched us — see
+        // src/main/steam/relaunch.ts for why a self-relaunch is wrong in Game Mode.
+        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId),
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
@@ -1303,6 +1308,8 @@ else {
     // Tolerates an absent updater: the renderer's header asks for status unconditionally,
     // and an idle status is the honest answer when the updater never came up.
     ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
+    // Never throws across IPC: an absent updater is "nothing to install", not an error.
+    ipcMain.handle('loadkit:installUpdateNow', () => updater?.installNow() ?? { kind: 'not-ready' });
     // `updater` is undefined when initUpdater threw (see the try/catch above) — report that as a
     // FAILED check rather than "never", because it is a real failure and hiding it is how the
     // 2026-08-28 investigation lost two hours.

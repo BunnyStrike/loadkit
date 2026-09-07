@@ -117,6 +117,9 @@ export interface LoadkitApi {
   recordLaunch(slug: string): Promise<void>;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
+  /** "Restart to update": install the downloaded update now. See `InstallUpdateResult` for what
+   *  comes back; on success the app is quitting by the time the promise resolves. */
+  installUpdateNow(): Promise<InstallUpdateResult>;
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
@@ -574,6 +577,17 @@ export interface AppInfo {
     detail?: string;
   };
 }
+
+/** What `installUpdateNow` did. `not-ready`: nothing downloaded, nothing happened. `installing`:
+ *  the update is being applied and the app is quitting — `via: 'steam'` means Steam was asked to
+ *  relaunch us (we were Steam-launched, so a self-relaunch would come up outside Game Mode with a
+ *  dead controller); `via: 'self'` means electron-updater's own relaunch. `failed`: the install
+ *  call threw; the app is still running and the update will still apply on quit, exactly as if
+ *  the button had never been pressed. */
+export type InstallUpdateResult =
+  | { kind: 'not-ready' }
+  | { kind: 'installing'; via: 'steam' | 'self' }
+  | { kind: 'failed'; detail: string };
 
 export type UpdateStatus =
   | { kind: 'idle' }

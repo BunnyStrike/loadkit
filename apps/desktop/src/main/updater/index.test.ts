@@ -16,6 +16,7 @@ function fakeAutoUpdater() {
     setFeedURL(o) { au.feed = o; },
     on(event, cb) { handlers.set(event, cb); },
     checkForUpdates: vi.fn().mockResolvedValue(null),
+    quitAndInstall: vi.fn(),
     fire(event, ...args) { handlers.get(event)?.(...args); },
   };
   return au;
@@ -236,3 +237,62 @@ describe('initUpdater — recordUpdate', () => {
     expect(recorded).toEqual([]);
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+// "Restart to update" (2026-09-07). The branch that matters is WHO relaunches us: when Steam
+// launched Loadkit (Game Mode shortcut), electron-updater's own relaunch would start the new
+// AppImage outside Steam — no window in Game Mode, dead controller — so we must not force-run and
+// must ask Steam instead. Mutation-checked: swap the branch condition and both paths go red.
+// ─────────────────────────────────────────────────────────────────────────────────────────────
+describe('installNow', () => {
+  const ready = (over: Partial<Parameters<typeof initUpdater>[0]> = {}) => {
+    const h = harness(over);
+    h.autoUpdater.fire('update-available', { version: '0.3.0' });
+    h.autoUpdater.fire('update-downloaded', { version: '0.3.0' });
+    expect(h.handle.getStatus()).toEqual({ kind: 'ready', version: '0.3.0' });
+    return h;
+  };
+
+  it('does nothing when no update is downloaded', () => {
+    const { handle, autoUpdater } = harness();
+    expect(handle.installNow()).toEqual({ kind: 'not-ready' });
+    expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
+  });
+
+  it('Steam launched us: schedules the Steam relaunch FIRST, then installs with NO self-relaunch', () => {
+    const calls: string[] = [];
+    const scheduleSteamRelaunch = vi.fn((id: string) => { calls.push(`steam:${id}`); return true; });
+    const { handle, autoUpdater } = ready({ steamAppId: '3219050300', scheduleSteamRelaunch });
+    (autoUpdater.quitAndInstall as ReturnType<typeof vi.fn>).mockImplementation(() => { calls.push('quitAndInstall'); });
+    expect(handle.installNow()).toEqual({ kind: 'installing', via: 'steam' });
+    expect(scheduleSteamRelaunch).toHaveBeenCalledWith('3219050300');
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(true, false);
+    expect(calls).toEqual(['steam:3219050300', 'quitAndInstall']);
+  });
+
+  it('not Steam-launched: installs with electron-updater\'s own relaunch and never touches Steam', () => {
+    const scheduleSteamRelaunch = vi.fn(() => true);
+    const { handle, autoUpdater } = ready({ steamAppId: null, scheduleSteamRelaunch });
+    expect(handle.installNow()).toEqual({ kind: 'installing', via: 'self' });
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
+    expect(scheduleSteamRelaunch).not.toHaveBeenCalled();
+  });
+
+  it('a relaunch that could not be scheduled still installs (Steam-launched), and says so in the log', () => {
+    const logged: string[] = [];
+    const { handle, autoUpdater } = ready({
+      steamAppId: '3219050300', scheduleSteamRelaunch: () => false, log: (m) => { logged.push(m); },
+    });
+    expect(handle.installNow()).toEqual({ kind: 'installing', via: 'steam' });
+    expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(true, false);
+    expect(logged.join(' ')).toMatch(/could not schedule the Steam relaunch/);
+  });
+
+  it('a throwing install reports failed, leaves the status ready, and never throws out', () => {
+    const { handle, autoUpdater } = ready({ steamAppId: null });
+    (autoUpdater.quitAndInstall as ReturnType<typeof vi.fn>).mockImplementation(() => { throw new Error('No update filepath provided'); });
+    expect(handle.installNow()).toEqual({ kind: 'failed', detail: 'No update filepath provided' });
+    expect(handle.getStatus()).toEqual({ kind: 'ready', version: '0.3.0' });
+  });
+});
+
