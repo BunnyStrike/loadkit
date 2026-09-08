@@ -24,6 +24,35 @@ describe('Settings', () => {
   });
 });
 
+describe('Settings — controller scroll', () => {
+  // Every focusable Settings control must wire useFocusScroll, or D-pad focus moves onto rows
+  // below the fold while the viewport stays put — the selector vanishes and reads as "the D-pad
+  // stopped scrolling" (reported on hardware, 0.1.34, 2026-09-08). The Settings root auto-focuses
+  // a child on mount, so a focused control must scroll its [data-scroll-viewport] ancestor.
+  const originalScrollTo = (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = originalScrollTo;
+    vi.restoreAllMocks();
+  });
+
+  it('scrolls the focused control into its viewport (so the D-pad selector follows below the fold)', async () => {
+    const scrollTo = vi.fn();
+    // jsdom elements have no scrollTo; provide one so useFocusScroll's guard passes and we can
+    // observe the call. The value is unimportant under jsdom (no layout) — that it is called on
+    // focus is the whole point.
+    (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo = scrollTo;
+    const store = createStore();
+    store.set(platformAtom, { os: 'linux', nodePlatform: 'linux', isSteamDeck: true, isGameMode: true, deviceClass: 'steam-machine', screen: { width: 3840, height: 2160 } });
+    render(
+      <Provider store={store}>
+        <div data-scroll-viewport style={{ overflow: 'auto' }}><Settings /></div>
+      </Provider>,
+    );
+    await waitFor(() => expect(scrollTo).toHaveBeenCalled());
+  });
+});
+
 describe('Settings beta section', () => {
   const platform: PlatformInfo = {
     os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
