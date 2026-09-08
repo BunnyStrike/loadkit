@@ -17,9 +17,20 @@
  * the process is gone and the timer with it. Safe to arm twice.
  */
 
-/** Long enough for a healthy quit (a few seconds on the Steam Machine), far short of the
- *  relauncher's own cap so a relaunch always finds us gone. */
-export const EXIT_WATCHDOG_MS = 10_000;
+/** How long to let a quit finish gracefully before ending the process directly.
+ *
+ *  It nearly always WILL need to: the evdev gamepad reader opens each controller with a blocking
+ *  read on the libuv threadpool (src/main/gamepad/index.ts), and that read cannot be interrupted
+ *  on quit — closing the fd does not unblock a read already in flight — so an outstanding
+ *  threadpool request keeps the process alive after every window has closed. Diagnosed on the
+ *  Steam Machine on 2026-09-08 (main thread idle in do_epoll_wait, a libuv-worker stuck in
+ *  evdev_read). So this is the normal exit mechanism in Game Mode, not a rare backstop.
+ *
+ *  Kept short so a couch quit / update relaunch comes back promptly rather than sitting on a
+ *  black screen — the only quit work that wants time is the best-effort diagnostics flush, which
+ *  will not complete in seconds if it has not already. Still far under the Steam relauncher's cap
+ *  so a relaunch always finds us gone. */
+export const EXIT_WATCHDOG_MS = 4_000;
 
 export interface ExitWatchdogDeps {
   exit: (code: number) => void;
