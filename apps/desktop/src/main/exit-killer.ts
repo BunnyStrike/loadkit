@@ -28,10 +28,15 @@ import { spawn as nodeSpawn } from 'node:child_process';
  * take it with us; a detached `sh` is the fallback where there is no user manager.
  */
 
-/** How long to let a quit finish before the external watcher kills us. Short — everything that
- *  must happen on quit already ran synchronously inside `app.quit()` — but above the in-process
- *  attempt so a genuinely graceful exit wins the race and this never fires. */
-export const EXIT_KILL_AFTER_S = 6;
+/** How long to let a quit finish before the external watcher kills us.
+ *
+ *  Measured on the Steam Machine (0.1.37, 2026-09-08): the graceful exit NEVER wins in Game Mode —
+ *  the in-process watchdog's timer does not run at all after `app.quit()`, and update-debug.log
+ *  shows only the arming lines, so every second of this budget is dead time the operator spends
+ *  looking at a black screen. Kept above zero so a machine where the loop IS still running (a
+ *  normal desktop quit) can exit cleanly first and never be killed mid-flush, but no longer
+ *  padded for a graceful path that does not exist here. */
+export const EXIT_KILL_AFTER_S = 3;
 
 /** The shell program. Pure. Polls with `kill -0` (signal 0 = existence check, kills nothing) so a
  *  process that exits on its own is simply never signalled. */
