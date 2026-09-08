@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusScroll } from '../lib/useFocusScroll';
 import type { AppInfo, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
@@ -26,7 +27,8 @@ const PRESENTATION_OPTIONS: Array<{ label: string; value: Presentation }> = [
 ];
 
 function ModeButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress}
       className={`focus-ring rounded-sm2 px-4 py-2 font-display text-[0.8em] font-medium uppercase tracking-wide transition-colors
@@ -37,7 +39,8 @@ function ModeButton({ label, active, onPress }: { label: string; active: boolean
 }
 
 function BackButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress}
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -50,7 +53,8 @@ function BackButton({ onPress }: { onPress: () => void }) {
 /** Generic secondary button — same shape as BackButton, but with a caller-supplied label so it
  *  can be reused for other one-shot actions (e.g. Reset install id) without another near-copy. */
 function ActionButton({ label, onPress }: { label: string; onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress}
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -61,7 +65,8 @@ function ActionButton({ label, onPress }: { label: string; onPress: () => void }
 }
 
 function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: boolean; onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} aria-label={theme.name}
       // w-[8.8em], not w-[132px]: the box's own padding/height (p-2.5, h-9) are rem-based, so a
@@ -91,7 +96,8 @@ function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: bool
 function ToggleRow({ label, description, on, onPress }: {
   label: string; description?: string; on: boolean; onPress: () => void;
 }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} role="switch" aria-checked={on}
       className={`focus-ring flex w-full items-center justify-between gap-4 rounded-sm2 border border-line
