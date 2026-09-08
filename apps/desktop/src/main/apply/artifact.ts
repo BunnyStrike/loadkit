@@ -29,16 +29,38 @@ export interface ArtifactWriteDeps {
   rename: (from: string, to: string) => void;
 }
 
-/** Resolve `artifactDest` under `installDir` and guard against it escaping that directory —
- *  mirrors installer/appimage.ts's appImagePath containment check (resolve + startsWith(base+sep)),
- *  same reasoning as config-edit.ts's resolveInstallDirTarget: artifactDest is catalog data (from
- *  an independently-deployed service), not something we can trust to stay inside the install dir
- *  on its own. */
-function resolveArtifactTarget(installDir: string, artifactDest: string): string | null {
-  const base = resolve(installDir);
-  const full = resolve(join(base, artifactDest));
-  if (full !== base + sep + artifactDest && !full.startsWith(base + sep)) return null;
+/** The one placeholder `artifactDest` understands. `<downloads>/x.zip` means the OS Downloads
+ *  folder, not a folder named `<downloads>` inside the game — the catalog uses it for archives the
+ *  user is told to extract OUTSIDE the game folder (see the field's description in
+ *  loadkit-catalog's Recipes collection). Anything else is relative to the install dir. */
+export const DOWNLOADS_TOKEN = '<downloads>/';
+
+/** Resolve `artifactDest` under `base` and guard against it escaping that directory — mirrors
+ *  installer/appimage.ts's appImagePath containment check (resolve + startsWith(base+sep)), same
+ *  reasoning as config-edit.ts's resolveInstallDirTarget: artifactDest is catalog data (from an
+ *  independently-deployed service), not something we can trust to stay inside the directory on
+ *  its own. The guard applies to the Downloads folder exactly as it does to the game folder. */
+function resolveUnder(baseDir: string, relative: string): string | null {
+  const base = resolve(baseDir);
+  const full = resolve(join(base, relative));
+  if (full !== base + sep + relative && !full.startsWith(base + sep)) return null;
   return full;
+}
+
+type TargetResolution =
+  | { kind: 'resolved'; targetPath: string }
+  | { kind: 'no-downloads-dir' }
+  | { kind: 'escapes' };
+
+function resolveArtifactTarget(facts: MachineFacts, artifactDest: string): TargetResolution {
+  if (artifactDest.startsWith(DOWNLOADS_TOKEN)) {
+    if (!facts.downloadsDir) return { kind: 'no-downloads-dir' };
+    const rest = artifactDest.slice(DOWNLOADS_TOKEN.length);
+    const targetPath = resolveUnder(facts.downloadsDir, rest);
+    return targetPath === null ? { kind: 'escapes' } : { kind: 'resolved', targetPath };
+  }
+  const targetPath = resolveUnder(facts.installDir, artifactDest);
+  return targetPath === null ? { kind: 'escapes' } : { kind: 'resolved', targetPath };
 }
 
 /** Pure: takes no deps at all, does no fetch/fs — computes only the target path and the change
@@ -51,10 +73,16 @@ export function planArtifact(step: StepEntry, stepIndex: number, facts: MachineF
   if (!artifact || !artifactDest) {
     return { status: 'manual', reason: 'artifact step is missing artifact/artifactDest' };
   }
-  const targetPath = resolveArtifactTarget(facts.installDir, artifactDest);
-  if (targetPath === null) {
-    return { status: 'refused', reason: `artifactDest "${artifactDest}" escapes the install directory` };
+  const resolved = resolveArtifactTarget(facts, artifactDest);
+  if (resolved.kind === 'escapes') {
+    return { status: 'refused', reason: `artifactDest "${artifactDest}" escapes its base directory` };
   }
+  if (resolved.kind === 'no-downloads-dir') {
+    // `manual`, not `refused`: a missing Downloads folder is a caller limitation, not an unsafe
+    // path, and refusing would abort every OTHER step of the recipe with it.
+    return { status: 'manual', reason: `artifactDest "${artifactDest}" needs a Downloads folder and none is known` };
+  }
+  const { targetPath } = resolved;
   const change: ArtifactChange = {
     kind: 'artifact',
     stepIndex,

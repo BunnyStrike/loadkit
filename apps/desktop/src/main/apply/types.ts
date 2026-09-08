@@ -64,6 +64,12 @@ export interface JournalRecord {
  *  LibraryGame the user is looking at (the apply engine itself never scans disk for this). */
 export interface MachineFacts {
   installDir: string;
+  /** The OS Downloads folder, for an `artifactDest` written as `<downloads>/<file>` — the
+   *  catalog's way of saying "this belongs OUTSIDE the game folder" (a patcher archive the user
+   *  extracts and runs themselves). Optional so a caller without one still plans; such a step
+   *  then falls back to `manual` rather than landing in a literal `<downloads>` directory inside
+   *  the game — which is exactly what 0.1.29 did on the Steam Machine on 2026-09-07. */
+  downloadsDir?: string;
 }
 
 /** The result of planning ONE step. `manual` covers both "this step kind is out of scope for

@@ -52,6 +52,39 @@ describe('planArtifact — happy path', () => {
   });
 });
 
+describe('planArtifact — the <downloads>/ token', () => {
+  const withDownloads: MachineFacts = { installDir: '/games/foo', downloadsDir: '/home/deck/Downloads' };
+
+  it('resolves under the Downloads folder, never inside the game folder', () => {
+    const r = planArtifact(step({ artifactDest: '<downloads>/XTEAther-standalone.zip' }), 0, withDownloads);
+    expect(r.status).toBe('planned');
+    if (r.status !== 'planned' || r.change.kind !== 'artifact') return;
+    expect(r.change.targetPath).toBe('/home/deck/Downloads/XTEAther-standalone.zip');
+    expect(r.change.targetPath).not.toContain('<downloads>');
+    expect(r.change.summary).toMatch(/<downloads>\/XTEAther-standalone\.zip/);
+  });
+
+  it('applies the same escape guard to the Downloads folder', () => {
+    const r = planArtifact(step({ artifactDest: '<downloads>/../.bashrc' }), 0, withDownloads);
+    expect(r.status).toBe('refused');
+  });
+
+  it('falls back to manual (not refused) when no Downloads folder is known', () => {
+    const r = planArtifact(step({ artifactDest: '<downloads>/x.zip' }), 0, facts);
+    expect(r.status).toBe('manual');
+    if (r.status !== 'manual') return;
+    expect(r.reason).toMatch(/Downloads/);
+  });
+
+  it('only recognises the token as a leading path segment', () => {
+    // A file that merely CONTAINS the text stays relative to the install dir, guarded as before.
+    const r = planArtifact(step({ artifactDest: 'mods/<downloads>/x.zip' }), 0, withDownloads);
+    expect(r.status).toBe('planned');
+    if (r.status !== 'planned' || r.change.kind !== 'artifact') return;
+    expect(r.change.targetPath).toBe('/games/foo/mods/<downloads>/x.zip');
+  });
+});
+
 describe('planArtifact — purity', () => {
   it('takes no fetch-capable deps at all (signature has no deps param)', () => {
     // planArtifact(step, stepIndex, facts) — 3 args, none of which is a deps object with fetch.

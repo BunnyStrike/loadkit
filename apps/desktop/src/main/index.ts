@@ -1111,13 +1111,16 @@ else {
     });
     const applyStatusDeps = (): StatusDeps => ({ journal: applyJournalDeps() });
 
+    // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
+    // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
+    const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
     ipcMain.handle('loadkit:planRecipeApply', (_e, input: { recipe: RecipeEntry; installDir: string }) =>
-      planRecipe(input.recipe, { installDir: input.installDir }, applyPlanDeps())
+      planRecipe(input.recipe, machineFacts(input.installDir), applyPlanDeps())
     );
     ipcMain.handle(
       'loadkit:applyRecipe',
       (_e, input: { recipe: RecipeEntry; installDir: string; gameKey: string }) =>
-        applyRecipe(input.recipe, { installDir: input.installDir }, applyEngineDeps(input.gameKey))
+        applyRecipe(input.recipe, machineFacts(input.installDir), applyEngineDeps(input.gameKey))
     );
     ipcMain.handle('loadkit:revertRecipe', (_e, recipeId: string) => revertRecipe(recipeId, applyRevertDeps()));
     ipcMain.handle('loadkit:recipeApplyStatus', (_e, recipe: RecipeEntry) =>
