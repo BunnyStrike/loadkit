@@ -20,7 +20,10 @@ import { spawn as nodeSpawn } from 'node:child_process';
  *    URL as "bring it to the front" and starts nothing. The first version slept a fixed 5 s;
  *    the app took more than 30 s to exit after the install, so the request landed on a
  *    still-running app and did nothing. Now the relauncher WAITS for our pid (and for any
- *    `Loadkit` process) to disappear, up to a cap, then settles briefly, then asks.
+ *    `Loadkit` process) to disappear, up to a cap, then settles briefly, then asks. The second
+ *    run (2026-09-08) showed the app can fail to exit AT ALL after the install (stuck in
+ *    Chromium's shutdown, SIGKILL needed), so past the cap the relauncher kills what is left
+ *    before asking — a black screen for the cap's length is the worst case, not forever.
  * 2. It must OUTLIVE our process tree. A detached `sh` child of the app is still inside the
  *    process group Steam's launch wrapper tears down on exit, so it died with us and nothing
  *    reached Steam (no launch line in Steam's own logs). So the relauncher is started as a
@@ -30,10 +33,13 @@ import { spawn as nodeSpawn } from 'node:child_process';
  *    launch wrapper is lenient, and it costs nothing when it is not.
  */
 
-/** Upper bound on how long the relauncher waits for the app to exit. Well past the ~30 s exit
- *  observed on hardware; if the app is still there after this, something else is wrong and a
- *  relaunch request would only focus it — harmless. */
-export const RELAUNCH_MAX_WAIT_S = 120;
+/** Upper bound on how long the relauncher waits for the app to exit before it ENDS it. The
+ *  second hardware run (0.1.29 → 0.1.30, 2026-09-08) showed the app can sit in Chromium's
+ *  shutdown indefinitely after a successful install — SIGTERM ignored, SIGKILL needed — and a
+ *  relaunch request on a live process is a no-op, so waiting longer only means a longer black
+ *  screen. The app's own exit watchdog (src/main/exit-watchdog.ts) normally ends it at 10 s; this
+ *  is the outer guard for when even that did not run. */
+export const RELAUNCH_MAX_WAIT_S = 45;
 
 /** Pause after the last Loadkit process is gone, so electron-updater's in-place file move and
  *  Steam's own end-of-session bookkeeping have both landed before the launch request. */
@@ -59,9 +65,15 @@ export function steamRelaunchScript(
   const name = (opts.processName ?? 'Loadkit').replace(/[^A-Za-z0-9._-]/g, '');
   const maxWait = Math.max(1, Math.floor(opts.maxWaitSeconds ?? RELAUNCH_MAX_WAIT_S));
   const settle = Math.max(0, Math.floor(opts.settleSeconds ?? RELAUNCH_SETTLE_S));
+  // After the cap, anything still running is the stuck old process: SIGKILL it (our pid and
+  // any process with the app's name — nothing new can have been launched yet), give the
+  // launch wrapper a moment to notice, THEN ask Steam. `pkill -x` matches the exact name only.
   return (
     `i=0; while { kill -0 ${pid} 2>/dev/null || pgrep -x ${name} >/dev/null 2>&1; } && [ $i -lt ${maxWait} ]; ` +
-    `do sleep 1; i=$((i+1)); done; sleep ${settle}; exec steam -ifrunning "${url}"`
+    `do sleep 1; i=$((i+1)); done; ` +
+    `if kill -0 ${pid} 2>/dev/null || pgrep -x ${name} >/dev/null 2>&1; then ` +
+    `kill -KILL ${pid} 2>/dev/null; pkill -KILL -x ${name} 2>/dev/null; sleep 2; fi; ` +
+    `sleep ${settle}; exec steam -ifrunning "${url}"`
   );
 }
 

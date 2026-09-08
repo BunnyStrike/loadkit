@@ -31,6 +31,7 @@ import {
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
+import { armExitWatchdog } from './exit-watchdog';
 import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
@@ -1312,11 +1313,20 @@ else {
     // and an idle status is the honest answer when the updater never came up.
     ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
-    ipcMain.handle('loadkit:installUpdateNow', () => updater?.installNow() ?? { kind: 'not-ready' });
+    // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
+    // Machine the main process has sat in Chromium's shutdown indefinitely after a successful
+    // install, and a Game Mode shortcut that never exits is a black screen with no way out.
+    const exitWatchdog = (reason: string) =>
+      armExitWatchdog(reason, { exit: (code) => app.exit(code), setTimeout: (fn, ms) => setTimeout(fn, ms), log: (m) => console.warn(m) });
+    ipcMain.handle('loadkit:installUpdateNow', () => {
+      const result = updater?.installNow() ?? { kind: 'not-ready' as const };
+      if (result.kind === 'installing') exitWatchdog(`restart to update via ${result.via}`);
+      return result;
+    });
     // Settings → System → Quit Loadkit. In Game Mode there is no chrome, menu or keyboard, so
     // without this the only exit was Steam's overlay. Goes through app.quit() so before-quit
     // work (Steam Input release, diagnostics flush, update-on-quit) runs exactly as on any quit.
-    ipcMain.handle('loadkit:quit', () => { app.quit(); return true; });
+    ipcMain.handle('loadkit:quit', () => { app.quit(); exitWatchdog('quit from settings'); return true; });
     // `updater` is undefined when initUpdater threw (see the try/catch above) — report that as a
     // FAILED check rather than "never", because it is a real failure and hiding it is how the
     // 2026-08-28 investigation lost two hours.

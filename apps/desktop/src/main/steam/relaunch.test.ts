@@ -24,16 +24,28 @@ describe('steamRelaunchScript', () => {
     expect(s).toContain(`sleep ${RELAUNCH_SETTLE_S}; exec steam -ifrunning "steam://rungameid/3219050300"`);
   });
 
-  // The first hardware run: the app took >30 s to exit, a fixed 5 s sleep fired on a live app,
-  // Steam just focused it. The wait cap must be well past that.
-  it('waits far longer than the observed ~30 s exit before giving up', () => {
-    expect(RELAUNCH_MAX_WAIT_S).toBeGreaterThanOrEqual(90);
+  // First hardware run: the app took >30 s to exit and a fixed 5 s sleep fired on a live app.
+  // Second run: it never exited at all. The cap must clear a healthy exit (the in-app watchdog
+  // ends one at 10 s) and still be short enough that a black screen is not "forever".
+  it('caps the wait past the in-app exit watchdog but well under the old two minutes', () => {
+    expect(RELAUNCH_MAX_WAIT_S).toBeGreaterThanOrEqual(30);
+    expect(RELAUNCH_MAX_WAIT_S).toBeLessThanOrEqual(60);
     expect(RELAUNCH_SETTLE_S).toBeGreaterThanOrEqual(1);
   });
 
-  it('applies the settle after the wait, never instead of it', () => {
+  it('kills whatever is still running after the cap — our pid and the exact process name — before asking Steam', () => {
+    const s = steamRelaunchScript('3219050300', 4016)!;
+    const kill = s.indexOf('kill -KILL 4016 2>/dev/null; pkill -KILL -x Loadkit 2>/dev/null; sleep 2; fi;');
+    expect(kill).toBeGreaterThan(s.indexOf('done; '));
+    expect(kill).toBeLessThan(s.indexOf('exec steam -ifrunning'));
+    // Only after the wait found something alive — never unconditionally.
+    expect(s).toMatch(/done; if kill -0 4016 2>\/dev\/null \|\| pgrep -x Loadkit >\/dev\/null 2>&1; then kill -KILL/);
+    expect(s).not.toContain('pkill -f');
+  });
+
+  it('applies the settle after the wait (and any kill), never instead of it', () => {
     const s = steamRelaunchScript('1', 1, { maxWaitSeconds: 3, settleSeconds: 0 })!;
-    expect(s).toMatch(/while .* \[ \$i -lt 3 \]; do sleep 1; i=\$\(\(i\+1\)\); done; sleep 0; exec steam/);
+    expect(s).toMatch(/while .* \[ \$i -lt 3 \]; do sleep 1; i=\$\(\(i\+1\)\); done; if .*; fi; sleep 0; exec steam/);
   });
 
   it('refuses a bad id or pid, and strips anything odd from the process name', () => {
