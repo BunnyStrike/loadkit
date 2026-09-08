@@ -1333,17 +1333,29 @@ else {
         setTimeout: (fn, ms) => setTimeout(fn, ms),
         log: updateLog,
       });
+    // EVERY quit gets the deadline, not just the two IPC handlers below. `before-quit` is the one
+    // event `app.quit()` always emits, whoever called it — the Settings button, the update restart,
+    // `window-all-closed`, or Steam ending the session. Arming it only inside the IPC handlers
+    // (and, worse, on the line AFTER `app.quit()`) left every other path uncovered: measured on the
+    // Steam Machine 2026-09-08, a Quit left the process alive with no window and update-debug.log
+    // was never even created, because the arming line never ran. Nothing in this app calls
+    // `preventDefault()` on before-quit, so a quit that reaches here is always going through.
+    app.on('before-quit', () => {
+      updateLog('[loadkit] before-quit: arming exit watchdog');
+      exitWatchdog('before-quit');
+    });
     ipcMain.handle('loadkit:installUpdateNow', () => {
       updateLog('[loadkit] installUpdateNow pressed');
       const result = updater?.installNow() ?? { kind: 'not-ready' as const };
       updateLog(`[loadkit] installNow result: ${JSON.stringify(result)}`);
-      if (result.kind === 'installing') { updateLog('[loadkit] arming exit watchdog'); exitWatchdog(`restart to update via ${result.via}`); }
       return result;
     });
     // Settings → System → Quit Loadkit. In Game Mode there is no chrome, menu or keyboard, so
     // without this the only exit was Steam's overlay. Goes through app.quit() so before-quit
     // work (Steam Input release, diagnostics flush, update-on-quit) runs exactly as on any quit.
-    ipcMain.handle('loadkit:quit', () => { app.quit(); exitWatchdog('quit from settings'); return true; });
+    // The watchdog is armed by the before-quit handler above, which app.quit() emits — NOT here
+    // after the call, where it never ran if app.quit() did not return promptly.
+    ipcMain.handle('loadkit:quit', () => { updateLog('[loadkit] quit requested from settings'); app.quit(); return true; });
     // `updater` is undefined when initUpdater threw (see the try/catch above) — report that as a
     // FAILED check rather than "never", because it is a real failure and hiding it is how the
     // 2026-08-28 investigation lost two hours.
