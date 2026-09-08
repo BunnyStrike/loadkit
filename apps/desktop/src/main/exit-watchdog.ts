@@ -1,50 +1,56 @@
 /**
- * A deadline on quitting.
+ * A deadline on quitting — and a guarantee that it actually ends the process.
  *
- * WHY. On the Steam Machine (0.1.29 → 0.1.30, 2026-09-08) "Restart to update" did everything
- * it should — the new AppImage was moved into place, before-quit ran (diagnostics snapshot
- * written, Steam Input released), the window closed and the renderer exited — and then the main
- * process sat in Chromium's shutdown forever: idle in epoll, no windows, SIGTERM ignored for
- * 10 s, only SIGKILL ended it. Steam kept the shortcut "running" (black screen, MENU / ABORT
- * GAME), and the relauncher's request landed on a live process, which Steam treats as "bring to
- * front". Nothing in our own quit handlers blocks (none call preventDefault, none await), so the
- * hang is below us; this is the guard while that is chased.
+ * WHY. In SteamOS Game Mode the evdev gamepad reader opens each controller with a blocking read
+ * on the libuv threadpool (src/main/gamepad/index.ts) that never returns, so the process does not
+ * exit on its own after a quit (diagnosed on the Steam Machine, 2026-09-08). The first watchdog
+ * called Electron's `app.exit(0)` at the deadline — but on hardware the app still took the full
+ * 45 s until the relauncher's SIGKILL ended it (0.1.31/0.1.32, 2026-09-08), which means
+ * `app.exit()` ITSELF blocks on the same stuck threadpool: it tears V8/Node down, and that waits
+ * for outstanding libuv requests. So the deadline cannot rely on a graceful exit.
  *
- * WHAT. Arm it right after asking Electron to quit. If the process is still here when the
- * deadline passes, `app.exit()` ends it directly. Everything that must happen on quit has by
- * then already happened: electron-updater's install is synchronous inside quitAndInstall, and
- * Electron runs `before-quit` synchronously inside `app.quit()`. If the quit completes first,
- * the process is gone and the timer with it. Safe to arm twice.
+ * WHAT. Arm it right after asking Electron to quit. At the deadline it tries `app.exit(0)` once
+ * (clean when it works), then a short grace later, if the process is still alive, sends itself
+ * SIGKILL — which nothing in the process can block. Everything that must happen on quit has by
+ * then already happened synchronously (electron-updater's install is synchronous inside
+ * quitAndInstall; Electron runs `before-quit` synchronously inside `app.quit()`), so a hard kill
+ * loses nothing. If the graceful exit does work, the process is already gone and neither timer
+ * has anything left to act on.
  */
 
-/** How long to let a quit finish gracefully before ending the process directly.
- *
- *  It nearly always WILL need to: the evdev gamepad reader opens each controller with a blocking
- *  read on the libuv threadpool (src/main/gamepad/index.ts), and that read cannot be interrupted
- *  on quit — closing the fd does not unblock a read already in flight — so an outstanding
- *  threadpool request keeps the process alive after every window has closed. Diagnosed on the
- *  Steam Machine on 2026-09-08 (main thread idle in do_epoll_wait, a libuv-worker stuck in
- *  evdev_read). So this is the normal exit mechanism in Game Mode, not a rare backstop.
- *
- *  Kept short so a couch quit / update relaunch comes back promptly rather than sitting on a
- *  black screen — the only quit work that wants time is the best-effort diagnostics flush, which
- *  will not complete in seconds if it has not already. Still far under the Steam relauncher's cap
- *  so a relaunch always finds us gone. */
+/** How long to let a quit finish before forcing it. Short so a couch quit / update relaunch comes
+ *  back promptly; the only quit work that wants time is the best-effort diagnostics flush, which
+ *  will not complete in seconds if it has not already. Well under the Steam relauncher's cap. */
 export const EXIT_WATCHDOG_MS = 4_000;
 
+/** Grace between the polite `app.exit(0)` and the un-blockable SIGKILL, so a working graceful exit
+ *  is given a moment to land before we escalate. */
+export const EXIT_KILL_GRACE_MS = 1_500;
+
 export interface ExitWatchdogDeps {
-  exit: (code: number) => void;
+  /** Electron's `app.exit` — the polite attempt. May itself hang on the stuck threadpool. */
+  appExit: (code: number) => void;
+  /** Un-blockable last resort: `process.kill(process.pid, 'SIGKILL')`. */
+  hardKill: () => void;
   setTimeout: (fn: () => void, ms: number) => unknown;
   log?: (message: string) => void;
   ms?: number;
+  killGraceMs?: number;
 }
 
-/** Effect: schedules the forced exit. Returns nothing a caller could misuse — there is no
- *  cancelling a quit once asked for. */
+/** Effect: schedules the forced exit. There is no cancelling a quit once asked for. */
 export function armExitWatchdog(reason: string, deps: ExitWatchdogDeps): void {
   const ms = deps.ms ?? EXIT_WATCHDOG_MS;
+  const grace = deps.killGraceMs ?? EXIT_KILL_GRACE_MS;
   deps.setTimeout(() => {
-    deps.log?.(`[loadkit] still running ${ms} ms after quit (${reason}); exiting directly`);
-    deps.exit(0);
+    deps.log?.(`[loadkit] still running ${ms} ms after quit (${reason}); calling app.exit`);
+    deps.appExit(0);
+    // app.exit may block on the same stuck threadpool it is trying to tear down (measured on
+    // hardware), so escalate to a signal the process cannot ignore. If app.exit worked, the
+    // process is already gone and this never runs.
+    deps.setTimeout(() => {
+      deps.log?.(`[loadkit] app.exit did not end the process (${reason}); sending SIGKILL`);
+      deps.hardKill();
+    }, grace);
   }, ms);
 }

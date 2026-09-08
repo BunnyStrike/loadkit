@@ -169,7 +169,8 @@ const defaultDeps = (): SteamRelaunchDeps => ({
  * without this feature. Returns true when SOMETHING was started; which one, and any fallback,
  * goes to `deps.log`.
  */
-export function scheduleSteamRelaunch(appId: string, deps: SteamRelaunchDeps = defaultDeps()): boolean {
+export function scheduleSteamRelaunch(appId: string, override: Partial<SteamRelaunchDeps> = {}): boolean {
+  const deps: SteamRelaunchDeps = { ...defaultDeps(), ...override };
   const cmds = steamRelaunchCommands(appId, deps.pid, String(deps.now()), undefined, envSetenvArgs(deps.env));
   if (!cmds) return false;
   const opts = { detached: true as const, stdio: 'ignore' as const };

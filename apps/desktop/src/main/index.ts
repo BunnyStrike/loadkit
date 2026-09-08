@@ -1304,7 +1304,7 @@ else {
         // "Restart to update" relaunches through Steam when Steam launched us — see
         // src/main/steam/relaunch.ts for why a self-relaunch is wrong in Game Mode.
         steamAppId: steamForceInputPlanValue?.appId ?? null,
-        scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId),
+        scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId, { log: (m) => updateLog(m) }),
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
@@ -1312,15 +1312,32 @@ else {
     // Tolerates an absent updater: the renderer's header asks for status unconditionally,
     // and an idle status is the honest answer when the updater never came up.
     ipcMain.handle('loadkit:getUpdateStatus', () => updater?.getStatus() ?? { kind: 'idle' });
+    // A persistent, human-readable record of the update→quit→relaunch sequence, written to a
+    // file because the app's console never reaches journald in Game Mode — three releases were
+    // spent inferring this path from process timing alone. Read it off a device with
+    // `cat ~/.config/@novalite/loadkit-desktop/update-debug.log`. Never throws.
+    const updateDebugLogPath = join(app.getPath('userData'), 'update-debug.log');
+    const updateLog = (msg: string): void => {
+      const line = `${new Date().toISOString()} ${msg}`;
+      try { appendFileSync(updateDebugLogPath, `${line}\n`); } catch { /* logging must never break a quit */ }
+      console.warn(msg);
+    };
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
     // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
-    // Machine the main process has sat in Chromium's shutdown indefinitely after a successful
-    // install, and a Game Mode shortcut that never exits is a black screen with no way out.
+    // Machine the main process sits in Chromium's shutdown indefinitely after a quit (the evdev
+    // reader's blocking read never returns — see exit-watchdog.ts), so the watchdog force-ends it.
     const exitWatchdog = (reason: string) =>
-      armExitWatchdog(reason, { exit: (code) => app.exit(code), setTimeout: (fn, ms) => setTimeout(fn, ms), log: (m) => console.warn(m) });
+      armExitWatchdog(reason, {
+        appExit: (code) => app.exit(code),
+        hardKill: () => { try { process.kill(process.pid, 'SIGKILL'); } catch { /* already gone */ } },
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        log: updateLog,
+      });
     ipcMain.handle('loadkit:installUpdateNow', () => {
+      updateLog('[loadkit] installUpdateNow pressed');
       const result = updater?.installNow() ?? { kind: 'not-ready' as const };
-      if (result.kind === 'installing') exitWatchdog(`restart to update via ${result.via}`);
+      updateLog(`[loadkit] installNow result: ${JSON.stringify(result)}`);
+      if (result.kind === 'installing') { updateLog('[loadkit] arming exit watchdog'); exitWatchdog(`restart to update via ${result.via}`); }
       return result;
     });
     // Settings → System → Quit Loadkit. In Game Mode there is no chrome, menu or keyboard, so
