@@ -36,6 +36,7 @@ import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
+import { UpdatingOverlay } from './components/UpdatingOverlay';
 
 init({ debug: false, visualDebug: false });
 
@@ -121,6 +122,9 @@ export function App() {
   const [query, setQuery] = useState('');
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ kind: 'idle' });
+  // Set the instant the user presses Restart to update (header or Settings). Drives the
+  // full-screen updating overlay that stays up until the process exits — see UpdatingOverlay.
+  const [installingVersion, setInstallingVersion] = useState<string | null>(null);
   const [platform, setPlatform] = useAtom(platformAtom);
   const setPresentation = useSetAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
@@ -408,6 +412,9 @@ export function App() {
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
+      {/* Over everything, from Restart-pressed until the process exits. Rendered before the
+       *  telemetry gate so it wins even mid-first-run. */}
+      {installingVersion && <UpdatingOverlay version={installingVersion} />}
       {/* Shown once, before Home, until the user answers — replaces TopBar AND the route area so
        *  nothing else is reachable (and nothing is sent) until the choice is made. Every hook
        *  above this point still runs on every render; only the JSX branches. */}
@@ -421,6 +428,7 @@ export function App() {
             // header rather than between the nav and the first tile.
             search={route.name === 'library' ? { value: query, onChange: setQuery } : undefined}
             updateStatus={updateStatus}
+            onInstallStart={setInstallingVersion}
             onHome={() => setRoute({ name: 'library' })}
             onGames={() => setRoute({ name: 'games' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
@@ -472,7 +480,7 @@ export function App() {
                   ? { name: 'game-details', entry: route.fromGame }
                   : { name: 'games' })} />
             )}
-            {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} />}
+            {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
               <Login onBack={() => setRoute({ name: 'library' })}
                 onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />

@@ -31,6 +31,17 @@ import { spawn as nodeSpawn } from 'node:child_process';
  *    systemd, not under Steam. A detached shell remains only as the fallback when systemd-run
  *    is missing or refuses (a distro without a user manager) — it can still work when the
  *    launch wrapper is lenient, and it costs nothing when it is not.
+ *
+ * 3. It must be able to REACH Steam. A `systemd-run --user` unit runs with the user manager's
+ *    environment, NOT ours — so `DISPLAY`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS` and the
+ *    Steam runtime vars the `steam` CLI needs to hand a URL to the already-running Steam are
+ *    simply absent, and `steam -ifrunning` silently does nothing (measured on the Steam Machine,
+ *    0.1.31 → 0.1.32, 2026-09-08: the app died on schedule but never came back; the relaunch line
+ *    ran in a stripped unit). The live app CAN reach Steam — that is how `steam://forceinputappid`
+ *    fires — so the relauncher forwards the app's own environment into the unit via `--setenv`.
+ *    The detached-shell fallback already inherits it (it is our child), which is why the fallback
+ *    would have worked all along; the fix is getting that same environment into the unit we
+ *    prefer.
  */
 
 /** Upper bound on how long the relauncher waits for the app to exit before it ENDS it. The
@@ -44,6 +55,33 @@ export const RELAUNCH_MAX_WAIT_S = 45;
 /** Pause after the last Loadkit process is gone, so electron-updater's in-place file move and
  *  Steam's own end-of-session bookkeeping have both landed before the launch request. */
 export const RELAUNCH_SETTLE_S = 3;
+
+/** The environment the relauncher's `steam` invocation needs to reach the already-running Steam.
+ *  Exact keys first (session/display/dbus/runtime), then any key matching one of the prefixes
+ *  (the Steam runtime and compositor vars, whose exact names vary by SteamOS build). Only keys
+ *  actually present in the forwarded environment become `--setenv` args — an absent one is
+ *  skipped, never forwarded empty. Kept to what the handoff needs, not the whole 100-var
+ *  environment, so the unit's argv stays legible in the journal. */
+export const RELAUNCH_ENV_KEYS = [
+  'HOME', 'PATH', 'USER', 'LOGNAME',
+  'DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY',
+  'XDG_RUNTIME_DIR', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME',
+  'DBUS_SESSION_BUS_ADDRESS',
+] as const;
+
+const RELAUNCH_ENV_PREFIXES = ['STEAM', 'Steam', 'SDL_', 'GAMESCOPE', 'XDG_'];
+
+/** `--setenv=KEY=VALUE` args for the forwarded environment, deterministic order (the fixed list
+ *  above, then prefix-matched keys sorted). Pure. Values pass through verbatim — these become
+ *  argv entries to `systemd-run`, never a shell word, so an `=` or a space in a value is safe. */
+export function envSetenvArgs(env: Record<string, string | undefined>): string[] {
+  const chosen = new Set<string>();
+  for (const k of RELAUNCH_ENV_KEYS) if (env[k] !== undefined) chosen.add(k);
+  const prefixed = Object.keys(env)
+    .filter((k) => !chosen.has(k) && env[k] !== undefined && RELAUNCH_ENV_PREFIXES.some((p) => k.startsWith(p)))
+    .sort();
+  return [...chosen, ...prefixed].map((k) => `--setenv=${k}=${env[k] as string}`);
+}
 
 /** Steam app ids are decimal integers (a non-Steam shortcut's is the low 32 bits of its
  *  64-bit id, e.g. 3219050300). Anything else is refused rather than interpolated into a shell. */
@@ -79,20 +117,24 @@ export function steamRelaunchScript(
 
 export interface RelaunchCommand { file: string; args: string[] }
 
-/** The two ways to start the script, in preference order. Pure. */
+/** The two ways to start the script, in preference order. Pure. `setenvArgs` are `--setenv=K=V`
+ *  entries (see envSetenvArgs) spliced into the systemd unit so it can reach Steam; the detached
+ *  shell fallback inherits our environment as our child and needs none. */
 export function steamRelaunchCommands(
   appId: string,
   pid: number,
   unitSuffix: string,
   opts?: Parameters<typeof steamRelaunchScript>[2],
+  setenvArgs: string[] = [],
 ): { primary: RelaunchCommand; fallback: RelaunchCommand } | null {
   const script = steamRelaunchScript(appId, pid, opts);
   if (!script) return null;
   const suffix = unitSuffix.replace(/[^A-Za-z0-9._-]/g, '') || 'x';
   return {
     // `--collect` so a failed unit does not linger in `systemctl --user` forever; `--quiet` so
-    // the "Running as unit …" line does not end up in whatever captured our stdout.
-    primary: { file: 'systemd-run', args: ['--user', '--collect', '--quiet', `--unit=loadkit-relaunch-${suffix}`, '/bin/sh', '-c', script] },
+    // the "Running as unit …" line does not end up in whatever captured our stdout. `--setenv`s
+    // go before the command so the forwarded environment is set for `/bin/sh` and its `steam`.
+    primary: { file: 'systemd-run', args: ['--user', '--collect', '--quiet', `--unit=loadkit-relaunch-${suffix}`, ...setenvArgs, '/bin/sh', '-c', script] },
     fallback: { file: 'sh', args: ['-c', script] },
   };
 }
@@ -106,6 +148,9 @@ export interface SteamRelaunchDeps {
   spawn: (file: string, args: string[], opts: { detached: true; stdio: 'ignore' }) => RelaunchChild;
   pid: number;
   now: () => number;
+  /** The app's own environment, forwarded into the systemd unit so its `steam` call can reach the
+   *  running Steam. Defaults to `process.env`; injectable so a test need not mutate the real one. */
+  env: Record<string, string | undefined>;
   log?: (message: string) => void;
 }
 
@@ -113,6 +158,7 @@ const defaultDeps = (): SteamRelaunchDeps => ({
   spawn: (f, a, o) => nodeSpawn(f, a, o),
   pid: process.pid,
   now: () => Date.now(),
+  env: process.env,
 });
 
 /**
@@ -124,7 +170,7 @@ const defaultDeps = (): SteamRelaunchDeps => ({
  * goes to `deps.log`.
  */
 export function scheduleSteamRelaunch(appId: string, deps: SteamRelaunchDeps = defaultDeps()): boolean {
-  const cmds = steamRelaunchCommands(appId, deps.pid, String(deps.now()));
+  const cmds = steamRelaunchCommands(appId, deps.pid, String(deps.now()), undefined, envSetenvArgs(deps.env));
   if (!cmds) return false;
   const opts = { detached: true as const, stdio: 'ignore' as const };
   const startFallback = (why: string): boolean => {

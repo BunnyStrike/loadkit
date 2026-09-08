@@ -126,7 +126,7 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
  *  The TopBar stays silent about failures on purpose — `UpdateStatus` has no error variant because
  *  an offline device must look completely normal. Settings is the opposite case: someone came here
  *  to ask, so it answers honestly. */
-function About() {
+function About({ onInstallStart }: { onInstallStart?: (version: string) => void }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   // "Restart to update", reachable here as well as in the header — the header line is easy to
@@ -173,7 +173,10 @@ function About() {
       </dl>
       {info?.updateStatus.kind === 'ready' && install.state !== 'installing' ? (
         <div className="mt-4">
-          <ActionButton label="Restart to update" onPress={install.press} />
+          <ActionButton label="Restart to update" onPress={() => {
+            if (info.updateStatus.kind === 'ready') onInstallStart?.(info.updateStatus.version);
+            install.press();
+          }} />
         </div>
       ) : null}
       {info?.lastCheck.state === 'failed' ? (
@@ -186,7 +189,7 @@ function About() {
   );
 }
 
-export function Settings({ onBack }: { onBack?: () => void } = {}) {
+export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onInstallStart?: (version: string) => void } = {}) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
@@ -268,7 +271,7 @@ export function Settings({ onBack }: { onBack?: () => void } = {}) {
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
 
-        <About />
+        <About onInstallStart={onInstallStart} />
 
         <section className="mb-5 rounded-tile border border-line bg-surface/40 p-6">
           <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Theme</h2>

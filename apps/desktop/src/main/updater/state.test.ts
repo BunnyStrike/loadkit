@@ -10,6 +10,20 @@ describe('nextStatus', () => {
       .toEqual({ kind: 'downloading', version: '0.2.0' });
   });
 
+  it('records download progress while downloading, clamped and rounded', () => {
+    expect(nextStatus({ kind: 'downloading', version: '0.3.0' }, { type: 'progress', version: '0.3.0', percent: 42.6 }))
+      .toEqual({ kind: 'downloading', version: '0.3.0', progress: 43 });
+    expect(nextStatus({ kind: 'downloading', version: '0.3.0' }, { type: 'progress', version: '0.3.0', percent: 140 }))
+      .toEqual({ kind: 'downloading', version: '0.3.0', progress: 100 });
+  });
+
+  it('ignores a progress tick that arrives when not downloading (never drags status backwards)', () => {
+    const ready = { kind: 'ready', version: '0.3.0' } as const;
+    expect(nextStatus(ready, { type: 'progress', version: '0.3.0', percent: 50 })).toBe(ready);
+    const idle = { kind: 'idle' } as const;
+    expect(nextStatus(idle, { type: 'progress', version: '0.3.0', percent: 50 })).toBe(idle);
+  });
+
   it('becomes ready once the download finishes', () => {
     const downloading: UpdateStatus = { kind: 'downloading', version: '0.2.0' };
     expect(nextStatus(downloading, { type: 'downloaded', version: '0.2.0' }))

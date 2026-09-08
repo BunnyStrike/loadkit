@@ -595,7 +595,9 @@ export type InstallUpdateResult =
 
 export type UpdateStatus =
   | { kind: 'idle' }
-  | { kind: 'downloading'; version: string }
+  /** `progress` is 0–100, absent until electron-updater emits its first `download-progress`
+   *  (which can lag the `update-available` that opens this state). */
+  | { kind: 'downloading'; version: string; progress?: number }
   | { kind: 'ready'; version: string }
   | { kind: 'just-updated'; version: string }
   /** macOS only: a new version exists but cannot be applied to an unsigned build

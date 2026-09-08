@@ -85,6 +85,21 @@ describe('initUpdater', () => {
     expect(handle.getStatus()).toEqual({ kind: 'ready', version: '0.3.0' });
   });
 
+  it('forwards download-progress into the downloading status once an update is available', () => {
+    const { autoUpdater, handle } = harness({ readLastSeen: () => '0.2.0' });
+    autoUpdater.fire('update-available', { version: '0.3.0' });
+    autoUpdater.fire('download-progress', { percent: 12.4 });
+    expect(handle.getStatus()).toEqual({ kind: 'downloading', version: '0.3.0', progress: 12 });
+    autoUpdater.fire('download-progress', { percent: 99.9 });
+    expect(handle.getStatus()).toEqual({ kind: 'downloading', version: '0.3.0', progress: 100 });
+  });
+
+  it('drops a download-progress tick that arrives before any update was announced', () => {
+    const { autoUpdater, handle } = harness({ readLastSeen: () => '0.2.0' });
+    autoUpdater.fire('download-progress', { percent: 50 });
+    expect(handle.getStatus()).toEqual({ kind: 'idle' });
+  });
+
   it('maps an available update to manual-only on macOS', () => {
     const { autoUpdater, handle } = harness({ platform: 'darwin', readLastSeen: () => '0.2.0' });
     autoUpdater.fire('update-available', { version: '0.3.0' });

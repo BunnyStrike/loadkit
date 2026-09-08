@@ -33,7 +33,10 @@ export function useInstallNow(installNow: InstallNow = defaultInstallNow) {
 function label(status: UpdateStatus): string | null {
   switch (status.kind) {
     case 'idle': return null;
-    case 'downloading': return `Downloading update ${status.version}...`;
+    case 'downloading':
+      return typeof status.progress === 'number'
+        ? `Downloading update ${status.version}... ${status.progress}%`
+        : `Downloading update ${status.version}...`;
     // Handled by UpdateReadyAction below; unreachable here, kept for exhaustiveness.
     case 'ready': return null;
     case 'just-updated': return `Updated to ${status.version}`;
@@ -47,12 +50,15 @@ function label(status: UpdateStatus): string | null {
  * D-pad focus (the empty-Shelf / Games-Remove bug class). Non-blocking by design: it is a header
  * button the user can ignore, never a modal, and nothing here calls setFocus on itself.
  */
-function UpdateReadyAction({ version, installNow }: { version: string; installNow: InstallNow }) {
+function UpdateReadyAction({ version, installNow, onInstallStart }: {
+  version: string; installNow: InstallNow; onInstallStart?: (version: string) => void;
+}) {
   const { press, text } = useInstallNow(installNow);
-  const { ref, focused, focusKey } = useFocusable({ focusKey: UPDATE_READY_FOCUS_KEY, onEnterPress: press });
+  const go = () => { onInstallStart?.(version); press(); };
+  const { ref, focused, focusKey } = useFocusable({ focusKey: UPDATE_READY_FOCUS_KEY, onEnterPress: go });
   const onHover = useHoverFocus(focusKey);
   return (
-    <button ref={ref} data-focusable="true" onClick={press} onMouseEnter={onHover} data-testid="update-ready-action"
+    <button ref={ref} data-focusable="true" onClick={go} onMouseEnter={onHover} data-testid="update-ready-action"
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-3 py-1.5 font-display text-[0.7em]
         font-semibold uppercase tracking-wider text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
       {text(version)}
@@ -62,12 +68,15 @@ function UpdateReadyAction({ version, installNow }: { version: string; installNo
 
 /** Quiet and non-interactive for every state but `ready`: there is nothing to press, so there is
  *  nothing here for the spatial-navigation layer to focus. `ready` renders the one action. */
-export function UpdateStatusLine({ status, installNow = defaultInstallNow }: {
+export function UpdateStatusLine({ status, installNow = defaultInstallNow, onInstallStart }: {
   status: UpdateStatus;
   /** Injectable for tests; production takes the preload IPC. */
   installNow?: InstallNow;
+  /** Fired with the version the instant the user presses Restart, so App can raise the
+   *  full-screen updating overlay. The actual install still runs through `useInstallNow`. */
+  onInstallStart?: (version: string) => void;
 }) {
-  if (status.kind === 'ready') return <UpdateReadyAction version={status.version} installNow={installNow} />;
+  if (status.kind === 'ready') return <UpdateReadyAction version={status.version} installNow={installNow} onInstallStart={onInstallStart} />;
   const text = label(status);
   if (!text) return null;
   return (

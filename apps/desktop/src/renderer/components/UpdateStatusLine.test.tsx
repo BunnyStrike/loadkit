@@ -17,7 +17,12 @@ describe('UpdateStatusLine', () => {
 
   it('shows the version being downloaded', () => {
     render(<UpdateStatusLine status={{ kind: 'downloading', version: '0.2.0' }} />);
-    expect(screen.getByText(/Downloading update 0\.2\.0/)).toBeInTheDocument();
+    expect(screen.getByText(/Downloading update 0\.2\.0\.\.\.$/)).toBeInTheDocument();
+  });
+
+  it('shows the download percentage once progress is known', () => {
+    render(<UpdateStatusLine status={{ kind: 'downloading', version: '0.2.0', progress: 37 }} />);
+    expect(screen.getByText(/Downloading update 0\.2\.0\.\.\. 37%/)).toBeInTheDocument();
   });
 
   it('confirms a completed update', () => {
@@ -38,6 +43,14 @@ describe('UpdateStatusLine', () => {
       const btn = screen.getByTestId('update-ready-action');
       expect(btn).toHaveAttribute('data-focusable', 'true');
       expect(btn).toHaveTextContent(/Update 0\.2\.0 ready - restart to update/);
+    });
+
+    it('tells the caller which version is installing the instant Restart is pressed (for the overlay)', async () => {
+      const onInstallStart = vi.fn();
+      render(<UpdateStatusLine status={{ kind: 'ready', version: '0.4.0' }} installNow={installing} onInstallStart={onInstallStart} />);
+      fireEvent.click(screen.getByTestId('update-ready-action'));
+      expect(onInstallStart).toHaveBeenCalledTimes(1);
+      expect(onInstallStart).toHaveBeenCalledWith('0.4.0');
     });
 
     it('a click asks main to install now, then shows it is restarting', async () => {

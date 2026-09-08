@@ -2,6 +2,7 @@ import type { UpdateStatus } from '../../shared/types';
 
 export type UpdaterEvent =
   | { type: 'available'; version: string }
+  | { type: 'progress'; version: string; percent: number }
   | { type: 'not-available' }
   | { type: 'downloaded'; version: string }
   | { type: 'manual-only'; version: string }
@@ -11,6 +12,12 @@ export function nextStatus(current: UpdateStatus, event: UpdaterEvent): UpdateSt
   switch (event.type) {
     case 'available':
       return { kind: 'downloading', version: event.version };
+    // A progress tick never CREATES the downloading state (only 'available' does) — if we are past
+    // it (ready/just-updated) a late tick must not drag the status backwards. Clamp to 0–100.
+    case 'progress':
+      return current.kind === 'downloading'
+        ? { kind: 'downloading', version: current.version, progress: Math.max(0, Math.min(100, Math.round(event.percent))) }
+        : current;
     case 'downloaded':
       return { kind: 'ready', version: event.version };
     case 'manual-only':

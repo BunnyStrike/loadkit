@@ -62,12 +62,14 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onHome, onGames, onMinecraft, onSettings, onAccount }: {
+export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onMinecraft, onSettings, onAccount }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
   search?: { value: string; onChange: (v: string) => void };
   updateStatus?: UpdateStatus;
+  /** Raised the instant the user presses Restart to update, so App can show the updating overlay. */
+  onInstallStart?: (version: string) => void;
   onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
   /** Omitted when the `minecraftTiles` flag is off, so the button does not exist rather than
    *  existing and failing — main has not registered the handlers in that case. */
@@ -93,7 +95,7 @@ export function TopBar({ route, search, updateStatus, onHome, onGames, onMinecra
       </button>
 
       <div className="flex items-center gap-4">
-        {updateStatus && <UpdateStatusLine status={updateStatus} />}
+        {updateStatus && <UpdateStatusLine status={updateStatus} onInstallStart={onInstallStart} />}
         {search && <SearchField value={search.value} onChange={search.onChange} />}
         <nav className="flex items-center gap-1">
           <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />

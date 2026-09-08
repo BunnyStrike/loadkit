@@ -137,6 +137,12 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
     mark('ok');
     apply({ type: 'not-available' });
   });
+  autoUpdater.on('download-progress', (p: { percent?: number }) => {
+    // Only meaningful while we know what is downloading; `lastAvailable` is set by
+    // 'update-available', which always precedes progress. A tick with no percent is dropped.
+    if (lastAvailable === null || typeof p.percent !== 'number') return;
+    apply({ type: 'progress', version: lastAvailable, percent: p.percent });
+  });
   autoUpdater.on('update-downloaded', (info: { version: string }) => {
     deps.recordUpdate?.({ to: info.version, result: 'ok' });
     apply({ type: 'downloaded', version: info.version });

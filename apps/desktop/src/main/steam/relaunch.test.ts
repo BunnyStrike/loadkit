@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  RELAUNCH_MAX_WAIT_S, RELAUNCH_SETTLE_S, scheduleSteamRelaunch, steamRelaunchCommands,
+  RELAUNCH_MAX_WAIT_S, RELAUNCH_SETTLE_S, envSetenvArgs, scheduleSteamRelaunch, steamRelaunchCommands,
   steamRelaunchScript, steamRunGameUrl, type RelaunchChild,
 } from './relaunch';
 
@@ -81,7 +81,9 @@ function fakeChild() {
 }
 
 describe('scheduleSteamRelaunch', () => {
-  const deps = (spawn: Spawn, log = vi.fn()) => ({ spawn, pid: 4016, now: () => 1788821816000, log });
+  const env = { HOME: '/home/deck', XDG_RUNTIME_DIR: '/run/user/1000', DISPLAY: ':1',
+    DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus', SteamAppId: '3219050300', PWD: '/nope' };
+  const deps = (spawn: Spawn, log = vi.fn()) => ({ spawn, pid: 4016, now: () => 1788821816000, log, env });
 
   it('starts the systemd transient service detached and unref\'d, and does not start the fallback when it exits 0', () => {
     const child = fakeChild();
@@ -133,9 +135,51 @@ describe('scheduleSteamRelaunch', () => {
     expect(scheduleSteamRelaunch('3219050300', deps(spawn))).toBe(false);
   });
 
+  it('forwards the app environment into the systemd unit so steam can reach the running Steam', () => {
+    const child = fakeChild();
+    const spawn = vi.fn<Spawn>(() => child);
+    scheduleSteamRelaunch('3219050300', deps(spawn));
+    const args = spawn.mock.calls[0][1];
+    expect(args).toContain('--setenv=HOME=/home/deck');
+    expect(args).toContain('--setenv=XDG_RUNTIME_DIR=/run/user/1000');
+    expect(args).toContain('--setenv=DISPLAY=:1');
+    expect(args).toContain('--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus');
+    expect(args).toContain('--setenv=SteamAppId=3219050300');
+    // Every --setenv precedes the command it sets the environment for.
+    const firstSh = args.indexOf('/bin/sh');
+    expect(args.every((a, i) => (a.startsWith('--setenv=') ? i < firstSh : true))).toBe(true);
+    // A non-forwarded var is not leaked into the unit.
+    expect(args.join(' ')).not.toContain('PWD=');
+  });
+
   it('spawns nothing for a bad id', () => {
     const spawn = vi.fn();
     expect(scheduleSteamRelaunch('bad', deps(spawn))).toBe(false);
     expect(spawn).not.toHaveBeenCalled();
+  });
+});
+
+describe('envSetenvArgs', () => {
+  it('forwards only present keys, in the fixed order then sorted prefix matches, values verbatim', () => {
+    const args = envSetenvArgs({
+      HOME: '/home/deck', DISPLAY: ':1', PATH: undefined,
+      STEAM_RUNTIME: '1', STEAM_COMPAT_DATA_PATH: '/x=y', SDL_GAMECONTROLLERCONFIG: 'a,b=c',
+      IRRELEVANT: 'skip',
+    });
+    expect(args).toEqual([
+      '--setenv=HOME=/home/deck',
+      '--setenv=DISPLAY=:1',
+      // prefix matches, sorted:
+      '--setenv=SDL_GAMECONTROLLERCONFIG=a,b=c',
+      '--setenv=STEAM_COMPAT_DATA_PATH=/x=y',
+      '--setenv=STEAM_RUNTIME=1',
+    ]);
+    // undefined PATH skipped, unrelated key not forwarded
+    expect(args.some((a) => a.startsWith('--setenv=PATH='))).toBe(false);
+    expect(args.join(' ')).not.toContain('IRRELEVANT');
+  });
+
+  it('returns nothing for an empty environment', () => {
+    expect(envSetenvArgs({})).toEqual([]);
   });
 });
