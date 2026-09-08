@@ -32,6 +32,7 @@ import {
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
 import { armExitWatchdog } from './exit-watchdog';
+import { spawnExitKiller } from './exit-killer';
 import { resolveOwnExe } from './steam/self';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
@@ -1341,7 +1342,18 @@ else {
     // was never even created, because the arming line never ran. Nothing in this app calls
     // `preventDefault()` on before-quit, so a quit that reaches here is always going through.
     app.on('before-quit', () => {
-      updateLog('[loadkit] before-quit: arming exit watchdog');
+      updateLog('[loadkit] before-quit: arming exit deadline');
+      // The EXTERNAL killer is the one that actually works. An in-process timer cannot: the
+      // instrumented 0.1.36 run logged "arming" and then nothing, with the process alive minutes
+      // later — once app.quit() starts tearing Electron down, this process stops pumping JS
+      // timers, so a setTimeout scheduled here is unreachable by construction. A detached watcher
+      // outside our process is immune to that (and to the blocked evdev threadpool that causes
+      // the hang in the first place). See exit-killer.ts.
+      const armed = spawnExitKiller({ log: updateLog });
+      updateLog(`[loadkit] external exit killer armed: ${String(armed)}`);
+      // Kept as the polite path for the case where the loop IS still running (a normal desktop
+      // quit with no stuck device read): it exits cleanly before the killer's deadline. It costs
+      // nothing when its timer never fires, which on this hardware is every time.
       exitWatchdog('before-quit');
     });
     ipcMain.handle('loadkit:installUpdateNow', () => {
