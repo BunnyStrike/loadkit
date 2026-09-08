@@ -83,10 +83,34 @@ export function envSetenvArgs(env: Record<string, string | undefined>): string[]
   return [...chosen, ...prefixed].map((k) => `--setenv=${k}=${env[k] as string}`);
 }
 
-/** Steam app ids are decimal integers (a non-Steam shortcut's is the low 32 bits of its
- *  64-bit id, e.g. 3219050300). Anything else is refused rather than interpolated into a shell. */
+/** The 64-bit game id Steam uses for a NON-STEAM shortcut, from its 32-bit app id.
+ *
+ *  This distinction is why the relaunch never worked. `steam://forceinputappid/<id>` takes the
+ *  32-bit app id (measured working since 2026-09-04), so `steam://rungameid/` was given the same
+ *  number — but rungameid addresses a *game id*, and for a non-Steam shortcut that is
+ *  `(appId << 32) | 0x02000000`. Steam therefore had no game under `rungameid/3219050300` and
+ *  silently did nothing, every time, for reasons entirely separate from the environment and exit
+ *  bugs fixed alongside it.
+ *
+ *  Ground truth, read off the Steam Machine's own journal while it launched this shortcut:
+ *  `Adding process 6194 for gameID 13825715762712543232` — and
+ *  `(3219050300 << 32) | 0x02000000 === 13825715762712543232` exactly.
+ *
+ *  BigInt, not Number: the result is ~1.38e19, far past `Number.MAX_SAFE_INTEGER` (~9.0e15), so
+ *  computing this in floating point would silently produce a wrong id. */
+export function steamNonSteamGameId(appId: string): string | null {
+  if (!/^\d{1,10}$/.test(appId)) return null;
+  const id = BigInt(appId);
+  // A shortcut's app id is a non-zero unsigned 32-bit value; anything else is not one of ours.
+  if (id <= 0n || id > 0xffffffffn) return null;
+  return ((id << 32n) | 0x02000000n).toString();
+}
+
+/** The launch URL for our shortcut. Refuses anything that is not a plausible 32-bit app id rather
+ *  than interpolating it into a shell. */
 export function steamRunGameUrl(appId: string): string | null {
-  return /^\d{1,20}$/.test(appId) ? `steam://rungameid/${appId}` : null;
+  const gameId = steamNonSteamGameId(appId);
+  return gameId === null ? null : `steam://rungameid/${gameId}`;
 }
 
 /** The shell program the relauncher runs. Pure. `pid` is OUR main-process pid; `processName`

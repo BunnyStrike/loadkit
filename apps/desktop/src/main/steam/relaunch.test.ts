@@ -1,14 +1,41 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
-  RELAUNCH_MAX_WAIT_S, RELAUNCH_SETTLE_S, envSetenvArgs, scheduleSteamRelaunch, steamRelaunchCommands,
-  steamRelaunchScript, steamRunGameUrl, type RelaunchChild,
+  RELAUNCH_MAX_WAIT_S, RELAUNCH_SETTLE_S, envSetenvArgs, scheduleSteamRelaunch, steamNonSteamGameId,
+  steamRelaunchCommands, steamRelaunchScript, steamRunGameUrl, type RelaunchChild,
 } from './relaunch';
+
+/** The Steam Machine's own journal, while Steam launched this very shortcut:
+ *  `Adding process 6194 for gameID 13825715762712543232`. That is the number rungameid must
+ *  carry — the 32-bit app id addresses a different thing entirely. */
+const LOADKIT_APP_ID = '3219050300';
+const LOADKIT_GAME_ID = '13825715762712543232';
 
 type Spawn = (file: string, args: string[], opts: { detached: true; stdio: 'ignore' }) => RelaunchChild;
 
+describe('steamNonSteamGameId', () => {
+  // The relaunch silently did nothing for four releases because rungameid was given the 32-bit
+  // app id. This is the exact value Steam logged for this shortcut on hardware.
+  it('matches the gameID Steam itself logged for this shortcut', () => {
+    expect(steamNonSteamGameId(LOADKIT_APP_ID)).toBe(LOADKIT_GAME_ID);
+  });
+
+  it('is (appId << 32) | 0x02000000, computed without floating-point loss', () => {
+    const id = steamNonSteamGameId(LOADKIT_APP_ID)!;
+    expect(BigInt(id)).toBe((BigInt(LOADKIT_APP_ID) << 32n) | 0x02000000n);
+    // Past Number.MAX_SAFE_INTEGER — a Number-based implementation would round and be wrong.
+    expect(BigInt(id) > BigInt(Number.MAX_SAFE_INTEGER)).toBe(true);
+    expect(id).not.toContain('e+');
+  });
+
+  it.each(['', 'abc', '12 34', '123;rm -rf /', '$(id)', '0', '4294967296', '1'.repeat(11)])('refuses %j', (bad) => {
+    expect(steamNonSteamGameId(bad)).toBeNull();
+  });
+});
+
 describe('steamRunGameUrl', () => {
-  it('builds the rungameid URL for a numeric Steam app id', () => {
-    expect(steamRunGameUrl('3219050300')).toBe('steam://rungameid/3219050300');
+  it('addresses the 64-bit game id, NOT the 32-bit app id', () => {
+    expect(steamRunGameUrl(LOADKIT_APP_ID)).toBe(`steam://rungameid/${LOADKIT_GAME_ID}`);
+    expect(steamRunGameUrl(LOADKIT_APP_ID)).not.toContain(LOADKIT_APP_ID);
   });
 
   it.each(['', 'abc', '12 34', '123;rm -rf /', '$(id)', '1'.repeat(21)])('refuses %j', (bad) => {
@@ -21,7 +48,7 @@ describe('steamRelaunchScript', () => {
     const s = steamRelaunchScript('3219050300', 4016)!;
     expect(s).toContain('kill -0 4016 2>/dev/null || pgrep -x Loadkit');
     expect(s).toContain(`[ $i -lt ${RELAUNCH_MAX_WAIT_S} ]`);
-    expect(s).toContain(`sleep ${RELAUNCH_SETTLE_S}; exec steam -ifrunning "steam://rungameid/3219050300"`);
+    expect(s).toContain(`sleep ${RELAUNCH_SETTLE_S}; exec steam -ifrunning "steam://rungameid/${LOADKIT_GAME_ID}"`);
   });
 
   // First hardware run: the app took >30 s to exit and a fixed 5 s sleep fired on a live app.
