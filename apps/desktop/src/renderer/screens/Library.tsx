@@ -100,6 +100,10 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // effect now only ever fires when Home has nothing to focus (empty catalog), so there is nothing
   // for it to steal focus from. Mount-empty-then-populate still works — this fires on the empty
   // mount, then Home's own effect moves focus to the first shelf once entries arrive.
+  // The empty dep array is the whole point of the paragraph above: adding `entries.length`, as
+  // exhaustive-deps asks, re-runs this the moment the catalog loads and steals focus back from
+  // Home — the exact race the gating was introduced to remove.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { if (entries.length === 0) setFocus(SEARCH_FOCUS_KEY); }, []);
 
   // Auto-focus the search-results grid once a query is active and results exist — NOT on every

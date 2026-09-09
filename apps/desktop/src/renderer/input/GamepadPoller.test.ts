@@ -52,7 +52,7 @@ const A_PRESSED = [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
 
 describe('GamepadPoller', () => {
   it('emits confirm once on a fresh A press, not while held', () => {
-    let time = 0;
+    const time = 0;
     let frame = pad([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);
     const poller = new GamepadPoller({ getGamepads: () => [frame], now: () => time });
     const seen: NavIntent[] = [];

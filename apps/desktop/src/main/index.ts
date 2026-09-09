@@ -1311,6 +1311,13 @@ else {
     let updater: UpdaterHandle | undefined;
     // Set once the snapshot handler is registered; called from the updater's emit so the file
     // never sits stale on the field a broken updater is diagnosed from.
+    // This must stay `let`, declared HERE and assigned far below (search `onUpdateStatusChange =`).
+    // The updater's `emit` callback reads it from inside the try block below, and initUpdater can
+    // fire emit SYNCHRONOUSLY — before that assignment runs. The `?.()` at the call site is what
+    // makes that early emit a no-op. Collapsing this into a `const` at the assignment site would
+    // put the call in the temporal dead zone and turn the benign no-op into a ReferenceError
+    // inside the updater, so prefer-const is wrong here rather than merely unhelpful.
+    // eslint-disable-next-line prefer-const
     let onUpdateStatusChange: (() => void) | undefined;
     let lastRendererPayload: unknown;
     try {

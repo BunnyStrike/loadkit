@@ -134,7 +134,11 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
  *  to ask, so it answers honestly. */
 function About({ onInstallStart }: { onInstallStart?: (version: string) => void }) {
   const [info, setInfo] = useState<AppInfo | null>(null);
-  const [unavailable, setUnavailable] = useState(false);
+  // An older main process has no such IPC. Say so rather than spinning forever. Decided in the
+  // initialiser, not in the effect below: whether the IPC exists is a fact about the preload
+  // bridge that is already settled at first render, so setting it from an effect only bought a
+  // throwaway "loading" frame and a cascading re-render (react-hooks/set-state-in-effect).
+  const [unavailable, setUnavailable] = useState(() => !window.loadkit?.getAppInfo);
   // "Restart to update", reachable here as well as in the header — the header line is easy to
   // miss on a TV and this is where someone comes to ask about updates.
   const install = useInstallNow();
@@ -142,8 +146,7 @@ function About({ onInstallStart }: { onInstallStart?: (version: string) => void 
   useEffect(() => {
     let live = true;
     const api = window.loadkit?.getAppInfo;
-    // An older main process has no such IPC. Say so rather than spinning forever.
-    if (!api) { setUnavailable(true); return; }
+    if (!api) return;
     api()
       .then((v) => { if (live) setInfo(v); })
       .catch(() => { if (live) setUnavailable(true); });

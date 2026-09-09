@@ -141,7 +141,7 @@ describe('GamepadReader — hotplug', () => {
   it('re-enumerates periodically on its own once started', () => {
     vi.useFakeTimers();
     try {
-      let currentNames: Record<string, string> = {};
+      const currentNames: Record<string, string> = {};
       const deps = baseDeps({
         sysfs: { listEventDirs: () => Object.keys(currentNames), readDeviceName: (d) => currentNames[d] ?? null },
         openDevice: () => null,

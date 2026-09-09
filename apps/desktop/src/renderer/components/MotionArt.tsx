@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { useAtomValue } from 'jotai';
 import type { AssetKind, ResolvedAsset } from '@shared/types';
 import { CoverArt } from './CoverArt';
@@ -10,28 +10,37 @@ import { motionEnabledAtom } from '../theme';
 // power is getting tight. Charging is exempted because there's no battery to protect.
 const LOW_BATTERY_THRESHOLD = 0.2;
 
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
+
+/** Every path is wrapped: jsdom (and any Electron build without the media-query plumbing) can
+ *  throw or return undefined from matchMedia, and a throw here would take the whole tile down.
+ *  "Cannot tell" means false — motion stays on, matching the pre-existing behaviour. */
+function reducedMotionNow(): boolean {
+  try {
+    return window.matchMedia(REDUCED_MOTION_QUERY).matches;
+  } catch {
+    return false;
+  }
+}
+
+function subscribeReducedMotion(onChange: () => void): () => void {
+  let mql: MediaQueryList;
+  try {
+    mql = window.matchMedia(REDUCED_MOTION_QUERY);
+  } catch {
+    return () => {};
+  }
+  mql.addEventListener?.('change', onChange);
+  return () => mql.removeEventListener?.('change', onChange);
+}
+
+/** useSyncExternalStore, not useState + useEffect. The previous shape re-read `mql.matches` with a
+ *  `setReduced(...)` as the effect's first statement — there to catch a change landing between
+ *  render and mount — which is a synchronous setState inside an effect (react-hooks/set-state-in-
+ *  effect) and cost a cascading render on every mount. useSyncExternalStore closes that window by
+ *  reading the store during render instead, which is what it exists for. */
 function usePrefersReducedMotion(): boolean {
-  const query = '(prefers-reduced-motion: reduce)';
-  const [reduced, setReduced] = useState(() => {
-    try {
-      return window.matchMedia(query).matches;
-    } catch {
-      return false;
-    }
-  });
-  useEffect(() => {
-    let mql: MediaQueryList;
-    try {
-      mql = window.matchMedia(query);
-    } catch {
-      return;
-    }
-    setReduced(mql.matches);
-    const onChange = () => setReduced(mql.matches);
-    mql.addEventListener?.('change', onChange);
-    return () => mql.removeEventListener?.('change', onChange);
-  }, []);
-  return reduced;
+  return useSyncExternalStore(subscribeReducedMotion, reducedMotionNow, () => false);
 }
 
 /** Fine unless proven otherwise: a missing/rejecting getBattery() must never silently disable

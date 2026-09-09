@@ -1386,7 +1386,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   //     costs nothing instead of costing a full warm-up pass first.
   // It is built with `cacheWarmed: false` — the conservative claim, always safe — and rebuilt below
   // only if the warm-up actually earns the flag.
-  let built = buildAndGuardArgs(deps, statusPath, false);
+  const built = buildAndGuardArgs(deps, statusPath, false);
   if (!built.ok) return recoverAfterFailedLaunch(deps, statusPath, built.error);
 
   // The `deps.warmup ? await ... : false` ternary is deliberate and must NOT be simplified into a

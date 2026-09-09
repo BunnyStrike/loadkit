@@ -91,8 +91,9 @@ export function ContextMenu({ x, y, items, onClose }: {
       document.removeEventListener('keydown', onKeyDown);
     };
     // Mount-once: refs above keep this in sync with the latest items/onClose/highlighted without
-    // tearing down and re-adding the document listeners on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // tearing down and re-adding the document listeners on every render. (Reading only refs is
+    // also why exhaustive-deps has nothing to say here — it was carrying a disable directive for
+    // a warning it never emits, removed 2026-09-09 when this app was first linted.)
   }, []);
 
   return (

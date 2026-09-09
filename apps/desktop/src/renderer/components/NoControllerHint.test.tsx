@@ -236,7 +236,7 @@ describe('NoControllerHint', () => {
     });
 
     it('does NOT show once real input has been seen, even with the desktopLayout reader signal and non-gamepad input observed', async () => {
-      let status: GamepadPollerStatus = CONNECTED_WITH_INPUT;
+      const status: GamepadPollerStatus = CONNECTED_WITH_INPUT;
       renderHint(gameMode, () => status, async () => DESKTOP_LAYOUT_READER_SIGNAL, true);
       await advance(500); // hasInput -> sticky
       await advance(5000);

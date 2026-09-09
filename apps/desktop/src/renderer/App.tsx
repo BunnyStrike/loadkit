@@ -196,9 +196,7 @@ export function App() {
     window.loadkit.toggleFavorite(slug, on).catch(() => {});
   }, []);
 
-  const refreshCatalog = useCallback(() => {
-    setLoaded(false);
-    setCatalogError(undefined);
+  const loadCatalog = useCallback(() => {
     loadCatalogOnce(() => window.loadkit.getCatalog()).then((r) => {
       setEntries(r.entries);
       setCatalogError(r.error);
@@ -206,7 +204,19 @@ export function App() {
       setLoaded(true);
     });
   }, []);
-  useEffect(() => { refreshCatalog(); }, [refreshCatalog]);
+
+  // Clearing the previous verdict is the RETRY's job, not the load's: the user pressed a button
+  // and has to see the stale error go away. On mount there is nothing to clear — `loaded` is
+  // already false and `catalogError` already undefined — so the mount effect calls the bare
+  // loadCatalog. Folding the two together meant the mount path opened with two redundant setState
+  // calls inside an effect (react-hooks/set-state-in-effect) for no visible change.
+  const refreshCatalog = useCallback(() => {
+    setLoaded(false);
+    setCatalogError(undefined);
+    loadCatalog();
+  }, [loadCatalog]);
+
+  useEffect(() => { loadCatalog(); }, [loadCatalog]);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { window.loadkit.getPresentation().then(setPresentation); }, [setPresentation]);
   useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);

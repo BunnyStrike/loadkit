@@ -83,7 +83,13 @@ export function NoControllerHint({
   );
 
   const [everInputSeen, setEverInputSeen] = useState(false);
-  const [pastGrace, setPastGrace] = useState(false);
+  // Stored WITH the graceMs the timer was armed for, so a changed graceMs makes the old verdict
+  // stale by derivation instead of by a `setPastGrace(false)` write at the top of the effect. That
+  // write ran a render LATE (effects run after the render that changed the prop), so for one frame
+  // the banner still reflected the previous grace window, and it cost a cascading re-render
+  // (react-hooks/set-state-in-effect).
+  const [grace, setGrace] = useState<{ ms: number; past: boolean }>({ ms: graceMs, past: false });
+  const pastGrace = grace.ms === graceMs && grace.past;
   // Most recent snapshot, used only to word the message (padCount/id/connected) — NOT the
   // show/hide decision, which is the sticky `everInputSeen` below.
   const [status, setStatus] = useState<GamepadPollerStatus>(() => readStatus());
@@ -107,8 +113,7 @@ export function NoControllerHint({
   const controllerExpected = expectsController(platform);
 
   useEffect(() => {
-    setPastGrace(false);
-    const t = setTimeout(() => setPastGrace(true), graceMs);
+    const t = setTimeout(() => setGrace({ ms: graceMs, past: true }), graceMs);
     return () => clearTimeout(t);
   }, [graceMs]);
 

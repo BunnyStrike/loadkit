@@ -62,17 +62,27 @@ function BackButton({ onPress }: { onPress: () => void }) {
 export function BenchmarkAffordance({
   gameSlug, os, onStart,
 }: { gameSlug: string; os: OSPlatform; onStart: (target: BenchmarkTarget) => void }) {
-  const [target, setTarget] = useState<BenchmarkTarget | null>(null);
+  // The fetched target is stored WITH the (os, gameSlug) it was fetched for, and staleness is
+  // derived rather than written. The obvious shape — a bare `target` plus a `setTarget(null)` at
+  // the top of the effect — kept showing the PREVIOUS game's button for one render after the prop
+  // changed (the effect runs after that render), and cost a cascading re-render to clear it
+  // (react-hooks/set-state-in-effect). Comparing keys during render closes both.
+  const key = `${os}\u0000${gameSlug}`;
+  const [fetched, setFetched] = useState<{ key: string; target: BenchmarkTarget | null }>(
+    { key: '', target: null },
+  );
+  const target = fetched.key === key ? fetched.target : null;
 
   useEffect(() => {
-    setTarget(null);
     // No darwin rigbench build and there will not be one (see runner.ts's toRunnerPlatform) —
     // skip the IPC round-trip entirely rather than fetch a target we already know cannot run.
     if (os === 'macos' || !window.loadkit?.benchmark) return;
     let live = true;
-    window.loadkit.benchmark.getTarget(gameSlug).then((t) => { if (live) setTarget(t); }).catch(() => {});
+    window.loadkit.benchmark.getTarget(gameSlug)
+      .then((t) => { if (live) setFetched({ key, target: t }); })
+      .catch(() => {});
     return () => { live = false; };
-  }, [gameSlug, os]);
+  }, [gameSlug, os, key]);
 
   if (os === 'macos' || !target) return null;
   return <StartButton label="Benchmark" onPress={() => onStart(target)} />;
@@ -212,7 +222,12 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
  *  phantom bundles (see bench-types.ts's ReattachResult comment), so that state must suppress the
  *  start affordance entirely, not merely disable it. */
 export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarget; gameName: string; onBack: () => void }) {
-  const [phase, setPhase] = useState<Phase>({ kind: 'checking' });
+  // 'error' straight from the initialiser when the IPC is missing: whether the preload bridge
+  // exposes `benchmark` is settled before first render, so raising it from the effect below only
+  // bought a throwaway "checking" frame and a cascading re-render (react-hooks/set-state-in-effect).
+  const [phase, setPhase] = useState<Phase>(() => (window.loadkit?.benchmark
+    ? { kind: 'checking' }
+    : { kind: 'error', message: 'Benchmarking is not available.' }));
 
   const { ref, focusKey } = useFocusable({
     focusKey: 'benchmark-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
@@ -220,7 +235,7 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
 
   useEffect(() => {
-    if (!window.loadkit?.benchmark) { setPhase({ kind: 'error', message: 'Benchmarking is not available.' }); return; }
+    if (!window.loadkit?.benchmark) return; // already reported by the initialiser above
     let live = true;
     // Scoped to THIS game's slug (fix round 2, Critical) — reattach() claims a pending result
     // only when it belongs to `target.gameSlug`; a different game's result is never delivered
