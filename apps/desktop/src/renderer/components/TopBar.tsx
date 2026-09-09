@@ -52,6 +52,11 @@ const WrenchIcon = (
   </svg>
 );
 
+const BookIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+    <path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v18H6.5A2.5 2.5 0 0 0 4 22z" /><path d="M4 17.5A2.5 2.5 0 0 1 6.5 15H20" />
+  </svg>
+);
 const CubeIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
     <path d="M12 2 21 7v10l-9 5-9-5V7z" /><path d="M3 7l9 5 9-5" /><path d="M12 12v10" />
@@ -74,7 +79,7 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onMinecraft, onSettings, onAccount }: {
+export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onGuides, onMinecraft, onSettings, onAccount }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
@@ -83,6 +88,7 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
   /** Raised the instant the user presses Restart to update, so App can show the updating overlay. */
   onInstallStart?: (version: string) => void;
   onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
+  onGuides: () => void;
   /** Omitted when the `minecraftTiles` flag is off, so the button does not exist rather than
    *  existing and failing — main has not registered the handlers in that case. */
   onMinecraft?: () => void;
@@ -112,6 +118,7 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
         <nav className="flex items-center gap-1">
           <NavButton label="Library" icon={GridIcon} active={tabForRoute(route) === 'library'} onPress={onHome} />
           <NavButton label="Games" icon={WrenchIcon} active={tabForRoute(route) === 'games'} onPress={onGames} />
+          <NavButton label="Guides" icon={BookIcon} active={tabForRoute(route) === 'guides'} onPress={onGuides} />
           {onMinecraft && (
             <NavButton label="Minecraft" icon={CubeIcon} active={tabForRoute(route) === 'minecraft'} onPress={onMinecraft} />
           )}

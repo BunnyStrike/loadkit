@@ -11,7 +11,7 @@
 /** The routes that are top-bar tabs, in TopBar.tsx's rendering order. `minecraft` is present
  *  only when its feature flag is on (TopBar hides the button otherwise, so it must not be a
  *  bumper stop either). */
-export type TabName = 'library' | 'games' | 'minecraft' | 'settings' | 'account';
+export type TabName = 'library' | 'games' | 'guides' | 'minecraft' | 'settings' | 'account';
 
 /** Every route the app has, mapped to the tab it lives under — the same mapping TopBar uses for
  *  its `active` highlight. A nested screen (an app's Detail page, a recipe, a game's details, the
@@ -24,6 +24,7 @@ const TAB_OF: Record<string, TabName> = {
   recipe: 'games',
   'game-details': 'games',
   'pre-launch': 'games',
+  guides: 'guides',
   minecraft: 'minecraft',
   settings: 'settings',
   account: 'account',
@@ -41,8 +42,8 @@ export function tabForRoute(routeName: string): TabName | null {
 
 export function tabOrder(opts: { minecraftEnabled: boolean }): TabName[] {
   return opts.minecraftEnabled
-    ? ['library', 'games', 'minecraft', 'settings', 'account']
-    : ['library', 'games', 'settings', 'account'];
+    ? ['library', 'games', 'guides', 'minecraft', 'settings', 'account']
+    : ['library', 'games', 'guides', 'settings', 'account'];
 }
 
 /**

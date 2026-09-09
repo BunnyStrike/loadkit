@@ -38,6 +38,7 @@ const submissionApi: SubmissionApi = {
 
 const baseApi: LoadkitApi = {
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
+  getGuides: () => ipcRenderer.invoke('loadkit:getGuides'),
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),
   getPresentation: () => ipcRenderer.invoke('loadkit:getPresentation'),
   setPresentation: (v) => ipcRenderer.invoke('loadkit:setPresentation', v),

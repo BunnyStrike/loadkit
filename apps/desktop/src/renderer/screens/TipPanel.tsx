@@ -3,7 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import QRCode from 'qrcode';
 import type { LibraryGame } from '@shared/types';
 import {
-  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_GAME_NAME_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS,
+  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_GAME_NAME_CHARS, MAX_TIP_LINKS, TIP_PANEL_KINDS,
   TIP_HANDOFF_BODY, TIP_PANEL_TITLE, TIP_SENDS,
   type SubmissionKind, type TipContext, type TipDraft, type TipResult,
 } from '@shared/submission';
@@ -337,7 +337,7 @@ export function TipPanel({ entry, mode, onClose }: {
                 <select aria-label="What is this about" value={kind}
                   onChange={(e) => setKind(e.target.value as SubmissionKind)}
                   className={FIELD_INPUT}>
-                  {SUBMISSION_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
+                  {TIP_PANEL_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
                 </select>
               </label>
 

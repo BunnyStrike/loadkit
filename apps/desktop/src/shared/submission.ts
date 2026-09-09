@@ -14,7 +14,7 @@
  *  the catalog leaves this panel offering a value the server refuses, and nothing anywhere fails:
  *  the user picks it, writes a tip, and gets a 400. Keep it a flat list of quoted literals or the
  *  pin's regex stops matching. */
-export const SUBMISSION_KINDS = ['game-fix', 'game-broken', 'app-request', 'product-feedback'] as const;
+export const SUBMISSION_KINDS = ['game-fix', 'game-broken', 'app-request', 'product-feedback', 'guide-broken'] as const;
 export type SubmissionKind = (typeof SUBMISSION_KINDS)[number];
 
 export const KIND_LABELS: Record<SubmissionKind, string> = {
@@ -22,7 +22,15 @@ export const KIND_LABELS: Record<SubmissionKind, string> = {
   'game-broken': 'This game is broken, I have no fix',
   'app-request': 'An app Loadkit should list',
   'product-feedback': 'Feedback about Loadkit itself',
+  // Sent by the Guides reader's report button, not offered in the tip panel's picker — see
+  // TIP_PANEL_KINDS below. A guide report always names its guide, which a free-form tip cannot.
+  'guide-broken': 'A guide no longer works',
 };
+
+/** The kinds a person can choose from in the tip panel. `guide-broken` is deliberately NOT here:
+ *  it is raised from a specific guide, with that guide's slug attached, and a picker entry would
+ *  invite it with no guide to point at. */
+export const TIP_PANEL_KINDS = SUBMISSION_KINDS.filter((k) => k !== 'guide-broken');
 
 /** Exactly the coarse fields the heartbeat already sends, plus which launcher the game came
  *  from. NO PATHS. The catalog refuses an unknown key here rather than dropping it. */

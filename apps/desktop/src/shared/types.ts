@@ -77,6 +77,8 @@ export interface LibraryData {
 
 export interface LoadkitApi {
   getCatalog(): Promise<AppEntry[]>;
+  /** Install guides, live-then-cache. Never rejects — see main/guides.ts. */
+  getGuides(): Promise<GuidesResult>;
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<LibraryGame[]>;
@@ -396,6 +398,31 @@ export interface GameEntry {
 
 /** An installed game joined to its catalog row, if we have one.
  *  `InstalledGame` was already added to this file in Task 3 — do NOT redeclare it. */
+/** An install guide, authored in the catalog admin and fetched at runtime. Body is Markdown —
+ *  see apps/loadkit-catalog/collections/Guides.ts for why it is not Payload rich text. */
+export interface GuideEntry {
+  slug: string;
+  title: string;
+  summary: string;
+  body: string;
+  /** The catalog game id this guide is attached to, when one is. Most guides have none. */
+  gameId?: string;
+}
+
+/** Where the guides on screen came from.
+ *  - `live`     a successful fetch just now.
+ *  - `cache`    the fetch failed; these are what this install last saw, and `fetchedAt` says when.
+ *  - `unavailable` the fetch failed and there is nothing cached — which is NOT the same as
+ *                  "there are no guides", and the UI must not present it as such. */
+export type GuidesSource = 'live' | 'cache' | 'unavailable';
+
+export interface GuidesResult {
+  guides: GuideEntry[];
+  source: GuidesSource;
+  /** Epoch ms of the fetch these guides came from. Absent when `unavailable`. */
+  fetchedAt?: number;
+}
+
 export interface LibraryGame {
   installed: InstalledGame;
   game: GameEntry | null;

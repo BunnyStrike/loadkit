@@ -33,6 +33,7 @@ import { PreLaunch } from './screens/PreLaunch';
 import { UsageReport } from './screens/UsageReport';
 import { resolvePendingForLaunch } from './lib/prelaunch';
 import { MinecraftRoute } from './screens/Minecraft';
+import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
 import { NoControllerHint } from './components/NoControllerHint';
@@ -107,6 +108,7 @@ type Route =
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
   | { name: 'game-details'; entry: LibraryGame }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[] }
+  | { name: 'guides' }
   | { name: 'minecraft' };
 
 export function App() {
@@ -446,12 +448,19 @@ export function App() {
             onInstallStart={setInstallingVersion}
             onHome={() => setRoute({ name: 'library' })}
             onGames={() => setRoute({ name: 'games' })}
+            onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
           />
           <NoControllerHint />
           <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
+            {/* Guides are fetched, never bundled — see main/guides.ts. `getGuides` never
+                rejects, so the screen's own catch is a belt for a missing preload bridge. */}
+            {route.name === 'guides' && (
+              <Guides onBack={() => setRoute({ name: 'library' })}
+                load={() => window.loadkit.getGuides()} />
+            )}
             {route.name === 'library' && (
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />

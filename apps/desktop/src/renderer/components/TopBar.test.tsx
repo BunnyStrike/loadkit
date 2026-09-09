@@ -6,7 +6,7 @@ import { TopBar } from './TopBar';
 init({ debug: false });
 
 const noop = () => {};
-const nav = { onHome: noop, onGames: noop, onSettings: noop, onAccount: noop };
+const nav = { onHome: noop, onGames: noop, onGuides: noop, onSettings: noop, onAccount: noop };
 
 describe('TopBar', () => {
   it('renders the search box only when the route gives it one', () => {

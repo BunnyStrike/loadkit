@@ -14,6 +14,7 @@ import {
   statSync,
   realpathSync,
 } from 'node:fs';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -23,6 +24,7 @@ import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnosti
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { readPresentationOverride, writePresentationOverride } from './presentation-store';
+import { loadGuides } from './guides';
 import { readWindowSize, writeWindowSize } from './window-size-store';
 import { buildAppMenuTemplate } from './app-menu';
 import { loadCatalog } from './catalog';
@@ -1045,6 +1047,19 @@ else {
     ipcMain.handle('loadkit:getCatalog', async () => {
       const { entries, source } = await loadCatalog();
       return { apps: entries, source };
+    });
+    // Guides are AUTHORED content that did not exist when this binary was built, so unlike the
+    // catalog there is no bundled seed to fall back to — the on-disk cache IS the fallback. The
+    // cache lives beside the app's other small JSON stores.
+    ipcMain.handle('loadkit:getGuides', async () => {
+      const file = join(app.getPath('userData'), 'loadkit', 'guides-cache.json');
+      return loadGuides({
+        readCache: () => readFile(file, 'utf-8').catch(() => null),
+        writeCache: async (contents) => {
+          await mkdir(dirname(file), { recursive: true });
+          await writeFile(file, contents, 'utf-8');
+        },
+      });
     });
     ipcMain.handle('loadkit:getSteamStatus', () => buildSteamService().getStatus());
     // Shared deps for manual-games-store.ts (same shape the loadkit:launchGame handler below

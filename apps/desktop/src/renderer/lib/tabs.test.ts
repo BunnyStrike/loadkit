@@ -6,15 +6,16 @@ const off = { minecraftEnabled: false };
 
 describe('tabOrder', () => {
   it('matches TopBar order, with Minecraft only when its flag is on', () => {
-    expect(tabOrder(off)).toEqual(['library', 'games', 'settings', 'account']);
-    expect(tabOrder(on)).toEqual(['library', 'games', 'minecraft', 'settings', 'account']);
+    expect(tabOrder(off)).toEqual(['library', 'games', 'guides', 'settings', 'account']);
+    expect(tabOrder(on)).toEqual(['library', 'games', 'guides', 'minecraft', 'settings', 'account']);
   });
 });
 
 describe('nextTab', () => {
   it('RB walks the top bar left to right and wraps', () => {
     expect(nextTab('library', 1, off)).toBe('games');
-    expect(nextTab('games', 1, off)).toBe('settings');
+    expect(nextTab('games', 1, off)).toBe('guides');
+    expect(nextTab('guides', 1, off)).toBe('settings');
     expect(nextTab('settings', 1, off)).toBe('account');
     expect(nextTab('account', 1, off)).toBe('library');
   });
@@ -26,16 +27,16 @@ describe('nextTab', () => {
   });
 
   it('includes Minecraft as a stop only when enabled', () => {
-    expect(nextTab('games', 1, on)).toBe('minecraft');
+    expect(nextTab('guides', 1, on)).toBe('minecraft');
     expect(nextTab('minecraft', 1, on)).toBe('settings');
-    expect(nextTab('games', 1, off)).toBe('settings');
+    expect(nextTab('guides', 1, off)).toBe('settings');
   });
 
   it('nested screens count as their parent tab (same mapping as the TopBar highlight)', () => {
     expect(nextTab('detail', 1, off)).toBe('games');
-    expect(nextTab('recipe', 1, off)).toBe('settings');
+    expect(nextTab('recipe', 1, off)).toBe('guides');
     expect(nextTab('game-details', -1, off)).toBe('library');
-    expect(nextTab('pre-launch', 1, off)).toBe('settings');
+    expect(nextTab('pre-launch', 1, off)).toBe('guides');
     expect(nextTab('login', 1, off)).toBe('library');
   });
 
