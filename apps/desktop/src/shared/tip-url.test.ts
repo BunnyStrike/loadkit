@@ -25,16 +25,16 @@ describe('tipHandoffUrl', () => {
     expect(u.searchParams.get('title')).toBe('Some Game');
   });
 
-  it('never puts a path in the URL', () => {
-    // Deviation from the brief's literal assertion: `URLSearchParams` always percent-encodes
-    // `/` to `%2F` (verified: `new URLSearchParams().set('title','/home/x')` -> `%2Fhome%2Fx`),
-    // so an assertion of `not.toContain('%2Fhome')` fails against the brief's own reference
-    // tipHandoffUrl (which is unchanged here) whenever a caller passes a path as `name` - this
-    // is a caller bug, not this function's job to prevent (see CONTEXT_THE_BRIEF_CANNOT_KNOW #5
-    // and the brief's own note below). What this function DOES guarantee is that a raw,
-    // unescaped path segment can never appear literally in the URL, because every value goes
-    // through URL search-param encoding - that's what this asserts.
+  it('encodes values rather than concatenating them into the URL', () => {
+    // This test verifies that values go through URLSearchParams encoding, not raw
+    // string concatenation. The guarantee is that a raw, unescaped path segment can
+    // never appear literally in the URL because every value is percent-encoded.
+    // Path exclusion is NOT what this proves - callers who pass display names instead
+    // of install directories are what prevents leakage, and that is tested by the
+    // callers themselves (e.g., tasks 10 and 11 assert the tip panel never renders
+    // installed.installDir).
     const u = tipHandoffUrl(ctx, { slug: 'x', name: '/home/deck/games/x' });
-    expect(u).not.toContain('/home/deck/games/x');
+    expect(u).not.toContain('/home/deck/games/x'); // raw form absent
+    expect(u).toContain('%2Fhome%2Fdeck%2Fgames%2Fx'); // encoded form present
   });
 });
