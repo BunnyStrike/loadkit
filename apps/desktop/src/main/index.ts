@@ -1254,12 +1254,13 @@ else {
     // override (Settings) can change mid-session - a stale `presentation` would make the panel's
     // own disclosure block lie about what it is about to send.
     //
-    // `launcher` has no per-game equivalent here - this channel takes no game argument (see
-    // submission/ipc.ts), so it cannot mean "which store this game came from" the way
-    // context.ts's own doc comment describes. The panel's disclosure line reads "launched via
-    // {context.launcher}" (TipPanel.tsx), which is asking how LOADKIT ITSELF was started - so
-    // this reuses `steamForceInputPlanValue`, the existing signal for exactly that (non-null only
-    // when Steam itself launched Loadkit, see steam/force-input.ts).
+    // `launcher` is PER-GAME: which store the game the tip is about was discovered under. Only
+    // the renderer knows that (it holds the LibraryGame), so it passes `entry.installed.store`
+    // and ipc.ts validates it against the closed LAUNCHERS set before it arrives here. It is
+    // deliberately NOT how Loadkit itself was started: an earlier version wired
+    // `steamForceInputPlanValue` here, which is machine-scoped, so every Windows/macOS tip
+    // recorded 'desktop' (not a launcher at all) and a Linux tip about an Epic game recorded
+    // 'steam'. Both pass the catalog's SLUG_RE, so nothing would ever have rejected them.
     const submissionReporter = createTipReporter({
       endpoint: SUBMISSION_ENDPOINT,
       fetchImpl: fetch,
@@ -1267,7 +1268,7 @@ else {
     });
     registerSubmissionIpc({
       ipcMain,
-      context: (): TipContext | null => {
+      context: (launcher): TipContext | null => {
         try {
           const p = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
           const override = readPresentationOverride(app.getPath('userData'));
@@ -1275,7 +1276,7 @@ else {
             appVersion: app.getVersion(),
             platform: process.platform,
             deviceClass: p.deviceClass,
-            launcher: steamForceInputPlanValue ? 'steam' : 'desktop',
+            launcher: launcher ?? 'unknown',
             fullscreen: resolveWindowMode({ env: process.env, platform: p, override }).fullscreen,
           });
         } catch (err) {

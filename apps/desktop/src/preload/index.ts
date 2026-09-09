@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
-import type { TipContext, TipDraft, TipResult } from '../shared/submission';
+import type { SubmissionApi } from '../shared/submission';
 
 // window.loadkit.benchmark.{getTarget, start, reattach, dismissResult} (Task 7). Typed against the ONE
 // `BenchmarkApi` interface (bench-types.ts) that window.d.ts's ambient declaration also
@@ -28,10 +28,12 @@ const benchmarkApi: BenchmarkApi = {
 // tsconfig.node.json, which does not include window.d.ts's `declare module '@shared/types'`
 // augmentation, so within THIS program `LoadkitApi` has no `submission` field and an inline extra
 // key on the `: LoadkitApi`-typed `baseApi` literal below would fail TypeScript's excess-property
-// check.
-const submissionApi: { context(): Promise<TipContext | null>; send(draft: TipDraft): Promise<TipResult> } = {
-  context: () => ipcRenderer.invoke('loadkit:submission:context'),
-  send: (draft) => ipcRenderer.invoke('loadkit:submission:send', draft),
+// check. Typed against the ONE `SubmissionApi` interface (shared/submission.ts) that
+// window.d.ts's ambient declaration also references, so a rename is a single type error rather
+// than a silent drift - same reasoning as `benchmarkApi`.
+const submissionApi: SubmissionApi = {
+  context: (launcher) => ipcRenderer.invoke('loadkit:submission:context', launcher),
+  send: (draft, launcher) => ipcRenderer.invoke('loadkit:submission:send', draft, launcher),
 };
 
 const baseApi: LoadkitApi = {

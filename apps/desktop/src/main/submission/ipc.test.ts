@@ -23,6 +23,32 @@ describe('registerSubmissionIpc', () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
+  // The renderer supplies the launcher (main does not know which game the panel is open on),
+  // and the reporter stamps every desktop POST `contextSource: 'observed'`. That word is only
+  // honest if main emits values from its OWN closed enum, so a string it does not recognise must
+  // become null rather than being passed through into a permanent operator row.
+  it('passes a known launcher through on BOTH channels', async () => {
+    const { handlers, ipcMain } = harness();
+    const context = vi.fn((_l: string | null) => null);
+    registerSubmissionIpc({ ipcMain: ipcMain as never, context, reporter: { send: async () => ({ ok: true }) } });
+    await handlers.get('loadkit:submission:context')!({}, 'epic');
+    expect(context).toHaveBeenLastCalledWith('epic');
+    await handlers.get('loadkit:submission:send')!({}, { kind: 'game-fix', body: 'x', gameName: null, gameSlug: null, links: [], contact: null }, 'gog');
+    expect(context).toHaveBeenLastCalledWith('gog');
+  });
+
+  it('turns a launcher it does not recognise into null, on BOTH channels', async () => {
+    const { handlers, ipcMain } = harness();
+    const context = vi.fn((_l: string | null) => null);
+    registerSubmissionIpc({ ipcMain: ipcMain as never, context, reporter: { send: async () => ({ ok: true }) } });
+    for (const bogus of ['../../etc/passwd', 'heroic', '', 42, null, undefined, { store: 'steam' }]) {
+      await handlers.get('loadkit:submission:context')!({}, bogus);
+      expect(context).toHaveBeenLastCalledWith(null);
+      await handlers.get('loadkit:submission:send')!({}, { kind: 'game-fix', body: 'x', gameName: null, gameSlug: null, links: [], contact: null }, bogus);
+      expect(context).toHaveBeenLastCalledWith(null);
+    }
+  });
+
   it('refuses a draft with an empty body without calling the network', async () => {
     const { handlers, ipcMain } = harness();
     const send = vi.fn();

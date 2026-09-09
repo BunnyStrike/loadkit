@@ -51,3 +51,32 @@ export const TIP_SENDS = [
 ] as const;
 
 export const TIP_NEVER_SENT = ['your library', 'your account', 'file paths', 'hardware ids'] as const;
+
+/** The launchers a tip can name, and the CLOSED set main validates the renderer's argument
+ *  against before it reaches a TipContext. These are exactly `InstalledGame.store`'s four values
+ *  (shared/types.ts) - the scanner that found the game is the only thing that knows which
+ *  launcher it came from, and it is locally produced, never wire data. All four satisfy the
+ *  catalog's SLUG_RE, so no catalog change is needed to accept them. */
+export const LAUNCHERS = ['steam', 'epic', 'gog', 'manual'] as const;
+export type Launcher = (typeof LAUNCHERS)[number];
+
+/** The ONE shape of window.loadkit.submission - preload/index.ts implements it and
+ *  renderer/window.d.ts declares it, both by reference, so a rename is a single type error
+ *  rather than a silent drift that only surfaces as a runtime `undefined is not a function`.
+ *  Same reasoning bench-types.ts's BenchmarkApi already documents.
+ *
+ *  Both methods take the launcher because the CONTEXT IS PER-GAME: the tip is about one game,
+ *  and `send` re-resolves the context in main rather than trusting the renderer's snapshot, so
+ *  passing it only to `context()` would discard it on the send that actually leaves the machine.
+ *  `null` means the caller has no launcher to name; main falls back to 'unknown'. */
+export interface SubmissionApi {
+  context(launcher: string | null): Promise<TipContext | null>;
+  send(draft: TipDraft, launcher: string | null): Promise<TipResult>;
+}
+
+/** Client-side caps, pinned by value to the catalog's parseSubmission (MAX_TEXT_CHARS,
+ *  MAX_LINKS in apps/loadkit-catalog/lib/submission-handlers.ts). The server refuses the WHOLE
+ *  submission when either is exceeded, so a form that does not cap them hands the user a
+ *  permanent dead end on an input they had no way to know was wrong. */
+export const MAX_TIP_BODY_CHARS = 4000;
+export const MAX_TIP_LINKS = 3;

@@ -5,7 +5,12 @@ export interface TipContextInputs {
   appVersion: string;
   platform: NodeJS.Platform;
   deviceClass: DeviceClassSlug;
-  /** Which launcher the game was discovered under: steam, heroic, lutris, prism. */
+  /** Which launcher THE GAME was discovered under - the store slug the scanner produced, one
+   *  of `steam`, `epic`, `gog`, `manual`, or `unknown` when the caller named none. Emitted
+   *  VERBATIM: an Epic game running through Heroic reports `epic`, not `heroic`, because the
+   *  store is what the scanner actually knows and a launcher shell it happens to be started
+   *  through is a guess. NOT how Loadkit itself was started - that is machine-scoped and would
+   *  make every tip about a non-Steam game wrong. */
   launcher: string;
   /** The resolved WindowMode's fullscreen flag (src/main/window.ts). */
   fullscreen: boolean;

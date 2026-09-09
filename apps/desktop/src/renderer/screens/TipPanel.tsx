@@ -1,26 +1,58 @@
 import { useEffect, useState } from 'react';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame } from '@shared/types';
 import {
-  KIND_LABELS, SUBMISSION_KINDS, TIP_PANEL_TITLE, TIP_SENDS,
+  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS, TIP_PANEL_TITLE, TIP_SENDS,
   type SubmissionKind, type TipContext, type TipDraft, type TipResult,
 } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
 
-type SendState = 'editing' | 'sending' | 'sent' | 'rate-limited' | 'failed';
+type SendState = 'editing' | 'sending' | 'sent' | 'rate-limited' | 'refused' | 'failed';
 
 // Same "no themed token for this" idiom RecipeView/GameDetails/Login already use, rather than
 // inventing a token for one screen.
 const WARN = 'text-[color:var(--danger,#ff5f6d)]';
 
 const FIELD_LABEL = 'font-display text-[0.72em] font-medium uppercase tracking-wide text-muted';
+const FIELD_HINT = 'text-[0.74em] text-muted-2';
 const FIELD_INPUT = 'focus-ring rounded-sm2 border border-line bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 ' +
   'text-[0.9em] text-fg outline-hidden transition-colors placeholder:text-muted-2 focus-within:border-line-strong';
 
-function Btn({ id, label, variant = 'secondary', disabled, onPress }: {
-  id: string; label: string; variant?: 'primary' | 'secondary'; disabled?: boolean; onPress: () => void;
+// Focus keys. Every one of these is registered by a real useFocusable below - a FocusProvider
+// value or a setFocus target that nothing registered is a dead key, which is exactly the bug
+// GameDetails' own header comment records (Norigin holds a key with no owner, every D-pad press
+// aborts, measured on the Steam Machine).
+const ROOT_KEY = 'tip-panel-root';
+const DONE_ROOT_KEY = 'tip-done-root';
+const SEND_KEY = 'tip-panel::send';
+const DONE_KEY = 'tip-panel::done';
+
+/** The catalog refuses the WHOLE submission on a link it cannot parse as http(s) (parseLinks in
+ *  apps/loadkit-catalog/lib/submission-handlers.ts), so `reddit.com/r/deadspace` typed without a
+ *  scheme costs the user everything they wrote. Checked here, mirroring that function, so the
+ *  form can say what to change instead of handing back a retry that will never work. */
+function isSendableLink(raw: string): boolean {
+  if (raw.length > 500) return false;
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/** Mirrors the catalog's EMAIL_RE closely enough to catch a typo before the server refuses the
+ *  whole tip over an optional field. Deliberately loose: rejecting a real address is worse than
+ *  letting an odd one through. */
+function looksLikeEmail(raw: string): boolean {
+  return /^[^\s@]{1,64}@[^\s@.]{1,63}(?:\.[^\s@.]{1,63}){1,4}$/.test(raw);
+}
+
+function Btn({ id, focusKey, label, variant = 'secondary', disabled, onPress }: {
+  id: string; focusKey: string; label: string;
+  variant?: 'primary' | 'secondary'; disabled?: boolean; onPress: () => void;
 }) {
-  const { ref, focused } = useFocusable({ onEnterPress: disabled ? undefined : onPress });
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: disabled ? undefined : onPress });
   return (
     <button ref={ref} type="button" data-testid={id} data-focusable="true" disabled={disabled} onClick={onPress}
       className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
@@ -29,6 +61,27 @@ function Btn({ id, label, variant = 'secondary', disabled, onPress }: {
         ${focused ? 'is-focused' : ''}`}>
       {label}
     </button>
+  );
+}
+
+/** The terminal states (sent / rate-limited). Its OWN registered root and its own mount focus,
+ *  not a bare <p> and a button: the form's root and every control it held have just unmounted,
+ *  so without this a controller user is left on a screen with no owned focus key and no way
+ *  back. Same stranded-focus fix ApplyPreviewPanel (RecipeView.tsx) already uses. */
+function TipTerminal({ message, onClose }: { message: string; onClose: () => void }) {
+  const { ref, focusKey } = useFocusable({
+    focusKey: DONE_ROOT_KEY, trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
+  });
+  useEffect(() => { setFocus(DONE_KEY); }, []);
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto max-w-lg p-5">
+        <p className="text-[0.95em] text-fg">{message}</p>
+        <div className="mt-4">
+          <Btn id="tip-done" focusKey={DONE_KEY} label="Done" onPress={onClose} />
+        </div>
+      </div>
+    </FocusProvider>
   );
 }
 
@@ -44,7 +97,13 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
   mode: 'desktop' | 'big-picture';
   onClose: () => void;
 }) {
-  const { ref, focusKey } = useFocusable({ trackChildren: true, isFocusBoundary: true });
+  // A REGISTERED root with mount focus, like every other screen. An earlier version called
+  // useFocusable with no focusKey and no forceFocus and never called setFocus, which is the
+  // exact dead-D-pad state GameDetails' header comment documents - and this panel is reachable
+  // in Game Mode today, so "pointer mode only" was never a defence.
+  const { ref, focusKey } = useFocusable({
+    focusKey: ROOT_KEY, trackChildren: true, saveLastFocusedChild: true, isFocusBoundary: true, forceFocus: true,
+  });
   const [context, setContext] = useState<TipContext | null>(null);
   const [kind, setKind] = useState<SubmissionKind>('game-fix');
   const [body, setBody] = useState('');
@@ -52,7 +111,21 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
   const [contact, setContact] = useState('');
   const [state, setState] = useState<SendState>('editing');
 
-  useEffect(() => { void window.loadkit.submission.context().then(setContext); }, []);
+  // WHICH LAUNCHER THIS GAME CAME FROM, not how Loadkit was started. Only the renderer holds the
+  // LibraryGame, so main cannot answer this; `installed.store` is produced by main's own
+  // scanners and its four values are the closed LAUNCHERS set ipc.ts validates against, so a
+  // compromised renderer cannot put an arbitrary word in an `observed` context row.
+  const launcher = entry.installed.store;
+
+  useEffect(() => {
+    // ipcRenderer.invoke REJECTS when no handler is registered (main registers these inside its
+    // whenReady block, after telemetry), so this needs the same .catch App.tsx:176/190 uses.
+    // Without one the panel renders its disclosure block with no values and logs an unhandled
+    // rejection.
+    void window.loadkit.submission.context(launcher).then(setContext).catch(() => setContext(null));
+  }, [launcher]);
+
+  useEffect(() => { setFocus(SEND_KEY); }, []);
 
   // The DISPLAY name only, and always known - never entry.installed.installDir. entry.game (the
   // catalog match) is null for a manually-added or unlisted game; installed.name still names it,
@@ -61,35 +134,52 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
   // leaves the machine are the same name, never two.
   const displayName = entry.game?.name ?? entry.installed.name;
 
+  const linkLines = links.split('\n').map((l) => l.trim()).filter(Boolean);
+  const linkProblem = linkLines.length > MAX_TIP_LINKS
+    ? `Up to ${MAX_TIP_LINKS} links. Remove ${linkLines.length - MAX_TIP_LINKS}.`
+    : linkLines.some((l) => !isSendableLink(l))
+      ? 'Every link needs to start with https:// or http://, or the whole tip is refused.'
+      : null;
+  const contactProblem = contact.trim() && !looksLikeEmail(contact.trim())
+    ? 'That does not look like an email address. Fix it or leave it empty.'
+    : null;
+  const blocked = linkProblem ?? contactProblem;
+
   async function send() {
-    if (!body.trim()) return;
+    if (!body.trim() || blocked) return;
     setState('sending');
     const draft: TipDraft = {
       kind,
       body,
-      gameName: displayName,
+      // Capped at the catalog's NAME_RE limit (120). A game name this long is a scanner artefact,
+      // not something anyone typed, and refusing the whole tip over a field the user never
+      // touched is the worst possible trade.
+      gameName: displayName.slice(0, 120),
       // GameEntry has no `slug` field - its `id` IS the catalog slug (see bench-types.ts's
       // BenchmarkTarget.gameSlug comment: AppEntry.id / GameEntry.id are both `doc.slug` on the
       // backend). Null when there is no catalog match at all.
       gameSlug: entry.game?.id ?? null,
-      links: links.split('\n').map((l) => l.trim()).filter(Boolean),
+      links: linkLines,
       contact: contact.trim() || null,
     };
-    const res: TipResult = await window.loadkit.submission.send(draft);
-    setState(res.ok ? 'sent' : res.error === 'rate-limited' ? 'rate-limited' : 'failed');
+    try {
+      const res: TipResult = await window.loadkit.submission.send(draft, launcher);
+      setState(res.ok ? 'sent'
+        : res.error === 'rate-limited' ? 'rate-limited'
+          : res.error === 'network' ? 'failed'
+            : 'refused');
+    } catch {
+      // The bridge itself rejected (no handler registered). Without this the panel sat in
+      // 'sending' forever with Send disabled, and everything the user wrote was unrecoverable.
+      setState('failed');
+    }
   }
 
-  if (state === 'sent' || state === 'rate-limited') {
-    return (
-      <div className="mx-auto max-w-lg p-5">
-        <p className="text-[0.95em] text-fg">
-          {state === 'sent' ? 'Thank you. Someone reads every one of these.' : 'You have already sent a few. Try again later.'}
-        </p>
-        <div className="mt-4">
-          <Btn id="tip-done" label="Done" onPress={onClose} />
-        </div>
-      </div>
-    );
+  if (state === 'sent') {
+    return <TipTerminal message="Thank you. Someone reads every one of these." onClose={onClose} />;
+  }
+  if (state === 'rate-limited') {
+    return <TipTerminal message="You have already sent a few. Try again later." onClose={onClose} />;
   }
 
   return (
@@ -110,25 +200,34 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
 
           <label className="flex flex-col gap-1.5">
             <span className={FIELD_LABEL}>What happened</span>
-            <textarea aria-label="What happened" rows={6} value={body}
+            {/* Hard-capped at the catalog's MAX_TEXT_CHARS. Over it, the server refuses the
+                whole submission, so an uncapped field is a way to lose a long, careful tip. */}
+            <textarea aria-label="What happened" rows={6} value={body} maxLength={MAX_TIP_BODY_CHARS}
               onChange={(e) => setBody(e.target.value)} className={FIELD_INPUT} />
+            <span className={FIELD_HINT}>{body.length} of {MAX_TIP_BODY_CHARS} characters.</span>
           </label>
 
           <label className="flex flex-col gap-1.5">
             <span className={FIELD_LABEL}>Links, one per line</span>
             <textarea aria-label="Links, one per line" rows={2} value={links}
               onChange={(e) => setLinks(e.target.value)} className={FIELD_INPUT} />
+            <span className={FIELD_HINT}>
+              Up to {MAX_TIP_LINKS}, one per line. Full URLs only, like https://example.com/thread.
+            </span>
+            {linkProblem ? <span className={`text-[0.78em] ${WARN}`}>{linkProblem}</span> : null}
           </label>
 
           <label className="flex flex-col gap-1.5">
             <span className={FIELD_LABEL}>Your email, optional</span>
             <input aria-label="Your email, optional" type="email" value={contact}
               onChange={(e) => setContact(e.target.value)} className={FIELD_INPUT} />
+            {contactProblem ? <span className={`text-[0.78em] ${WARN}`}>{contactProblem}</span> : null}
           </label>
         </div>
 
         {/* The disclosure and the payload shown as one thing: the promised list AND the values
-            actually resolved on this machine. A generic promise is what lets the two drift. */}
+            actually resolved on this machine. A generic promise is what lets the two drift, so
+            all FIVE promised context fields are named here, not four. */}
         <section className="mt-4 rounded-sm2 border border-line-strong bg-surface/60 p-3">
           <h3 className="font-display text-[0.72em] font-semibold uppercase tracking-wider text-muted">What this sends</h3>
           <ul className="mt-1.5 space-y-0.5 text-[0.82em] text-fg">
@@ -136,16 +235,31 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
           </ul>
           {context ? (
             <p className="mt-2 text-[0.78em] text-muted">
-              From this machine: Loadkit {context.appVersion}, {context.platform}, {context.deviceClass}, launched via {context.launcher}.
+              From this machine: Loadkit {context.appVersion}, {context.platform}, {context.deviceClass},
+              {' '}installed via {context.launcher}, {context.presentation} window mode.
             </p>
           ) : null}
         </section>
 
         <div className="mt-4 flex gap-3">
-          <Btn id="tip-send" label="Send" variant="primary" disabled={state === 'sending' || !body.trim()} onPress={() => void send()} />
-          <Btn id="tip-cancel" label="Cancel" onPress={onClose} />
+          <Btn id="tip-send" focusKey={SEND_KEY} label="Send" variant="primary"
+            disabled={state === 'sending' || !body.trim() || blocked !== null} onPress={() => void send()} />
+          <Btn id="tip-cancel" focusKey="tip-panel::cancel" label="Cancel" onPress={onClose} />
         </div>
-        {state === 'failed' ? <p className={`mt-3 text-[0.85em] ${WARN}`}>That did not go through. Try again.</p> : null}
+        {/* A refusal and a network failure need DIFFERENT copy: one is worth retrying unchanged
+            and the other never is. One "try again" for both is a permanent dead end. */}
+        {state === 'failed' ? (
+          <p className={`mt-3 text-[0.85em] ${WARN}`}>
+            That did not reach us. Check your connection and send it again.
+          </p>
+        ) : null}
+        {state === 'refused' ? (
+          <p className={`mt-3 text-[0.85em] ${WARN}`}>
+            The site would not accept that as written, so sending it again will not help. Check that
+            every link starts with https://, that your email address is right, and that the tip is
+            under {MAX_TIP_BODY_CHARS} characters.
+          </p>
+        ) : null}
       </div>
     </FocusProvider>
   );

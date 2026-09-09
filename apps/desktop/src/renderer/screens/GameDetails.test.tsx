@@ -3,6 +3,7 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
+import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
 
 // Real focus system, same as every other screen test in this suite — useFocusable() throws if
@@ -202,5 +203,50 @@ describe('GameDetails', () => {
     render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={onBack} />);
     fireEvent.click(screen.getByText('Back'));
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  // The tip entry point (LOAD user-submissions Task 10). The headline behaviour is that it does
+  // NOT depend on recipe count: a game with nothing on it is exactly the one a user is most
+  // likely to be asking about, and the tip button is the reason that screen is worth opening.
+  describe('the tip button', () => {
+    const stubSubmission = () => {
+      const send = vi.fn(async () => ({ ok: true }));
+      (window as any).loadkit.submission = { context: vi.fn(async () => null), send };
+      return send;
+    };
+
+    it('renders with no recipes at all', () => {
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+    });
+
+    it('renders with recipes, and with no Play either', () => {
+      const { unmount } = render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+      unmount();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+    });
+
+    it('opens the tip form on the game it was pressed from, and closes back to the screen', async () => {
+      stubSubmission();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('game-details-tip'));
+      expect(await screen.findByText(/About Dead Space 2/)).toBeTruthy();
+      // The panel replaces this screen's content rather than layering over it.
+      expect(screen.queryByText('Back')).toBeNull();
+      fireEvent.click(screen.getByTestId('tip-cancel'));
+      await waitFor(() => expect(screen.getByText('Back')).toBeTruthy());
+    });
+
+    // The panel is on the details screen of ONE game, so the launcher it reports is that game's
+    // store - never how Loadkit itself was started.
+    it('asks main for the context of the launcher THIS game came from', async () => {
+      stubSubmission();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('game-details-tip'));
+      await waitFor(() => expect((window as any).loadkit.submission.context).toHaveBeenCalledWith('steam'));
+    });
   });
 });

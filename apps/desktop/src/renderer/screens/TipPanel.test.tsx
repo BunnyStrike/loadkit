@@ -8,13 +8,32 @@ import { TIP_SENDS } from '@shared/submission';
 // requirement as RecipeView.test.tsx/UsageReport.test.tsx, must run before any render() below.
 init({ debug: false, visualDebug: false });
 
-const entry = { installed: { store: 'steam', appId: '47780', installDir: '/home/deck/games/ds2' }, game: { slug: 'dead-space-2', name: 'Dead Space 2' } } as never;
-const ctx = { appVersion: '0.1.37', platform: 'linux', deviceClass: 'steam-machine', launcher: 'steam', presentation: 'desktop' };
+// `game.id` IS the catalog slug - GameEntry has no `slug` field (see bench-types.ts's
+// BenchmarkTarget.gameSlug comment). The earlier fixture carried `slug:` behind `as never`, so
+// gameSlug would have passed whichever field the component read; the tests below assert it.
+const entry = {
+  installed: { store: 'steam', appId: '47780', name: 'Dead Space 2', installDir: '/home/deck/games/ds2' },
+  game: { id: 'dead-space-2', name: 'Dead Space 2' },
+} as never;
+const epicEntry = {
+  installed: { store: 'epic', appId: 'abc', name: 'Alan Wake', installDir: '/home/deck/games/aw' },
+  game: { id: 'alan-wake', name: 'Alan Wake' },
+} as never;
 
-function stubBridge(send = vi.fn(async () => ({ ok: true }))) {
-  (window as never as Record<string, unknown>).loadkit = { submission: { context: async () => ctx, send } };
-  return send;
+const ctx = (over: Record<string, string> = {}) => ({
+  appVersion: '0.1.37', platform: 'linux', deviceClass: 'steam-machine',
+  launcher: 'steam', presentation: 'desktop', ...over,
+});
+
+function stubBridge(send: unknown = vi.fn(async () => ({ ok: true })), context?: unknown) {
+  const ctxFn = context ?? vi.fn(async (launcher: string | null) => ctx({ launcher: launcher ?? 'unknown' }));
+  (window as never as Record<string, unknown>).loadkit = { submission: { context: ctxFn, send } };
+  return { send: send as ReturnType<typeof vi.fn>, context: ctxFn as ReturnType<typeof vi.fn> };
 }
+
+const typeBody = async (text = 'Disable esync.') => {
+  fireEvent.change(await screen.findByRole('textbox', { name: /what happened/i }), { target: { value: text } });
+};
 
 describe('TipPanel (pointer mode)', () => {
   it('shows every disclosed field before anything is sent', async () => {
@@ -23,32 +42,163 @@ describe('TipPanel (pointer mode)', () => {
     for (const line of TIP_SENDS) expect(await screen.findByText(new RegExp(line.slice(0, 20), 'i'))).toBeTruthy();
   });
 
+  // All FIVE context fields, not four. The block exists so the claim and the payload are
+  // visibly the same thing; TIP_SENDS promises window mode, and `presentation` is in the
+  // payload, so leaving it off the screen is exactly the drift the block is there to prevent.
   it('shows the real context values, not a generic promise', async () => {
     stubBridge();
     render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
     expect(await screen.findByText(/steam-machine/)).toBeTruthy();
     expect(await screen.findByText(/0\.1\.37/)).toBeTruthy();
+    expect(await screen.findByText(/linux/)).toBeTruthy();
+    expect(await screen.findByText(/installed via steam/)).toBeTruthy();
+    expect(await screen.findByText(/desktop window mode/)).toBeTruthy();
   });
 
-  it('never displays the install directory', async () => {
-    stubBridge();
+  // `launcher` is PER-GAME. An earlier version wired it to how LOADKIT was launched, which made
+  // every non-Linux tip say 'desktop' (not a launcher) and every Epic tip from a Steam-launched
+  // Loadkit say 'steam'. Both pass the server's SLUG_RE, so nothing would ever have caught it.
+  it('names the launcher THIS GAME came from, on screen and in the draft', async () => {
+    const { send, context } = stubBridge();
+    render(<TipPanel entry={epicEntry} mode="desktop" onClose={() => {}} />);
+    await waitFor(() => expect(context).toHaveBeenCalledWith('epic'));
+    expect(await screen.findByText(/installed via epic/)).toBeTruthy();
+    await typeBody();
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    expect(send).toHaveBeenCalledWith(expect.anything(), 'epic');
+  });
+
+  // The brief's requirement was "never render NOR ENTER A DRAFT" - the screen check alone would
+  // pass on a component that quietly shipped the path to a permanent operator table.
+  it('never displays the install directory, and never puts it in the draft', async () => {
+    const { send } = stubBridge();
     const { container } = render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
     await screen.findByText(/steam-machine/);
     expect(container.textContent).not.toContain('/home/deck');
+    await typeBody();
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(send).toHaveBeenCalled());
+    const draft = send.mock.calls[0][0];
+    expect(draft).toEqual(expect.objectContaining({ gameName: 'Dead Space 2', gameSlug: 'dead-space-2' }));
+    expect(JSON.stringify(draft)).not.toContain('/home/deck');
   });
 
   it('will not send an empty tip', async () => {
-    const send = stubBridge();
+    const { send } = stubBridge();
     render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
     fireEvent.click(await screen.findByRole('button', { name: /send/i }));
     expect(send).not.toHaveBeenCalled();
   });
 
   it('tells the user to wait when rate limited', async () => {
-    stubBridge(vi.fn(async () => ({ ok: false, error: 'rate-limited' })));
+    const { send } = stubBridge(vi.fn(async () => ({ ok: false, error: 'rate-limited' })));
     render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
-    fireEvent.change(await screen.findByRole('textbox', { name: /what happened/i }), { target: { value: 'Disable esync.' } });
+    await typeBody();
     fireEvent.click(screen.getByRole('button', { name: /send/i }));
     await waitFor(() => expect(screen.getByText(/already sent a few/i)).toBeTruthy());
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  // The reporter never throws, but ipcRenderer.invoke REJECTS when no handler is registered
+  // (main registers these inside whenReady, after telemetry). Without a catch the panel sat in
+  // 'sending' forever with Send disabled and nothing on screen: the typed prose was gone.
+  it('recovers when the bridge itself rejects, instead of stranding the panel in sending', async () => {
+    stubBridge(vi.fn(async () => { throw new Error('No handler registered'); }));
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    await typeBody();
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByText(/check your connection/i)).toBeTruthy());
+    expect((screen.getByRole('button', { name: /send/i }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('renders even when the context call rejects', async () => {
+    stubBridge(vi.fn(async () => ({ ok: true })), vi.fn(async () => { throw new Error('No handler registered'); }));
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    expect(await screen.findByRole('button', { name: /send/i })).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText(/From this machine/)).toBeNull());
+  });
+
+  // A refusal and a network failure are not the same event: retrying one unchanged works, and
+  // retrying the other never will. One "try again" for both is a permanent dead end.
+  it('distinguishes a refusal from a network failure', async () => {
+    stubBridge(vi.fn(async () => ({ ok: false, error: 'refused' })));
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    await typeBody();
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByText(/sending it again will not help/i)).toBeTruthy());
+    expect(screen.queryByText(/check your connection/i)).toBeNull();
+  });
+
+  describe('inputs the server would refuse whole', () => {
+    it('caps the body at the length the catalog accepts', async () => {
+      stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      const box = await screen.findByRole('textbox', { name: /what happened/i });
+      expect(box.getAttribute('maxlength')).toBe('4000');
+    });
+
+    it('blocks a link with no scheme and says what to change, before anything is sent', async () => {
+      const { send } = stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await typeBody();
+      fireEvent.change(screen.getByRole('textbox', { name: /links/i }), { target: { value: 'reddit.com/r/deadspace' } });
+      expect(screen.getByText(/whole tip is refused/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /send/i }));
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('accepts a proper https link', async () => {
+      const { send } = stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await typeBody();
+      fireEvent.change(screen.getByRole('textbox', { name: /links/i }), { target: { value: 'https://reddit.com/r/deadspace' } });
+      fireEvent.click(screen.getByRole('button', { name: /send/i }));
+      await waitFor(() => expect(send).toHaveBeenCalled());
+      expect(send.mock.calls[0][0].links).toEqual(['https://reddit.com/r/deadspace']);
+    });
+
+    it('caps the link count at three', async () => {
+      const { send } = stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await typeBody();
+      fireEvent.change(screen.getByRole('textbox', { name: /links/i }),
+        { target: { value: ['a', 'b', 'c', 'd'].map((s) => `https://example.com/${s}`).join('\n') } });
+      expect(screen.getByText(/Up to 3 links/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /send/i }));
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('blocks an email the server would refuse the whole tip over', async () => {
+      const { send } = stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await typeBody();
+      fireEvent.change(screen.getByRole('textbox', { name: /your email/i }), { target: { value: 'not an address' } });
+      expect(screen.getByText(/does not look like an email/i)).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: /send/i }));
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
+  // A panel that opens with nothing focused is a dead D-pad, and a terminal state with no root
+  // is a dead end with no way back - the exact failure GameDetails' own header comment records
+  // from the Steam Machine.
+  describe('focus', () => {
+    const focusedEl = () => document.querySelector('.is-focused');
+
+    it('focuses a control on mount', async () => {
+      stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+    });
+
+    it('focuses Done once the tip is sent, so the controller is not stranded', async () => {
+      stubBridge();
+      render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+      await typeBody();
+      fireEvent.click(screen.getByRole('button', { name: /send/i }));
+      await screen.findByText(/Someone reads every one/i);
+      await waitFor(() => expect(focusedEl()?.textContent).toBe('Done'));
+    });
   });
 });
