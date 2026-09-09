@@ -250,3 +250,56 @@ describe('GameDetails', () => {
     });
   });
 });
+
+describe('GameDetails tabs', () => {
+  // A game with no catalog match has no benchmark target, so it has exactly one panel — and a
+  // one-tab strip is a label pretending to be a control. This is the common case for anything
+  // Loadkit has not catalogued, so it is the default, not an edge case.
+  const uncatalogued = (recipes: RecipeEntry[]): LibraryGame => ({ ...game(recipes), game: null });
+
+  it('shows no tab strip for a game Loadkit has no catalog entry for', () => {
+    render(<GameDetails entry={uncatalogued([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    // ...and its fixes are still on screen, not hidden behind a tab that does not exist.
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  it('offers Fixes & Mods and Benchmark once there IS a catalog entry', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & Mods', 'Benchmark']);
+    expect(screen.getByRole('tab', { name: 'Fixes & Mods' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('opens on the fixes panel, because that is what this screen has always been', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  it('swaps the panel when another tab is chosen, and swaps back', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    expect(screen.queryByText('Recipe a')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Benchmark' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  // The header is the page's identity, not a panel — it must survive a tab change, the way
+  // Steam keeps the hero and Play button above its own tabs.
+  it('keeps the game header and Play button across tab changes', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    expect(screen.getByText('Dead Space 2')).toBeInTheDocument();
+    expect(screen.getByText('Play')).toBeInTheDocument();
+  });
+
+  // The defect class this screen has produced twice. A tab that is not rendered must not leave
+  // a focusable behind, or the D-pad dies on exactly the screen the operator tests.
+  it('leaves no node-less focusable behind after switching tabs', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+});

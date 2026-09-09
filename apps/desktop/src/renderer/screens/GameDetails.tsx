@@ -4,6 +4,11 @@ import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
+import { useAtomValue } from 'jotai';
+import { platformAtom } from '../input/inputMode';
+import type { BenchmarkTarget } from '@shared/bench-types';
+import { TabStrip, type TabDef } from '../components/TabStrip';
+import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { CoverArt } from '../components/CoverArt';
 import { TipPanel } from './TipPanel';
@@ -127,6 +132,32 @@ function Section({
  *  This screen exists because there was nowhere to look. `GameTile.openDetails()` opened a
  *  recipe directly at one, expanded an inline picker at more than one, and `return`ed at zero —
  *  a dead affordance on exactly the games a user is most likely to be asking about. */
+/**
+ * Play, as its own component so its `useFocusable` and its DOM element are created and
+ * destroyed together.
+ *
+ * It used to be a hook called unconditionally beside a button rendered only `{onLaunch ? … }`.
+ * With no `onLaunch` — every caller that cannot launch — Norigin held a focusable named
+ * `game-details::play` whose node was null: layout (0,0), which sits "above" and "left of"
+ * every real element, so UP or LEFT from anywhere on this screen could land on nothing and the
+ * selector would vanish. That is the 0.1.23 defect (164 node-less focusables) in miniature, and
+ * `GameDetails.test.tsx` asserts `nodelessFocusableKeys()` is empty precisely to catch it.
+ */
+function PlayButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::play', onEnterPress: onPress });
+  return (
+    <button
+      ref={ref as React.RefObject<HTMLButtonElement>}
+      type="button"
+      data-focusable="true"
+      onClick={onPress}
+      className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+    >
+      Play
+    </button>
+  );
+}
+
 export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
@@ -139,6 +170,18 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
   mode?: 'desktop' | 'big-picture';
 }) {
   const { installed, game } = entry;
+  // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
+  // been — so it is the default and the fallback when a tab disappears.
+  const [tab, setTab] = useState<'fixes' | 'bench'>('fixes');
+  const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
+  const os = useAtomValue(platformAtom).os;
+  // Benchmarking needs a CATALOG id to look a target up by (see BenchmarkAffordance), and most
+  // installed games have no catalog match. So the second tab exists only when that match does,
+  // and TabStrip renders nothing at all when it does not — see its `tabs.length < 2` guard.
+  const tabs: TabDef[] = game
+    ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'bench', label: 'Benchmark' }]
+    : [{ id: 'fixes', label: 'Fixes & Mods' }];
+  const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
   const ctx: RecipeCtx = {
     installDir: installed.installDir,
     // The SAME `store:appId` composite the tile and the apply journal already use — not a third
@@ -179,10 +222,6 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
   }, [recipes.map((r) => r.id).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const launch = useCallback(() => onLaunch?.(entry), [onLaunch, entry]);
-  const { ref: playRef, focused: playFocused } = useFocusable({
-    focusKey: 'game-details::play',
-    onEnterPress: launch,
-  });
   const { ref: backRef, focused: backFocused } = useFocusable({
     focusKey: 'game-details::back',
     onEnterPress: onBack,
@@ -248,17 +287,7 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
                 one they are about to change. */}
             <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
             <div className="mt-2.5 flex gap-2">
-              {onLaunch ? (
-                <button
-                  ref={playRef as React.RefObject<HTMLButtonElement>}
-                  type="button"
-                  data-focusable="true"
-                  onClick={launch}
-                  className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
-                >
-                  Play
-                </button>
-              ) : null}
+              {onLaunch ? <PlayButton onPress={launch} /> : null}
               {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
               <button
                 ref={tipRef as React.RefObject<HTMLButtonElement>}
@@ -274,27 +303,49 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
           </div>
         </header>
 
-        <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
-          onOpenRecipe={onOpenRecipe} status={status} />
-        <Section title="Mods" recipes={mods} ctx={ctx}
-          onOpenRecipe={onOpenRecipe} status={status} />
+        {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
+            the same split Steam uses, where the hero and Play button sit above its own tabs. */}
+        <TabStrip tabs={tabs} active={showing} onSelect={(id) => setTab(id as 'fixes' | 'bench')} />
 
-        {unknown.length > 0 ? (
-          <section className="mt-5">
-            <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Not supported by this version</h2>
-            <ul className="mt-2 space-y-1.5">
-              {unknown.map((r) => <UnknownCategoryRow key={r.id} recipe={r} />)}
-            </ul>
-          </section>
+        {showing === 'fixes' ? (
+          <>
+            <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
+              onOpenRecipe={onOpenRecipe} status={status} />
+            <Section title="Mods" recipes={mods} ctx={ctx}
+              onOpenRecipe={onOpenRecipe} status={status} />
+
+            {unknown.length > 0 ? (
+              <section className="mt-5">
+                <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Not supported by this version</h2>
+                <ul className="mt-2 space-y-1.5">
+                  {unknown.map((r) => <UnknownCategoryRow key={r.id} recipe={r} />)}
+                </ul>
+              </section>
+            ) : null}
+
+            {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
+                makes it read as an answer to the question the user asked, rather than as a
+                failure to load something. */}
+            {recipes.length === 0 ? (
+              <p className="mt-6 text-[0.88em] text-muted">
+                Loadkit has no fixes, patches or mods for {installed.name} yet.
+              </p>
+            ) : null}
+          </>
         ) : null}
 
-        {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game makes
-            it read as an answer to the question the user asked, rather than as a failure to
-            load something. */}
-        {recipes.length === 0 ? (
-          <p className="mt-6 text-[0.88em] text-muted">
-            Loadkit has no fixes, patches or mods for {installed.name} yet.
-          </p>
+        {/* `game` is non-null whenever this tab is reachable — the tabs array is built from it.
+            Benchmarking an INSTALLED game is what this affordance is for; it has until now only
+            been reachable from the catalog page, which cannot know whether you own the game. */}
+        {showing === 'bench' && game ? (
+          benchTarget ? (
+            <Benchmark target={benchTarget} gameName={installed.name}
+              onBack={() => setBenchTarget(null)} />
+          ) : (
+            <div className="mt-5">
+              <BenchmarkAffordance gameSlug={game.id} os={os} onStart={setBenchTarget} />
+            </div>
+          )
         ) : null}
       </div>
     </FocusProvider>
