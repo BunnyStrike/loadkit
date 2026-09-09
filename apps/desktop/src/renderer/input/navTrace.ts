@@ -67,13 +67,43 @@ export class NavTrace {
     this.push({ kind: 'route', route: name });
   }
 
+  /** The most recent intent entry whose `focusAfter` has not been filled in yet. Held so the
+   *  NEXT press can settle it — see `settlePending`. */
+  private pending: NavTraceEntry | null = null;
+
+  /**
+   * Fills in a still-pending entry's outcome with the focus as it stands RIGHT NOW.
+   *
+   * Called from two places: the settle timer (the last press of a run), and the arrival of the
+   * next intent (every other press). The second is what makes the trail readable — measured on
+   * a Steam Machine, consecutive D-pad presses arrive 192–288ms apart while FOCUS_SETTLE_MS is
+   * 350, so waiting for the timer sampled `focusAfter` only AFTER the next press had already
+   * moved focus. Every row in a fast run described a state one or two presses into the future,
+   * which is why the trail showed chains that cannot happen (before=2058 → after=2063 followed
+   * by before=2062 → after=2067).
+   *
+   * Idempotent: an entry that already settled on its own timer is left alone, so a later press
+   * can never rewrite an honestly-recorded outcome.
+   */
+  private settlePending(): void {
+    const entry = this.pending;
+    if (!entry) return;
+    this.pending = null;
+    entry.focusAfter = this.current();
+    entry.ringAfter = this.deps.ringVisible();
+    this.emit();
+  }
+
   recordIntent(intent: NavIntent): void {
+    // Settle the PREVIOUS press against the focus this one is starting from, before this press
+    // gets a chance to move it.
+    this.settlePending();
     this.intents += 1;
     const entry = this.push({ kind: 'intent', intent });
+    this.pending = entry;
     this.deps.setTimeout(() => {
-      entry.focusAfter = this.current();
-      entry.ringAfter = this.deps.ringVisible();
-      this.emit();
+      if (this.pending !== entry) return; // already settled by the next press
+      this.settlePending();
     }, FOCUS_SETTLE_MS);
   }
 

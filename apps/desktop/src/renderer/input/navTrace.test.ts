@@ -198,3 +198,43 @@ describe('isFocusRingVisible', () => {
     document.body.innerHTML = '';
   });
 });
+
+describe('focusAfter settles before the next press, not 350ms later', () => {
+  // MEASURED ON A STEAM MACHINE (0.1.41 snapshot, 2026-09-08): consecutive D-pad presses came
+  // 192–288ms apart — every gap SHORTER than FOCUS_SETTLE_MS (350). So each row's `focusAfter`
+  // was sampled only after the NEXT press had already moved focus, and the trail showed
+  // impossible interleaved chains (before=2058 → after=2063, then before=2062 → after=2067).
+  //
+  // That makes the after-column unreadable during exactly the fast D-pad run where the reported
+  // "goes down and then springs back up" happens — the trail could not show the bug even if it
+  // were there. Finalising the pending entry as soon as the next intent arrives makes each row
+  // mean "where focus ended up BEFORE the next press", which is the question being asked of it.
+  it('finalises the previous entry when the next intent arrives inside the settle window', () => {
+    const { trace, state } = harness({ focus: 'a', existing: ['a', 'b', 'c'], ring: true });
+    trace.recordIntent('down');
+    state.focus = 'b';            // the press landed
+    trace.recordIntent('down');   // next press, BEFORE the 350ms timer has run
+    state.focus = 'c';
+
+    expect(trace.list()[0]).toMatchObject({ focusAfter: 'b' }); // not 'c'
+  });
+
+  it('does not overwrite an entry that already settled on its own timer', () => {
+    const { trace, state, runTimers } = harness({ focus: 'a', existing: ['a', 'b', 'c'], ring: true });
+    trace.recordIntent('down');
+    state.focus = 'b';
+    runTimers();                  // settles honestly as 'b'
+    state.focus = 'c';
+    trace.recordIntent('down');   // a later press must not rewrite it
+
+    expect(trace.list()[0]).toMatchObject({ focusAfter: 'b' });
+  });
+
+  it('still settles the LAST press of a run through the timer', () => {
+    const { trace, state, runTimers } = harness({ focus: 'a', existing: ['a', 'b'], ring: true });
+    trace.recordIntent('down');
+    state.focus = 'b';
+    runTimers();
+    expect(trace.list()[0]).toMatchObject({ focusAfter: 'b' });
+  });
+});
