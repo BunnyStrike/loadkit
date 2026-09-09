@@ -29,6 +29,8 @@ const DONE_ROOT_KEY = 'tip-done-root';
 const SEND_KEY = 'tip-panel::send';
 const DONE_KEY = 'tip-panel::done';
 const QR_CLOSE_KEY = 'tip-panel::qr-close';
+const RESOLVING_ROOT_KEY = 'tip-resolving-root';
+const RESOLVING_CLOSE_KEY = 'tip-panel::resolving-close';
 
 /** The catalog refuses the WHOLE submission on a link it cannot parse as http(s) (parseLinks in
  *  apps/loadkit-catalog/lib/submission-handlers.ts), so `reddit.com/r/deadspace` typed without a
@@ -88,12 +90,44 @@ function TipTerminal({ message, onClose }: { message: string; onClose: () => voi
   );
 }
 
-/** The tip form on the game details screen (LOAD user-submissions Task 10 / Task 11). Two
- *  branches: pointer mode renders the form below; a controller session (Game Mode) renders a QR
- *  handoff to `getloadkit.com/tip/` instead, via tipHandoffUrl from shared/tip-url.ts - typing a
- *  paragraph on VirtualKeyboard's three rows of lowercase letters is not realistic. Which branch
- *  renders is decided by `context.presentation` (the resolved, authoritative signal), falling
- *  back to the `mode` prop only until that context finishes its async fetch.
+/** Neutral state while `submission.context(...)` is still in flight. No text inputs and no Send
+ *  button - nothing that could take focus and then vanish a moment later when the branch below
+ *  resolves. Its own registered root and its own mount focus, same reasoning as TipTerminal
+ *  above: the branch that renders next (pointer form or QR handoff) owns a completely different
+ *  focus key, so a leaf focused here would be left owning nothing the instant context resolves.
+ *
+ *  This state is the fix for the finding that the OLD null-context fallback rendered the pointer
+ *  form (`context?.presentation ?? mode` with `mode` hard-coded 'desktop' by the only real
+ *  caller) and focused SEND_KEY - which then vanished under the controller's thumb the moment
+ *  context resolved to big-picture a moment later. That is the exact shape of the Norigin
+ *  dead-focus-key bug this file already documents (see ROOT_KEY's comment): flashing a text form
+ *  at a controller user and moving focus out from under them. */
+function TipResolving({ onClose }: { onClose: () => void }) {
+  const { ref, focusKey } = useFocusable({
+    focusKey: RESOLVING_ROOT_KEY, trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
+  });
+  useEffect(() => { setFocus(RESOLVING_CLOSE_KEY); }, []);
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto max-w-lg p-5">
+        <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
+        <p className="mt-2 text-[0.9em] text-fg">One moment.</p>
+        <div className="mt-5">
+          <Btn id="tip-resolving-close" focusKey={RESOLVING_CLOSE_KEY} label="Close" onPress={onClose} />
+        </div>
+      </div>
+    </FocusProvider>
+  );
+}
+
+/** The tip form on the game details screen (LOAD user-submissions Task 10 / Task 11). Three
+ *  states: a brief neutral "resolving" state (TipResolving above) while the async context fetch
+ *  is in flight; then, once it resolves, either the pointer-mode form below or a controller
+ *  session's (Game Mode) QR handoff to `getloadkit.com/tip/`, via tipHandoffUrl from
+ *  shared/tip-url.ts - typing a paragraph on VirtualKeyboard's three rows of lowercase letters is
+ *  not realistic. Which of the latter two renders is decided by `context.presentation` (the
+ *  resolved, authoritative signal) - see the `isBigPicture` comment below for the one remaining,
+ *  currently-inert, case where `mode` still matters.
  *
  *  A submission is evidence, never a recipe - nothing here reads or writes applicableRecipes,
  *  recipeApplyStatus, verifiedOn or published. */
@@ -119,6 +153,13 @@ export function TipPanel({ entry, mode, onClose }: {
   // (rather than deriving it inline) because QRCode.toDataURL is async - the render that decides
   // to show the QR block and the render that actually has the image are not the same one.
   const [qr, setQr] = useState<string | null>(null);
+  // Distinct from `context === null`: that also covers the settled-but-failed case (the bridge
+  // call rejected, so `.catch` below sets context to null permanently) which is NOT the transient
+  // in-flight window this exists to catch - a permanently failed fetch has to fall back to `mode`
+  // and render something usable (see the "renders even when the context call rejects" test),
+  // never sit on TipResolving forever with no way to reach the real form. Flips true exactly once,
+  // in the effect's `.finally` below, regardless of whether the fetch resolved or rejected.
+  const [contextSettled, setContextSettled] = useState(false);
 
   // WHICH LAUNCHER THIS GAME CAME FROM, not how Loadkit was started. Only the renderer holds the
   // LibraryGame, so main cannot answer this; `installed.store` is produced by main's own
@@ -130,8 +171,10 @@ export function TipPanel({ entry, mode, onClose }: {
     // ipcRenderer.invoke REJECTS when no handler is registered (main registers these inside its
     // whenReady block, after telemetry), so this needs the same .catch App.tsx:176/190 uses.
     // Without one the panel renders its disclosure block with no values and logs an unhandled
-    // rejection.
-    void window.loadkit.submission.context(launcher).then(setContext).catch(() => setContext(null));
+    // rejection. `.finally` marks the fetch settled either way - see contextSettled's own comment
+    // for why that has to be tracked separately from `context` itself.
+    void window.loadkit.submission.context(launcher).then(setContext).catch(() => setContext(null))
+      .finally(() => setContextSettled(true));
   }, [launcher]);
 
   // The DISPLAY name only, and always known - never entry.installed.installDir. entry.game (the
@@ -141,14 +184,28 @@ export function TipPanel({ entry, mode, onClose }: {
   // leaves the machine are the same name, never two.
   const displayName = entry.game?.name ?? entry.installed.name;
 
-  // Which branch to render: `context.presentation`, not the `mode` prop. `presentation` is what
+  // True for exactly the transient window this fix targets: the IPC round trip is still in
+  // flight. False the instant it settles, whether that settling produced a real context or (on a
+  // rejected bridge call) null - see contextSettled's own comment. Drives the early return below
+  // that renders TipResolving instead of either real branch.
+  const isResolving = !contextSettled;
+
+  // Which branch to render, once context has settled (the transient in-flight window before that
+  // is handled entirely by the early `isResolving` return below, which renders TipResolving
+  // instead of either branch - see its own doc comment for the bug that fix addresses):
+  // `context.presentation` when the fetch actually produced a context, falling back to `mode`
+  // only for the settled-but-failed case (the bridge call rejected, so `context` is permanently
+  // null - see the "renders even when the context call rejects" test). `presentation` is what
   // main resolved via resolveWindowMode(...).fullscreen and is the same value that goes into both
   // the QR payload and TIP_SENDS' own "window mode" disclosure line, so branching on it makes it
-  // impossible for the rendered branch and the disclosed presentation to disagree. `mode` is NOT
-  // wired by any caller today - App.tsx renders <GameDetails> with no `mode` prop at all, so it is
-  // hard-coded 'desktop' for every user - so branching on the prop would make this whole QR branch
-  // dead code on the one device it exists for. `mode` is only a fallback for the render before the
-  // async context fetch below resolves.
+  // impossible for the rendered branch and the disclosed presentation to disagree.
+  //
+  // `mode` PROP STATUS: no longer read for the transient in-flight window (TipResolving owns
+  // that now - see its doc comment for why the old `?? mode` fallback was the bug). It is still
+  // read here, but only as the last-resort fallback after a permanently failed context fetch -
+  // App.tsx renders <GameDetails> with no `mode` prop at all, so that fallback is hard-coded
+  // 'desktop' for every real caller today. The prop stays on the signature (Task 10's tests and
+  // this component's existing callers pass it) and still has this one real use.
   const isBigPicture = (context?.presentation ?? mode) === 'big-picture';
 
   // The handoff URL, built from the DISPLAY name only - never entry.installed.installDir. `id` IS
@@ -165,10 +222,25 @@ export function TipPanel({ entry, mode, onClose }: {
     void QRCode.toDataURL(handoff).then(setQr);
   }, [handoff]);
 
-  // Targets whichever leaf is actually on screen. Runs again if `isBigPicture` flips (context
-  // resolving after the desktop-mode fallback already rendered), so focus never lands on a key
-  // that belongs to the branch that is no longer showing.
-  useEffect(() => { setFocus(isBigPicture ? QR_CLOSE_KEY : SEND_KEY); }, [isBigPicture]);
+  // Targets whichever leaf is actually on screen, but ONLY once context has resolved - while it
+  // is still null, TipResolving is what's rendered (via the early return below) and it owns its
+  // own mount-focus effect targeting RESOLVING_CLOSE_KEY. Without this guard, this effect still
+  // runs on that first render (all hooks in this component run every render, regardless of which
+  // branch below ends up returned) and would call setFocus(SEND_KEY) while the pointer form isn't
+  // even mounted - a dead-key call on an unregistered leaf, the exact bug class this file exists
+  // to avoid. Depending on `isResolving` (not just `isBigPicture`) makes this re-run the instant
+  // context resolves, so focus never lands on a key that belongs to a branch that isn't showing.
+  useEffect(() => {
+    if (isResolving) return;
+    setFocus(isBigPicture ? QR_CLOSE_KEY : SEND_KEY);
+  }, [isResolving, isBigPicture]);
+
+  // Neither branch below, while the context fetch is still in flight. THE FIX for the finding
+  // that the null-context fallback used to render the pointer form on every real Game Mode
+  // session (see TipResolving's own doc comment for the full failure mode).
+  if (isResolving) {
+    return <TipResolving onClose={onClose} />;
+  }
 
   const linkLines = links.split('\n').map((l) => l.trim()).filter(Boolean);
   const linkProblem = linkLines.length > MAX_TIP_LINKS

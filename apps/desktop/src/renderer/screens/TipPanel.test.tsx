@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { TipPanel } from './TipPanel';
-import { TIP_HANDOFF_BODY, TIP_SENDS } from '@shared/submission';
+import { TIP_SENDS } from '@shared/submission';
 
 // Every useFocusable call in this tree needs SpatialNavigation initialized first - same
 // requirement as RecipeView.test.tsx/UsageReport.test.tsx, must run before any render() below.
@@ -244,15 +244,34 @@ describe('TipPanel (big picture)', () => {
     expect(shown).not.toContain('home');
   });
 
-  // The context fetch is async (an ipcRenderer.invoke round trip). Before it resolves, `mode` is
-  // the only signal TipPanel has - this is the one legitimate use of the prop.
-  it('falls back to the mode prop while context has not resolved yet', async () => {
+  // Replaces a prior version of this test that passed mode="big-picture" - a value NO production
+  // path ever passes (App.tsx renders <GameDetails> with no `mode` prop at all, so it is
+  // hard-coded 'desktop' for every real caller). That version asserted the QR branch rendered
+  // immediately from the `mode` fallback while context was in flight, which is exactly the bug
+  // this fix removes: on a real device the null-context window used to render the POINTER form
+  // (mode="desktop" is real, mode="big-picture" is not), textareas and all, focus SEND_KEY, and
+  // then rip focus out from under a controller user the instant context resolved a moment later.
+  // This test uses the real production `mode` value and asserts neither branch flashes.
+  it('shows neither branch while context is still in flight, so the pointer form never flashes', async () => {
     stubBridge(undefined, vi.fn(() => new Promise(() => { /* never resolves in this test */ })));
-    render(<TipPanel entry={entry} mode="big-picture" onClose={() => {}} />);
-    expect(screen.getByText(TIP_HANDOFF_BODY)).toBeTruthy();
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    expect(screen.getByText('One moment.')).toBeTruthy();
     expect(screen.queryAllByRole('textbox')).toHaveLength(0);
-    // Even under the fallback, mount focus still lands on a real registered leaf.
+    expect(screen.queryByRole('button', { name: /send/i })).toBeNull();
+    // Not the QR branch either - the URL/QR payload needs a resolved context.
+    expect(screen.queryByTestId('tip-handoff-url')).toBeNull();
+  });
+
+  // A controller user must never be trapped, including during this brief resolving window - the
+  // whole point of giving the neutral state its own registered root and mount focus (see
+  // TipResolving's doc comment), rather than a bare, unfocusable placeholder.
+  it('gives the resolving state a focusable escape, so a controller user is never trapped', async () => {
+    const onClose = vi.fn();
+    stubBridge(undefined, vi.fn(() => new Promise(() => { /* never resolves in this test */ })));
+    render(<TipPanel entry={entry} mode="desktop" onClose={onClose} />);
     await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Close'));
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   // A screen a controller user cannot escape is worse than no screen - same reasoning as the
