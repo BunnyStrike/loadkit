@@ -1,3 +1,4 @@
+import { dirname, resolve, sep } from 'node:path';
 import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
@@ -48,6 +49,10 @@ export interface RevertDeps {
   writeFileBytes: (p: string, b: Buffer) => void;
   /** Same idempotent-on-missing contract as `ApplyDeps.deleteFile` — see its doc comment. */
   deleteFile: (p: string) => void;
+  /** Remove a directory ONLY if it is empty; a no-op otherwise and when it does not exist. Used
+   *  to clean up directories an `archive` apply created (see pruneEmptyDirs). Never recursive —
+   *  the caller decides, one level at a time, so a directory that still holds anything survives. */
+  removeDirIfEmpty?: (p: string) => void;
   journal: JournalDeps;
 }
 
@@ -190,6 +195,42 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
   return { ok: true, appliedCount: planned.length, manualCount: manual.length };
 }
 
+/** Directories an `archive` apply created, removed once revert has emptied them.
+ *
+ *  Revert restores file CONTENT perfectly but used to leave the directory tree behind: measured on
+ *  the Steam Machine 2026-09-08, reverting Dead Space 2's MarkerPatch left `achievements/img` and
+ *  `achievements/txt` as empty directories in the game folder. Byte-identical for every file, but
+ *  repeated apply/revert cycles slowly litter someone's install.
+ *
+ *  Deliberately conservative. It only walks up from files the apply itself CREATED (a backup with
+ *  `base64 === null` — the file did not exist before), only removes a directory that is now empty,
+ *  and stops the moment one is not, or when it reaches `stopAt` (the archive's own target, i.e.
+ *  the install directory), which is never removed. A directory that existed before the apply and
+ *  is empty for its own reasons is only reachable if the apply put a file in it, in which case
+ *  emptying it restores exactly what was there. */
+export function pruneEmptyDirs(
+  createdPaths: readonly string[],
+  stopAt: readonly string[],
+  removeDirIfEmpty: (p: string) => void,
+): void {
+  const bounds = stopAt.map((p) => resolve(p));
+  const isBoundOrOutside = (dir: string): boolean =>
+    bounds.some((b) => dir === b || !dir.startsWith(b + sep));
+  // Deepest first, so a child directory is emptied before its parent is considered.
+  const dirs = [...new Set(createdPaths.map((p) => resolve(dirname(p))))].sort((a, b) => b.length - a.length);
+  for (const start of dirs) {
+    let dir = start;
+    // `bounds` is empty only when the record carried no archive change; then prune nothing rather
+    // than walk up an unbounded tree.
+    while (bounds.length > 0 && !isBoundOrOutside(dir)) {
+      removeDirIfEmpty(dir);
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  }
+}
+
 /** No record for `recipeId` → nothing to revert → `{ok:false}` (a no-op success would hide the
  *  caller asking to revert something that was never applied, e.g. after the journal was cleared
  *  out from under it). */
@@ -198,6 +239,12 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
   if (!record) return { ok: false };
 
   for (const backup of record.backups) restoreBackup(backup, deps);
+  // Then the directories those files lived in, innermost first, bounded by the archive's target.
+  if (deps.removeDirIfEmpty) {
+    const created = record.backups.filter((b) => b.base64 === null).map((b) => b.path);
+    const archiveTargets = record.changes.filter((c) => c.kind === 'archive').map((c) => c.targetPath);
+    pruneEmptyDirs(created, archiveTargets, deps.removeDirIfEmpty);
+  }
   removeJournal(deps.journal, recipeId);
   return { ok: true };
 }
