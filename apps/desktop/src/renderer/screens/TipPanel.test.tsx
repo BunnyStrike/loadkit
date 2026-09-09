@@ -337,10 +337,13 @@ describe('TipPanel root element', () => {
     expect(rootWhileResolving?.contains(url)).toBe(true);
   });
 
-  // NO "does not warn" TEST HERE ON PURPOSE. The library's node-less-focusable warning is not in
-  // the installed build (@noriginmedia/norigin-spatial-navigation makes no console call at all -
-  // grep it), so asserting the warning is absent would pass on the broken structure too. The
-  // three assertions above pin the structure itself, which is the thing that actually matters.
+  // NO "does not warn" TEST HERE ON PURPOSE. The three assertions above pin the structure
+  // itself (the root's ref attaches on the first commit) rather than waiting for Norigin's
+  // symptom - a console.warn when the node is missing. Norigin's -core package does warn at
+  // runtime, so a warning-based test would work but is weaker than verifying the fix directly.
+  // Worth recording: @noriginmedia/norigin-spatial-navigation is a 127-byte re-export shim
+  // forwarding to -core and -react, so grepping it returns nothing - a false-negative trap.
+  // Anyone checking this library's behavior must search -core or -react.
 });
 
 // A missing preload makes `window.loadkit.submission.context(...)` throw SYNCHRONOUSLY, inside
