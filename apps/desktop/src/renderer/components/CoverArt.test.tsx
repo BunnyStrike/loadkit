@@ -20,4 +20,27 @@ describe('CoverArt', () => {
     render(<CoverArt name="Doom" kind="cover-2:3" art={{ 'cover-2:3': { ref: 'sgdb:1' } }} />);
     expect(screen.queryByRole('presentation')).toBeNull();
   });
+
+  // The seed catalog ships no cover art, so this monogram is what a user actually SEES. A
+  // single-word title yielded ONE letter -- a row reading "C" "D" "H" "N" "P" "S" "T" reads as
+  // broken rendering rather than a deliberate fallback.
+  it('uses two letters of a single-word title', () => {
+    render(<CoverArt name="Crunchyroll" kind="cover-2:3" art={{}} />);
+    expect(screen.getByText('CR')).toBeInTheDocument();
+  });
+
+  it('still uses one letter per word for multi-word titles', () => {
+    render(<CoverArt name="Amazon Luna" kind="cover-2:3" art={{}} />);
+    expect(screen.getByText('AL')).toBeInTheDocument();
+  });
+
+  it('does not invent a second letter for a one-character title', () => {
+    render(<CoverArt name="Z" kind="cover-2:3" art={{}} />);
+    expect(screen.getByText('Z')).toBeInTheDocument();
+  });
+
+  it('falls back to ? for an empty title', () => {
+    render(<CoverArt name="" kind="cover-2:3" art={{}} />);
+    expect(screen.getByText('?')).toBeInTheDocument();
+  });
 });
