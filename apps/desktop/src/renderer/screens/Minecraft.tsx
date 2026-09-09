@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { MinecraftState, PrismInstance, Tile } from '@shared/minecraft';
 import { FocusProvider } from '../lib/FocusProvider';
+import { Screen } from '../components/Screen';
 
 /** Same composite-key shape as `pins.ts`'s `tileKey`, and the same idea as the Games screen's
  *  `compositeId`: namespace + a unique id. `instanceId` is the DIRECTORY name, which is unique
@@ -78,17 +79,17 @@ export function Minecraft({ state, onPin, onUnpin, onLaunch }: {
         : { title: 'Could not read your Minecraft instances', body: state.message };
     return (
       <FocusProvider value={focusKey}>
-        <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
+        <Screen ref={ref} width="reading">
           <h1 className="mb-6 font-display text-[2.1em] font-bold leading-none tracking-tight">Minecraft</h1>
           <Notice title={notice.title} body={notice.body} />
-        </div>
+        </Screen>
       </FocusProvider>
     );
   }
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
+      <Screen ref={ref} width="reading">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Minecraft</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">
           Your Prism instances and worlds. Pin one to get its own tile in Steam.
@@ -153,7 +154,7 @@ export function Minecraft({ state, onPin, onUnpin, onLaunch }: {
               )}
             </section>
           ))}
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }
@@ -170,7 +171,7 @@ export function MinecraftRoute() {
 
   useEffect(() => { void window.loadkit.minecraft.state().then(setState); }, []);
 
-  if (!state) return <div className="app-shell screen-in max-w-3xl px-shell pt-7 text-muted">Loading…</div>;
+  if (!state) return <Screen width="reading" className="text-muted">Loading…</Screen>;
   return (
     <Minecraft
       state={state}

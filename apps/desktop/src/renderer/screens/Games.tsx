@@ -6,6 +6,7 @@ import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
+import { Screen } from '../components/Screen';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -417,14 +418,14 @@ export function Games({
   if (games === null) {
     return (
       <FocusProvider value={focusKey}>
-        <div ref={ref} className="app-shell screen-in px-shell pt-7 text-muted">Scanning your library…</div>
+        <Screen ref={ref} width="bleed" className="px-shell text-muted">Scanning your library…</Screen>
       </FocusProvider>
     );
   }
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in px-shell pt-7">
+      <Screen ref={ref} width="bleed" className="px-shell">
         {/* "Add a game" is visible in BOTH the empty and populated states below — it's the way
             OUT of the empty state when neither Steam nor Epic is installed on this device. */}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -460,7 +461,7 @@ export function Games({
         )}
 
         <BackButton onPress={onBack} focusKey={BACK_FOCUS_KEY} />
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

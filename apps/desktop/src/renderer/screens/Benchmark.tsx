@@ -3,6 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { BenchmarkOutcome, BenchmarkTarget, StatusEvent } from '@shared/bench-types';
 import type { OSPlatform } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
+import { Screen } from '../components/Screen';
 
 // Same "no themed token for this" idiom RecipeView.tsx already uses.
 const WARN = 'text-[color:var(--danger,#ff5f6d)]';
@@ -301,7 +302,7 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
+      <Screen ref={ref} width="reading" className="max-w-2xl">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Benchmark</h1>
         <p className="mt-2 text-[0.9em] text-muted">{gameName}</p>
 
@@ -359,7 +360,7 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
         </div>
 
         <BackButton onPress={onBack} />
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

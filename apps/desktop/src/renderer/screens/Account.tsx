@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
+import { Screen } from '../components/Screen';
 
 function Btn({ id, label, variant = 'secondary', onPress, focusKey }: {
   id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void; focusKey?: string;
@@ -50,7 +51,7 @@ export function Account({ session, onBack, onSignedOut }: {
   const initial = (session.name || session.email || '?').trim().charAt(0).toUpperCase();
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="mx-auto flex max-w-sm flex-col gap-6 pt-8">
+      <Screen ref={ref} width="narrow" align="center" className="gap-6">
         <div className="flex items-center gap-4">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-accent font-display text-[1.4em] font-semibold text-accent-ink">
             {initial}
@@ -64,7 +65,7 @@ export function Account({ session, onBack, onSignedOut }: {
           <Btn id="account-signout" label="Sign out" variant="primary" onPress={signOut} focusKey={SIGNOUT_FOCUS_KEY} />
           <Btn id="account-back" label="Back" onPress={onBack} focusKey={BACK_FOCUS_KEY} />
         </div>
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

@@ -6,6 +6,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
   from '../lib/focusKeys';
 import { Home } from './Home';
+import { Screen } from '../components/Screen';
 
 const RETRY_FOCUS_KEY = 'library-retry';
 
@@ -137,7 +138,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in px-shell pt-7">
+      <Screen ref={ref} width="bleed" className="px-shell">
         {!browsing && (
           <div className="mb-8">
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
@@ -176,7 +177,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
         ) : (
           <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen} />
         )}
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

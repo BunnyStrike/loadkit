@@ -12,6 +12,7 @@ import { platformAtom } from '../input/inputMode';
 // entirely inside that component rather than here.
 import { BenchmarkAffordance, Benchmark } from './Benchmark';
 import { MotionArt } from '../components/MotionArt';
+import { Screen } from '../components/Screen';
 
 /**
  * Where the transparent logo sits over the hero. This cannot be derived from the image: Steam
@@ -246,7 +247,7 @@ export function Detail({ entry, platform, onBack, favorited, onToggleFavorite }:
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell relative min-h-full">
+      <Screen ref={ref} width="bleed" className="relative pt-0">
         {/* cinematic backdrop derived from the cover */}
         <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden>
           <CoverArt name={entry.name} art={entry.art} kind="cover-2:3"
@@ -349,7 +350,7 @@ export function Detail({ entry, platform, onBack, favorited, onToggleFavorite }:
             )}
           </div>
         </div>
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

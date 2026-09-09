@@ -5,6 +5,7 @@ import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { VirtualKeyboard } from '../components/VirtualKeyboard';
 import { modalityAtom } from '../input/inputMode';
+import { Screen } from '../components/Screen';
 
 type FieldId = 'email' | 'password' | 'name';
 
@@ -89,7 +90,7 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="mx-auto flex max-w-sm flex-col gap-5 pt-8">
+      <Screen ref={ref} width="narrow" align="center" className="gap-5">
         <div>
           <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in' : 'Create account'}</h1>
           <p className="mt-1 text-[0.85em] text-muted">Your library follows you to any rig.</p>
@@ -113,7 +114,7 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
             <VirtualKeyboard value={values[oskField]} onChange={setters[oskField]} onClose={() => setOskField(null)} />
           </div>
         )}
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

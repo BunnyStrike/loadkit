@@ -4,6 +4,7 @@ import type { ApplyRecipeResult, PlanRecipeApplyResult, RecipeEntry, StepEntry }
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { Screen } from '../components/Screen';
 
 // Same "no themed token for this" idiom Login.tsx already uses for its error text
 // (`var(--danger, #ff5f6d)`) — reused here rather than a hardcoded Tailwind color, and rather
@@ -523,7 +524,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in max-w-2xl px-shell pt-7">
+      <Screen ref={ref} width="reading" className="max-w-2xl">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
         <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
 
@@ -650,7 +651,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
         ) : null}
 
         <BackButton onPress={onBack} />
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

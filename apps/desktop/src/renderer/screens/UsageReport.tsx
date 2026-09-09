@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { FocusProvider } from '../lib/FocusProvider';
 import { KEEP_ON, TURN_OFF, USAGE_REPORT_BODY, USAGE_REPORT_TITLE } from '@shared/telemetry';
+import { Screen } from '../components/Screen';
 
 function Choice({ id, label, primary, onPress }: { id: string; label: string; primary?: boolean; onPress: () => void }) {
   const { ref, focused } = useFocusable({ focusKey: `usage-${id}`, onEnterPress: onPress });
@@ -27,7 +28,7 @@ export function UsageReport({ onDecided }: { onDecided: (enabled: boolean) => vo
   };
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in mx-auto max-w-2xl px-shell pt-16">
+      <Screen ref={ref} width="reading" align="center" className="max-w-2xl">
         <h1 className="font-display text-[2em] font-bold leading-tight tracking-tight">{USAGE_REPORT_TITLE}</h1>
         {USAGE_REPORT_BODY.map((p) => <p key={p} className="mt-4 text-[0.95em] leading-relaxed text-muted">{p}</p>)}
         <div className="mt-8 flex gap-4">
@@ -35,7 +36,7 @@ export function UsageReport({ onDecided }: { onDecided: (enabled: boolean) => vo
           <Choice id="off" label={TURN_OFF} onPress={() => void choose(false)} />
         </div>
         {error && <p className="mt-4 text-[0.85em] text-danger">Could not save your choice: {error}</p>}
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

@@ -197,6 +197,16 @@ describe('Settings usage report section', () => {
     expect(store.get(telemetryAtom).enabled).toBe(false);
   });
 
+  // The defect: `max-w-3xl px-shell pt-7` with no mx-auto, so Settings rendered as a ~530px
+  // column glued to the left edge of a 3840px window with ~85% of it empty. Four screens had
+  // this shape; <Screen> is what stops a fifth acquiring it.
+  it('centres its column rather than pinning it to the left edge', () => {
+    const { container } = render(<Settings />);
+    const root = container.querySelector('.app-shell')!;
+    expect(root.className).toContain('max-w-3xl');
+    expect(root.className).toContain('mx-auto');
+  });
+
   it('Quit Loadkit asks main to quit — the only in-app exit in Game Mode', () => {
     const quit = vi.fn(async () => true);
     (window as any).loadkit = { ...(window as any).loadkit, quit };

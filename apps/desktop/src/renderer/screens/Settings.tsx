@@ -15,6 +15,7 @@ import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
 import { presentationAtom } from '../lib/presentation';
 import { useInstallNow } from '../components/UpdateStatusLine';
 import type { Presentation } from '@shared/types';
+import { Screen } from '../components/Screen';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
@@ -276,7 +277,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
 
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="app-shell screen-in max-w-3xl px-shell pt-7">
+      <Screen ref={ref} width="reading">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
         <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
 
@@ -385,7 +386,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
         </section>
 
         {onBack && <BackButton onPress={onBack} />}
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }

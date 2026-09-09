@@ -3,6 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { dismissAll, pendingSummary } from '../lib/prelaunch';
+import { Screen } from '../components/Screen';
 
 const PLAY_FOCUS_KEY = 'pre-launch::play';
 
@@ -58,7 +59,7 @@ export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: 
 
   return (
     <FocusProvider value={rootKey}>
-      <div ref={rootRef} className="mx-auto flex min-h-full w-full max-w-[34rem] flex-col justify-center p-6">
+      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[34rem] p-6 pt-6">
         <h1 className="font-display text-[1.15em] font-semibold leading-tight text-fg">
           {pendingSummary(entry.installed.name, pending.length)}
         </h1>
@@ -86,7 +87,7 @@ export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: 
             Don&apos;t show this again for {entry.installed.name}
           </button>
         </div>
-      </div>
+      </Screen>
     </FocusProvider>
   );
 }
