@@ -186,6 +186,13 @@ export function trailingThrottle(fn: () => void, ms: number, timers: {
 
 /** `.is-focused` is what every focusable in this app renders while Norigin says it is focused
  *  (tiles, nav buttons, actions, keyboard keys, the search field — see tokens.css). */
+/** Whether anything is FOCUSED — the presence of the class, not whether a ring is painted.
+ *  Since 2026-09-09 those are different questions: tokens.css draws the couch selector only when
+ *  `<html data-pointer>` is `idle`, so on a desktop the class is present and no ring is drawn.
+ *  The distinction is deliberate and this is the conservative side of it: `recoverFocusIfLost`
+ *  must not re-enter focus just because a pointer session is not painting a selector. Read a
+ *  `ringVisible: true` in a diagnostics trail as "something is focused", not "the operator can
+ *  see it". */
 export function isFocusRingVisible(doc: Document = document): boolean {
   return doc.querySelector('.is-focused') !== null;
 }
