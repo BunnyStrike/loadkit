@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
+import type { TipContext, TipDraft, TipResult } from '../shared/submission';
 
 // window.loadkit.benchmark.{getTarget, start, reattach, dismissResult} (Task 7). Typed against the ONE
 // `BenchmarkApi` interface (bench-types.ts) that window.d.ts's ambient declaration also
@@ -20,6 +21,17 @@ const benchmarkApi: BenchmarkApi = {
   start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
   reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
   dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
+};
+
+// window.loadkit.submission.{context, send} (Task 10, LOAD user-submissions). Kept as a SEPARATE
+// spread onto `api` below, same reason as `benchmarkApi` above: this file compiles under
+// tsconfig.node.json, which does not include window.d.ts's `declare module '@shared/types'`
+// augmentation, so within THIS program `LoadkitApi` has no `submission` field and an inline extra
+// key on the `: LoadkitApi`-typed `baseApi` literal below would fail TypeScript's excess-property
+// check.
+const submissionApi: { context(): Promise<TipContext | null>; send(draft: TipDraft): Promise<TipResult> } = {
+  context: () => ipcRenderer.invoke('loadkit:submission:context'),
+  send: (draft) => ipcRenderer.invoke('loadkit:submission:send', draft),
 };
 
 const baseApi: LoadkitApi = {
@@ -93,5 +105,5 @@ const baseApi: LoadkitApi = {
     launch: (tile) => ipcRenderer.invoke('loadkit:minecraft:launch', tile),
   },
 };
-const api = { ...baseApi, benchmark: benchmarkApi };
+const api = { ...baseApi, benchmark: benchmarkApi, submission: submissionApi };
 contextBridge.exposeInMainWorld('loadkit', api);

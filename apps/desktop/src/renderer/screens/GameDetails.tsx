@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES } from '@shared/types';
+import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { CoverArt } from '../components/CoverArt';
+import { TipPanel } from './TipPanel';
 
 // Same "no themed token for this" idiom RecipeView and Login already use, rather than
 // inventing a token for one screen.
@@ -125,11 +127,16 @@ function Section({
  *  This screen exists because there was nowhere to look. `GameTile.openDetails()` opened a
  *  recipe directly at one, expanded an inline picker at more than one, and `return`ed at zero —
  *  a dead affordance on exactly the games a user is most likely to be asking about. */
-export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
+export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void;
   onLaunch?: (entry: LibraryGame) => void;
+  // Which presentation Loadkit is currently running in - forwarded to TipPanel so its send form
+  // (this task) and the later big-picture QR handoff (Task 11) render the right branch. Optional
+  // and defaulting to 'desktop' so every EXISTING caller/test (none of which pass this) keeps
+  // working unchanged.
+  mode?: 'desktop' | 'big-picture';
 }) {
   const { installed, game } = entry;
   const ctx: RecipeCtx = {
@@ -181,6 +188,20 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
     onEnterPress: onBack,
   });
 
+  // The tip form (LOAD user-submissions Task 10). Local open-state, not a new App-level route:
+  // TipPanel is self-contained (its own Cancel/Done close it) and swaps in for this screen's own
+  // content, the same way RecipeView swaps in as a full route from Games.tsx.
+  //
+  // Rendered unconditionally below, regardless of recipe count. Games.tsx's `GameTile.openDetails`
+  // no longer returns early at zero recipes (that dead-affordance fix already landed in
+  // 7732c6c5, "patches & mods S2") - this button is the reason a zero-recipe game's Details
+  // screen is worth opening at all now.
+  const [tipOpen, setTipOpen] = useState(false);
+  const { ref: tipRef, focused: tipFocused } = useFocusable({
+    focusKey: 'game-details::tip',
+    onEnterPress: () => setTipOpen(true),
+  });
+
   // A REGISTERED root, like every other screen. Until 2026-09-07 this screen's FocusProvider
   // named a key ("game-details") nothing had registered, and nothing was focused on mount: the
   // tile that was pressed had unmounted, Norigin held a key with no owner, every D-pad press was
@@ -197,6 +218,10 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
     : mods[0] ? recipeRowFocusKey(mods[0].id)
       : onLaunch ? 'game-details::play' : 'game-details::back';
   useEffect(() => { setFocus(initialFocusKey); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (tipOpen) {
+    return <TipPanel entry={entry} mode={mode} onClose={() => setTipOpen(false)} />;
+  }
 
   return (
     <FocusProvider value={rootKey}>
@@ -222,17 +247,30 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch }: {
                 user with two copies (or a game on an SD card) has no other way to tell which
                 one they are about to change. */}
             <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
-            {onLaunch ? (
+            <div className="mt-2.5 flex gap-2">
+              {onLaunch ? (
+                <button
+                  ref={playRef as React.RefObject<HTMLButtonElement>}
+                  type="button"
+                  data-focusable="true"
+                  onClick={launch}
+                  className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+                >
+                  Play
+                </button>
+              ) : null}
+              {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
               <button
-                ref={playRef as React.RefObject<HTMLButtonElement>}
+                ref={tipRef as React.RefObject<HTMLButtonElement>}
                 type="button"
                 data-focusable="true"
-                onClick={launch}
-                className={`focus-ring mt-2.5 rounded-sm2 border px-3 py-1.5 text-[0.85em] ${playFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+                data-testid="game-details-tip"
+                onClick={() => setTipOpen(true)}
+                className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${tipFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
               >
-                Play
+                {TIP_PANEL_TITLE}
               </button>
-            ) : null}
+            </div>
           </div>
         </header>
 

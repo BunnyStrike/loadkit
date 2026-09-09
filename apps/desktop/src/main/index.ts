@@ -50,6 +50,10 @@ import { registerFlagIpc } from './flags/ipc';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
 import { registerTelemetryIpc } from './telemetry/ipc';
+import { buildTipContext } from './submission/context';
+import { createTipReporter, SUBMISSION_ENDPOINT } from './submission/reporter';
+import { registerSubmissionIpc } from './submission/ipc';
+import type { TipContext } from '../shared/submission';
 import { createMinecraftService } from './minecraft/index';
 import { tileShortcutSpec } from './minecraft/tiles';
 import { resolveSource } from './installer/index';
@@ -1241,6 +1245,46 @@ else {
     registerTelemetryIpc(ipcMain, telemetry);
     telemetry.start();
     app.on('before-quit', () => telemetry.onQuit());
+    // Tip submission (LOAD user-submissions Task 10): the game details screen's "Know a fix?"
+    // form. The reporter does the actual POST; `context()` below reuses the SAME inputs the
+    // heartbeat above already assembles (appVersion, process.platform, deviceClass via
+    // detectPlatform, fullscreen via resolveWindowMode) for the four fields telemetry already
+    // tracks. Unlike telemetry's one-time snapshot at boot, this is recomputed on EVERY call
+    // rather than cached: a tip can be written any time in a long session, and the presentation
+    // override (Settings) can change mid-session - a stale `presentation` would make the panel's
+    // own disclosure block lie about what it is about to send.
+    //
+    // `launcher` has no per-game equivalent here - this channel takes no game argument (see
+    // submission/ipc.ts), so it cannot mean "which store this game came from" the way
+    // context.ts's own doc comment describes. The panel's disclosure line reads "launched via
+    // {context.launcher}" (TipPanel.tsx), which is asking how LOADKIT ITSELF was started - so
+    // this reuses `steamForceInputPlanValue`, the existing signal for exactly that (non-null only
+    // when Steam itself launched Loadkit, see steam/force-input.ts).
+    const submissionReporter = createTipReporter({
+      endpoint: SUBMISSION_ENDPOINT,
+      fetchImpl: fetch,
+      log: (m) => diagnostics.log.warn('submission', { message: m }),
+    });
+    registerSubmissionIpc({
+      ipcMain,
+      context: (): TipContext | null => {
+        try {
+          const p = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
+          const override = readPresentationOverride(app.getPath('userData'));
+          return buildTipContext({
+            appVersion: app.getVersion(),
+            platform: process.platform,
+            deviceClass: p.deviceClass,
+            launcher: steamForceInputPlanValue ? 'steam' : 'desktop',
+            fullscreen: resolveWindowMode({ env: process.env, platform: p, override }).fullscreen,
+          });
+        } catch (err) {
+          console.warn('[loadkit] submission context failed', err);
+          return null;
+        }
+      },
+      reporter: submissionReporter,
+    });
     // Steam Input release (see src/main/steam/force-input.ts): give input control back to
     // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
     // no-op off a real Steam-launched-us session).
