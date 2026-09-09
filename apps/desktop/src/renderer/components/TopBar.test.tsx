@@ -51,4 +51,32 @@ describe('TopBar — the flag-gated Minecraft entry', () => {
     fireEvent.click(screen.getByRole('button', { name: /minecraft/i }));
     expect(onMinecraft).toHaveBeenCalled();
   });
+
+  // TopBar kept its OWN copy of the route->tab mapping (`route === 'games' || route ===
+  // 'recipe'`) that had drifted from lib/tabs.ts's TAB_OF, which does map these two. So
+  // opening a game's details un-highlighted the Games tab while the bumpers still treated it
+  // as Games -- two answers to one question, from one component.
+  it.each(['games', 'recipe', 'game-details', 'pre-launch'])(
+    'highlights Games on route %s',
+    (route) => {
+      render(<TopBar route={route} {...nav} />);
+      expect(screen.getByRole('button', { name: /games/i }).className).toContain('text-accent');
+    },
+  );
+
+  // The active dot used to be rendered only when active, so a tab grew ~12px on selection and
+  // shoved every sibling (and the update line) sideways. Reserving the space unconditionally
+  // is the fix; this is what keeps it reserved.
+  it('reserves the active indicator on inactive tabs so nothing reflows on selection', () => {
+    render(<TopBar route="library" {...nav} />);
+    const games = screen.getByRole('button', { name: /games/i });
+    expect(games.querySelector('[data-nav-indicator]')).not.toBeNull();
+  });
+
+  it('gives Games and Minecraft different icons', () => {
+    render(<TopBar route="library" onMinecraft={noop} {...nav} />);
+    const iconOf = (name: RegExp) =>
+      screen.getByRole('button', { name }).querySelector('svg')!.innerHTML;
+    expect(iconOf(/^games$/i)).not.toBe(iconOf(/minecraft/i));
+  });
 });

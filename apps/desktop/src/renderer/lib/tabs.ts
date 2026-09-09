@@ -30,6 +30,15 @@ const TAB_OF: Record<string, TabName> = {
   login: 'account',
 };
 
+/** The tab a route lives under, or null when it lives under none. The single source of truth
+ *  for BOTH bumper switching (`nextTab`) and the top bar's active highlight. TopBar used to
+ *  keep a second, drifted copy (`route === 'games' || route === 'recipe'`) that had never
+ *  learned about `game-details` or `pre-launch`, so opening a game's details un-highlighted
+ *  Games while the bumpers still correctly treated it as Games. */
+export function tabForRoute(routeName: string): TabName | null {
+  return TAB_OF[routeName] ?? null;
+}
+
 export function tabOrder(opts: { minecraftEnabled: boolean }): TabName[] {
   return opts.minecraftEnabled
     ? ['library', 'games', 'minecraft', 'settings', 'account']
@@ -47,7 +56,7 @@ export function nextTab(
   dir: -1 | 1,
   opts: { minecraftEnabled: boolean },
 ): TabName | null {
-  const current = TAB_OF[routeName];
+  const current = tabForRoute(routeName);
   if (!current) return null;
   const order = tabOrder(opts);
   const idx = order.indexOf(current);

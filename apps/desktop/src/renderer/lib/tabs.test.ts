@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { nextTab, routeForTab, tabOrder } from './tabs';
+import { nextTab, routeForTab, tabOrder, tabForRoute } from './tabs';
 
 const on = { minecraftEnabled: true };
 const off = { minecraftEnabled: false };
@@ -54,5 +54,19 @@ describe('routeForTab', () => {
     expect(routeForTab('account', { signedIn: false })).toBe('login');
     expect(routeForTab('account', { signedIn: true })).toBe('account');
     expect(routeForTab('games', { signedIn: false })).toBe('games');
+  });
+});
+
+describe('tabForRoute', () => {
+  it('maps every nested route to its parent tab', () => {
+    expect(tabForRoute('detail')).toBe('library');
+    expect(tabForRoute('game-details')).toBe('games');
+    expect(tabForRoute('pre-launch')).toBe('games');
+    expect(tabForRoute('recipe')).toBe('games');
+    expect(tabForRoute('login')).toBe('account');
+  });
+
+  it('returns null for a route under no tab', () => {
+    expect(tabForRoute('no-such-route')).toBeNull();
   });
 });

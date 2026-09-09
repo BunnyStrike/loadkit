@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import type { UpdateStatus } from '@shared/types';
 import { SearchField } from './SearchField';
 import { UpdateStatusLine } from './UpdateStatusLine';
+import { tabForRoute } from '../lib/tabs';
 
 function NavButton({ label, icon, active, onPress }: {
   label: string; icon?: ReactNode; active?: boolean; onPress: () => void;
@@ -18,7 +19,12 @@ function NavButton({ label, icon, active, onPress }: {
     >
       {icon && <span className="opacity-90">{icon}</span>}
       <span>{label}</span>
-      {active && <span className="ml-1 h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_8px_var(--accent-glow)]" />}
+      {/* Always rendered, only recoloured. Rendering it conditionally made a tab ~12px wider
+          the moment it was selected, which shoved every sibling — and the update status line —
+          sideways on each tab change. */}
+      <span data-nav-indicator aria-hidden
+        className={`ml-1 h-1.5 w-1.5 rounded-full transition-colors
+          ${active ? 'bg-accent shadow-[0_0_8px_var(--accent-glow)]' : 'bg-transparent'}`} />
     </button>
   );
 }
@@ -43,6 +49,12 @@ const UserIcon = (
 const WrenchIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
     <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L2 19l3 3 7.3-7.3a4 4 0 0 0 5.4-5.4l-2.8 2.8-2-2z" />
+  </svg>
+);
+
+const CubeIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+    <path d="M12 2 21 7v10l-9 5-9-5V7z" /><path d="M3 7l9 5 9-5" /><path d="M12 12v10" />
   </svg>
 );
 
@@ -98,13 +110,13 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
         {updateStatus && <UpdateStatusLine status={updateStatus} onInstallStart={onInstallStart} />}
         {search && <SearchField value={search.value} onChange={search.onChange} />}
         <nav className="flex items-center gap-1">
-          <NavButton label="Library" icon={GridIcon} active={route === 'library' || route === 'detail'} onPress={onHome} />
-          <NavButton label="Games" icon={WrenchIcon} active={route === 'games' || route === 'recipe'} onPress={onGames} />
+          <NavButton label="Library" icon={GridIcon} active={tabForRoute(route) === 'library'} onPress={onHome} />
+          <NavButton label="Games" icon={WrenchIcon} active={tabForRoute(route) === 'games'} onPress={onGames} />
           {onMinecraft && (
-            <NavButton label="Minecraft" icon={WrenchIcon} active={route === 'minecraft'} onPress={onMinecraft} />
+            <NavButton label="Minecraft" icon={CubeIcon} active={tabForRoute(route) === 'minecraft'} onPress={onMinecraft} />
           )}
-          <NavButton label="Settings" icon={GearIcon} active={route === 'settings'} onPress={onSettings} />
-          <NavButton label="Account" icon={UserIcon} active={route === 'account' || route === 'login'} onPress={onAccount} />
+          <NavButton label="Settings" icon={GearIcon} active={tabForRoute(route) === 'settings'} onPress={onSettings} />
+          <NavButton label="Account" icon={UserIcon} active={tabForRoute(route) === 'account'} onPress={onAccount} />
         </nav>
       </div>
     </header>
