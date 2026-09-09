@@ -7,6 +7,13 @@
  *
  *  No node or Electron imports: src/shared. */
 
+/** Hand-copied from the catalog's own SUBMISSION_KINDS
+ *  (apps/loadkit-catalog/lib/submission-handlers.ts) because this package cannot import from it,
+ *  and PINNED to that file's source text in submission.test.ts - the same idiom this file's
+ *  TIP_SENDS / TIP_NEVER_SENT already use against the site. Without the pin, a kind renamed in
+ *  the catalog leaves this panel offering a value the server refuses, and nothing anywhere fails:
+ *  the user picks it, writes a tip, and gets a 400. Keep it a flat list of quoted literals or the
+ *  pin's regex stops matching. */
 export const SUBMISSION_KINDS = ['game-fix', 'game-broken', 'app-request', 'product-feedback'] as const;
 export type SubmissionKind = (typeof SUBMISSION_KINDS)[number];
 
@@ -50,7 +57,12 @@ export const TIP_SENDS = [
   'which app version, platform, device type, game launcher and window mode you are on, if the tip came from the Loadkit app',
 ] as const;
 
-export const TIP_NEVER_SENT = ['your library', 'your account', 'file paths', 'hardware ids'] as const;
+/** 'your IP address' is here for the same reason it is in the heartbeat's own NEVER_SENT, and its
+ *  absence was a worse look than the truth: the tip endpoint READS the caller's IP (it is the
+ *  rate-limiter key) and stores none of it, exactly like the telemetry endpoint. Promising it for
+ *  one and staying quiet about the other reads as if the quiet one had something to hide.
+ *  Pinned by value to the site's privacy-copy.ts, so both files change together. */
+export const TIP_NEVER_SENT = ['your library', 'your account', 'file paths', 'hardware ids', 'your IP address'] as const;
 
 /** The launchers a tip can name, and the CLOSED set main validates the renderer's argument
  *  against before it reaches a TipContext. These are exactly `InstalledGame.store`'s four values
@@ -80,3 +92,8 @@ export interface SubmissionApi {
  *  permanent dead end on an input they had no way to know was wrong. */
 export const MAX_TIP_BODY_CHARS = 4000;
 export const MAX_TIP_LINKS = 3;
+/** The catalog's NAME_RE limit. A game name this long is a scanner artefact, not something
+ *  anyone typed, so it is truncated at every point that can produce one (the direct-send draft
+ *  AND tip-url.ts's handoff `title`) rather than being allowed to refuse the whole tip over a
+ *  field the user never touched. */
+export const MAX_TIP_GAME_NAME_CHARS = 120;

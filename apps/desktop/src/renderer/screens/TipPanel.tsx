@@ -3,7 +3,8 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import QRCode from 'qrcode';
 import type { LibraryGame } from '@shared/types';
 import {
-  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS, TIP_HANDOFF_BODY, TIP_PANEL_TITLE, TIP_SENDS,
+  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_GAME_NAME_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS,
+  TIP_HANDOFF_BODY, TIP_PANEL_TITLE, TIP_SENDS,
   type SubmissionKind, type TipContext, type TipDraft, type TipResult,
 } from '@shared/submission';
 import { tipHandoffUrl } from '@shared/tip-url';
@@ -29,7 +30,6 @@ const DONE_ROOT_KEY = 'tip-done-root';
 const SEND_KEY = 'tip-panel::send';
 const DONE_KEY = 'tip-panel::done';
 const QR_CLOSE_KEY = 'tip-panel::qr-close';
-const RESOLVING_ROOT_KEY = 'tip-resolving-root';
 const RESOLVING_CLOSE_KEY = 'tip-panel::resolving-close';
 
 /** The catalog refuses the WHOLE submission on a link it cannot parse as http(s) (parseLinks in
@@ -46,11 +46,13 @@ function isSendableLink(raw: string): boolean {
   }
 }
 
-/** Mirrors the catalog's EMAIL_RE closely enough to catch a typo before the server refuses the
- *  whole tip over an optional field. Deliberately loose: rejecting a real address is worse than
- *  letting an odd one through. */
+/** COPIED from the catalog's EMAIL_RE, which is itself Payload's own email-field regex. Being
+ *  LOOSER than the server is the trap this replaces: an address this accepted and the catalog
+ *  did not was silently dropped there (the tip still stores, see contactOf), so the user believed
+ *  they had left a way to be reached and had not. Matching exactly means what this screen accepts
+ *  is what gets written. Same words and same check as the site's looksLikeEmail. */
 function looksLikeEmail(raw: string): boolean {
-  return /^[^\s@]{1,64}@[^\s@.]{1,63}(?:\.[^\s@.]{1,63}){1,4}$/.test(raw);
+  return /^(?!.*\.\.)[\w!#$%&'*+/=?^`{|}~-](?:[\w!#$%&'*+/=?^`{|}~.-]*[\w!#$%&'*+/=?^`{|}~-])?@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/i.test(raw);
 }
 
 function Btn({ id, focusKey, label, variant = 'secondary', disabled, onPress }: {
@@ -90,33 +92,35 @@ function TipTerminal({ message, onClose }: { message: string; onClose: () => voi
   );
 }
 
-/** Neutral state while `submission.context(...)` is still in flight. No text inputs and no Send
- *  button - nothing that could take focus and then vanish a moment later when the branch below
- *  resolves. Its own registered root and its own mount focus, same reasoning as TipTerminal
- *  above: the branch that renders next (pointer form or QR handoff) owns a completely different
- *  focus key, so a leaf focused here would be left owning nothing the instant context resolves.
+/** The neutral state's CONTENT while `submission.context(...)` is still in flight. No text inputs
+ *  and no Send button - nothing that could take focus and then vanish a moment later when the
+ *  real branch resolves. It keeps a focusable Close so a controller user is never trapped here.
  *
- *  This state is the fix for the finding that the OLD null-context fallback rendered the pointer
- *  form (`context?.presentation ?? mode` with `mode` hard-coded 'desktop' by the only real
- *  caller) and focused SEND_KEY - which then vanished under the controller's thumb the moment
- *  context resolved to big-picture a moment later. That is the exact shape of the Norigin
- *  dead-focus-key bug this file already documents (see ROOT_KEY's comment): flashing a text form
- *  at a controller user and moving focus out from under them. */
-function TipResolving({ onClose }: { onClose: () => void }) {
-  const { ref, focusKey } = useFocusable({
-    focusKey: RESOLVING_ROOT_KEY, trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
-  });
-  useEffect(() => { setFocus(RESOLVING_CLOSE_KEY); }, []);
+ *  A plain fragment, NOT a component with its own `useFocusable` root, and that is the whole
+ *  point: it renders INSIDE TipPanel's own root `<div ref={ref}>` (see the single return below).
+ *  The previous version returned a sibling component instead, so on the FIRST commit - which is
+ *  always this state, because `contextSettled` starts false - TipPanel's root ref attached to no
+ *  element at all. Norigin registers a focusable on mount and read `node: null`, warned
+ *  "Component added without a node reference... may cause lost focus", and its repair effect only
+ *  re-runs when its own dependencies change: at this call site every one of them is stable, so
+ *  the root stayed node-less FOREVER. That root is this panel's `isFocusBoundary`, which is
+ *  precisely the thing a null node breaks. This app has no lint script and no eslint config, so
+ *  nothing automated would have caught it.
+ *
+ *  This state also exists for an earlier finding: the OLD null-context fallback rendered the
+ *  pointer form (`context?.presentation ?? mode`, with `mode` hard-coded 'desktop' by the only
+ *  real caller) and focused SEND_KEY, which then vanished under the controller's thumb the moment
+ *  context resolved to big-picture. That is the Norigin dead-focus-key bug this file documents at
+ *  ROOT_KEY: flashing a text form at a controller user and moving focus out from under them. */
+function ResolvingContent({ onClose }: { onClose: () => void }) {
   return (
-    <FocusProvider value={focusKey}>
-      <div ref={ref} className="mx-auto max-w-lg p-5">
-        <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
-        <p className="mt-2 text-[0.9em] text-fg">One moment.</p>
-        <div className="mt-5">
-          <Btn id="tip-resolving-close" focusKey={RESOLVING_CLOSE_KEY} label="Close" onPress={onClose} />
-        </div>
+    <>
+      <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
+      <p className="mt-2 text-[0.9em] text-fg">One moment.</p>
+      <div className="mt-5">
+        <Btn id="tip-resolving-close" focusKey={RESOLVING_CLOSE_KEY} label="Close" onPress={onClose} />
       </div>
-    </FocusProvider>
+    </>
   );
 }
 
@@ -173,7 +177,15 @@ export function TipPanel({ entry, mode, onClose }: {
     // Without one the panel renders its disclosure block with no values and logs an unhandled
     // rejection. `.finally` marks the fetch settled either way - see contextSettled's own comment
     // for why that has to be tracked separately from `context` itself.
-    void window.loadkit.submission.context(launcher).then(setContext).catch(() => setContext(null))
+    // `window.loadkit?.` , not `window.loadkit.`: a missing preload (the bridge is not injected in
+    // every window, and a load failure leaves it undefined) makes the bare form throw
+    // SYNCHRONOUSLY inside the effect, where the `.catch` below cannot see it - the panel would
+    // then never settle and sit on the resolving state forever. The sibling calls two files over
+    // (App.tsx's `window.loadkit?.recipeApplyStatus`) already use the optional chain. The
+    // `?? Promise.resolve(null)` keeps the `.finally` reachable in that case, so the panel falls
+    // through to its no-context branch instead of hanging.
+    void (window.loadkit?.submission?.context(launcher) ?? Promise.resolve(null))
+      .then(setContext).catch(() => setContext(null))
       .finally(() => setContextSettled(true));
   }, [launcher]);
 
@@ -222,25 +234,15 @@ export function TipPanel({ entry, mode, onClose }: {
     void QRCode.toDataURL(handoff).then(setQr);
   }, [handoff]);
 
-  // Targets whichever leaf is actually on screen, but ONLY once context has resolved - while it
-  // is still null, TipResolving is what's rendered (via the early return below) and it owns its
-  // own mount-focus effect targeting RESOLVING_CLOSE_KEY. Without this guard, this effect still
-  // runs on that first render (all hooks in this component run every render, regardless of which
-  // branch below ends up returned) and would call setFocus(SEND_KEY) while the pointer form isn't
-  // even mounted - a dead-key call on an unregistered leaf, the exact bug class this file exists
-  // to avoid. Depending on `isResolving` (not just `isBigPicture`) makes this re-run the instant
-  // context resolves, so focus never lands on a key that belongs to a branch that isn't showing.
+  // Targets whichever leaf is actually on screen, in EVERY state including the resolving one -
+  // which now lives inside this component's own root (see ResolvingContent) rather than in a
+  // sibling with its own root and its own mount-focus effect. All three states are keys this
+  // component registers, so this never calls setFocus on an unregistered leaf, and depending on
+  // `isResolving` makes it re-run the instant context resolves, so focus never lingers on a key
+  // belonging to a state that is no longer showing.
   useEffect(() => {
-    if (isResolving) return;
-    setFocus(isBigPicture ? QR_CLOSE_KEY : SEND_KEY);
+    setFocus(isResolving ? RESOLVING_CLOSE_KEY : isBigPicture ? QR_CLOSE_KEY : SEND_KEY);
   }, [isResolving, isBigPicture]);
-
-  // Neither branch below, while the context fetch is still in flight. THE FIX for the finding
-  // that the null-context fallback used to render the pointer form on every real Game Mode
-  // session (see TipResolving's own doc comment for the full failure mode).
-  if (isResolving) {
-    return <TipResolving onClose={onClose} />;
-  }
 
   const linkLines = links.split('\n').map((l) => l.trim()).filter(Boolean);
   const linkProblem = linkLines.length > MAX_TIP_LINKS
@@ -259,10 +261,11 @@ export function TipPanel({ entry, mode, onClose }: {
     const draft: TipDraft = {
       kind,
       body,
-      // Capped at the catalog's NAME_RE limit (120). A game name this long is a scanner artefact,
-      // not something anyone typed, and refusing the whole tip over a field the user never
-      // touched is the worst possible trade.
-      gameName: displayName.slice(0, 120),
+      // Capped at the catalog's NAME_RE limit. A game name this long is a scanner artefact, not
+      // something anyone typed, and refusing the whole tip over a field the user never touched is
+      // the worst possible trade. tipHandoffUrl truncates the QR handoff's `title` to the SAME
+      // limit, so the two paths can no longer disagree about the same name.
+      gameName: displayName.slice(0, MAX_TIP_GAME_NAME_CHARS),
       // GameEntry has no `slug` field - its `id` IS the catalog slug (see bench-types.ts's
       // BenchmarkTarget.gameSlug comment: AppEntry.id / GameEntry.id are both `doc.slug` on the
       // backend). Null when there is no catalog match at all.
@@ -283,29 +286,10 @@ export function TipPanel({ entry, mode, onClose }: {
     }
   }
 
-  // Game Mode: no form, no text inputs. VirtualKeyboard is three rows of lowercase letters, and a
-  // paragraph-length tip is not going to be typed on it - the QR (and the URL beneath it, for a
-  // phone that will not scan) hand the whole thing off to a real keyboard instead.
-  if (isBigPicture) {
-    return (
-      <FocusProvider value={focusKey}>
-        <div ref={ref} className="mx-auto max-w-lg p-5">
-          <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
-          <p className="mt-2 text-[0.9em] text-fg">{TIP_HANDOFF_BODY}</p>
-          {qr ? <img src={qr} alt="Tip QR code" className="mt-4 h-56 w-56" /> : null}
-          <p className={`mt-4 ${FIELD_HINT}`}>Or type this address into your phone's browser:</p>
-          {/* Shown in full so a reader whose phone will not scan can type it. */}
-          <span data-testid="tip-handoff-url" className="mt-1 block break-all text-[0.82em] text-fg">
-            {handoff}
-          </span>
-          <div className="mt-5">
-            <Btn id="tip-qr-close" focusKey={QR_CLOSE_KEY} label="Close" onPress={onClose} />
-          </div>
-        </div>
-      </FocusProvider>
-    );
-  }
-
+  // The terminal states swap the WHOLE panel out for TipTerminal, which owns its own registered
+  // root and its own mount focus (see its doc comment). Deliberately before the single return
+  // below: every control this root holds has just become irrelevant, and leaving them registered
+  // is how a controller ends up focused on a Send button for a tip that is already sent.
   if (state === 'sent') {
     return <TipTerminal message="Thank you. Someone reads every one of these." onClose={onClose} />;
   }
@@ -313,84 +297,122 @@ export function TipPanel({ entry, mode, onClose }: {
     return <TipTerminal message="You have already sent a few. Try again later." onClose={onClose} />;
   }
 
+  // ONE root element for all three states, and it is rendered on EVERY commit including the very
+  // first. That is the fix for the node-less-focusable bug: `contextSettled` starts false, so the
+  // first commit is always the resolving state, and while that state was a SIBLING component this
+  // root's `ref` attached to nothing. Norigin registered the focusable with `node: null`, warned
+  // at runtime, and its repair effect never re-ran (every dependency at this call site is stable),
+  // so the panel's `isFocusBoundary` root carried a null node for the rest of its life. Choosing
+  // the CONTENT rather than choosing which root to return keeps the ref attached from the first
+  // paint onward, and keeps this component's focus keys in one place.
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="mx-auto max-w-lg p-5">
-        <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
-        <p className="mt-1 text-[0.82em] text-muted">About {displayName}</p>
-
-        <div className="mt-4 flex flex-col gap-3.5">
-          <label className="flex flex-col gap-1.5">
-            <span className={FIELD_LABEL}>What is this about</span>
-            <select aria-label="What is this about" value={kind}
-              onChange={(e) => setKind(e.target.value as SubmissionKind)}
-              className={FIELD_INPUT}>
-              {SUBMISSION_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
-            </select>
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={FIELD_LABEL}>What happened</span>
-            {/* Hard-capped at the catalog's MAX_TEXT_CHARS. Over it, the server refuses the
-                whole submission, so an uncapped field is a way to lose a long, careful tip. */}
-            <textarea aria-label="What happened" rows={6} value={body} maxLength={MAX_TIP_BODY_CHARS}
-              onChange={(e) => setBody(e.target.value)} className={FIELD_INPUT} />
-            <span className={FIELD_HINT}>{body.length} of {MAX_TIP_BODY_CHARS} characters.</span>
-          </label>
-
-          <label className="flex flex-col gap-1.5">
-            <span className={FIELD_LABEL}>Links, one per line</span>
-            <textarea aria-label="Links, one per line" rows={2} value={links}
-              onChange={(e) => setLinks(e.target.value)} className={FIELD_INPUT} />
-            <span className={FIELD_HINT}>
-              Up to {MAX_TIP_LINKS}, one per line. Full URLs only, like https://example.com/thread.
+        {isResolving ? <ResolvingContent onClose={onClose} /> : isBigPicture ? (
+          // Game Mode: no form, no text inputs. VirtualKeyboard is three rows of lowercase
+          // letters, and a paragraph-length tip is not going to be typed on it - the QR (and the
+          // URL beneath it, for a phone that will not scan) hand the whole thing off to a real
+          // keyboard instead.
+          <>
+            <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
+            <p className="mt-2 text-[0.9em] text-fg">{TIP_HANDOFF_BODY}</p>
+            {qr ? <img src={qr} alt="Tip QR code" className="mt-4 h-56 w-56" /> : null}
+            <p className={`mt-4 ${FIELD_HINT}`}>Or type this address into your phone's browser:</p>
+            {/* Shown in full so a reader whose phone will not scan can type it. */}
+            <span data-testid="tip-handoff-url" className="mt-1 block break-all text-[0.82em] text-fg">
+              {handoff}
             </span>
-            {linkProblem ? <span className={`text-[0.78em] ${WARN}`}>{linkProblem}</span> : null}
-          </label>
+            <div className="mt-5">
+              <Btn id="tip-qr-close" focusKey={QR_CLOSE_KEY} label="Close" onPress={onClose} />
+            </div>
+          </>
+        ) : (
+          <>
+            <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
+            <p className="mt-1 text-[0.82em] text-muted">About {displayName}</p>
 
-          <label className="flex flex-col gap-1.5">
-            <span className={FIELD_LABEL}>Your email, optional</span>
-            <input aria-label="Your email, optional" type="email" value={contact}
-              onChange={(e) => setContact(e.target.value)} className={FIELD_INPUT} />
-            {contactProblem ? <span className={`text-[0.78em] ${WARN}`}>{contactProblem}</span> : null}
-          </label>
-        </div>
+            <div className="mt-4 flex flex-col gap-3.5">
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL}>What is this about</span>
+                <select aria-label="What is this about" value={kind}
+                  onChange={(e) => setKind(e.target.value as SubmissionKind)}
+                  className={FIELD_INPUT}>
+                  {SUBMISSION_KINDS.map((k) => <option key={k} value={k}>{KIND_LABELS[k]}</option>)}
+                </select>
+              </label>
 
-        {/* The disclosure and the payload shown as one thing: the promised list AND the values
-            actually resolved on this machine. A generic promise is what lets the two drift, so
-            all FIVE promised context fields are named here, not four. */}
-        <section className="mt-4 rounded-sm2 border border-line-strong bg-surface/60 p-3">
-          <h3 className="font-display text-[0.72em] font-semibold uppercase tracking-wider text-muted">What this sends</h3>
-          <ul className="mt-1.5 space-y-0.5 text-[0.82em] text-fg">
-            {TIP_SENDS.map((line) => <li key={line}>{line}</li>)}
-          </ul>
-          {context ? (
-            <p className="mt-2 text-[0.78em] text-muted">
-              From this machine: Loadkit {context.appVersion}, {context.platform}, {context.deviceClass},
-              {' '}installed via {context.launcher}, {context.presentation} window mode.
-            </p>
-          ) : null}
-        </section>
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL}>What happened</span>
+                {/* Hard-capped at the catalog's MAX_TEXT_CHARS. Over it, the server refuses the
+                    whole submission, so an uncapped field is a way to lose a long, careful tip. */}
+                <textarea aria-label="What happened" rows={6} value={body} maxLength={MAX_TIP_BODY_CHARS}
+                  onChange={(e) => setBody(e.target.value)} className={FIELD_INPUT} />
+                <span className={FIELD_HINT}>{body.length} of {MAX_TIP_BODY_CHARS} characters.</span>
+              </label>
 
-        <div className="mt-4 flex gap-3">
-          <Btn id="tip-send" focusKey={SEND_KEY} label="Send" variant="primary"
-            disabled={state === 'sending' || !body.trim() || blocked !== null} onPress={() => void send()} />
-          <Btn id="tip-cancel" focusKey="tip-panel::cancel" label="Cancel" onPress={onClose} />
-        </div>
-        {/* A refusal and a network failure need DIFFERENT copy: one is worth retrying unchanged
-            and the other never is. One "try again" for both is a permanent dead end. */}
-        {state === 'failed' ? (
-          <p className={`mt-3 text-[0.85em] ${WARN}`}>
-            That did not reach us. Check your connection and send it again.
-          </p>
-        ) : null}
-        {state === 'refused' ? (
-          <p className={`mt-3 text-[0.85em] ${WARN}`}>
-            The site would not accept that as written, so sending it again will not help. Check that
-            every link starts with https://, that your email address is right, and that the tip is
-            under {MAX_TIP_BODY_CHARS} characters.
-          </p>
-        ) : null}
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL}>Links, one per line</span>
+                <textarea aria-label="Links, one per line" rows={2} value={links}
+                  onChange={(e) => setLinks(e.target.value)} className={FIELD_INPUT} />
+                <span className={FIELD_HINT}>
+                  Up to {MAX_TIP_LINKS}, one per line. Full URLs only, like https://example.com/thread.
+                </span>
+                {linkProblem ? <span className={`text-[0.78em] ${WARN}`}>{linkProblem}</span> : null}
+              </label>
+
+              <label className="flex flex-col gap-1.5">
+                <span className={FIELD_LABEL}>Your email, optional</span>
+                <input aria-label="Your email, optional" type="email" value={contact}
+                  onChange={(e) => setContact(e.target.value)} className={FIELD_INPUT} />
+                {contactProblem ? <span className={`text-[0.78em] ${WARN}`}>{contactProblem}</span> : null}
+              </label>
+            </div>
+
+            {/* The disclosure and the payload shown as one thing: the promised list AND the values
+                actually resolved on this machine. A generic promise is what lets the two drift, so
+                all FIVE promised context fields are named here, not four. Main now REUSES exactly
+                this resolved snapshot when it sends (registerSubmissionIpc caches what it
+                disclosed), so these values and the stored row cannot disagree - it used to
+                re-resolve at send time, and `presentation` changes the moment the user switches
+                between Game Mode and the desktop window. */}
+            <section className="mt-4 rounded-sm2 border border-line-strong bg-surface/60 p-3">
+              <h3 className="font-display text-[0.72em] font-semibold uppercase tracking-wider text-muted">What this sends</h3>
+              <ul className="mt-1.5 space-y-0.5 text-[0.82em] text-fg">
+                {TIP_SENDS.map((line) => <li key={line}>{line}</li>)}
+              </ul>
+              {context ? (
+                <p className="mt-2 text-[0.78em] text-muted">
+                  From this machine: Loadkit {context.appVersion}, {context.platform}, {context.deviceClass},
+                  {' '}installed via {context.launcher}, {context.presentation} window mode.
+                </p>
+              ) : null}
+            </section>
+
+            <div className="mt-4 flex gap-3">
+              <Btn id="tip-send" focusKey={SEND_KEY} label="Send" variant="primary"
+                disabled={state === 'sending' || !body.trim() || blocked !== null} onPress={() => void send()} />
+              <Btn id="tip-cancel" focusKey="tip-panel::cancel" label="Cancel" onPress={onClose} />
+            </div>
+            {/* A refusal and a network failure need DIFFERENT copy: one is worth retrying unchanged
+                and the other never is. One "try again" for both is a permanent dead end. */}
+            {state === 'failed' ? (
+              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+                That did not reach us. Check your connection and send it again.
+              </p>
+            ) : null}
+            {/* The email is NOT named here any more: the catalog stores the tip and drops an
+                address it cannot validate rather than refusing (contactOf), so it can no longer be
+                the reason for a refusal, and sending someone to check a field that is fine is how
+                a dead end gets longer. */}
+            {state === 'refused' ? (
+              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+                The site would not accept that as written, so sending it again will not help. Check that
+                every link starts with https://, that there are no more than {MAX_TIP_LINKS} of them, and
+                that the tip is under {MAX_TIP_BODY_CHARS} characters.
+              </p>
+            ) : null}
+          </>
+        )}
       </div>
     </FocusProvider>
   );

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_TIP_GAME_NAME_CHARS } from './submission';
 import { tipHandoffUrl } from './tip-url';
 
 const ctx = { appVersion: '0.1.37', platform: 'linux' as const, deviceClass: 'steam-machine', launcher: 'steam', presentation: 'big-picture' as const };
@@ -23,6 +24,20 @@ describe('tipHandoffUrl', () => {
     const u = new URL(tipHandoffUrl(ctx, { slug: null, name: 'Some Game' }));
     expect(u.searchParams.has('game')).toBe(false);
     expect(u.searchParams.get('title')).toBe('Some Game');
+  });
+
+  // The direct-send path has always sliced `gameName` to the catalog's NAME_RE limit
+  // (TipPanel's draft). This one did not, so the SAME over-long scanner-produced name sent fine
+  // from the desktop form and 400'd the whole tip from the phone - on the one flow whose entire
+  // reason to exist is that a controller user cannot type it again.
+  it('truncates an over-long game name to the same limit the direct send uses', () => {
+    const u = new URL(tipHandoffUrl(ctx, { slug: 'x', name: 'y'.repeat(400) }));
+    expect(u.searchParams.get('title')).toBe('y'.repeat(MAX_TIP_GAME_NAME_CHARS));
+  });
+
+  it('leaves a normal-length name exactly as it is', () => {
+    const u = new URL(tipHandoffUrl(ctx, { slug: 'x', name: 'Dead Space 2' }));
+    expect(u.searchParams.get('title')).toBe('Dead Space 2');
   });
 
   it('encodes values rather than concatenating them into the URL', () => {

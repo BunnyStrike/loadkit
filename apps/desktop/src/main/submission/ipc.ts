@@ -26,15 +26,38 @@ function launcherOf(v: unknown): string | null {
  *  never holds the endpoint or does the fetch itself: the reporter lives in main, like the
  *  telemetry one. */
 export function registerSubmissionIpc(d: SubmissionIpcDeps): void {
-  d.ipcMain.handle('loadkit:submission:context', (_e: unknown, launcher: unknown): TipContext | null =>
-    d.context(launcherOf(launcher)));
-  // BOTH handlers take the launcher. `send` re-resolves the context rather than trusting the
-  // snapshot the panel showed, so validating it only on the context channel would silently drop
-  // it from the row that actually gets written.
+  // RESOLVED ONCE, then reused by the send. The panel's whole claim is that its disclosure block
+  // and the payload are the same thing: it shows the context returned by the channel below and
+  // says "From this machine: ...". `send` used to call d.context() again, so anything that
+  // changed in between - and `presentation` changes the moment the user switches between Game
+  // Mode and the desktop window - produced a row whose context disagreed with what was on screen
+  // when they pressed Send. Reusing the disclosed snapshot makes them the same value by
+  // construction, which is stronger than making them agree most of the time.
+  //
+  // This is still MAIN's OWN value, never the renderer's word: it is minted by d.context() from
+  // main's closed enums, only ever cached here, and never accepted over the wire. That is the
+  // property the `observed` contextSource depends on, and it is unchanged.
+  //
+  // One entry, keyed by launcher, overwritten on every context() call. Panels open one at a time
+  // and each one calls context() on mount, so the entry is always the one the visible panel was
+  // shown; a send for a launcher that never asked (no real caller does) resolves fresh.
+  let disclosed: { launcher: string | null; context: TipContext | null } | null = null;
+
+  d.ipcMain.handle('loadkit:submission:context', (_e: unknown, launcher: unknown): TipContext | null => {
+    const l = launcherOf(launcher);
+    const context = d.context(l);
+    disclosed = { launcher: l, context };
+    return context;
+  });
+  // BOTH handlers take the launcher. `send` does not trust the renderer's copy of the context, so
+  // validating the launcher only on the context channel would silently drop it from the row that
+  // actually gets written.
   d.ipcMain.handle('loadkit:submission:send', async (_e: unknown, draft: TipDraft, launcher: unknown): Promise<TipResult> => {
     // Cheap guard in main as well as the form: an empty tip is a wasted round trip and a row the
     // operator has to open just to discover it says nothing.
     if (!draft?.body || draft.body.trim().length === 0) return { ok: false, error: 'empty' };
-    return d.reporter.send(draft, d.context(launcherOf(launcher)));
+    const l = launcherOf(launcher);
+    const context = disclosed && disclosed.launcher === l ? disclosed.context : d.context(l);
+    return d.reporter.send(draft, context);
   });
 }

@@ -283,3 +283,86 @@ describe('TipPanel (big picture)', () => {
     await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Close'));
   });
 });
+
+// THE NODE-LESS FOCUSABLE. `contextSettled` starts false, so the FIRST commit is always the
+// resolving state. While that state was a sibling component with its own root, this panel's own
+// root `ref` attached to no element on that commit: Norigin registered the focusable with
+// `node: null`, warned at runtime ("Component added without a node reference... may cause lost
+// focus"), and its repair effect only re-runs when its own dependencies change - every one of
+// them is stable at this call site, so the root kept a null node for the rest of its life. That
+// root is the panel's `isFocusBoundary`, which is exactly what a null node breaks.
+//
+// This app has NO lint script and no eslint config, so nothing automated checks refs or hooks
+// here. These tests are the check.
+describe('TipPanel root element', () => {
+  it('renders a root element on the very first commit, before context settles', () => {
+    stubBridge(undefined, vi.fn(() => new Promise(() => { /* never resolves */ })));
+    const { container } = render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    // Not "something rendered": an actual element for the root ref to attach to, holding the
+    // resolving state's own content.
+    const root = container.firstElementChild as HTMLElement | null;
+    expect(root).not.toBeNull();
+    expect(root?.tagName).toBe('DIV');
+    expect(root?.textContent).toContain('One moment.');
+  });
+
+  // The stronger claim, and the one that makes the ref stable: the element the resolving state
+  // rendered into is the SAME element the real branch renders into. If the two states returned
+  // separate roots, this node would be replaced and the ref would go null and back again.
+  it('keeps the SAME root element when context resolves into the form', async () => {
+    let settle: (c: unknown) => void = () => {};
+    stubBridge(undefined, vi.fn(() => new Promise((res) => { settle = res; })));
+    const { container } = render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    const rootWhileResolving = container.firstElementChild;
+    expect(rootWhileResolving?.textContent).toContain('One moment.');
+
+    settle(ctx());
+    const box = await screen.findByRole('textbox', { name: /what happened/i });
+
+    expect(container.firstElementChild).toBe(rootWhileResolving);
+    expect(rootWhileResolving?.contains(box)).toBe(true);
+    expect(rootWhileResolving?.textContent).not.toContain('One moment.');
+  });
+
+  it('keeps the SAME root element when context resolves into the QR handoff', async () => {
+    let settle: (c: unknown) => void = () => {};
+    stubBridge(undefined, vi.fn(() => new Promise((res) => { settle = res; })));
+    const { container } = render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    const rootWhileResolving = container.firstElementChild;
+
+    settle(ctx({ presentation: 'big-picture' }));
+    const url = await screen.findByTestId('tip-handoff-url');
+
+    expect(container.firstElementChild).toBe(rootWhileResolving);
+    expect(rootWhileResolving?.contains(url)).toBe(true);
+  });
+
+  // NO "does not warn" TEST HERE ON PURPOSE. The library's node-less-focusable warning is not in
+  // the installed build (@noriginmedia/norigin-spatial-navigation makes no console call at all -
+  // grep it), so asserting the warning is absent would pass on the broken structure too. The
+  // three assertions above pin the structure itself, which is the thing that actually matters.
+});
+
+// A missing preload makes `window.loadkit.submission.context(...)` throw SYNCHRONOUSLY, inside
+// the effect, where the `.catch` cannot see it. The bridge is not injected into every window and
+// a preload load failure leaves it undefined; the sibling calls two files over already use
+// `window.loadkit?.`.
+describe('TipPanel with no preload bridge', () => {
+  it('settles and renders the form instead of throwing or hanging on "One moment."', async () => {
+    delete (window as never as Record<string, unknown>).loadkit;
+    expect(() => render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />)).not.toThrow();
+    // Settled, so the panel reaches a real branch rather than sitting on the neutral state
+    // forever with the tip unwritable.
+    expect(await screen.findByRole('button', { name: /send/i })).toBeTruthy();
+    // No context resolved, so no fabricated disclosure values.
+    expect(screen.queryByText(/From this machine/)).toBeNull();
+  });
+
+  it('reports a failure instead of stranding the panel when Send is pressed with no bridge', async () => {
+    delete (window as never as Record<string, unknown>).loadkit;
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    await typeBody();
+    fireEvent.click(screen.getByRole('button', { name: /send/i }));
+    await waitFor(() => expect(screen.getByText(/check your connection/i)).toBeTruthy());
+  });
+});
