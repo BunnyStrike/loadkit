@@ -24,6 +24,17 @@
   /* Resolution-fill multiplier (App.tsx, uiScale.ts). 1 = unscaled, the value before the
      mount effect runs and on any mode where uiScale returns 1 (handheld, normal desktops). */
   --ui-scale: 1;
+
+  /* Room a `.focus-ring` element needs OUTSIDE its own box, for any ancestor that CLIPS.
+     A Shelf track is `overflow-x: auto`, and CSS computes `overflow-y` to `auto` too when the
+     other axis is not `visible` — so the track clips vertically even though nothing there
+     scrolls vertically. Without this the focused tile's ring was sliced flat across the top.
+
+     Derived from `.focus-ring`'s own transform at the bottom of this file, so the two cannot
+     drift: a 2:3 tile is 1.5 × --tile tall, `scale(1.055)` pushes 2.75% of that height past
+     each edge (1.5 × 0.0275 = 0.04125 of --tile), `translateY(-3px)` shifts the whole thing up
+     by 3 more, and the ring itself is --focus-width plus its 4px soft band. */
+  --focus-bleed: calc(var(--tile) * 0.042 + var(--focus-width) + 7px);
 }
 
 /* Density tokens are multiplied by --ui-scale (set on :root by App.tsx from the real viewport).

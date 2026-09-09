@@ -104,4 +104,18 @@ describe('Shelf', () => {
     render(<Shelf title="Entertainment" entries={cat} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
     expect(screen.getAllByText('Entertainment')).toHaveLength(1);  // the heading, and nothing else
   });
+
+  // The track is `overflow-x: auto`, and CSS computes `overflow-y` to `auto` whenever the other
+  // axis is not `visible` — so it clips VERTICALLY even though nothing there scrolls that way.
+  // The focus ring's `scale(1.055) translateY(-3px)` put ~10px of the focused tile above the
+  // track's content box and it was sliced flat across the top, while `pb-2` happened to cover
+  // the 4px it needed at the bottom. Padding gives the ring room; the equal negative margin
+  // hands the space straight back so the shelf's spacing is unchanged.
+  it('reserves room for the focus ring instead of slicing it off', () => {
+    const { container } = render(
+      <Shelf title="Recent" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+    const track = container.querySelector('[data-shelf-track]') as HTMLElement;
+    expect(track.style.paddingBlock).toBe('var(--focus-bleed)');
+    expect(track.style.marginBlock).toBe('calc(var(--focus-bleed) * -1)');
+  });
 });

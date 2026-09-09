@@ -76,8 +76,17 @@ function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusE
     <FocusProvider value={focusKey}>
       <section className="mb-8">
         <h2 className="mb-3 px-shell font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
+        {/* paddingBlock/marginBlock, not a `py-*` class: this track is `overflow-x: auto`, and
+            CSS computes `overflow-y` to `auto` too whenever the other axis is not `visible`, so
+            it CLIPS vertically even though nothing here scrolls that way. The focus ring's
+            `scale(1.055) translateY(-3px)` (tokens.css) put ~10px of the focused tile above the
+            content box and it was sliced flat across the top — the bottom survived only because
+            `pb-2` happened to cover the 4px it needed there. The padding gives the ring room and
+            the equal negative margin hands the space straight back, so the shelf's spacing is
+            exactly what it was. See --focus-bleed in tokens.css for where the number comes from. */}
         <div ref={ref} data-shelf-track
-          className="flex gap-[var(--gap)] overflow-x-auto scroll-smooth px-shell pb-2
+          style={{ paddingBlock: 'var(--focus-bleed)', marginBlock: 'calc(var(--focus-bleed) * -1)' }}
+          className="flex gap-[var(--gap)] overflow-x-auto scroll-smooth px-shell
             [scrollbar-width:none] [&::-webkit-scrollbar]:hidden
             [mask-image:linear-gradient(to_right,transparent,#000_var(--pad-shell),#000_calc(100%-var(--pad-shell)),transparent)]">
           {entries.map((e) => (
