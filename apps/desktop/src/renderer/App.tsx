@@ -8,6 +8,7 @@ import type {
 import { loadCatalogOnce } from './catalog/load';
 import {
   platformAtom, modalityAtom, displayModeAtom, manualModeAtom, sawNonGamepadInputAtom, applyDomAttrs,
+  pointerIsDriving,
 } from './input/inputMode';
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
 import { themeAtom } from './theme';
@@ -219,7 +220,11 @@ export function App() {
   useEffect(() => { loadCatalog(); }, [loadCatalog]);
   useEffect(() => { window.loadkit.getPlatformInfo().then(setPlatform); }, [setPlatform]);
   useEffect(() => { window.loadkit.getPresentation().then(setPresentation); }, [setPresentation]);
-  useEffect(() => { applyDomAttrs(document, modality, mode); }, [modality, mode]);
+  useEffect(() => {
+    applyDomAttrs(document, modality, mode, pointerIsDriving({
+      modality, sawNonGamepadInput, expectsController: expectsController(platform),
+    }));
+  }, [modality, mode, sawNonGamepadInput, platform]);
   useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   // useLayoutEffect (not useEffect): the initial applyScale() must run BEFORE the browser
   // paints, or a 4K/TV panel flashes at scale=1 (tiny) for one frame and then snaps to ~2x.

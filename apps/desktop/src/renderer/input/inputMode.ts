@@ -29,9 +29,50 @@ export function resolveDisplayMode(input: {
   return 'desktop';
 }
 
-export function applyDomAttrs(doc: Document, modality: InputModality, mode: DisplayMode): void {
+/**
+ * Whether the POINTER should be treated as the thing driving the UI — which is what decides
+ * whether the spatial-navigation focus ring is drawn (see `applyDomAttrs` and tokens.css).
+ *
+ * Not simply `modality === 'mouse'`. `modalityAtom` starts at the placeholder `'mouse'`, so
+ * that alone would hide the selector on an untouched couch session — the "selector vanished
+ * until I hovered something" bug this app has fixed five separate times. So the DEFAULT comes
+ * from the device, and real observed input overrides it:
+ *
+ *   - On a couch/handheld unit (Game Mode, Steam Deck, Steam Machine — `expectsController`),
+ *     the ring is the primary affordance and shows from the first frame. Only a REAL observed
+ *     mouse/keyboard event (`sawNonGamepadInput`) hides it, which is the case where Steam is
+ *     feeding the desktop layout and the mouse genuinely is the working input.
+ *   - Anywhere else — a Mac, a PC, a desktop Linux box outside Game Mode — a mouse is the
+ *     expected input, so the ring stays off until something else actually drives. Waiting for a
+ *     mousemove instead would put a big glowing selector on a random tile on every screen for
+ *     as long as the user had not yet twitched the mouse.
+ *
+ * Picking up a controller flips `modality` to `'gamepad'` and the ring returns immediately,
+ * on any device.
+ */
+export function pointerIsDriving(input: {
+  modality: InputModality; sawNonGamepadInput: boolean; expectsController: boolean;
+}): boolean {
+  if (input.modality !== 'mouse') return false;
+  return input.sawNonGamepadInput || !input.expectsController;
+}
+
+/**
+ * Stamps the three attributes CSS reads off `<html>`.
+ *
+ * `data-pointer` gates the spatial-navigation focus ring (tokens.css); pass
+ * `pointerIsDriving(...)` above, which is where that decision and its reasoning live.
+ *
+ * It defaults to `false` so a caller that forgets it SHOWS the ring rather than hides it. The
+ * costs are asymmetric: a ring visible during mouse use is slightly ugly; a missing ring on a
+ * controller is an app you cannot navigate at all.
+ */
+export function applyDomAttrs(
+  doc: Document, modality: InputModality, mode: DisplayMode, pointerActive = false,
+): void {
   doc.documentElement.setAttribute('data-mode', mode);
   doc.documentElement.setAttribute('data-whatinput', modality);
+  doc.documentElement.setAttribute('data-pointer', pointerActive ? 'active' : 'idle');
 }
 
 // Placeholder until the main process answers `getPlatformInfo` (one IPC round-trip at startup,

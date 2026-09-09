@@ -158,9 +158,18 @@
 /* ---- The signature: a glowing focus state, recolored by the active theme. ----
    Applied to BOTH :focus-visible (keyboard) AND .is-focused (Norigin/controller). */
 .focus-ring { position: relative; transition: transform 150ms cubic-bezier(.2,.7,.3,1), box-shadow 150ms ease; }
+/* `:focus-visible` is UNCONDITIONAL: it is the keyboard accessibility guarantee, and the browser
+   only matches it for keyboard interaction in the first place.
+
+   The spatial-navigation ring (`.is-focused`, set by Norigin) is gated on the pointer NOT
+   driving. Hover-to-focus (lib/useHoverFocus.ts) moves Norigin's focus to whatever the mouse is
+   over, so on a desktop this ring followed the pointer around as a big glowing selector — and
+   one sat on a random element on every screen before the user had touched anything. Mouse users
+   get the tile's own hover treatment instead. See applyDomAttrs in input/inputMode.ts for why
+   the gate is `data-pointer` and not `data-whatinput`. */
 .focus-ring:focus-visible,
-.focus-ring.is-focused,
-.is-focused {
+html:not([data-pointer="active"]) .focus-ring.is-focused,
+html:not([data-pointer="active"]) .is-focused {
   outline: none;
   transform: scale(1.055) translateY(-3px);
   box-shadow:
@@ -169,6 +178,23 @@
     0 0 34px 2px var(--accent-glow),
     0 14px 30px -8px rgba(0, 0, 0, 0.7);
   z-index: 3;
+}
+
+/* The pointer's own treatment: a small lift and a brighter edge — no glow, no scale, no z-index
+   fight with its neighbours.
+
+   Keyed on `:hover`, deliberately NOT on `.is-focused`. Hover-to-focus (lib/useHoverFocus.ts)
+   does keep `.is-focused` under the mouse, so `.is-focused` would nearly work — but a screen
+   also focuses something on MOUNT, so every screen would open with one tile quietly lifted and
+   nothing under the cursor to explain why. `:hover` is the honest question when a pointer is
+   what's driving: highlight what the mouse is actually on, and nothing at rest. */
+html[data-pointer="active"] .focus-ring:hover {
+  outline: none;
+  transform: translateY(-2px);
+  box-shadow:
+    0 0 0 1px var(--line-strong),
+    0 10px 26px -14px rgba(0, 0, 0, 0.85);
+  z-index: 2;
 }
 
 @media (prefers-reduced-motion: reduce) {

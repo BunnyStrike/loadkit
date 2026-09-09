@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveDisplayMode, applyDomAttrs } from './inputMode';
+import { resolveDisplayMode, applyDomAttrs, pointerIsDriving } from './inputMode';
 import type { PlatformInfo } from '@shared/types';
 
 const base: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1920, height: 1080 } };
@@ -64,5 +64,52 @@ describe('applyDomAttrs', () => {
     applyDomAttrs(doc, 'gamepad', 'tv');
     expect(doc.documentElement.getAttribute('data-mode')).toBe('tv');
     expect(doc.documentElement.getAttribute('data-whatinput')).toBe('gamepad');
+  });
+
+  it('writes data-pointer from what the caller decided', () => {
+    const doc = document.implementation.createHTMLDocument();
+    applyDomAttrs(doc, 'mouse', 'desktop', true);
+    expect(doc.documentElement.getAttribute('data-pointer')).toBe('active');
+    applyDomAttrs(doc, 'mouse', 'desktop', false);
+    expect(doc.documentElement.getAttribute('data-pointer')).toBe('idle');
+  });
+
+  it('defaults to idle when the caller does not say — never hide a selector by omission', () => {
+    const doc = document.implementation.createHTMLDocument();
+    applyDomAttrs(doc, 'mouse', 'desktop');
+    expect(doc.documentElement.getAttribute('data-pointer')).toBe('idle');
+  });
+});
+
+describe('pointerIsDriving', () => {
+  const desktop = { expectsController: false };
+  const couch = { expectsController: true };
+
+  // The whole point: on a Mac or PC the ring must be off from the FIRST FRAME, not once the
+  // user happens to twitch the mouse. Otherwise a big glowing selector sits on a random tile
+  // on every screen until then — the report this was written for.
+  it('treats the pointer as driving on a desktop before any input at all', () => {
+    expect(pointerIsDriving({ modality: 'mouse', sawNonGamepadInput: false, ...desktop })).toBe(true);
+  });
+
+  // ...and the exact opposite on a couch unit, where the ring IS the affordance. modality
+  // reads 'mouse' here only because that is the atom's startup placeholder.
+  it('does NOT treat the pointer as driving on an untouched couch session', () => {
+    expect(pointerIsDriving({ modality: 'mouse', sawNonGamepadInput: false, ...couch })).toBe(false);
+  });
+
+  // Steam feeding the desktop layout: a real mouse event on a couch unit means the mouse
+  // genuinely is the working input, so the pointer treatment is right after all.
+  it('lets a real observed pointer event override the couch default', () => {
+    expect(pointerIsDriving({ modality: 'mouse', sawNonGamepadInput: true, ...couch })).toBe(true);
+  });
+
+  it('never treats the pointer as driving while a gamepad is', () => {
+    expect(pointerIsDriving({ modality: 'gamepad', sawNonGamepadInput: true, ...desktop })).toBe(false);
+    expect(pointerIsDriving({ modality: 'gamepad', sawNonGamepadInput: false, ...couch })).toBe(false);
+  });
+
+  it('never treats the pointer as driving while a keyboard is', () => {
+    expect(pointerIsDriving({ modality: 'keyboard', sawNonGamepadInput: true, ...desktop })).toBe(false);
   });
 });
