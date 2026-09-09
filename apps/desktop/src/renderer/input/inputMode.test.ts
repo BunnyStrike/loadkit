@@ -20,6 +20,27 @@ describe('resolveDisplayMode', () => {
   it('default desktop for mouse on a normal monitor', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 1440, height: 900 } } })).toBe('desktop');
   });
+  // detectDeviceClass returns 'generic-desktop' for exactly and only macOS and Windows (its
+  // first branch is `platform !== 'linux'`). A 4K monitor on a desktop OS with a mouse is a
+  // monitor a metre from your face, not a couch panel -- Game Mode does not exist there.
+  // Observed on a Mac before this gate: Settings' System panel read os macos / Steam Deck
+  // false / Game Mode false / input mouse / resolved mode TV, i.e. the whole app at couch
+  // density with 268px tiles in a plain desktop window.
+  it('does not promote a desktop OS to tv on a large monitor', () => {
+    expect(resolveDisplayMode({
+      manual: 'auto', modality: 'mouse',
+      platform: { ...base, os: 'macos', nodePlatform: 'darwin', deviceClass: 'generic-desktop', screen: { width: 3840, height: 2160 } },
+    })).toBe('desktop');
+  });
+
+  // ...but a desktop OS being driven by a gamepad on a big panel is still a couch session.
+  it('still promotes a desktop OS to tv once a gamepad is driving it', () => {
+    expect(resolveDisplayMode({
+      manual: 'auto', modality: 'gamepad',
+      platform: { ...base, os: 'macos', nodePlatform: 'darwin', deviceClass: 'generic-desktop', screen: { width: 3840, height: 2160 } },
+    })).toBe('tv');
+  });
+
   it('4K panel (2560+) resolves to tv even with mouse modality — the bug fix', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 3840, height: 2160 } } })).toBe('tv');
   });

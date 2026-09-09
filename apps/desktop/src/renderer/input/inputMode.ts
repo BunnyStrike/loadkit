@@ -10,7 +10,20 @@ export function resolveDisplayMode(input: {
   if (platform.isSteamDeck || platform.screen.width <= 900) return 'handheld';
   // A very large panel (4K-class) is a couch TV regardless of current modality —
   // don't leave it stuck tiny in desktop mode before the pad emits.
-  if (platform.screen.width >= 2560) return 'tv';
+  //
+  // ...but only on a device that could BE a couch. `detectDeviceClass` returns 'generic-desktop'
+  // for exactly and only macOS and Windows (its first branch is `platform !== 'linux'`), where
+  // Game Mode does not exist and a 3840px display is a monitor a metre from your face. Observed
+  // on a Mac before this gate: os macos / Steam Deck false / Game Mode false / input mouse /
+  // resolved mode `tv` — the whole app at couch density, 268px tiles and 22px base type, in a
+  // plain desktop window. A pad-driven desktop OS still reaches `tv` via the rule below.
+  //
+  // This REFINES the 2026-08-13 decision (plans/2026-08-13-loadkit-tv-scaling-and-hero.md
+  // step 5) rather than reversing it: that rule's purpose was that a 4K TV must not be stuck in
+  // desktop mode before the pad emits, which is a couch-Linux scenario. Its guarding test below
+  // builds on a `generic-linux` fixture and is untouched by this gate — every SteamOS / Deck /
+  // Steam Machine / Bazzite / generic-Linux path resolves exactly as before.
+  if (platform.deviceClass !== 'generic-desktop' && platform.screen.width >= 2560) return 'tv';
   // A large-but-not-huge display is a TV only once a gamepad is actually in use.
   if (platform.screen.width >= 1600 && modality === 'gamepad') return 'tv';
   return 'desktop';
