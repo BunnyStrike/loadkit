@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { TipPanel } from './TipPanel';
-import { TIP_SENDS } from '@shared/submission';
+import { TIP_HANDOFF_BODY, TIP_SENDS } from '@shared/submission';
 
 // Every useFocusable call in this tree needs SpatialNavigation initialized first - same
 // requirement as RecipeView.test.tsx/UsageReport.test.tsx, must run before any render() below.
@@ -200,5 +200,67 @@ describe('TipPanel (pointer mode)', () => {
       await screen.findByText(/Someone reads every one/i);
       await waitFor(() => expect(focusedEl()?.textContent).toBe('Done'));
     });
+  });
+});
+
+// `context.presentation` is the resolved, authoritative signal (set in main from its own
+// resolveWindowMode(...).fullscreen), NOT the `mode` prop. App.tsx renders <GameDetails> with no
+// `mode` prop at all today, so `mode` is hard-coded 'desktop' for every real caller - a branch on
+// the prop alone would make the whole QR handoff dead code on the one device it exists for. Every
+// test below stubs a context whose `presentation` is 'big-picture', and the first proves the
+// point directly by passing mode="desktop" alongside it.
+describe('TipPanel (big picture)', () => {
+  const bigPictureCtx = (over: Record<string, string> = {}) =>
+    ({ appVersion: '0.1.37', platform: 'linux', deviceClass: 'steam-machine', launcher: 'steam', presentation: 'big-picture', ...over });
+
+  it('branches on context.presentation, not the mode prop passed in', async () => {
+    stubBridge(undefined, vi.fn(async () => bigPictureCtx()));
+    // mode="desktop" - exactly what every real caller passes today. If the branch read `mode`
+    // instead of `context.presentation`, this would render the pointer form, not the QR.
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    expect(await screen.findByRole('img', { name: /tip/i })).toBeTruthy();
+  });
+
+  it('shows a QR and the readable URL, and no text inputs', async () => {
+    stubBridge(undefined, vi.fn(async () => bigPictureCtx()));
+    render(<TipPanel entry={entry} mode="big-picture" onClose={() => {}} />);
+    expect(await screen.findByRole('img', { name: /tip/i })).toBeTruthy();
+    expect(screen.getByText(/getloadkit\.com\/tip\//)).toBeTruthy();
+    // The whole point of the handoff: the virtual keyboard cannot carry a paragraph.
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+  });
+
+  it('shows the URL in full so it can be typed if the QR will not scan', async () => {
+    stubBridge(undefined, vi.fn(async () => bigPictureCtx()));
+    render(<TipPanel entry={entry} mode="big-picture" onClose={() => {}} />);
+    const shown = (await screen.findByTestId('tip-handoff-url')).textContent ?? '';
+    expect(new URL(shown).searchParams.get('game')).toBe('dead-space-2');
+  });
+
+  it('never puts the install directory in the handoff URL', async () => {
+    stubBridge(undefined, vi.fn(async () => bigPictureCtx()));
+    render(<TipPanel entry={entry} mode="big-picture" onClose={() => {}} />);
+    const shown = (await screen.findByTestId('tip-handoff-url')).textContent ?? '';
+    expect(shown).not.toContain('home');
+  });
+
+  // The context fetch is async (an ipcRenderer.invoke round trip). Before it resolves, `mode` is
+  // the only signal TipPanel has - this is the one legitimate use of the prop.
+  it('falls back to the mode prop while context has not resolved yet', async () => {
+    stubBridge(undefined, vi.fn(() => new Promise(() => { /* never resolves in this test */ })));
+    render(<TipPanel entry={entry} mode="big-picture" onClose={() => {}} />);
+    expect(screen.getByText(TIP_HANDOFF_BODY)).toBeTruthy();
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0);
+    // Even under the fallback, mount focus still lands on a real registered leaf.
+    await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Close'));
+  });
+
+  // A screen a controller user cannot escape is worse than no screen - same reasoning as the
+  // pointer-mode focus tests above, applied to the one control this screen has.
+  it('focuses Close on mount, so the controller is not stranded on a form-only screen', async () => {
+    stubBridge(undefined, vi.fn(async () => bigPictureCtx()));
+    render(<TipPanel entry={entry} mode="desktop" onClose={() => {}} />);
+    await screen.findByTestId('tip-handoff-url');
+    await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Close'));
   });
 });

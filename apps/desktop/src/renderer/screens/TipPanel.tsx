@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import QRCode from 'qrcode';
 import type { LibraryGame } from '@shared/types';
 import {
-  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS, TIP_PANEL_TITLE, TIP_SENDS,
+  KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS, TIP_HANDOFF_BODY, TIP_PANEL_TITLE, TIP_SENDS,
   type SubmissionKind, type TipContext, type TipDraft, type TipResult,
 } from '@shared/submission';
+import { tipHandoffUrl } from '@shared/tip-url';
 import { FocusProvider } from '../lib/FocusProvider';
 
 type SendState = 'editing' | 'sending' | 'sent' | 'rate-limited' | 'refused' | 'failed';
@@ -26,6 +28,7 @@ const ROOT_KEY = 'tip-panel-root';
 const DONE_ROOT_KEY = 'tip-done-root';
 const SEND_KEY = 'tip-panel::send';
 const DONE_KEY = 'tip-panel::done';
+const QR_CLOSE_KEY = 'tip-panel::qr-close';
 
 /** The catalog refuses the WHOLE submission on a link it cannot parse as http(s) (parseLinks in
  *  apps/loadkit-catalog/lib/submission-handlers.ts), so `reddit.com/r/deadspace` typed without a
@@ -85,14 +88,16 @@ function TipTerminal({ message, onClose }: { message: string; onClose: () => voi
   );
 }
 
-/** The pointer-mode (desktop) tip form on the game details screen (LOAD user-submissions
- *  Task 10). `mode` is accepted so callers can pass it through unconditionally, but this task
- *  only implements the 'desktop' branch - Task 11 adds a 'big-picture' QR handoff branch for a
- *  chromeless/gamepad-only session, using tipHandoffUrl from shared/tip-url.ts.
+/** The tip form on the game details screen (LOAD user-submissions Task 10 / Task 11). Two
+ *  branches: pointer mode renders the form below; a controller session (Game Mode) renders a QR
+ *  handoff to `getloadkit.com/tip/` instead, via tipHandoffUrl from shared/tip-url.ts - typing a
+ *  paragraph on VirtualKeyboard's three rows of lowercase letters is not realistic. Which branch
+ *  renders is decided by `context.presentation` (the resolved, authoritative signal), falling
+ *  back to the `mode` prop only until that context finishes its async fetch.
  *
  *  A submission is evidence, never a recipe - nothing here reads or writes applicableRecipes,
  *  recipeApplyStatus, verifiedOn or published. */
-export function TipPanel({ entry, mode: _mode, onClose }: {
+export function TipPanel({ entry, mode, onClose }: {
   entry: LibraryGame;
   mode: 'desktop' | 'big-picture';
   onClose: () => void;
@@ -110,6 +115,10 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
   const [links, setLinks] = useState('');
   const [contact, setContact] = useState('');
   const [state, setState] = useState<SendState>('editing');
+  // The generated QR data URL for the big-picture handoff, below. A separate piece of state
+  // (rather than deriving it inline) because QRCode.toDataURL is async - the render that decides
+  // to show the QR block and the render that actually has the image are not the same one.
+  const [qr, setQr] = useState<string | null>(null);
 
   // WHICH LAUNCHER THIS GAME CAME FROM, not how Loadkit was started. Only the renderer holds the
   // LibraryGame, so main cannot answer this; `installed.store` is produced by main's own
@@ -125,14 +134,41 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
     void window.loadkit.submission.context(launcher).then(setContext).catch(() => setContext(null));
   }, [launcher]);
 
-  useEffect(() => { setFocus(SEND_KEY); }, []);
-
   // The DISPLAY name only, and always known - never entry.installed.installDir. entry.game (the
   // catalog match) is null for a manually-added or unlisted game; installed.name still names it,
   // which matters most for exactly the 'app-request' kind ("an app Loadkit should list"). The
   // same resolved value is both shown here and sent below, so what the screen says and what
   // leaves the machine are the same name, never two.
   const displayName = entry.game?.name ?? entry.installed.name;
+
+  // Which branch to render: `context.presentation`, not the `mode` prop. `presentation` is what
+  // main resolved via resolveWindowMode(...).fullscreen and is the same value that goes into both
+  // the QR payload and TIP_SENDS' own "window mode" disclosure line, so branching on it makes it
+  // impossible for the rendered branch and the disclosed presentation to disagree. `mode` is NOT
+  // wired by any caller today - App.tsx renders <GameDetails> with no `mode` prop at all, so it is
+  // hard-coded 'desktop' for every user - so branching on the prop would make this whole QR branch
+  // dead code on the one device it exists for. `mode` is only a fallback for the render before the
+  // async context fetch below resolves.
+  const isBigPicture = (context?.presentation ?? mode) === 'big-picture';
+
+  // The handoff URL, built from the DISPLAY name only - never entry.installed.installDir. `id` IS
+  // the catalog slug (GameEntry has no separate `slug` field - `send()` below resolves the same
+  // field the same way). Null until context resolves, since tipHandoffUrl needs it to stamp the
+  // machine fields the site prefills.
+  const handoff = context
+    ? tipHandoffUrl(context, { slug: entry.game?.id ?? null, name: displayName })
+    : null;
+
+  useEffect(() => {
+    if (!handoff) return;
+    // toDataURL, not a canvas ref: an <img src> renders under jsdom, so the QR is testable.
+    void QRCode.toDataURL(handoff).then(setQr);
+  }, [handoff]);
+
+  // Targets whichever leaf is actually on screen. Runs again if `isBigPicture` flips (context
+  // resolving after the desktop-mode fallback already rendered), so focus never lands on a key
+  // that belongs to the branch that is no longer showing.
+  useEffect(() => { setFocus(isBigPicture ? QR_CLOSE_KEY : SEND_KEY); }, [isBigPicture]);
 
   const linkLines = links.split('\n').map((l) => l.trim()).filter(Boolean);
   const linkProblem = linkLines.length > MAX_TIP_LINKS
@@ -173,6 +209,29 @@ export function TipPanel({ entry, mode: _mode, onClose }: {
       // 'sending' forever with Send disabled, and everything the user wrote was unrecoverable.
       setState('failed');
     }
+  }
+
+  // Game Mode: no form, no text inputs. VirtualKeyboard is three rows of lowercase letters, and a
+  // paragraph-length tip is not going to be typed on it - the QR (and the URL beneath it, for a
+  // phone that will not scan) hand the whole thing off to a real keyboard instead.
+  if (isBigPicture) {
+    return (
+      <FocusProvider value={focusKey}>
+        <div ref={ref} className="mx-auto max-w-lg p-5">
+          <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
+          <p className="mt-2 text-[0.9em] text-fg">{TIP_HANDOFF_BODY}</p>
+          {qr ? <img src={qr} alt="Tip QR code" className="mt-4 h-56 w-56" /> : null}
+          <p className={`mt-4 ${FIELD_HINT}`}>Or type this address into your phone's browser:</p>
+          {/* Shown in full so a reader whose phone will not scan can type it. */}
+          <span data-testid="tip-handoff-url" className="mt-1 block break-all text-[0.82em] text-fg">
+            {handoff}
+          </span>
+          <div className="mt-5">
+            <Btn id="tip-qr-close" focusKey={QR_CLOSE_KEY} label="Close" onPress={onClose} />
+          </div>
+        </div>
+      </FocusProvider>
+    );
   }
 
   if (state === 'sent') {
