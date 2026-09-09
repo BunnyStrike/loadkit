@@ -23,9 +23,12 @@ describe('exitKillerScript', () => {
     expect(s).not.toContain('pkill');
   });
 
-  it('gives a graceful exit time to win, but not a long black screen', () => {
-    expect(EXIT_KILL_AFTER_S).toBeGreaterThanOrEqual(4);
-    expect(EXIT_KILL_AFTER_S).toBeLessThanOrEqual(15);
+  // 0.1.37 on hardware: a clean quit took ~5 s and ALL of it was this countdown — the graceful
+  // path never fires in Game Mode. Non-zero so a desktop quit can still win the race; small so the
+  // black screen is brief.
+  it('leaves a graceful exit room to win without a long black screen', () => {
+    expect(EXIT_KILL_AFTER_S).toBeGreaterThanOrEqual(2);
+    expect(EXIT_KILL_AFTER_S).toBeLessThanOrEqual(8);
   });
 
   it('refuses a nonsense pid rather than building a shell line around it', () => {

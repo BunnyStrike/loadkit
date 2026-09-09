@@ -7,6 +7,7 @@ import {
   mkdirSync,
   readdirSync,
   rmSync,
+  rmdirSync,
   appendFileSync,
   chmodSync,
   renameSync,
@@ -1113,6 +1114,10 @@ else {
     const applyRevertDeps = (): RevertDeps => ({
       writeFileBytes: (p, b) => writeFileSync(p, b),
       deleteFile: (p) => rmSync(p, { force: true }),
+      // `rmdir` WITHOUT recursive: it fails on a non-empty directory, which is exactly the
+      // guarantee we want — revert may only remove directories its own files vacated. Swallowed
+      // because "not empty" and "already gone" are both normal outcomes here, not errors.
+      removeDirIfEmpty: (p) => { try { rmdirSync(p); } catch { /* not empty, or already gone */ } },
       journal: applyJournalDeps(),
     });
     const applyStatusDeps = (): StatusDeps => ({ journal: applyJournalDeps() });

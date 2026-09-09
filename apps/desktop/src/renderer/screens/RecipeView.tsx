@@ -271,7 +271,8 @@ function StepToggle({ index, checked, onToggle }: { index: number; checked: bool
 }
 
 function BackButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress}
       className={`focus-ring mt-8 rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -307,7 +308,8 @@ function ApplyStatusLine({ status }: { status: { applied: boolean; updatedUpstre
 }
 
 function ApplyButton({ label, onPress }: { label: string; onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: APPLY_FOCUS_KEY, onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ focusKey: APPLY_FOCUS_KEY, onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-button"
       className={`focus-ring rounded-sm2 border border-accent bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -318,7 +320,8 @@ function ApplyButton({ label, onPress }: { label: string; onPress: () => void })
 }
 
 function RevertButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: REVERT_FOCUS_KEY, onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ focusKey: REVERT_FOCUS_KEY, onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-revert-button"
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
@@ -329,7 +332,8 @@ function RevertButton({ onPress }: { onPress: () => void }) {
 }
 
 function ConfirmButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: CONFIRM_FOCUS_KEY, onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ focusKey: CONFIRM_FOCUS_KEY, onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-confirm"
       className={`focus-ring rounded-sm2 border border-accent bg-accent px-4 py-2 font-display text-[0.78em]
@@ -340,7 +344,8 @@ function ConfirmButton({ onPress }: { onPress: () => void }) {
 }
 
 function CancelButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: CANCEL_FOCUS_KEY, onEnterPress: onPress });
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ focusKey: CANCEL_FOCUS_KEY, onEnterPress: onPress, onFocus: centerOnFocus });
   return (
     <button ref={ref} onClick={onPress} data-focusable="true" data-testid="recipe-apply-cancel"
       className={`focus-ring rounded-sm2 border border-line bg-surface px-4 py-2 font-display text-[0.78em]

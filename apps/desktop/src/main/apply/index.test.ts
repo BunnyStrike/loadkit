@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps } from './index';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, pruneEmptyDirs } from './index';
 import { hashSteps } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
 import type { MachineFacts, JournalRecord } from './types';
@@ -496,5 +496,52 @@ describe('applyRecipe — archive steps', () => {
     expect(result.ok).toBe(false);
     expect(disk.map.has('/games/foo/dinput8.dll')).toBe(false);
     expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('ORIGINAL');
+  });
+});
+
+
+describe('pruneEmptyDirs — the directories an archive apply created', () => {
+  const GAME = '/games/Dead Space 2';
+
+  it('removes the emptied tree innermost-first, and never the install dir itself', () => {
+    // The real Dead Space 2 / MarkerPatch shape: revert restored every file byte-identically but
+    // left achievements/img and achievements/txt behind as empty directories (Steam Machine,
+    // 2026-09-08).
+    const removed: string[] = [];
+    pruneEmptyDirs(
+      [`${GAME}/achievements/img/0.png`, `${GAME}/achievements/txt/en.txt`, `${GAME}/dinput8.dll`],
+      [GAME],
+      (p) => removed.push(p),
+    );
+    expect(removed).toContain(`${GAME}/achievements/img`);
+    expect(removed).toContain(`${GAME}/achievements/txt`);
+    expect(removed).toContain(`${GAME}/achievements`);
+    // A child is always offered before its parent, so the parent is empty by the time it is tried.
+    expect(removed.indexOf(`${GAME}/achievements/img`)).toBeLessThan(removed.indexOf(`${GAME}/achievements`));
+    // The install directory is the boundary and is NEVER removed.
+    expect(removed).not.toContain(GAME);
+    expect(removed.every((p) => p.startsWith(`${GAME}/`))).toBe(true);
+  });
+
+  it('never walks above the install dir, even for a path outside it', () => {
+    const removed: string[] = [];
+    pruneEmptyDirs(['/etc/cron.d/evil'], [GAME], (p) => removed.push(p));
+    expect(removed).toEqual([]);
+  });
+
+  it('prunes nothing when the record had no archive change (no boundary to stop at)', () => {
+    const removed: string[] = [];
+    pruneEmptyDirs([`${GAME}/plugins/x.dll`], [], (p) => removed.push(p));
+    expect(removed).toEqual([]);
+  });
+
+  it('offers each directory once even when many files shared it', () => {
+    const removed: string[] = [];
+    pruneEmptyDirs(
+      [`${GAME}/a/1.png`, `${GAME}/a/2.png`, `${GAME}/a/3.png`],
+      [GAME],
+      (p) => removed.push(p),
+    );
+    expect(removed.filter((p) => p === `${GAME}/a`)).toHaveLength(1);
   });
 });
