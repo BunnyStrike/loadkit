@@ -22,4 +22,34 @@ describe('resolveWindowMode', () => {
   it('auto + generic desktop → windowed', () => {
     expect(resolveWindowMode({ env:{}, platform:P({ deviceClass:'generic-desktop' }), override:'auto' }).fullscreen).toBe(false);
   });
+
+  // The remembered size only ever applies to a WINDOWED result. A fullscreen one has no
+  // width/height to carry, and a couch device must not be handed a desktop's leftover size.
+  it('uses a remembered size when windowed', () => {
+    const m = resolveWindowMode({ env:{}, platform:P(), override:'auto', savedSize:{ width:1600, height:1000 } });
+    expect(m.fullscreen).toBe(false);
+    if (!m.fullscreen) { expect(m.width).toBe(1600); expect(m.height).toBe(1000); }
+  });
+
+  it('falls back to the default size when nothing is remembered', () => {
+    const m = resolveWindowMode({ env:{}, platform:P(), override:'auto' });
+    expect(m.fullscreen).toBe(false);
+    if (!m.fullscreen) { expect(m.width).toBe(1280); expect(m.height).toBe(800); }
+  });
+
+  it('keeps the minimums even with a remembered size', () => {
+    const m = resolveWindowMode({ env:{}, platform:P(), override:'auto', savedSize:{ width:1600, height:1000 } });
+    if (!m.fullscreen) { expect(m.minWidth).toBe(960); expect(m.minHeight).toBe(640); }
+  });
+
+  it('a remembered size never turns a fullscreen decision into a window', () => {
+    const m = resolveWindowMode({ env:{}, platform:P({ isGameMode:true }), override:'auto', savedSize:{ width:1600, height:1000 } });
+    expect(m.fullscreen).toBe(true);
+  });
+
+  it('the dev windowed escape hatch still honours a remembered size', () => {
+    const m = resolveWindowMode({ env:{ LOADKIT_WINDOWED:'1' }, platform:P({ isGameMode:true }), override:'big-picture', savedSize:{ width:1440, height:900 } });
+    expect(m.fullscreen).toBe(false);
+    if (!m.fullscreen) { expect(m.width).toBe(1440); }
+  });
 });

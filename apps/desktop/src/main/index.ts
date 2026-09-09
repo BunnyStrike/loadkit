@@ -23,6 +23,7 @@ import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnosti
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
 import { readPresentationOverride, writePresentationOverride } from './presentation-store';
+import { readWindowSize, writeWindowSize } from './window-size-store';
 import { buildAppMenuTemplate } from './app-menu';
 import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
@@ -874,7 +875,10 @@ function createWindow(): void {
   // bench/run.ts's RunDeps.createWindow, and neither call site awaits it.
   const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
   const override = readPresentationOverride(app.getPath('userData'));
-  const mode = resolveWindowMode({ env: process.env, platform, override });
+  // Reopen at whatever size the window was last left at. Size only — see window-size-store.ts
+  // for why position is deliberately not remembered.
+  const savedSize = readWindowSize(app.getPath('userData'));
+  const mode = resolveWindowMode({ env: process.env, platform, override, savedSize });
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
   const win = new BrowserWindow({
@@ -888,7 +892,31 @@ function createWindow(): void {
   });
   const wc = win.webContents;
   activeWebContents = wc;
-  win.on('closed', () => { if (activeWebContents === wc) activeWebContents = null; });
+
+  // Remember the windowed size so the next launch opens at it.
+  //
+  // `getNormalBounds()`, not `getBounds()`: it reports the RESTORED size while a window is
+  // maximized or fullscreen, so maximizing does not overwrite the remembered size with the
+  // screen's — and un-maximizing later still lands somewhere sensible. Fullscreen and maximized
+  // states are skipped outright as a second belt.
+  //
+  // Debounced because `resize` fires on every frame of a drag; writing per frame would be
+  // hundreds of syncronous writes for one gesture. The timer is cleared on close so a pending
+  // write cannot fire against a destroyed window.
+  let sizeSaveTimer: NodeJS.Timeout | undefined;
+  const rememberSize = () => {
+    if (win.isDestroyed() || win.isFullScreen() || win.isMaximized()) return;
+    const { width, height } = win.getNormalBounds();
+    writeWindowSize(app.getPath('userData'), { width, height });
+  };
+  win.on('resize', () => {
+    clearTimeout(sizeSaveTimer);
+    sizeSaveTimer = setTimeout(rememberSize, 400);
+  });
+  // A close can beat the debounce, and that is exactly the resize a user most expects to stick.
+  win.on('close', () => { clearTimeout(sizeSaveTimer); rememberSize(); });
+
+  win.on('closed', () => { clearTimeout(sizeSaveTimer); if (activeWebContents === wc) activeWebContents = null; });
   win.on('ready-to-show', () => {
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,

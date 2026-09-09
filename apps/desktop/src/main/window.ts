@@ -1,4 +1,5 @@
 import type { DeviceClassSlug, PlatformInfo, Presentation } from '../shared/types';
+import type { WindowSize } from './window-size-store';
 
 export type { Presentation };
 
@@ -8,6 +9,15 @@ export type WindowMode =
   | { fullscreen: false; width: number; height: number; minWidth: number; minHeight: number };
 
 const WINDOWED_MODE = { fullscreen: false as const, width: 1280, height: 800, minWidth: 960, minHeight: 640 };
+
+/** The windowed mode, opened at a remembered size when there is one. The minimums are NOT
+ *  negotiable by a saved value — `window-size-store` already refuses to hand back anything under
+ *  them, and keeping them here means a future caller can't widen that hole. */
+function windowed(savedSize?: WindowSize | null) {
+  return savedSize
+    ? { ...WINDOWED_MODE, width: savedSize.width, height: savedSize.height }
+    : WINDOWED_MODE;
+}
 
 /** Device classes where a controller is the ONLY realistic input — a couch/handheld unit, as
  *  opposed to `generic-desktop`/`generic-linux`/`bazzite-desktop` run outside Game Mode, where
@@ -40,15 +50,23 @@ function expectsControllerLike(platform: PlatformInfo): boolean {
  *   3. `override === 'auto'` — falls through to `expectsControllerLike(platform)`: Game Mode or
  *      a couch/handheld device class (Steam Deck, Steam Machine) gets fullscreen big-picture; a
  *      plain desktop gets a real resizable window.
+ *
+ * Orthogonal to all of that: whenever the answer is WINDOWED, `savedSize` decides how big. It
+ * cannot change fullscreen-vs-windowed, only the dimensions of a window that was going to open
+ * anyway.
  */
 export function resolveWindowMode(input: {
   env: NodeJS.ProcessEnv;
   platform: PlatformInfo;
   override: Presentation;
+  /** The size this install last used windowed, from `window-size-store`. Applies to every
+   *  windowed outcome and to none of the fullscreen ones — a fullscreen window has no
+   *  width/height to carry, and a couch device must never inherit a desktop's leftover size. */
+  savedSize?: WindowSize | null;
 }): WindowMode {
-  const { env, platform, override } = input;
-  if (env['LOADKIT_WINDOWED']) return WINDOWED_MODE;
+  const { env, platform, override, savedSize } = input;
+  if (env['LOADKIT_WINDOWED']) return windowed(savedSize);
   if (override === 'big-picture') return { fullscreen: true };
-  if (override === 'desktop') return WINDOWED_MODE;
-  return expectsControllerLike(platform) ? { fullscreen: true } : WINDOWED_MODE;
+  if (override === 'desktop') return windowed(savedSize);
+  return expectsControllerLike(platform) ? { fullscreen: true } : windowed(savedSize);
 }
