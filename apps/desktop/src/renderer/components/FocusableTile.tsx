@@ -6,9 +6,14 @@ import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { featuredTileArt } from '../lib/featuredTileArt';
 
-export function FocusableTile({ entry, onSelect, onFocus, favorited, variant = 'standard' }: {
+export function FocusableTile({ entry, onSelect, onFocus, favorited, showCategory = true, variant = 'standard' }: {
   entry: AppEntry; onSelect: (e: AppEntry) => void;
   onFocus?: (e: AppEntry, layout: FocusableComponentLayout) => void; favorited?: boolean;
+  /** Whether to overlay the category pill. Off inside a `Shelf`, whose heading already states
+   *  the category — a pill repeating it on every tile is noise laid over the art. On for mixed
+   *  lists (Home's Recent/Favorites, search results) where a tile's category is NOT implied by
+   *  its surroundings, which is the only place it earns its space. */
+  showCategory?: boolean;
   /** 'featured' renders a larger, wide-art lead tile (Home uses this for the first Recent
    *  entry, so the home isn't a flat uniform grid) instead of the standard 2:3 cover tile. Same
    *  Norigin `useFocusable` + `.focus-ring` + `useFocusScroll` wiring either way — only the
@@ -44,10 +49,12 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited, variant = '
         )}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
           bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
-        <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
-          px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-xs">
-          {entry.category}
-        </span>
+        {showCategory && (
+          <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
+            px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-xs">
+            {entry.category}
+          </span>
+        )}
         <div className={`absolute inset-x-0 bottom-0 ${featured ? 'p-4' : 'p-2.5'}`}>
           <div className={`truncate font-display font-semibold leading-tight text-fg ${featured ? 'text-[1.35em]' : 'text-[0.92em]'}`}>
             {entry.name}

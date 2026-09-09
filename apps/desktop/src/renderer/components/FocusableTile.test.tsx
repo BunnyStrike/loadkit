@@ -83,3 +83,17 @@ describe('FocusableTile', () => {
     });
   });
 });
+
+describe('FocusableTile category badge', () => {
+  const ent = { id: 'x', name: 'Netflix', url: 'https://x', art: {}, category: 'Entertainment' };
+
+  it('shows the category badge by default', () => {
+    render(<FocusableTile entry={ent} onSelect={() => {}} />);
+    expect(screen.getByText('Entertainment')).toBeInTheDocument();
+  });
+
+  it('omits the category badge when told to', () => {
+    render(<FocusableTile entry={ent} onSelect={() => {}} showCategory={false} />);
+    expect(screen.queryByText('Entertainment')).toBeNull();
+  });
+});

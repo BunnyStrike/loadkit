@@ -91,4 +91,17 @@ describe('Shelf', () => {
       expect(event.defaultPrevented).toBe(false);
     });
   });
+
+  // A shelf's heading IS the category, so a pill on every tile repeating it was pure noise laid
+  // over the art -- ten tiles under "ENTERTAINMENT" each wearing an "ENTERTAINMENT" badge.
+  // Home's mixed shelves and search results still pass showCategory, which is where it earns
+  // its space.
+  it('does not repeat its own title as a badge on every tile', () => {
+    const cat = [
+      { id: 'a', name: 'Alpha', url: 'x', category: 'Entertainment', art: {} },
+      { id: 'b', name: 'Beta', url: 'x', category: 'Entertainment', art: {} },
+    ];
+    render(<Shelf title="Entertainment" entries={cat} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
+    expect(screen.getAllByText('Entertainment')).toHaveLength(1);  // the heading, and nothing else
+  });
 });

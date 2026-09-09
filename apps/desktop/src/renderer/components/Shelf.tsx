@@ -80,7 +80,9 @@ function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusE
             [mask-image:linear-gradient(to_right,transparent,#000_var(--pad-shell),#000_calc(100%-var(--pad-shell)),transparent)]">
           {entries.map((e) => (
             <div key={e.id} className="shrink-0">
-              <FocusableTile entry={e} onSelect={onSelect} onFocus={onFocusEntry}
+              {/* showCategory={false}: this shelf's heading already states the category, so a
+                  pill repeating it on every tile is noise laid over the art. */}
+              <FocusableTile entry={e} onSelect={onSelect} onFocus={onFocusEntry} showCategory={false}
                 favorited={favoriteIds.includes(e.id)} variant={e.id === featuredId ? 'featured' : 'standard'} />
             </div>
           ))}
