@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { TabStrip } from './TabStrip';
 
 init({ debug: false, visualDebug: false });
@@ -52,5 +52,15 @@ describe('TabStrip', () => {
   it('marks the strip as a tablist so D-pad left/right reads as one row', () => {
     render(<TabStrip tabs={TABS} active="fixes" onSelect={() => {}} />);
     expect(screen.getByRole('tablist')).toBeTruthy();
+  });
+
+  // Pulled off a real Steam Machine, the tabs showed as `sn:focusable-item-1085` and `…1086`,
+  // so confirming the strip was even being used meant INFERRING from geometry rather than
+  // reading it. A named key makes the next trail say so outright.
+  it('names each tab focusable when given a prefix, so a device trail is readable', () => {
+    render(<TabStrip tabs={TABS} active="fixes" focusKeyPrefix="game-details::tab" onSelect={() => {}} />);
+    // Norigin does not put the key on the DOM node, so ask Norigin itself.
+    expect(doesFocusableExist('game-details::tab::fixes')).toBe(true);
+    expect(doesFocusableExist('game-details::tab::bench')).toBe(true);
   });
 });

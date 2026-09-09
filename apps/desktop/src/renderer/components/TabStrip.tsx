@@ -22,10 +22,16 @@ export interface TabDef { id: string; label: string }
  * produced 164 node-less focusables and killed the D-pad in 0.1.23, and a row of conditionally
  * rendered tabs is precisely that shape.
  */
-export function TabStrip({ tabs, active, onSelect }: {
+export function TabStrip({ tabs, active, onSelect, focusKeyPrefix }: {
   tabs: TabDef[];
   active: string;
   onSelect: (id: string) => void;
+  /** Names each tab's focusable, e.g. `game-details::tab` → `game-details::tab::fixes`.
+   *  Without it Norigin auto-generates `sn:focusable-item-1085`, and a diagnostics trail pulled
+   *  off a device then shows an opaque number where it could have named the control — which is
+   *  the difference between reading a trail and inferring from one. Optional so a caller with
+   *  one strip on screen need not invent a namespace. */
+  focusKeyPrefix?: string;
 }) {
   // A strip of one is not a choice, it is a label — and a label that looks pressable is worse
   // than no strip at all. This is the COMMON case, not an edge case: an installed game with no
@@ -34,14 +40,17 @@ export function TabStrip({ tabs, active, onSelect }: {
   return (
     <div role="tablist" className="mt-5 flex gap-1 border-b border-line">
       {tabs.map((t) => (
-        <Tab key={t.id} tab={t} active={t.id === active} onSelect={onSelect} />
+        <Tab key={t.id} tab={t} active={t.id === active} onSelect={onSelect}
+          focusKey={focusKeyPrefix ? `${focusKeyPrefix}::${t.id}` : undefined} />
       ))}
     </div>
   );
 }
 
-function Tab({ tab, active, onSelect }: { tab: TabDef; active: boolean; onSelect: (id: string) => void }) {
-  const { ref, focused, focusKey } = useFocusable({ onEnterPress: () => onSelect(tab.id) });
+function Tab({ tab, active, onSelect, focusKey: key }: {
+  tab: TabDef; active: boolean; onSelect: (id: string) => void; focusKey?: string;
+}) {
+  const { ref, focused, focusKey } = useFocusable({ focusKey: key, onEnterPress: () => onSelect(tab.id) });
   const onHoverFocus = useHoverFocus(focusKey);
   return (
     <button

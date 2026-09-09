@@ -305,7 +305,8 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
 
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
             the same split Steam uses, where the hero and Play button sit above its own tabs. */}
-        <TabStrip tabs={tabs} active={showing} onSelect={(id) => setTab(id as 'fixes' | 'bench')} />
+        <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
+          onSelect={(id) => setTab(id as 'fixes' | 'bench')} />
 
         {showing === 'fixes' ? (
           <>
