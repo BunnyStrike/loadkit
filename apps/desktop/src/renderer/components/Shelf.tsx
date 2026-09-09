@@ -60,7 +60,9 @@ function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusE
     const track = ref.current;
     if (!track) return;
     const onWheel = (e: WheelEvent) => {
-      const delta = horizontalWheelDelta(e.deltaX, e.deltaY, track.scrollWidth > track.clientWidth);
+      const delta = horizontalWheelDelta(e.deltaX, e.deltaY, {
+        scrollLeft: track.scrollLeft, scrollWidth: track.scrollWidth, clientWidth: track.clientWidth,
+      });
       if (delta === null) return;
       track.scrollBy({ left: delta, behavior: 'auto' });
       e.preventDefault();
