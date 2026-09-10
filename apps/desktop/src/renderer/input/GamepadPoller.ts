@@ -3,8 +3,10 @@ import type { NavIntent } from '@shared/types';
 const BUTTON_INTENT: Record<number, NavIntent> = {
   0: 'confirm', 1: 'back', 2: 'altAction', 3: 'menu',
   4: 'tabPrev', 5: 'tabNext', 12: 'up', 13: 'down', 14: 'left', 15: 'right',
+  6: 'pageUp', 7: 'pageDown',
 };
 const REPEATABLE = new Set<NavIntent>(['up', 'down', 'left', 'right']);
+const CONTINUOUS = new Set<NavIntent>(['scrollUp', 'scrollDown', 'scrollLeft', 'scrollRight', 'pageUp', 'pageDown']);
 const INITIAL_DELAY = 400;
 const REPEAT_EVERY = 120;
 const DEADZONE = 0.5;
@@ -91,9 +93,11 @@ export class GamepadPoller {
   private currentIntents(gp: Gamepad): Set<NavIntent> {
     const set = new Set<NavIntent>();
     gp.buttons.forEach((b, idx) => { if (b.pressed && BUTTON_INTENT[idx]) set.add(BUTTON_INTENT[idx]); });
-    const [x, y] = gp.axes;
+    const [x, y, scrollX, scrollY] = gp.axes;
     if (x <= -DEADZONE) set.add('left'); else if (x >= DEADZONE) set.add('right');
     if (y <= -DEADZONE) set.add('up'); else if (y >= DEADZONE) set.add('down');
+    if (scrollX <= -DEADZONE) set.add('scrollLeft'); else if (scrollX >= DEADZONE) set.add('scrollRight');
+    if (scrollY <= -DEADZONE) set.add('scrollUp'); else if (scrollY >= DEADZONE) set.add('scrollDown');
     return set;
   }
 
@@ -179,8 +183,8 @@ export class GamepadPoller {
     for (const intent of pressed) {
       const state = this.active.get(intent);
       if (!state) { this.emit(intent); this.active.set(intent, { last: t, repeating: false }); continue; }
-      if (!REPEATABLE.has(intent)) continue; // face buttons fire once
-      const threshold = state.repeating ? REPEAT_EVERY : INITIAL_DELAY;
+      if (!REPEATABLE.has(intent) && !CONTINUOUS.has(intent)) continue; // face buttons fire once
+      const threshold = CONTINUOUS.has(intent) ? REPEAT_EVERY : state.repeating ? REPEAT_EVERY : INITIAL_DELAY;
       if (t - state.last >= threshold) { this.emit(intent); this.active.set(intent, { last: t, repeating: true }); }
     }
   }

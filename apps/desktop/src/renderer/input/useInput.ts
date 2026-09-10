@@ -70,7 +70,7 @@ export function useInput(
     window.addEventListener('keydown', onKey);
     poller.start();
     return () => {
-      unsub(); unsubEvdev?.(); poller.stop();
+      unsub(); unsubEvdev?.(); poller.stop(); bridge.dispose();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMouse);
       window.removeEventListener('mousedown', onNonGamepadInput);

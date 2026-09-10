@@ -12,6 +12,9 @@ import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { CoverArt } from '../components/CoverArt';
 import { TipPanel } from './TipPanel';
+import { Guides } from './Guides';
+
+const loadGuides = () => window.loadkit.getGuides();
 
 // Same "no themed token for this" idiom RecipeView and Login already use, rather than
 // inventing a token for one screen.
@@ -172,14 +175,13 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
   const { installed, game } = entry;
   // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
   // been — so it is the default and the fallback when a tab disappears.
-  const [tab, setTab] = useState<'fixes' | 'bench'>('fixes');
+  const [tab, setTab] = useState<'fixes' | 'guides' | 'bench'>('fixes');
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
-  // Benchmarking needs a CATALOG id to look a target up by (see BenchmarkAffordance), and most
-  // installed games have no catalog match. So the second tab exists only when that match does,
-  // and TabStrip renders nothing at all when it does not — see its `tabs.length < 2` guard.
+  // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
+  // and TabStrip hides the single tab.
   const tabs: TabDef[] = game
-    ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'bench', label: 'Benchmark' }]
+    ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }, { id: 'bench', label: 'Benchmark' }]
     : [{ id: 'fixes', label: 'Fixes & Mods' }];
   const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
   const ctx: RecipeCtx = {
@@ -306,7 +308,16 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
             the same split Steam uses, where the hero and Play button sit above its own tabs. */}
         <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
-          onSelect={(id) => setTab(id as 'fixes' | 'bench')} />
+          onSelect={(id) => setTab(id as 'fixes' | 'guides' | 'bench')} />
+
+        {showing === 'guides' && game ? (
+          <Guides embedded gameSlug={game.id} load={loadGuides}
+            backLabel={`Back to ${installed.name}`} onBack={() => {
+              setTab('fixes');
+              setFocus('game-details::tab::guides');
+              rootRef.current?.scrollIntoView?.({ block: 'start' });
+            }} />
+        ) : null}
 
         {showing === 'fixes' ? (
           <>

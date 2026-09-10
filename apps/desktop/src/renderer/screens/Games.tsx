@@ -130,19 +130,33 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
       .catch(() => setRemoveHint("Couldn't remove"));
   };
 
-  // Right-click context menu (mouse-only affordance — see ContextMenu.tsx's header comment on
-  // why it's deliberately not a Norigin focusable). Reuses the exact same launch/openDetails/
+  // Right-click or controller secondary-action menu. Reuses the same launch/openDetails/
   // remove handlers the tile's own buttons already call; no new launch/remove logic lives here.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const menuReturnFocus = useRef(focusKey);
+  useEffect(() => {
+    const openMenu = (event: KeyboardEvent) => {
+      if (menu || !(focused || detailsFocused) || event.key !== 'x' || event.repeat) return;
+      event.preventDefault();
+      menuReturnFocus.current = detailsFocused ? detailsFocusKey : focusKey;
+      const rect = ref.current?.getBoundingClientRect();
+      if (rect) setMenu({ x: rect.left, y: rect.top });
+    };
+    window.addEventListener('keydown', openMenu);
+    return () => window.removeEventListener('keydown', openMenu);
+  }, [menu, focused, detailsFocused, detailsFocusKey, focusKey, ref]);
+  const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
   const menuItems: ContextMenuItem[] = [
     { label: 'Launch', onSelect: launch },
     { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openDetails },
   ];
+  // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
+  if (count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
 
   return (
     <div className="relative" style={{ width: 'var(--tile)' }}
-      onContextMenu={(e) => { e.preventDefault(); setMenu({ x: e.clientX, y: e.clientY }); }}>
+      onContextMenu={(e) => { e.preventDefault(); menuReturnFocus.current = focusKey; setMenu({ x: e.clientX, y: e.clientY }); }}>
       <button ref={ref} data-focusable="true" onClick={launch} onMouseEnter={onHoverFocus}
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
@@ -190,7 +204,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
           hover:bg-surface-2 ${detailsFocused ? 'is-focused' : ''}`}>
         Details
       </button>
-      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
     </div>
   );
 }

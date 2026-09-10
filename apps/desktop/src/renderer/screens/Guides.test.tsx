@@ -17,6 +17,53 @@ const load = (r: GuidesResult) => () => Promise.resolve(r);
 beforeEach(() => { (window as never as { loadkit?: unknown }).loadkit = undefined; });
 
 describe('Guides', () => {
+  it('returns directly to the originating game from the top of an open guide', async () => {
+    const onBack = vi.fn();
+    render(<Guides onBack={onBack} gameSlug="diablo-iv" backLabel="Back to Diablo IV"
+      load={load({ guides: [guide({ gameSlug: 'diablo-iv' })], source: 'live' })} />);
+    fireEvent.click(await screen.findByText('Proton on the Deck'));
+    const back = screen.getByRole('button', { name: 'Back to Diablo IV' });
+    expect(back.compareDocumentPosition(screen.getByRole('heading', { name: 'Step 1' })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(back).toHaveClass('is-focused'));
+    fireEvent.click(back);
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it('filters game guides using the catalog slug, not the Payload numeric id', async () => {
+    render(<Guides onBack={vi.fn()} gameSlug="diablo-iv" load={load({ guides: [
+      guide({ gameId: '4', gameSlug: 'diablo-iv' }),
+      guide({ slug: 'other', title: 'Other game', gameId: '5', gameSlug: 'other' }),
+      guide({ slug: 'general', title: 'General guide' }),
+    ], source: 'live' })} />);
+    expect(await screen.findByText('Proton on the Deck')).toBeInTheDocument();
+    expect(screen.queryByText('Other game')).not.toBeInTheDocument();
+    expect(screen.queryByText('General guide')).not.toBeInTheDocument();
+  });
+
+  it('uses Escape to leave an open game guide without propagating another Back', async () => {
+    const onBack = vi.fn();
+    const outerBack = vi.fn();
+    render(<Guides onBack={onBack} gameSlug="diablo-iv" backLabel="Back to Diablo IV"
+      load={load({ guides: [guide({ gameSlug: 'diablo-iv' })], source: 'live' })} />);
+    fireEvent.click(await screen.findByText('Proton on the Deck'));
+    window.addEventListener('keydown', outerBack);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    window.removeEventListener('keydown', outerBack);
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(outerBack).not.toHaveBeenCalled();
+  });
+
+  it('uses Escape to return a general guide to its list before leaving the screen', async () => {
+    const onBack = vi.fn();
+    render(<Guides onBack={onBack} load={load({ guides: [guide()], source: 'live' })} />);
+    fireEvent.click(await screen.findByText('Proton on the Deck'));
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByText('Step 1')).not.toBeInTheDocument();
+    expect(onBack).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
   it('lists published guides with their summaries', async () => {
     render(<Guides onBack={vi.fn()} load={load({ guides: [guide()], source: 'live', fetchedAt: 1 })} />);
     expect(await screen.findByText('Proton on the Deck')).toBeInTheDocument();

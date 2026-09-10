@@ -9,10 +9,10 @@ const DANGER = 'text-[color:var(--danger,#ff5f6d)]';
 
 /**
  * A right-click context menu, positioned at a viewport point (`x`/`y` — pass `e.clientX/clientY`
- * directly, since this renders `position: fixed`). Deliberately NOT a Norigin `useFocusable` —
- * per the slice-2 plan, right-click is a mouse-initiated, desktop-only affordance and must not
- * become reachable from Game Mode/gamepad navigation. Keyboard support (Arrow/Enter/Escape) is
- * self-contained: a document-level `keydown` listener, independent of real DOM focus, so it
+ * directly, since this renders `position: fixed`). The game tile also opens it through the
+ * controller's Menu secondary action. Deliberately NOT a Norigin `useFocusable`: Arrow/Enter/
+ * Escape handling is self-contained and pauses background spatial navigation. A window capture
+ * listener handles both physical keys and InputBridge's window-dispatched controller keys, so it
  * works the same whether or not focus actually lands inside the menu (jsdom focus() is flaky in
  * tests, and a floating menu isn't otherwise part of the app's tab order).
  */
@@ -73,22 +73,22 @@ export function ContextMenu({ x, y, items, onClose }: {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) onCloseRef.current();
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onCloseRef.current(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); onCloseRef.current(); return; }
       const n = itemsRef.current.length;
       if (n === 0) return;
-      if (e.key === 'ArrowDown') { e.preventDefault(); e.stopPropagation(); setHighlighted((h) => (h + 1) % n); return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation(); setHighlighted((h) => (h - 1 + n) % n); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); e.stopImmediatePropagation(); setHighlighted((h) => (h + 1) % n); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); setHighlighted((h) => (h - 1 + n) % n); return; }
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         selectIndex(highlightedRef.current);
       }
     };
     document.addEventListener('mousedown', onMouseDown);
-    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       document.removeEventListener('mousedown', onMouseDown);
-      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
     // Mount-once: refs above keep this in sync with the latest items/onClose/highlighted without
     // tearing down and re-adding the document listeners on every render. (Reading only refs is

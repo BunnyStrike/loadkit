@@ -252,6 +252,22 @@ describe('GameDetails', () => {
 });
 
 describe('GameDetails tabs', () => {
+  it('opens a game guide and returns to that same game with visible focus', async () => {
+    (window as any).loadkit.getGuides = vi.fn(async () => ({ source: 'live', guides: [{
+      slug: 'ds2-setup', title: 'Get Dead Space 2 running', summary: 'Setup', body: 'Guide body', gameId: '7', gameSlug: 'ds2',
+    }] }));
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(await screen.findByText('Get Dead Space 2 running'));
+    expect(screen.getByText('Guide body')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
+    expect(screen.getByRole('heading', { name: 'Dead Space 2' })).toBeInTheDocument();
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    expect(screen.queryByText('Guide body')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
   // A game with no catalog match has no benchmark target, so it has exactly one panel — and a
   // one-tab strip is a label pretending to be a control. This is the common case for anything
   // Loadkit has not catalogued, so it is the default, not an edge case.
@@ -266,7 +282,7 @@ describe('GameDetails tabs', () => {
 
   it('offers Fixes & Mods and Benchmark once there IS a catalog entry', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & Mods', 'Benchmark']);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & Mods', 'Guides', 'Benchmark']);
     expect(screen.getByRole('tab', { name: 'Fixes & Mods' })).toHaveAttribute('aria-selected', 'true');
   });
 

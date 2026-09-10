@@ -7,6 +7,8 @@ export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
 export type DisplayMode = 'desktop' | 'handheld' | 'tv';
 export type NavIntent =
   | 'up' | 'down' | 'left' | 'right'
+  | 'scrollUp' | 'scrollDown' | 'scrollLeft' | 'scrollRight'
+  | 'pageUp' | 'pageDown'
   | 'confirm' | 'back' | 'altAction' | 'tabPrev' | 'tabNext' | 'menu';
 export type GlyphFamily = 'xbox' | 'playstation' | 'nintendo' | 'steamdeck' | 'generic';
 
@@ -407,6 +409,8 @@ export interface GuideEntry {
   body: string;
   /** The catalog game id this guide is attached to, when one is. Most guides have none. */
   gameId?: string;
+  /** Published game's slug, matching GameEntry.id; gameId is Payload's separate database id. */
+  gameSlug?: string;
 }
 
 /** Where the guides on screen came from.

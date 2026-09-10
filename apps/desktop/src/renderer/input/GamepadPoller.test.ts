@@ -86,6 +86,32 @@ describe('GamepadPoller', () => {
     expect(seen).toEqual(['right']);
   });
 
+  it('maps right-stick axes and triggers to scroll/page intents', () => {
+    const buttons = [...NO_BUTTONS];
+    buttons[6] = 1;
+    buttons[7] = 1;
+    const poller = new GamepadPoller({
+      getGamepads: () => [pad(buttons, [0, 0, -0.8, 0.8])], now: () => 0,
+    });
+    const seen: NavIntent[] = [];
+    poller.subscribe((i) => seen.push(i));
+    poller.poll();
+    expect(new Set(seen)).toEqual(new Set(['scrollLeft', 'scrollDown', 'pageUp', 'pageDown']));
+  });
+
+  it('repeats held right-stick scrolling at cadence without navigation initial delay', () => {
+    let time = 0;
+    const poller = new GamepadPoller({
+      getGamepads: () => [pad(NO_BUTTONS, [0, 0, 0, 0.8])], now: () => time,
+    });
+    const seen: NavIntent[] = [];
+    poller.subscribe((i) => seen.push(i));
+    poller.poll();
+    time = 119; poller.poll();
+    time = 120; poller.poll();
+    expect(seen).toEqual(['scrollDown', 'scrollDown']);
+  });
+
   it('selects a standard-mapped pad (existing behavior preserved)', () => {
     const p = pad(A_PRESSED, [0, 0, 0, 0], { mapping: 'standard', id: 'Xbox' });
     const poller = new GamepadPoller({ getGamepads: () => [p], now: () => 0 });

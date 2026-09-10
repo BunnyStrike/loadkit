@@ -27,5 +27,9 @@ export const BTN_THUMBR = 0x13e;
 // --- Absolute axis codes (struct input_event.code when type === EV_ABS) ---
 export const ABS_X = 0x00; // left stick, horizontal
 export const ABS_Y = 0x01; // left stick, vertical
+export const ABS_Z = 0x02; // left trigger, 0..255 on xpad-style devices
+export const ABS_RX = 0x03; // right stick, horizontal
+export const ABS_RY = 0x04; // right stick, vertical
+export const ABS_RZ = 0x05; // right trigger, 0..255 on xpad-style devices
 export const ABS_HAT0X = 0x10; // d-pad, horizontal (-1/0/1)
 export const ABS_HAT0Y = 0x11; // d-pad, vertical (-1/0/1)

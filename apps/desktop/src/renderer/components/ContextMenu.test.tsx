@@ -105,9 +105,11 @@ describe('ContextMenu', () => {
     (key) => {
       render(<ContextMenu x={0} y={0} items={items} onClose={vi.fn()} />);
       const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
-      const stopSpy = vi.spyOn(event, 'stopPropagation');
+      const backgroundHandler = vi.fn();
+      window.addEventListener('keydown', backgroundHandler);
       document.dispatchEvent(event);
-      expect(stopSpy).toHaveBeenCalledOnce();
+      window.removeEventListener('keydown', backgroundHandler);
+      expect(backgroundHandler).not.toHaveBeenCalled();
     },
   );
 

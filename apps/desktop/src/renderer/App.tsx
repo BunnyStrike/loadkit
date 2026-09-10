@@ -358,9 +358,11 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       setRoute((r) => {
-        // Recipe is nested one level under Games — Escape pops to the games list, not all
-        // the way to Library, same as Detail pops to Library rather than closing the app.
-        if (r.name === 'recipe') return { name: 'games' };
+        // Preserve the originating game when leaving a recipe, then return to Games on
+        // the next Back. Child panels consume Escape before it reaches this handler.
+        if (r.name === 'recipe') return r.fromGame
+          ? { name: 'game-details', entry: r.fromGame } : { name: 'games' };
+        if (r.name === 'game-details') return { name: 'games' };
         if (
           r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
           r.name === 'account' || r.name === 'games' || r.name === 'minecraft'

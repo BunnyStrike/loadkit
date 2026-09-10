@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
-import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX, FIRST_AXIS_ENGAGE } from './intent-state';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y } from './codes';
+import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX, FIRST_AXIS_ENGAGE, TRIGGER_MAX } from './intent-state';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 function key(code: number, value: number): RawInputEvent {
@@ -112,6 +112,25 @@ describe('DeviceIntentState — left stick deadzone (ABS_X/Y), once unlocked by 
     state.apply(abs(ABS_X, threshold));
     state.apply(abs(ABS_Y, -threshold));
     expect(state.activeIntents()).toEqual(new Set(['right', 'up']));
+  });
+});
+
+describe('DeviceIntentState — controller scrolling', () => {
+  it('maps right-stick axes with the existing deadzone', () => {
+    const state = unlocked();
+    state.apply(abs(ABS_RX, -Math.round(AXIS_MAX * 0.6)));
+    state.apply(abs(ABS_RY, Math.round(AXIS_MAX * 0.6)));
+    expect(state.activeIntents()).toEqual(new Set(['scrollLeft', 'scrollDown']));
+  });
+
+  it('maps xpad trigger ranges to page intents and releases below halfway', () => {
+    const state = new DeviceIntentState();
+    state.apply(abs(ABS_Z, Math.ceil(TRIGGER_MAX * 0.5)));
+    state.apply(abs(ABS_RZ, TRIGGER_MAX));
+    expect(state.activeIntents()).toEqual(new Set(['pageUp', 'pageDown']));
+    state.apply(abs(ABS_Z, 0));
+    state.apply(abs(ABS_RZ, 0));
+    expect(state.activeIntents()).toEqual(new Set());
   });
 });
 
@@ -247,5 +266,12 @@ describe('RepeatEmitter — timing matches GamepadPoller semantics', () => {
     expect(emitter.tick(new Set(['up']), 0)).toEqual(['up']);
     expect(emitter.tick(new Set(), 50)).toEqual([]); // released before repeat kicks in
     expect(emitter.tick(new Set(['up']), 100)).toEqual(['up']); // fresh press, fires immediately again
+  });
+
+  it('repeats held scrolling without the directional initial delay', () => {
+    const emitter = new RepeatEmitter();
+    expect(emitter.tick(new Set(['scrollDown']), 0)).toEqual(['scrollDown']);
+    expect(emitter.tick(new Set(['scrollDown']), REPEAT_EVERY - 1)).toEqual([]);
+    expect(emitter.tick(new Set(['scrollDown']), REPEAT_EVERY)).toEqual(['scrollDown']);
   });
 });

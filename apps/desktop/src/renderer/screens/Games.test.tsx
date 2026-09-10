@@ -472,6 +472,17 @@ describe('Games', () => {
       expect(screen.queryByRole('menu')).toBeNull();
     });
 
+    it('offers the game page separately without losing the single-fix shortcut', async () => {
+      const onOpenGameDetails = vi.fn();
+      const onOpenRecipe = vi.fn();
+      render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+      const tile = (await screen.findByText('Dead Space')).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Game details' }));
+      expect(onOpenGameDetails).toHaveBeenCalledWith(expect.objectContaining({ installed: expect.objectContaining({ appId: 'Dead Space' }) }));
+      expect(onOpenRecipe).not.toHaveBeenCalled();
+    });
+
     it('keyboard Arrow+Enter selects the highlighted item', async () => {
       // Menu order is Launch, Fixes (no Remove — not manual). ArrowDown from the pre-highlighted
       // first item (Launch) lands on the second (Fixes); Enter selects it — opening the recipe

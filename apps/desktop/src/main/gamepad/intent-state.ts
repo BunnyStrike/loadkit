@@ -9,7 +9,7 @@
 // renderer-side module). Keep BUTTON_INTENT/REPEATABLE/INITIAL_DELAY/REPEAT_EVERY/DEADZONE here
 // in lockstep with GamepadPoller's constants if NavIntent semantics ever change.
 import type { NavIntent } from '../../shared/types';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y } from './codes';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 // Mirrors GamepadPoller's BUTTON_INTENT map (W3C Standard Gamepad button *indices* there;
@@ -24,6 +24,7 @@ export const BUTTON_INTENT: Partial<Record<number, NavIntent>> = {
 };
 
 export const REPEATABLE = new Set<NavIntent>(['up', 'down', 'left', 'right']);
+export const CONTINUOUS = new Set<NavIntent>(['scrollUp', 'scrollDown', 'scrollLeft', 'scrollRight', 'pageUp', 'pageDown']);
 export const INITIAL_DELAY = 400;
 export const REPEAT_EVERY = 120;
 
@@ -75,6 +76,7 @@ export const FIRST_AXIS_ENGAGE = 0.8;
 // wrong, sticks will feel dead or maxed-out well before the physical limit. The d-pad
 // (ABS_HAT0X/Y) does NOT depend on this constant: those always report -1/0/1 directly.
 export const AXIS_MAX = 32767;
+export const TRIGGER_MAX = 255;
 
 export interface DebugLogger {
   (msg: string): void;
@@ -95,6 +97,8 @@ const HAT_AXES: AxisSlot[] = [
 const STICK_AXES: AxisSlot[] = [
   { code: ABS_X, negative: 'left', positive: 'right' },
   { code: ABS_Y, negative: 'up', positive: 'down' },
+  { code: ABS_RX, negative: 'scrollLeft', positive: 'scrollRight' },
+  { code: ABS_RY, negative: 'scrollUp', positive: 'scrollDown' },
 ];
 
 /**
@@ -142,6 +146,11 @@ export class DeviceIntentState {
     if (hat) {
       this.sawButtonOrHat = true;
       this.axisIntent.set(code, value < 0 ? hat.negative : value > 0 ? hat.positive : null);
+      return;
+    }
+    if (code === ABS_Z || code === ABS_RZ) {
+      this.axisIntent.set(code, value / TRIGGER_MAX >= DEADZONE
+        ? (code === ABS_Z ? 'pageUp' : 'pageDown') : null);
       return;
     }
     const stick = STICK_AXES.find((a) => a.code === code);
@@ -219,8 +228,8 @@ export class RepeatEmitter {
         this.active.set(intent, { last: now, repeating: false });
         continue;
       }
-      if (!REPEATABLE.has(intent)) continue; // face buttons/menu/tabs fire once per press
-      const threshold = state.repeating ? REPEAT_EVERY : INITIAL_DELAY;
+      if (!REPEATABLE.has(intent) && !CONTINUOUS.has(intent)) continue; // face buttons/menu/tabs fire once per press
+      const threshold = CONTINUOUS.has(intent) ? REPEAT_EVERY : state.repeating ? REPEAT_EVERY : INITIAL_DELAY;
       if (now - state.last >= threshold) {
         fire.push(intent);
         this.active.set(intent, { last: now, repeating: true });

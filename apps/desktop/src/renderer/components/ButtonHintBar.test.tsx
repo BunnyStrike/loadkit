@@ -36,4 +36,15 @@ describe('ButtonHintBar', () => {
     renderWith('touch');
     expect(screen.queryByText('Select')).not.toBeInTheDocument();
   });
+
+  it('shows RS Scroll when the current viewport overflows', () => {
+    const viewport = document.createElement('main');
+    viewport.dataset.scrollViewport = '';
+    Object.defineProperties(viewport, { clientHeight: { value: 400 }, scrollHeight: { value: 800 } });
+    document.body.appendChild(viewport);
+    renderWith('gamepad');
+    expect(screen.getByText('RS')).toBeInTheDocument();
+    expect(screen.getByText('Scroll')).toBeInTheDocument();
+    viewport.remove();
+  });
 });

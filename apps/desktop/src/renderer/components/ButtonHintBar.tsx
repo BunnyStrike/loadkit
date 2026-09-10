@@ -1,7 +1,9 @@
 import { useAtomValue } from 'jotai';
+import { useEffect, useState } from 'react';
 import type { GlyphFamily } from '@shared/types';
 import { modalityAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
+import { viewportOverflows } from '../input/controllerScroll';
 
 function Hint({ glyph, label }: { glyph: string; label: string }) {
   return (
@@ -20,6 +22,18 @@ export function ButtonHintBar({ family, hints }: {
   hints: { confirm: string; back: string; altAction?: string };
 }) {
   const modality = useAtomValue(modalityAtom);
+  const [canScroll, setCanScroll] = useState(false);
+  useEffect(() => {
+    const update = () => setCanScroll(viewportOverflows());
+    update();
+    const observer = new MutationObserver(update);
+    const viewport = document.querySelector('[data-scroll-viewport]');
+    if (viewport) observer.observe(viewport, { childList: true, subtree: true });
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    if (viewport) resizeObserver?.observe(viewport);
+    window.addEventListener('resize', update);
+    return () => { observer.disconnect(); resizeObserver?.disconnect(); window.removeEventListener('resize', update); };
+  }, []);
   if (modality === 'mouse' || modality === 'touch') return null;
   const labels = FACE_LABELS[family];
   return (
@@ -29,6 +43,7 @@ export function ButtonHintBar({ family, hints }: {
       <Hint glyph={labels.confirm} label={hints.confirm} />
       <Hint glyph={labels.back} label={hints.back} />
       {hints.altAction && <Hint glyph={labels.altAction} label={hints.altAction} />}
+      {canScroll && <Hint glyph="RS" label="Scroll" />}
       <span className="ml-auto font-display text-[0.72em] font-medium tracking-[0.22em] text-muted-2">LOADKIT</span>
     </footer>
   );
