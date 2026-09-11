@@ -1,3 +1,6 @@
+import { expectsController } from '../input/noControllerHint';
+import { useStore } from 'jotai';
+import { modalityAtom, platformAtom, sawNonGamepadInputAtom } from '../input/inputMode';
 import { useCallback, useEffect, useRef } from 'react';
 import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
 import { centerScroll } from './focusScroll';
@@ -13,7 +16,7 @@ function scroll(el: Element, opts: { top?: number; left?: number; smooth: boolea
 }
 
 /**
- * Returns a stable `onFocus` handler that keeps the focused node centered:
+ * Returns a stable controller-only `onFocus` handler that keeps the focused node centered:
  *  - vertically inside its nearest `[data-scroll-viewport]` (below a sticky
  *    `[data-hero]`, if present, so the hero never covers the focused row)
  *  - horizontally inside its nearest `[data-shelf-track]`
@@ -24,15 +27,21 @@ function scroll(el: Element, opts: { top?: number; left?: number; smooth: boolea
  * callback runs last and its centering calculation wins.
  */
 export function useFocusScroll(): (layout: FocusableComponentLayout) => void {
+  const store = useStore();
+  const controllerDriving = useCallback(() => store.get(modalityAtom) === 'gamepad' || (
+    store.get(modalityAtom) === 'mouse' && !store.get(sawNonGamepadInputAtom) && expectsController(store.get(platformAtom))
+  ), [store]);
   const raf = useRef<number | null>(null);
   useEffect(() => () => {
     if (raf.current != null) cancelAnimationFrame(raf.current);
   }, []);
   return useCallback((layout: FocusableComponentLayout) => {
+    if (!controllerDriving()) return;
     const node = layout.node as HTMLElement | undefined;
     if (!node) return;
     if (raf.current != null) cancelAnimationFrame(raf.current);
     raf.current = requestAnimationFrame(() => {
+      if (!controllerDriving()) return;
       const smooth = !prefersReducedMotion();
       const nr = node.getBoundingClientRect();
 
@@ -56,5 +65,5 @@ export function useFocusScroll(): (layout: FocusableComponentLayout) => void {
         scroll(track, { left: centerScroll(track.scrollLeft, nodeCenterX, bandCenterX, max), smooth });
       }
     });
-  }, []);
+  }, [controllerDriving]);
 }

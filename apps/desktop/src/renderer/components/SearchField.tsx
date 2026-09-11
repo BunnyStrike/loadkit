@@ -1,3 +1,5 @@
+import { useStore } from 'jotai';
+import { modalityAtom } from '../input/inputMode';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import { LIBRARY_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
 
@@ -13,7 +15,11 @@ import { LIBRARY_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
  * above and text entry is unavoidable.
  */
 export function SearchField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const { ref, focused } = useFocusable({ focusKey: LIBRARY_SEARCH_FOCUS_KEY });
+  const store = useStore();
+  const { ref, focused } = useFocusable({
+    focusKey: LIBRARY_SEARCH_FOCUS_KEY,
+    onFocus: () => { if (store.get(modalityAtom) === 'keyboard') ref.current?.focus({ preventScroll: true }); },
+  });
   return (
     <div className={`focus-ring flex w-52 items-center gap-2 rounded-sm2 border border-line
       bg-[rgba(20,23,30,0.8)] px-3 py-1.5 transition-colors

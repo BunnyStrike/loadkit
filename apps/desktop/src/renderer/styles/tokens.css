@@ -156,10 +156,10 @@
 :root { --primary: var(--accent); }
 
 /* ---- The signature: a glowing focus state, recolored by the active theme. ----
-   Applied to BOTH :focus-visible (keyboard) AND .is-focused (Norigin/controller). */
+   Keyboard uses a steady outline; the controller gets the larger glowing selector. */
 .focus-ring { position: relative; transition: transform 150ms cubic-bezier(.2,.7,.3,1), box-shadow 150ms ease; }
 /* `:focus-visible` is UNCONDITIONAL: it is the keyboard accessibility guarantee, and the browser
-   only matches it for keyboard interaction in the first place.
+   uses it for native keyboard focus (and editable fields).
 
    The spatial-navigation ring (`.is-focused`, set by Norigin) is gated on the pointer NOT
    driving. Hover-to-focus (lib/useHoverFocus.ts) moves Norigin's focus to whatever the mouse is
@@ -167,9 +167,12 @@
    one sat on a random element on every screen before the user had touched anything. Mouse users
    get the tile's own hover treatment instead. See applyDomAttrs in input/inputMode.ts for why
    the gate is `data-pointer` and not `data-whatinput`. */
-.focus-ring:focus-visible,
-html:not([data-pointer="active"]) .focus-ring.is-focused,
-html:not([data-pointer="active"]) .is-focused {
+.focus-ring:focus-visible, .focus-ring:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+html:not([data-pointer="active"]):not([data-whatinput="keyboard"]):not([data-whatinput="touch"]) .focus-ring.is-focused,
+html:not([data-pointer="active"]):not([data-whatinput="keyboard"]):not([data-whatinput="touch"]) .is-focused {
   outline: none;
   transform: scale(1.055) translateY(-3px);
   box-shadow:

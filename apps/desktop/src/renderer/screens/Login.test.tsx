@@ -50,6 +50,17 @@ describe('Login', () => {
     expect(lk.signIn).toHaveBeenCalledWith('a@b.com', 'pw');
   });
 
+  it('submits through the native form without a separate click', async () => {
+    const onAuthed = vi.fn();
+    renderLogin(onAuthed);
+    fireEvent.change(screen.getByTestId('login-email'), { target: { value: 'a@b.com' } });
+    fireEvent.change(screen.getByTestId('login-password'), { target: { value: 'pw' } });
+    const form = screen.getByTestId('login-email').closest('form');
+    expect(form).not.toBeNull();
+    fireEvent.submit(form!);
+    await waitFor(() => expect(onAuthed).toHaveBeenCalledOnce());
+  });
+
   it('shows the error and does not call onAuthed when auth fails', async () => {
     const onAuthed = vi.fn();
     stubLoadkit({ signIn: vi.fn().mockResolvedValue({ ok: false, error: 'authentication failed (401)' }) });

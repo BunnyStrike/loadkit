@@ -14,8 +14,8 @@ describe('resolveDisplayMode', () => {
   it('Steam Deck (desktop mode) resolves to handheld', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: { ...base, isSteamDeck: true } })).toBe('handheld');
   });
-  it('big screen + gamepad resolves to tv', () => {
-    expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: base })).toBe('tv');
+  it('switching to gamepad does not resize a desktop layout', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: base })).toBe('desktop');
   });
   it('default desktop for mouse on a normal monitor', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 1440, height: 900 } } })).toBe('desktop');
@@ -33,12 +33,12 @@ describe('resolveDisplayMode', () => {
     })).toBe('desktop');
   });
 
-  // ...but a desktop OS being driven by a gamepad on a big panel is still a couch session.
-  it('still promotes a desktop OS to tv once a gamepad is driving it', () => {
+  // Changing input does not change the monitor's density.
+  it('keeps a desktop OS at desktop density when a gamepad is used', () => {
     expect(resolveDisplayMode({
       manual: 'auto', modality: 'gamepad',
       platform: { ...base, os: 'macos', nodePlatform: 'darwin', deviceClass: 'generic-desktop', screen: { width: 3840, height: 2160 } },
-    })).toBe('tv');
+    })).toBe('desktop');
   });
 
   it('4K panel (2560+) resolves to tv even with mouse modality — the bug fix', () => {
@@ -47,8 +47,8 @@ describe('resolveDisplayMode', () => {
   it('1080p desktop monitor with mouse stays desktop (not swept into the tv branch)', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: base })).toBe('desktop');
   });
-  it('1080p desktop monitor with gamepad resolves to tv', () => {
-    expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: base })).toBe('tv');
+  it('1080p desktop keeps its density with gamepad input', () => {
+    expect(resolveDisplayMode({ manual: 'auto', modality: 'gamepad', platform: base })).toBe('desktop');
   });
   it('narrow 800px screen resolves to handheld', () => {
     expect(resolveDisplayMode({ manual: 'auto', modality: 'mouse', platform: { ...base, screen: { width: 800, height: 1280 } } })).toBe('handheld');

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useAtomValue } from 'jotai';
+import { useStore } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -32,12 +32,12 @@ function Field({ id, label, type, value, onChange, onOpenOsk }: {
   );
 }
 
-function Btn({ id, label, variant = 'secondary', onPress }: {
-  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void;
+function Btn({ id, label, variant = 'secondary', type = 'button', onPress }: {
+  id: string; label: string; variant?: 'primary' | 'secondary'; type?: 'button' | 'submit'; onPress: () => void;
 }) {
   const { ref, focused } = useFocusable({ onEnterPress: onPress });
   return (
-    <button ref={ref} data-testid={id} onClick={onPress}
+    <button ref={ref} type={type} data-testid={id} onClick={type === 'submit' ? undefined : onPress}
       className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
         transition-colors ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
         ${focused ? 'is-focused' : ''}`}>
@@ -47,7 +47,7 @@ function Btn({ id, label, variant = 'secondary', onPress }: {
 }
 
 export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; onBack: () => void }) {
-  const modality = useAtomValue(modalityAtom);
+  const store = useStore();
   const [mode, setMode] = useState<'sign-in' | 'sign-up'>('sign-in');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -55,6 +55,9 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [oskField, setOskField] = useState<FieldId | null>(null);
+  useEffect(() => store.sub(modalityAtom, () => {
+    if (store.get(modalityAtom) !== 'gamepad') setOskField(null);
+  }), [store]);
 
   // A FocusProvider value that was never registered via useFocusable is a dead focus key (see
   // RecipeView.tsx) — Login previously passed the hardcoded string "login" straight to
@@ -72,7 +75,7 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
   useEffect(() => { setFocus('login-email'); }, []);
 
   // Only the gamepad needs the on-screen keyboard; mouse/keyboard type directly.
-  const openOsk = (f: FieldId) => { if (modality === 'gamepad') setOskField(f); };
+  const openOsk = (f: FieldId) => { if (store.get(modalityAtom) === 'gamepad') setOskField(f); };
   const setters: Record<FieldId, (v: string) => void> = { email: setEmail, password: setPassword, name: setName };
   const values: Record<FieldId, string> = { email, password, name };
 
@@ -95,20 +98,22 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
           <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in to Loadkit' : 'Create your Loadkit account'}</h1>
           <p className="mt-1 text-[0.85em] text-muted">Use your Loadkit email and password. Connect Steam from Account after signing in to sync your games.</p>
         </div>
-        <div className="flex flex-col gap-3.5">
-          {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}
-          <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
-          <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
-        </div>
-        {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
-        <div className="flex items-center gap-3">
-          <Btn id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
-          <Btn id="login-back" label="Back" onPress={onBack} />
-        </div>
-        <button data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
-          className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">
-          {mode === 'sign-in' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
-        </button>
+        <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+          <div className="flex flex-col gap-3.5">
+            {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}
+            <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
+            <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
+          </div>
+          {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
+          <div className="flex items-center gap-3">
+            <Btn type="submit" id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
+            <Btn id="login-back" label="Back" onPress={onBack} />
+          </div>
+          <button type="button" data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
+            className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">
+            {mode === 'sign-in' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
+          </button>
+        </form>
         {oskField && (
           <div className="mt-2">
             <VirtualKeyboard value={values[oskField]} onChange={setters[oskField]} onClose={() => setOskField(null)} />

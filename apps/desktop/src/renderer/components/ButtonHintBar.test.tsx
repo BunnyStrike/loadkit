@@ -22,9 +22,9 @@ describe('ButtonHintBar', () => {
     expect(screen.getByText('Menu')).toBeInTheDocument();
   });
 
-  it('renders for keyboard input too', () => {
+  it('does not show controller hints for keyboard input', () => {
     renderWith('keyboard');
-    expect(screen.getByText('Select')).toBeInTheDocument();
+    expect(screen.queryByText('Select')).not.toBeInTheDocument();
   });
 
   it('renders nothing for mouse input', () => {

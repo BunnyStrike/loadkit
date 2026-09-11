@@ -1,3 +1,4 @@
+import { isEditing } from '../input/navigation';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame, LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
@@ -98,7 +99,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   const menuReturnFocus = useRef(focusKey);
   useEffect(() => {
     const openMenu = (event: KeyboardEvent) => {
-      if (menu || !focused || event.key !== 'x' || event.repeat) return;
+      if (menu || !focused || event.key !== 'x' || event.repeat || event.isComposing || isEditing(event.target)) return;
       event.preventDefault();
       menuReturnFocus.current = focusKey;
       const rect = ref.current?.getBoundingClientRect();

@@ -34,7 +34,7 @@ export function ButtonHintBar({ family, hints }: {
     window.addEventListener('resize', update);
     return () => { observer.disconnect(); resizeObserver?.disconnect(); window.removeEventListener('resize', update); };
   }, []);
-  if (modality === 'mouse' || modality === 'touch') return null;
+  if (modality !== 'gamepad') return null;
   const labels = FACE_LABELS[family];
   return (
     <footer className="fixed inset-x-0 bottom-0 z-20 flex items-center gap-5 border-t border-line

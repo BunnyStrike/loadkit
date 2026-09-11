@@ -70,14 +70,18 @@ describe('useInput — sawNonGamepadInputAtom sourcing', () => {
 
   it('flips true on a real mousedown (no preceding mousemove)', () => {
     const { store, unmount } = renderUseInput();
+    store.set(modalityAtom, 'gamepad');
     window.dispatchEvent(new MouseEvent('mousedown'));
+    expect(store.get(modalityAtom)).toBe('mouse');
     expect(store.get(sawNonGamepadInputAtom)).toBe(true);
     unmount();
   });
 
   it('flips true on a real wheel event', () => {
     const { store, unmount } = renderUseInput();
+    store.set(modalityAtom, 'gamepad');
     window.dispatchEvent(new WheelEvent('wheel'));
+    expect(store.get(modalityAtom)).toBe('mouse');
     expect(store.get(sawNonGamepadInputAtom)).toBe(true);
     unmount();
   });
@@ -88,6 +92,17 @@ describe('useInput — sawNonGamepadInputAtom sourcing', () => {
     // no `isTrusted` override either — real script-dispatched events are always untrusted.
     keydownHandler!({ isTrusted: false, key: 'ArrowUp' });
     expect(store.get(sawNonGamepadInputAtom)).toBe(false);
+    unmount();
+  });
+
+  it('ignores a parked-pointer move when controller input has taken over', () => {
+    const { store, unmount } = renderUseInput();
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 50 }));
+    store.set(modalityAtom, 'gamepad');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 40, clientY: 50 }));
+    expect(store.get(modalityAtom)).toBe('gamepad');
+    window.dispatchEvent(new MouseEvent('mousemove', { clientX: 41, clientY: 50 }));
+    expect(store.get(modalityAtom)).toBe('mouse');
     unmount();
   });
 

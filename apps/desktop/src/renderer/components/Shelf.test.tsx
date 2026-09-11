@@ -44,15 +44,8 @@ describe('Shelf', () => {
   });
 
   describe('wheel scrolling', () => {
-    // Integration coverage for the real wiring — shelfWheel.test.ts only covers the pure axis
-    // math, which can't see how the result is applied. This is what would have caught both: (1)
-    // React's JSX `onWheel` registers passive, so a `preventDefault()` inside it is silently
-    // ignored — the handler here is attached as a real, non-passive native listener instead, so
-    // `defaultPrevented` on a real dispatched WheelEvent is the only way to prove that; (2) a bare
-    // `scrollLeft +=` would inherit the track's `scroll-smooth` class (animated, ignores
-    // prefers-reduced-motion) — asserting the exact `scrollBy({ left, behavior: 'auto' })` call
-    // proves the explicit override is actually in place.
-    it('translates a vertical wheel into scrollBy({ left, behavior: "auto" }) and cancels the page scroll', () => {
+    // Real wheel events must remain uncancelled so Chromium handles native scrolling.
+    it('leaves vertical wheel scrolling to the page even over an overflowing shelf', () => {
       const { container } = render(
         <Shelf title="Recent" entries={entries} onSelect={() => {}} onFocusEntry={() => {}} favoriteIds={[]} />);
       const track = container.querySelector('[data-shelf-track]') as HTMLElement;
@@ -61,8 +54,8 @@ describe('Shelf', () => {
       const event = new WheelEvent('wheel', { deltaX: 0, deltaY: 120, bubbles: true, cancelable: true });
       track.dispatchEvent(event);
 
-      expect(track.scrollBy).toHaveBeenCalledWith({ left: 120, behavior: 'auto' });
-      expect(event.defaultPrevented).toBe(true);
+      expect(track.scrollBy).not.toHaveBeenCalled();
+      expect(event.defaultPrevented).toBe(false);
     });
 
     it('leaves the event alone when the track has no horizontal overflow to scroll', () => {

@@ -51,31 +51,36 @@ export function useInput(
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
     const unsubEvdev = window.loadkit?.onGamepadIntent?.(dispatch);
     const onConnect = (e: GamepadEvent) => onGlyphFamily(glyphFamily(e.gamepad.id));
-    const onMouse = () => { setModality('mouse'); setSawNonGamepadInput(true); };
-    // mousedown/wheel don't drive modality resolution today (mousemove already covers the common
-    // case), but they're still definitive proof of non-gamepad input — a trackpad tap or a scroll
-    // with no preceding mousemove (e.g. a touch-style trackpad) must still count. See
-    // noControllerHint.ts's `desktopLayout` discriminator: this is the ONLY thing that tells a
-    // healthy, merely-untouched launch apart from Steam actually feeding the desktop layout.
-    const onNonGamepadInput = () => setSawNonGamepadInput(true);
+    let lastPointer: { x: number; y: number } | null = null;
+    const onMouse = () => {
+      bridge.cancelPending();
+      setModality('mouse');
+      setSawNonGamepadInput(true);
+    };
+    const onMove = (e: MouseEvent) => {
+      // Layout/scroll can generate a move at the parked cursor's coordinates.
+      if (lastPointer?.x === e.clientX && lastPointer.y === e.clientY) return;
+      lastPointer = { x: e.clientX, y: e.clientY };
+      onMouse();
+    };
     // InputBridge drives Norigin by dispatching SYNTHETIC keydown events (isTrusted === false).
     // Real hardware key presses have isTrusted === true. Without this guard, every gamepad nav
     // would immediately flip modality back to 'keyboard', breaking glyphs/mode resolution — and
     // would falsely mark a gamepad-only session as having seen non-gamepad input.
-    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; setModality('keyboard'); setSawNonGamepadInput(true); };
+    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; bridge.cancelPending(); setModality('keyboard'); setSawNonGamepadInput(true); };
     window.addEventListener('gamepadconnected', onConnect);
-    window.addEventListener('mousemove', onMouse, { passive: true });
-    window.addEventListener('mousedown', onNonGamepadInput, { passive: true });
-    window.addEventListener('wheel', onNonGamepadInput, { passive: true });
-    window.addEventListener('keydown', onKey);
+    window.addEventListener('mousemove', onMove, { passive: true, capture: true });
+    window.addEventListener('mousedown', onMouse, { passive: true, capture: true });
+    window.addEventListener('wheel', onMouse, { passive: true, capture: true });
+    window.addEventListener('keydown', onKey, true);
     poller.start();
     return () => {
       unsub(); unsubEvdev?.(); poller.stop(); bridge.dispose();
       window.removeEventListener('gamepadconnected', onConnect);
-      window.removeEventListener('mousemove', onMouse);
-      window.removeEventListener('mousedown', onNonGamepadInput);
-      window.removeEventListener('wheel', onNonGamepadInput);
-      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('mousemove', onMove, true);
+      window.removeEventListener('mousedown', onMouse, true);
+      window.removeEventListener('wheel', onMouse, true);
+      window.removeEventListener('keydown', onKey, true);
     };
   }, [onGlyphFamily, onMenu, onTab, setModality, setSawNonGamepadInput]);
 }

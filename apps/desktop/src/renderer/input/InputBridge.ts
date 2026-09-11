@@ -1,3 +1,4 @@
+import { controllerCode } from './navigation';
 import type { NavIntent } from '@shared/types';
 import { getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { fallbackScroll, scrollForIntent, type ScrollIntent } from './controllerScroll';
@@ -35,7 +36,7 @@ export class InputBridge {
   onMenu(cb: () => void) { this.menuCb = cb; }
   onTab(cb: (dir: -1 | 1) => void) { this.tabCb = cb; }
 
-  private cancelPending(): void {
+  cancelPending(): void {
     if (!this.pending) return;
     this.deps.clearTimeout(this.pending.timer);
     this.pending = null;
@@ -72,7 +73,8 @@ export class InputBridge {
     const before = direction ? this.deps.getFocus() : null;
     const beforeElement = direction ? this.deps.focusedElement() : null;
     const modalWasOpen = direction && this.deps.modalOpen();
-    this.target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    this.target.dispatchEvent(new KeyboardEvent('keydown', { key, code: controllerCode(key), bubbles: true, cancelable: true }));
+    this.target.dispatchEvent(new KeyboardEvent('keyup', { key, code: controllerCode(key), bubbles: true }));
     if (direction && !modalWasOpen && typeof before === 'string' && before.length > 0 && beforeElement) {
       const pending = {
         intent, focusKey: before, focusElement: beforeElement, timer: undefined as unknown,

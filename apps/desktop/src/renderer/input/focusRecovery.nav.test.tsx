@@ -1,12 +1,13 @@
+import { controllerCode, initNavigation } from './navigation';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
-import { init, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
+import { setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import type { NavIntent } from '@shared/types';
 import { Library } from '../screens/Library';
 import { useInput } from './useInput';
 import { navTrace } from './navTrace';
 
-init({ debug: false });
+initNavigation();
 
 const entries = [
   { id: 'netflix', name: 'Netflix', url: 'x', art: { 'cover-2:3': { url: 'c' } }, category: 'E' },
@@ -60,7 +61,7 @@ describe('focus recovery through the real Norigin focus graph', () => {
     expect(recover).toMatchObject({ intent: 'right', focusBefore: 'no-such-component', ringBefore: false });
   });
 
-  it('a plain arrow keydown recovers too: every screen root is forceFocus, which is what gives the ROOT_FOCUS_KEY fallback somewhere to land', async () => {
+  it('a tagged controller arrow recovers too: every screen root is forceFocus, which is what gives the ROOT_FOCUS_KEY fallback somewhere to land', async () => {
     render(<Library entries={entries} onOpen={() => {}} />);
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     setFocus('no-such-component');
@@ -70,7 +71,7 @@ describe('focus recovery through the real Norigin focus graph', () => {
     // smartNavigate takes getForcedFocusKey(); before the roots were flagged forceFocus that
     // returned nothing and the press was aborted (mutation-checked: drop `forceFocus: true`
     // from Library.tsx and this fails).
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: controllerCode('ArrowRight'), bubbles: true }));
     await waitFor(() => expect(focusedTile()).toBeTruthy());
   });
 

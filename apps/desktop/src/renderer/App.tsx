@@ -1,7 +1,8 @@
+import { initNavigation, isEditing } from './input/navigation';
 import { isInstalledLibraryGame } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
-import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
   AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
   RecipeEntry, Session, UpdateStatus,
@@ -41,7 +42,7 @@ import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 
-init({ debug: false, visualDebug: false });
+initNavigation();
 
 /**
  * Pure mapping from raw browser/platform state to the diagnostics snapshot's `input` block.
@@ -372,7 +373,7 @@ export function App() {
     // synthetic Escape (dispatched for the gamepad `back` intent), unlike the modality
     // listener in useInput which correctly ignores synthetic keydowns.
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || isEditing(e.target)) return;
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
