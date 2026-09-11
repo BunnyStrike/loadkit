@@ -78,7 +78,7 @@ describe('Games', () => {
   it('shows an empty state when no games are installed, mentioning both Steam and Epic', async () => {
     (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/no installed games/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/no games found/i)).toBeTruthy());
     expect(screen.getByText(/Steam/)).toBeTruthy();
     expect(screen.getByText(/Epic/)).toBeTruthy();
   });
@@ -278,7 +278,7 @@ describe('Games', () => {
     it('is visible in the empty state too', async () => {
       (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
       render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-      await waitFor(() => screen.getByText(/no installed games/i));
+      await waitFor(() => screen.getByText(/no games found/i));
       expect(screen.getByTestId('games-add-button')).toBeTruthy();
     });
 

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { InstalledGame, LibraryGame, RecipeEntry } from '@shared/types';
+import type { InstalledGame, LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
+import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
+import { TabStrip } from '../components/TabStrip';
+import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -26,9 +29,7 @@ function basenameOf(path: string): string {
 // library merges both (Task 1/3), a Steam appId and an Epic appId can collide. Every place that
 // needs a stable per-game identity (React `key`, Norigin `focusKey`, test ids) uses this instead
 // of `installed.appId` alone.
-function compositeId(installed: InstalledGame): string {
-  return `${installed.store}:${installed.appId}`;
-}
+const compositeId = libraryGameKey;
 
 const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', epic: 'Epic', gog: 'GOG', manual: 'Added' };
 
@@ -63,21 +64,22 @@ function RemoveButton({ id, onPress }: { id: string; onPress: () => void }) {
 }
 
 function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  entry: LibraryGame; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
-  onOpenGameDetails: (entry: LibraryGame) => void;
+  entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
   const count = recipes.length;
-  const id = compositeId(entry.installed);
-  const isManual = entry.installed.store === 'manual';
+  const id = compositeId(entry);
+  const identity = libraryIdentity(entry);
+  const isManual = entry.installed?.store === 'manual';
   // The apply engine (RecipeView) needs to know WHERE to apply a fix (installDir) and WHICH
   // game's journal entry it belongs to (gameKey) — neither is on RecipeEntry itself, so both
   // travel alongside it from here, the one place that actually has the InstalledGame. `gameKey`
   // is deliberately the same `store:appId` composite as `id` above (compositeId), not a new
   // format — the apply-engine journal doesn't need a third identity scheme.
-  const ctx = { installDir: entry.installed.installDir, gameKey: id };
+  const ctx = entry.installed ? { installDir: entry.installed.installDir, gameKey: id } : null;
   // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
   // more than one expands the tile into a list of choices instead of guessing which the user
   // meant by always opening applicableRecipes[0] — that silently stranded every recipe past
@@ -90,7 +92,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   // The one-recipe shortcut is kept: opening a details screen listing a single row, to click
   // the single row, is a step for nothing.
   const openDetails = () => {
-    if (count === 1) { onOpenRecipe(recipes[0], ctx); return; }
+    if (ctx && count === 1) { onOpenRecipe(recipes[0], ctx); return; }
     onOpenGameDetails(entry);
   };
 
@@ -105,6 +107,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   // guard so a launch attempt can never crash the tile.
   const [launchHint, setLaunchHint] = useState<string | null>(null);
   const launch = () => {
+    if (!isInstalledLibraryGame(entry)) { onOpenGameDetails(entry); return; }
     setLaunchHint(null);
     onLaunch(entry)
       .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); })
@@ -125,7 +128,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   const remove = () => {
     setRemoveHint(null);
     if (!window.loadkit?.removeManualGame) return;
-    window.loadkit.removeManualGame(entry.installed.appId)
+    window.loadkit.removeManualGame(identity.appId)
       .then(onLibraryChange)
       .catch(() => setRemoveHint("Couldn't remove"));
   };
@@ -147,11 +150,11 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   }, [menu, focused, detailsFocused, detailsFocusKey, focusKey, ref]);
   const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
   const menuItems: ContextMenuItem[] = [
-    { label: 'Launch', onSelect: launch },
+    { label: entry.installed ? 'Launch' : 'Game details', onSelect: launch },
     { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openDetails },
   ];
   // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
-  if (count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
 
   return (
@@ -161,7 +164,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
         <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-          <CoverArt name={entry.installed.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="aspect-[2/3] w-full" />
+          <CoverArt name={identity.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="aspect-[2/3] w-full" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
             bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
           {/* Per-tile source badge — same top-left "badge slot" FocusableTile uses for its
@@ -171,18 +174,22 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
           <span data-testid={`game-badge-${id}`}
             className="absolute left-2 top-2 rounded-full border border-line bg-surface/90 px-2 py-0.5
               text-[0.6em] font-medium uppercase tracking-wider text-muted backdrop-blur-xs">
-            {STORE_LABEL[entry.installed.store]}
+            {STORE_LABEL[identity.store]}
           </span>
           <div className="absolute inset-x-0 bottom-0 p-2.5">
             <div className="truncate font-display text-[0.92em] font-semibold leading-tight text-fg">
-              {entry.installed.name}
+              {identity.name}
             </div>
             {/* A game with zero applicable recipes stays in the list — never hide a game the
                 user can see in their own library — but says honestly that Loadkit has
                 nothing for it yet, at the same visual weight as a fix count. */}
             <div className="truncate text-[0.72em] text-muted">
-              {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
+              {entry.installed ? 'Installed' : hasSavedOwnership(entry.owned) ? 'Saved ownership · Not installed' : 'Owned · Not installed'} · {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
             </div>
+            {hasSavedOwnership(entry.owned) && entry.owned && <div className="mt-1 text-[0.65em] text-muted">
+              Saved ownership · Last checked: {ownershipCheckedAt(entry.owned)}
+              {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.source === 'unavailable') && ' · Steam library unavailable'}
+            </div>}
             {launchHint && <div className="truncate text-[0.68em] text-muted">{launchHint}</div>}
             {removeHint && <div className="truncate text-[0.68em] text-muted">{removeHint}</div>}
           </div>
@@ -210,8 +217,8 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
 }
 
 function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  games: LibraryGame[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
-  onOpenGameDetails: (entry: LibraryGame) => void;
+  games: GameLibraryEntry[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+  onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onLibraryChange: () => void;
 }) {
@@ -225,7 +232,7 @@ function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibrary
         {games.map((entry, i) => (
           // Composite `store:appId` — appIds are only unique WITHIN a store, and the library now
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
-          <div key={compositeId(entry.installed)} className="tile-in"
+          <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
             <GameTile entry={entry} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
@@ -326,11 +333,14 @@ export function Games({
   onBack,
 }: {
   onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
-  onOpenGameDetails: (entry: LibraryGame) => void;
+  onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onBack: () => void;
 }) {
-  const [games, setGames] = useState<LibraryGame[] | null>(null);
+  const [filter, setFilter] = useState('all');
+  const filterChanged = useRef(false);
+  useEffect(() => { if (filterChanged.current) setFocus(`games-filter::${filter}`); }, [filter]);
+  const [games, setGames] = useState<GameLibraryEntry[] | null>(null);
 
   // Lifted out of the mount-only effect it used to be (Task 4) so add/remove can re-run it —
   // without this, a freshly added or removed manual game only shows up after a restart. The
@@ -437,6 +447,7 @@ export function Games({
     );
   }
 
+  const visibleGames = games.filter((entry) => filter === 'all' || (filter === 'installed' ? entry.installed !== null : entry.installed === null));
   return (
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="bleed" className="px-shell">
@@ -448,27 +459,28 @@ export function Games({
         </div>
         {games.length > 0 && (
           <p className="mt-2 text-[0.85em] text-muted">
-            {games.length} installed {games.length === 1 ? 'game' : 'games'}
+            {games.length} {games.length === 1 ? 'game' : 'games'} · {games.filter((entry) => entry.installed).length} installed
           </p>
         )}
+
+        <TabStrip tabs={[{ id: 'all', label: 'All games' }, { id: 'installed', label: 'Installed' }, { id: 'owned', label: 'Not installed' }]}
+          active={filter} focusKeyPrefix="games-filter" onSelect={(id) => { filterChanged.current = true; setFilter(id); setFocus(`games-filter::${id}`); }} />
 
         {addingExec && (
           <AddGameRow exec={addingExec} name={addName} onNameChange={setAddName}
             onConfirm={confirmAdd} onCancel={cancelAdd} error={addError} />
         )}
 
-        {games.length === 0 ? (
+        {visibleGames.length === 0 ? (
           <div className="mt-8 rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
-            <p className="font-display text-[1.05em] text-fg">No installed games found.</p>
+            <p className="font-display text-[1.05em] text-fg">{filter === 'all' ? 'No games found.' : 'No games match this filter.'}</p>
             <p className="mt-1 text-[0.85em] text-muted">
-              Loadkit reads Steam&apos;s and Epic&apos;s library manifests on this device — if
-              neither is installed here, nothing will show until one is. Or add one directly with
-              the button above.
+              Connect Steam in Account to see owned games, scan local Steam and Epic installations, or add a game above.
             </p>
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={games} onOpenRecipe={onOpenRecipe}
+            <GamesGrid games={visibleGames} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
               onLibraryChange={loadLibrary} />
           </div>

@@ -86,6 +86,30 @@ describe('createAuthService.getSession', () => {
 });
 
 describe('createAuthService.signOut', () => {
+  it('does not restore a sign-in response that arrived after sign-out', async () => {
+    const store = tokenStore();
+    let resolve!: (v: Response) => void;
+    const pending = new Promise<Response>(r => { resolve = r; });
+    const svc = createAuthService({ ...store, fetchImpl: vi.fn().mockReturnValue(pending), base: 'https://x' });
+    const signIn = svc.signIn('a@b.com', 'pw');
+    await svc.signOut();
+    resolve(jsonRes({ user: { id: 'u1', email: 'a@b.com' } }, { token: 'late-token' }));
+    expect((await signIn).ok).toBe(false);
+    expect(store.peek()).toBeNull();
+  });
+
+  it('does not let an old rejected session clear a newer account token', async () => {
+    const store = tokenStore(); store.writeToken('old');
+    let resolve!: (v: Response) => void;
+    const pending = new Promise<Response>(r => { resolve = r; });
+    const svc = createAuthService({ ...store, fetchImpl: vi.fn().mockReturnValue(pending), base: 'https://x' });
+    const read = svc.getSession();
+    store.writeToken('new');
+    resolve(jsonRes(null, { status: 401 }));
+    expect(await read).toBeNull();
+    expect(store.peek()).toBe('new');
+  });
+
   it('clears the stored token', async () => {
     const store = tokenStore(); store.writeToken('tok');
     const svc = createAuthService({ ...store, fetchImpl: (async () => jsonRes({})) as unknown as typeof fetch, base: 'https://x' });

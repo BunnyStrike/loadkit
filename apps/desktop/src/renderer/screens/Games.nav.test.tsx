@@ -76,3 +76,39 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     expect(focusedTile()!.textContent).toContain('Dead Space');
   });
 });
+
+
+it('owned-only activation opens details, and filtering leaves a real selector even with no matches', async () => {
+  const entry = { ...libraryGame('Owned game', 1), installed: null, owned: { appId: '620', name: 'Owned game' } };
+  (window as any).loadkit = { getGameLibrary: vi.fn(async () => [entry]) };
+  const onOpenRecipe = vi.fn();
+  const onLaunch = vi.fn();
+  const onOpenGameDetails = vi.fn();
+  render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
+  await waitFor(() => expect(focusedTile()?.textContent).toContain('Owned game'));
+  fireEvent.keyDown(window, { key: 'Enter' });
+  expect(onOpenGameDetails).toHaveBeenCalledWith(entry);
+  fireEvent.click(screen.getByTestId('game-details-steam:620'));
+  expect(onOpenRecipe).not.toHaveBeenCalled();
+  expect(onLaunch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));
+  expect(screen.queryByText('Owned game')).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Installed' })).toHaveClass('is-focused'));
+  expect(nodelessFocusableKeys()).toEqual([]);
+  fireEvent.click(screen.getByRole('tab', { name: 'Not installed' }));
+  expect(screen.getByText('Owned game')).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('tab', { name: 'Not installed' })).toHaveClass('is-focused'));
+  expect(nodelessFocusableKeys()).toEqual([]);
+});
+
+
+it('labels cached ownership with its timestamp and offers one game-details menu action', async () => {
+  const entry = { ...libraryGame('Cached game', 1), installed: null, owned: { appId: '620', name: 'Cached game', source: 'cache', lastSyncedAt: '2026-09-10T10:00:00Z', status: 'ready' } };
+  (window as any).loadkit = { getGameLibrary: vi.fn(async () => [entry]) };
+  render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={vi.fn()} onBack={vi.fn()} />);
+  await waitFor(() => expect(focusedTile()?.textContent).toContain('Cached game'));
+  expect(screen.getByText(/Saved ownership · Last checked:/)).toHaveTextContent(new Date('2026-09-10T10:00:00Z').toLocaleString());
+  fireEvent.keyDown(window, { key: 'x' });
+  expect(screen.getAllByRole('menuitem', { name: 'Game details' })).toHaveLength(1);
+  expect(nodelessFocusableKeys()).toEqual([]);
+});

@@ -1,4 +1,4 @@
-import type { LibraryGame } from '../../shared/types';
+import type { GameLibraryEntry } from '../../shared/types';
 import { readLibraryCache } from '../steam/librarycache';
 import { resolveArtForEntry } from './resolve';
 
@@ -33,10 +33,10 @@ export interface EnrichLibraryArtDeps {
  *  already states the house rule in art/resolve.ts ("A failed art fetch is never fatal — the
  *  tile falls back to initials"); this applies the same rule to the Steam-cache branch. */
 export async function enrichLibraryArt(
-  library: LibraryGame[],
+  library: GameLibraryEntry[],
   cacheDir: string,
   deps: EnrichLibraryArtDeps,
-): Promise<LibraryGame[]> {
+): Promise<GameLibraryEntry[]> {
   return Promise.all(
     library.map(async (entry) => {
       const appId = entry.game?.steamAppId;

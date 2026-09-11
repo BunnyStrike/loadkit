@@ -1,8 +1,9 @@
+import { isInstalledLibraryGame } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
-  AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, PlatformInfo,
+  AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
   RecipeEntry, Session, UpdateStatus,
 } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
@@ -106,7 +107,7 @@ type Route =
   // there. Carried ON THE ROUTE rather than held in a ref: a ref would survive navigating away
   // and send Back to a stale screen.
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
-  | { name: 'game-details'; entry: LibraryGame }
+  | { name: 'game-details'; entry: GameLibraryEntry }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[] }
   | { name: 'guides' }
   | { name: 'minecraft' };
@@ -129,7 +130,7 @@ export function App() {
   // full-screen updating overlay that stays up until the process exits — see UpdatingOverlay.
   const [installingVersion, setInstallingVersion] = useState<string | null>(null);
   const [platform, setPlatform] = useAtom(platformAtom);
-  const setPresentation = useSetAtom(presentationAtom);
+  const [presentation, setPresentation] = useAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
   const sawNonGamepadInput = useAtomValue(sawNonGamepadInputAtom);
   const mode = useAtomValue(displayModeAtom);
@@ -137,6 +138,11 @@ export function App() {
   const manual = useAtomValue(manualModeAtom);
   const theme = useAtomValue(themeAtom);
   const [session, setSession] = useAtom(sessionAtom);
+  const sessionRevision = useRef(0);
+  const acceptSession = useCallback((next: Session | null) => {
+    sessionRevision.current += 1;
+    setSession(next);
+  }, [setSession]);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
   // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
@@ -148,6 +154,7 @@ export function App() {
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
   const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+    if (!isInstalledLibraryGame(entry)) return { ok: false };
     if (!window.loadkit?.launchGame) return { ok: false };
     try {
       return await window.loadkit.launchGame(entry.installed);
@@ -165,7 +172,8 @@ export function App() {
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
    *  not show its "Couldn't launch" hint. */
-  const requestLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+  const requestLaunch = useCallback(async (entry: GameLibraryEntry): Promise<{ ok: boolean }> => {
+    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry }); return { ok: false }; }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
     const pending = await resolvePendingForLaunch(
       entry.applicableRecipes ?? [], gameKey, window.loadkit?.recipeApplyStatus,
@@ -176,14 +184,22 @@ export function App() {
   }, [doLaunch]);
 
   const refreshLibrary = useCallback(() => {
-    window.loadkit.getLibrary().then((l) => { setFavorites(l.favorites); setRecent(l.recent); }).catch(() => {});
+    const revision = sessionRevision.current;
+    window.loadkit.getLibrary().then((l) => {
+      if (revision !== sessionRevision.current) return;
+      setFavorites(l.favorites); setRecent(l.recent);
+    }).catch(() => {});
   }, []);
 
   useEffect(() => {
+    const revision = sessionRevision.current;
+    let cancelled = false;
     window.loadkit.getSession().then((s) => {
+      if (cancelled || revision !== sessionRevision.current) return;
       setSession(s);
       if (s) refreshLibrary();
     }).catch(() => {});
+    return () => { cancelled = true; };
   }, [setSession, refreshLibrary]);
 
   useEffect(() => {
@@ -483,7 +499,7 @@ export function App() {
             )}
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry}
-                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry })}
+                onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry }); }}
                 // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
                 // might not know these fixes exist", and on this screen the user is looking straight
                 // at them. Prompting here would be nagging, not helping.
@@ -509,15 +525,15 @@ export function App() {
             {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
               <Login onBack={() => setRoute({ name: 'library' })}
-                onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
+                onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
             )}
             {route.name === 'account' && session && (
-              <Account session={session} onBack={() => setRoute({ name: 'library' })}
-                onSignedOut={() => { setSession(null); setFavorites([]); setRecent([]); setRoute({ name: 'library' }); }} />
+              <Account session={session} mode={presentation === 'big-picture' || (presentation === 'auto' && expectsController(platform)) ? 'big-picture' : 'desktop'} onBack={() => setRoute({ name: 'library' })}
+                onSignedOut={() => { acceptSession(null); setFavorites([]); setRecent([]); setRoute({ name: 'library' }); }} />
             )}
             {route.name === 'account' && !session && (
               <Login onBack={() => setRoute({ name: 'library' })}
-                onAuthed={(s: Session) => { setSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
+                onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
             )}
           </main>
           <ButtonHintBar family={family}

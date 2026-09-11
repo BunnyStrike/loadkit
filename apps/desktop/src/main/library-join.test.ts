@@ -107,3 +107,30 @@ describe('joinLibrary', () => {
     expect(result[0].applicableRecipes).toEqual([]);
   });
 });
+
+
+describe('Steam ownership join', () => {
+  it('merges ownership with the Steam installation and keeps other stores/manual rows', () => {
+    const owned = [{ appId: '620', name: 'Portal 2' }, { appId: '999', name: 'Unknown owned' }];
+    const local = [installed('620', 'Portal 2'), installed('620', 'Epic collision', 'epic'), installed('mine', 'Manual', 'manual'), installed('10', 'Local only')];
+    const rows = joinLibrary(local, [catalogGame({ steamAppId: '620' })], 'steamdeck-lcd', owned);
+    expect(rows).toHaveLength(5);
+    expect(rows.filter((row) => row.owned?.appId === '620')).toHaveLength(1);
+    expect(rows.find((row) => row.owned?.appId === '620')?.installed).toEqual(local[0]);
+    expect(rows.find((row) => row.installed?.store === 'epic')?.owned).toBeUndefined();
+    expect(rows.find((row) => row.installed?.store === 'manual')?.game).toBeNull();
+    expect(rows.find((row) => row.installed?.appId === '10')?.owned).toBeUndefined();
+    expect(rows.find((row) => row.owned?.appId === '999')).toEqual({ installed: null, owned: owned[1], game: null, applicableRecipes: [] });
+  });
+
+  it('matches curated content by Steam ID for owned-only titles without inventing paths', () => {
+    const curated = catalogGame({ steamAppId: '620' }, [recipe('lcd', ['steamdeck-lcd'])]);
+    const rows = joinLibrary([], [curated, catalogGame({ epicId: '999' })], 'steamdeck-lcd', [
+      { appId: '620', name: 'Portal 2' }, { appId: '999', name: 'Unknown' }, { appId: '620', name: 'Portal 2' },
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ installed: null, game: curated, applicableRecipes: [{ id: 'lcd' }] });
+    expect(rows[1].game).toBeNull();
+    expect(rows.every((row) => row.installed === null)).toBe(true);
+  });
+});

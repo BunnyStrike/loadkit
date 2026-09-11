@@ -67,6 +67,7 @@ import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createTokenStore, createJsonFileStore } from './token-store';
+import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
@@ -715,7 +716,16 @@ function buildAuthAndLibrary() {
     readCache: cacheStore.read, writeCache: cacheStore.write,
     readQueue: () => queueStore.read() ?? [], writeQueue: queueStore.write,
   });
-  return { auth, library };
+  const steamCachePath = join(dir, 'steam-owned-cache.json');
+  const steamCache = createJsonFileStore<SteamOwnedCache>({ path: steamCachePath, fs });
+  const steamAccount = createSteamAccountService({
+    getToken: auth.getToken, getSession: auth.getSession,
+    readCache: steamCache.read, writeCache: steamCache.write,
+    clearCache: () => { try { rmSync(steamCachePath, { force: true }); } catch { /* offline cache is best-effort */ } },
+    openExternal: (url) => shell.openExternal(url),
+    steamInstalled: () => buildSteamService().getStatus().steamInstalled,
+  });
+  return { auth, library, steamAccount };
 }
 
 /** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
@@ -1074,7 +1084,10 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
+    const { auth, library, steamAccount } = buildAuthAndLibrary();
     ipcMain.handle('loadkit:getGameLibrary', async () => {
+      const accountToken = auth.getToken();
+      const accountRevision = steamAccount.getEpoch();
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
         ? scanInstalledGames(root, {
@@ -1098,10 +1111,17 @@ else {
       const installed = [...steamInstalled, ...epicInstalled, ...manual];
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      const library = joinLibrary(installed, games, deviceClass);
-      if (!root) return library;
-      const cacheDir = join(root, 'appcache', 'librarycache');
-      return enrichLibraryArt(library, cacheDir, { walk, mtime: (p) => statSync(p).mtimeMs, fetchToCache });
+      const owned = await steamAccount.getLibrary();
+      const joined = joinLibrary(installed, games, deviceClass, owned.games).map(entry => entry.owned ? {
+        ...entry, owned: { ...entry.owned, source: owned.source,
+          lastSyncedAt: owned.connection?.lastSyncedAt ?? null, status: owned.connection?.status },
+      } : entry);
+      const result = root ? await enrichLibraryArt(joined, join(root, 'appcache', 'librarycache'), {
+        walk, mtime: (p) => statSync(p).mtimeMs, fetchToCache,
+      }) : joined;
+      // Scanning and artwork can finish after disconnect/account switching too.
+      return accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch()
+        ? result : joinLibrary(installed, games, deviceClass);
     });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
@@ -1195,11 +1215,23 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
-    const { auth, library } = buildAuthAndLibrary();
-    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => auth.signIn(email, password));
-    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => auth.signUp(email, password, name));
-    ipcMain.handle('loadkit:signOut', () => auth.signOut());
-    ipcMain.handle('loadkit:getSession', () => auth.getSession());
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); return auth.signIn(email, password); });
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); return auth.signUp(email, password, name); });
+    ipcMain.handle('loadkit:signOut', () => { steamAccount.clear(); return auth.signOut(); });
+    ipcMain.handle('loadkit:getSession', async () => {
+      const previousToken = auth.getToken();
+      const session = await auth.getSession();
+      if (previousToken && !auth.getToken()) steamAccount.clear();
+      return session;
+    });
+    ipcMain.handle('loadkit:steam:getLibrary', () => steamAccount.getLibrary());
+    ipcMain.handle('loadkit:steam:startLink', (_e, openBrowser: boolean) => steamAccount.startLink(openBrowser));
+    ipcMain.handle('loadkit:steam:getLink', (_e, id: string) => steamAccount.getLink(id));
+    ipcMain.handle('loadkit:steam:confirmLink', (_e, id: string, replace: boolean) => steamAccount.confirmLink(id, replace));
+    ipcMain.handle('loadkit:steam:cancelLink', (_e, id: string) => steamAccount.cancelLink(id));
+    ipcMain.handle('loadkit:steam:refresh', () => steamAccount.refresh());
+    ipcMain.handle('loadkit:steam:disconnect', () => steamAccount.disconnect());
+    ipcMain.handle('loadkit:steam:install', (_e, appId: string) => steamAccount.install(appId));
     ipcMain.handle('loadkit:getLibrary', () => library.getLibrary());
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));

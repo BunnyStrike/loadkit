@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, RecipeEntry } from '@shared/types';
-import { KNOWN_RECIPE_CATEGORIES } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeEntry } from '@shared/types';
+import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useAtomValue } from 'jotai';
@@ -10,6 +10,7 @@ import type { BenchmarkTarget } from '@shared/bench-types';
 import { TabStrip, type TabDef } from '../components/TabStrip';
 import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
@@ -161,7 +162,7 @@ function PlayButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
+function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void;
@@ -365,3 +366,72 @@ export function GameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'des
 }
 
 export { sectionFor, KNOWN_RECIPE_CATEGORIES };
+
+
+/** Owned titles have their own read-only surface: no install context can reach recipe or bench APIs. */
+function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: () => void }) {
+  const [tab, setTab] = useState('fixes');
+  const [hint, setHint] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+  const install = async () => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await window.loadkit.steam.install(entry.owned.appId);
+      if (live.current) setHint(result.ok ? 'Continue installation in Steam, then reopen Games to scan your library.' : result.reason ?? 'Steam is needed to install this game.');
+    } catch { if (live.current) setHint('Could not open Steam. Check that Steam is installed and try again.'); }
+    finally { if (live.current) setBusy(false); }
+  };
+  const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
+  const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
+  const { ref: installRef, focused: installFocused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
+  useEffect(() => { setFocus('game-details::install'); }, []);
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto w-full max-w-[52rem] p-5">
+        <button ref={backRef} data-focusable="true" onClick={onBack}
+          className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>
+        <header className="mt-4 flex gap-4">
+          <CoverArt name={entry.owned.name} art={entry.game?.art ?? {}} kind="cover-2:3" className="w-[7rem] shrink-0" />
+          <div>
+            <h1 className="font-display text-[1.4em] font-semibold text-fg">{entry.owned.name}</h1>
+            <p className="mt-1 text-muted">Steam · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
+            {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
+              Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
+              {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.source === 'unavailable') ? ' Steam library is currently unavailable.' : ' Ownership has not been checked again.'}
+              {' Refresh your Steam connection in Account to check again.'}
+            </p>}
+            <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
+              className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button>
+            {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
+          </div>
+        </header>
+        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & Mods' }]}
+          active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
+        {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
+          backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
+          <section className="mt-5">
+            <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>
+            {!entry.game && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
+            {entry.game && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
+            <ul className="mt-3 space-y-2">{entry.applicableRecipes.map((recipe) => <li key={recipe.id} className="rounded-sm2 border border-line p-3">
+              <div className="font-semibold text-fg">{recipe.title} <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
+              {recipe.problem && <p className="mt-1 text-muted">{recipe.problem}</p>}
+            </li>)}</ul>
+          </section>
+        )}
+      </div>
+    </FocusProvider>
+  );
+}
+
+export function GameDetails(props: {
+  entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  onBack: () => void; onLaunch?: (entry: LibraryGame) => void; mode?: 'desktop' | 'big-picture';
+}) {
+  return isInstalledLibraryGame(props.entry)
+    ? <InstalledGameDetails {...props} entry={props.entry} />
+    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} />;
+}

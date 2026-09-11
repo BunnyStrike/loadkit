@@ -30,8 +30,10 @@ function toSession(body: UserBody): Session | null {
 export function createAuthService(deps: AuthDeps): AuthService {
   const doFetch = deps.fetchImpl ?? fetch;
   const base = deps.base ?? DEFAULT_BASE;
+  let revision = 0;
 
   async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
+    const attempt = ++revision;
     try {
       const res = await doFetch(`${base}/auth/${path}`, {
         method: 'POST',
@@ -45,6 +47,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
       }
       const token = res.headers.get('set-auth-token');
       const session = toSession((await res.json().catch(() => ({}))) as UserBody);
+      if (attempt !== revision) return { ok: false, error: 'Sign-in was cancelled.' };
       if (!token || !session) return { ok: false, error: 'malformed auth response' };
       deps.writeToken(token);
       return { ok: true, session };
@@ -57,6 +60,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     signIn: (email, password) => credential('sign-in/email', { email, password }),
     signUp: (email, password, name) => credential('sign-up/email', { email, password, name: name ?? email }),
     async signOut() {
+      revision++;
       const token = deps.readToken();
       deps.clearToken();
       if (!token) return;
@@ -73,6 +77,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     },
     async getSession() {
       const token = deps.readToken();
+      const attempt = revision;
       if (!token) return null;
       try {
         const res = await doFetch(`${base}/auth/get-session`, {
@@ -85,6 +90,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
         // body for an invalid/expired token (not 401), so derive the session and, if
         // there is none, clear the dead token.
         const session = res.ok ? toSession((await res.json().catch(() => ({}))) as UserBody) : null;
+        if (attempt !== revision || deps.readToken() !== token) return null;
         if (!session) deps.clearToken();
         return session;
       } catch {

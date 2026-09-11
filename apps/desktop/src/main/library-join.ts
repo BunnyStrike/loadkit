@@ -1,4 +1,5 @@
-import type { DeviceClassSlug, GameEntry, InstalledGame, LibraryGame } from '../shared/types';
+import type { OwnedSteamGame } from '../shared/steam';
+import type { DeviceClassSlug, GameEntry, InstalledGame, LibraryGame, GameLibraryEntry } from '../shared/types';
 
 // Which GameEntry field carries each store's id. A steam-scanned InstalledGame must only ever
 // match a row by steamAppId, never by a coincidentally-equal epicId/gogId on the same row —
@@ -33,25 +34,31 @@ function buildLookup(games: GameEntry[]): Record<InstalledGame['store'], Map<str
 
 /** Join a local disk scan (any store) to the catalog. Games with no catalog row are KEPT — you
  *  own them, we just have nothing to say yet. An honest empty state beats a hidden one. */
+export function joinLibrary(installed: InstalledGame[], games: GameEntry[], deviceClass: DeviceClassSlug): LibraryGame[];
+export function joinLibrary(installed: InstalledGame[], games: GameEntry[], deviceClass: DeviceClassSlug, owned: OwnedSteamGame[]): GameLibraryEntry[];
 export function joinLibrary(
   installed: InstalledGame[],
   games: GameEntry[],
   deviceClass: DeviceClassSlug,
-): LibraryGame[] {
+  owned: OwnedSteamGame[] = [],
+): GameLibraryEntry[] {
   const lookup = buildLookup(games);
-  return [...installed]
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry) => {
-      // Manual games are structurally excluded from catalog matching — never join to a catalog
-      // row, even if a manual entry's appId happens to equal some GameEntry.id (unlike
-      // steamAppId/epicId/gogId, GameEntry.id is mandatory, so lookup['manual'] IS populated with
-      // every catalog game keyed by id; without this special-case a manual game could silently
-      // "match" one and inherit its recipes).
-      const game = entry.store === 'manual' ? null : (lookup[entry.store].get(entry.appId) ?? null);
-      return {
-        installed: entry,
-        game,
-        applicableRecipes: (game?.recipes ?? []).filter((r) => r.appliesTo.includes(deviceClass)),
-      };
-    });
+  const ownership = new Map(owned.map((entry) => [entry.appId, entry]));
+  const rows: GameLibraryEntry[] = installed.map((entry) => {
+    const game = entry.store === 'manual' ? null : (lookup[entry.store].get(entry.appId) ?? null);
+    const ownedGame = entry.store === 'steam' ? ownership.get(entry.appId) : undefined;
+    if (entry.store === 'steam') ownership.delete(entry.appId);
+    return {
+      installed: entry,
+      ...(ownedGame ? { owned: ownedGame } : {}),
+      game,
+      applicableRecipes: (game?.recipes ?? []).filter((r) => r.appliesTo.includes(deviceClass)),
+    };
+  });
+  for (const ownedGame of ownership.values()) {
+    const game = lookup.steam.get(ownedGame.appId) ?? null;
+    rows.push({ installed: null, owned: ownedGame, game,
+      applicableRecipes: (game?.recipes ?? []).filter((r) => r.appliesTo.includes(deviceClass)) });
+  }
+  return rows.sort((a, b) => (a.installed?.name ?? a.owned!.name).localeCompare(b.installed?.name ?? b.owned!.name));
 }

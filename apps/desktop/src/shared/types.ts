@@ -1,3 +1,4 @@
+import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
 import type { TelemetryResult, TelemetryState } from './telemetry';
@@ -78,12 +79,13 @@ export interface LibraryData {
 }
 
 export interface LoadkitApi {
+  steam: import('./steam').SteamAccountApi;
   getCatalog(): Promise<AppEntry[]>;
   /** Install guides, live-then-cache. Never rejects — see main/guides.ts. */
   getGuides(): Promise<GuidesResult>;
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
-  getGameLibrary(): Promise<LibraryGame[]>;
+  getGameLibrary(): Promise<GameLibraryEntry[]>;
   /** Version + update health, for the About section in Settings. Deliberately a separate call
    *  from the TopBar's status subscription: the TopBar stays quiet about failures (an offline
    *  device must look normal), while Settings tells the truth to someone who went looking. */
@@ -427,10 +429,36 @@ export interface GuidesResult {
   fetchedAt?: number;
 }
 
+/** Metadata describes the ownership snapshot, independent of the local install scan. */
+export type SteamOwnership = OwnedSteamGame & {
+  source?: SteamLibraryState['source'];
+  lastSyncedAt?: string | null;
+  status?: NonNullable<SteamLibraryState['connection']>['status'];
+};
 export interface LibraryGame {
+  owned?: SteamOwnership;
   installed: InstalledGame;
   game: GameEntry | null;
   applicableRecipes: RecipeEntry[];
+}
+
+/** Ownership never manufactures a local installation or a filesystem context. */
+export interface OwnedLibraryGame {
+  installed: null;
+  owned: SteamOwnership;
+  game: GameEntry | null;
+  applicableRecipes: RecipeEntry[];
+}
+export type GameLibraryEntry = LibraryGame | OwnedLibraryGame;
+export function isInstalledLibraryGame(entry: GameLibraryEntry): entry is LibraryGame {
+  return entry.installed !== null;
+}
+export function libraryIdentity(entry: GameLibraryEntry): { appId: string; name: string; store: InstalledGame['store'] } {
+  return entry.installed ?? { ...entry.owned, store: 'steam' };
+}
+export function libraryGameKey(entry: GameLibraryEntry): string {
+  const identity = libraryIdentity(entry);
+  return `${identity.store}:${identity.appId}`;
 }
 
 /** What the update system wants to say to the user, if anything. `idle` renders nothing.

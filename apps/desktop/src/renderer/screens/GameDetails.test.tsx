@@ -319,3 +319,51 @@ describe('GameDetails tabs', () => {
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 });
+
+
+describe('Owned game details', () => {
+  const owned = () => ({ ...game([recipe({ id: 'a' })]), installed: null, owned: { appId: '47780', name: 'Dead Space 2' } });
+  it('shows read-only fixes and guides, installs through Steam and never reads apply status', async () => {
+    const install = vi.fn(async () => ({ ok: false, reason: 'Steam is not installed.' }));
+    (window as any).loadkit.steam = { install };
+    const onOpenRecipe = vi.fn();
+    const onLaunch = vi.fn();
+    render(<GameDetails entry={owned()} onOpenRecipe={onOpenRecipe} onBack={vi.fn()} onLaunch={onLaunch} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Install in Steam' })).toHaveClass('is-focused'));
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Recipe a/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Benchmark' })).not.toBeInTheDocument();
+    expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+    expect(nodelessFocusableKeys()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Install in Steam' }));
+    expect(await screen.findByText('Steam is not installed.')).toBeInTheDocument();
+    expect(install).toHaveBeenCalledWith('47780');
+    expect(onOpenRecipe).not.toHaveBeenCalled();
+    expect(onLaunch).not.toHaveBeenCalled();
+  });
+
+  it('opens a guide and returns with a real selector before the game is installed', async () => {
+    (window as any).loadkit.getGuides = vi.fn(async () => ({ source: 'live', guides: [{
+      slug: 'ds2-setup', title: 'Owned game guide', summary: 'Setup', body: 'Read before installing', gameId: '7', gameSlug: 'ds2',
+    }] }));
+    render(<GameDetails entry={owned()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(await screen.findByText('Owned game guide'));
+    expect(screen.getByText('Read before installing')).toBeInTheDocument();
+    expect(nodelessFocusableKeys()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    expect(nodelessFocusableKeys()).toEqual([]);
+    expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+  });
+});
+
+
+it('labels a saved owned game with the last refresh and failed check state', () => {
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { appId: '620', name: 'Portal 2', source: 'live', status: 'unavailable', lastSyncedAt: '2026-09-10T10:00:00Z' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent('Last successful refresh:');
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent('Steam library is currently unavailable.');
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent(new Date('2026-09-10T10:00:00Z').toLocaleString());
+  expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+});
