@@ -30,6 +30,9 @@ function toSession(body: UserBody): Session | null {
 export function createAuthService(deps: AuthDeps): AuthService {
   const doFetch = deps.fetchImpl ?? fetch;
   const base = deps.base ?? DEFAULT_BASE;
+  // Main-process fetch has no browser origin. Better Auth requires its trusted
+  // API origin on credential POSTs; keep server-side origin/CSRF checks enabled.
+  const origin = new URL(base).origin;
   let revision = 0;
 
   async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
@@ -37,7 +40,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     try {
       const res = await doFetch(`${base}/auth/${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', origin },
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
@@ -68,7 +71,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
       try {
         await doFetch(`${base}/auth/sign-out`, {
           method: 'POST',
-          headers: { authorization: `Bearer ${token}` },
+          headers: { authorization: `Bearer ${token}`, origin },
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
       } catch {

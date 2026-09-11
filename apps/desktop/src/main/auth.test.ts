@@ -12,6 +12,22 @@ function tokenStore() {
   return { readToken: () => tok, writeToken: (t: string) => void (tok = t), clearToken: () => void (tok = null), peek: () => tok };
 }
 
+describe('native authentication origin', () => {
+  it.each(['signIn', 'signUp', 'signOut'] as const)('%s sends the API origin on its POST', async (action) => {
+    const store = tokenStore();
+    store.writeToken('existing-token');
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes({}));
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://auth.example.test:8443/loadkit' });
+
+    if (action === 'signOut') await svc.signOut();
+    else await svc[action]('test@example.invalid', 'test-password');
+
+    const request = fetchImpl.mock.calls[0][1] as RequestInit;
+    expect(request.method).toBe('POST');
+    expect(new Headers(request.headers).get('origin')).toBe('https://auth.example.test:8443');
+  });
+});
+
 describe('createAuthService.signIn', () => {
   it('stores the set-auth-token header and returns the session on success', async () => {
     const store = tokenStore();
