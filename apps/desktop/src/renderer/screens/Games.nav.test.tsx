@@ -25,6 +25,28 @@ const libraryGame = (name: string, recipeCount: number) => ({
 const focusedTile = () => document.querySelector('.is-focused[data-focusable="true"]');
 
 describe('Games keyboard focus (real Norigin focus graph)', () => {
+  it('Enter opens the focused installed game page, while the controller menu still launches', async () => {
+    const entry = libraryGame('Dead Space', 1);
+    (window as any).loadkit = { getGameLibrary: vi.fn(async () => [entry]) };
+    const onOpenGameDetails = vi.fn();
+    const onOpenRecipe = vi.fn();
+    const onLaunch = vi.fn(async () => ({ ok: true }));
+    render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
+    await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
+    const tile = focusedTile();
+    fireEvent.keyDown(window, { key: 'Enter' });
+    fireEvent.keyUp(window, { key: 'Enter' });
+    expect(onOpenGameDetails).toHaveBeenCalledWith(entry);
+    expect(onOpenRecipe).not.toHaveBeenCalled();
+    expect(onLaunch).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'x' });
+    fireEvent.keyDown(window, { key: 'Enter' });
+    expect(onLaunch).toHaveBeenCalledWith(entry);
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(focusedTile()).toBe(tile);
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
   it('opens Game details from the controller menu for a one-fix game', async () => {
     (window as any).loadkit = { getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1)]) };
     const onOpenGameDetails = vi.fn();
@@ -88,7 +110,7 @@ it('owned-only activation opens details, and filtering leaves a real selector ev
   await waitFor(() => expect(focusedTile()?.textContent).toContain('Owned game'));
   fireEvent.keyDown(window, { key: 'Enter' });
   expect(onOpenGameDetails).toHaveBeenCalledWith(entry);
-  fireEvent.click(screen.getByTestId('game-details-steam:620'));
+  expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument();
   expect(onOpenRecipe).not.toHaveBeenCalled();
   expect(onLaunch).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));

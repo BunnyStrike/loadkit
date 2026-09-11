@@ -41,28 +41,6 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-/**
- * The manual-only Remove overlay, as its OWN component so that `useFocusable` runs only when the
- * button is actually rendered. It used to be a hook inside GameTile paired with `{isManual && (
- * <button ref={removeRef} …>)}` — which registered a Norigin focusable with NO DOM node for every
- * Steam/Epic/GOG tile. A node-less focusable has layout (0,0), "above" every real tile, and no
- * ring to draw, so on a 164-game library UP from the top row landed on one and the D-pad was dead
- * from then on (Steam Machine, 0.1.23 nav trail, 2026-09-07: 44 net recoveries bouncing between
- * two such keys). Same bug class as the empty Shelf, same cure: mount the hook only with the DOM.
- */
-function RemoveButton({ id, onPress }: { id: string; onPress: () => void }) {
-  const { ref, focused, focusKey } = useFocusable({ onEnterPress: onPress });
-  const onHover = useHoverFocus(focusKey);
-  return (
-    <button ref={ref} data-focusable="true" onClick={onPress} onMouseEnter={onHover} data-testid={`game-remove-${id}`}
-      className={`focus-ring absolute bottom-2 right-2 z-10 rounded-full border border-line-strong bg-surface/90
-        px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
-        hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
-      Remove
-    </button>
-  );
-}
-
 function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
@@ -80,31 +58,15 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   // is deliberately the same `store:appId` composite as `id` above (compositeId), not a new
   // format — the apply-engine journal doesn't need a third identity scheme.
   const ctx = entry.installed ? { installDir: entry.installed.installDir, gameKey: id } : null;
-  // Implementation-plan behavior: exactly one applicable recipe opens it directly (unchanged);
-  // more than one expands the tile into a list of choices instead of guessing which the user
-  // meant by always opening applicableRecipes[0] — that silently stranded every recipe past
-  // the first, even though the tile's own count promised more than one existed. This used to be
-  // the tile's PRIMARY action; now that Enter/click launches the game (below), it's the
-  // secondary "Details" affordance's job — same behavior, reached a different way.
-  // Was: `if (count === 0) return;` — a DEAD AFFORDANCE on exactly the games a user is most
-  // likely to be asking about ("what can I do about this one?"). It now always opens the
-  // per-game details screen, which has a real answer for zero recipes as well as for many.
-  // The one-recipe shortcut is kept: opening a details screen listing a single row, to click
-  // the single row, is a step for nothing.
-  const openDetails = () => {
+  // Cards always open the game page so Guides and other tabs stay discoverable.
+  // The context menu retains the direct shortcut for a single applicable fix.
+  const openGame = () => onOpenGameDetails(entry);
+  const openFixes = () => {
     if (ctx && count === 1) { onOpenRecipe(recipes[0], ctx); return; }
-    onOpenGameDetails(entry);
+    openGame();
   };
 
-  // Primary activation: ask the app to launch. The tile no longer calls `launchGame` itself —
-  // App.requestLaunch owns the pre-launch policy (does this game have fixes the user has neither
-  // applied nor dismissed?) so that decision lives in ONE place rather than being duplicated at
-  // every launch site. When it routes to the interstitial it resolves `{ok:true}`, because
-  // nothing failed and the tile must not show a failure hint for it.
-  //
-  // The hint itself is unchanged: a failed or unsupported launch still degrades quietly to a
-  // small inline line, never a dialog or a thrown error. The `.catch` stays as a last-resort
-  // guard so a launch attempt can never crash the tile.
+  // Quick launch still uses the app's pre-launch policy and shows failures on the card.
   const [launchHint, setLaunchHint] = useState<string | null>(null);
   const launch = () => {
     if (!isInstalledLibraryGame(entry)) { onOpenGameDetails(entry); return; }
@@ -115,10 +77,8 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   };
 
   const centerOnFocus = useFocusScroll();
-  const { ref, focused, focusKey } = useFocusable({ onEnterPress: launch, onFocus: centerOnFocus });
-  const { ref: detailsRef, focused: detailsFocused, focusKey: detailsFocusKey } = useFocusable({ onEnterPress: openDetails });
+  const { ref, focused, focusKey } = useFocusable({ onEnterPress: openGame, onFocus: centerOnFocus });
   const onHoverFocus = useHoverFocus(focusKey);
-  const onDetailsHoverFocus = useHoverFocus(detailsFocusKey);
 
   // Remove is only offered for a manually-added entry — a Steam/Epic/GOG row is owned by that
   // store, not by manual-games-store.ts, so `removeManualGame` would silently no-op on its id
@@ -133,25 +93,24 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
       .catch(() => setRemoveHint("Couldn't remove"));
   };
 
-  // Right-click or controller secondary-action menu. Reuses the same launch/openDetails/
-  // remove handlers the tile's own buttons already call; no new launch/remove logic lives here.
+  // Right-click and the controller secondary action share this menu.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuReturnFocus = useRef(focusKey);
   useEffect(() => {
     const openMenu = (event: KeyboardEvent) => {
-      if (menu || !(focused || detailsFocused) || event.key !== 'x' || event.repeat) return;
+      if (menu || !focused || event.key !== 'x' || event.repeat) return;
       event.preventDefault();
-      menuReturnFocus.current = detailsFocused ? detailsFocusKey : focusKey;
+      menuReturnFocus.current = focusKey;
       const rect = ref.current?.getBoundingClientRect();
       if (rect) setMenu({ x: rect.left, y: rect.top });
     };
     window.addEventListener('keydown', openMenu);
     return () => window.removeEventListener('keydown', openMenu);
-  }, [menu, focused, detailsFocused, detailsFocusKey, focusKey, ref]);
+  }, [menu, focused, focusKey, ref]);
   const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
   const menuItems: ContextMenuItem[] = [
     { label: entry.installed ? 'Launch' : 'Game details', onSelect: launch },
-    { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openDetails },
+    { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openFixes },
   ];
   // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
   if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
@@ -160,7 +119,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   return (
     <div className="relative" style={{ width: 'var(--tile)' }}
       onContextMenu={(e) => { e.preventDefault(); menuReturnFocus.current = focusKey; setMenu({ x: e.clientX, y: e.clientY }); }}>
-      <button ref={ref} data-focusable="true" onClick={launch} onMouseEnter={onHoverFocus}
+      <button ref={ref} data-focusable="true" onClick={openGame} onMouseEnter={onHoverFocus}
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
         <div className="relative transition duration-200 group-hover:brightness-[1.08]">
@@ -194,22 +153,6 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
             {removeHint && <div className="truncate text-[0.68em] text-muted">{removeHint}</div>}
           </div>
         </div>
-      </button>
-      {/* Manual-only, same corner-overlay technique as Details (a sibling focusable, not nested
-          inside the primary <button>). Non-manual tiles render nothing here — this must not
-          change anything about a Steam/Epic/GOG tile. */}
-      {isManual && <RemoveButton id={id} onPress={remove} />}
-      {/* Secondary action, mirroring FeaturedHero's Play/Details pair: a real, always-reachable
-          Norigin focusable rendered as a SIBLING of the primary button (not nested inside it —
-          a <button> inside a <button> is invalid HTML and breaks click targeting) and positioned
-          on top of it via absolute placement, the same corner-overlay trick FocusableTile uses
-          for its favorite-star badge. Opens the exact same recipe/detail path the whole tile used
-          to open before this task — nothing about that path changed, only how it's reached. */}
-      <button ref={detailsRef} data-focusable="true" onClick={openDetails} onMouseEnter={onDetailsHoverFocus} data-testid={`game-details-${id}`}
-        className={`focus-ring absolute right-2 top-2 z-10 rounded-full border border-line-strong bg-surface/90
-          px-2.5 py-1 text-[0.62em] font-semibold uppercase tracking-wider text-fg backdrop-blur-xs transition-colors
-          hover:bg-surface-2 ${detailsFocused ? 'is-focused' : ''}`}>
-        Details
       </button>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
     </div>
