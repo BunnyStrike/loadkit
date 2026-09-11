@@ -92,8 +92,8 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="narrow" align="center" className="gap-5">
         <div>
-          <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in' : 'Create account'}</h1>
-          <p className="mt-1 text-[0.85em] text-muted">Your library follows you to any rig.</p>
+          <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in to Loadkit' : 'Create your Loadkit account'}</h1>
+          <p className="mt-1 text-[0.85em] text-muted">Use your Loadkit email and password. Connect Steam from Account after signing in to sync your games.</p>
         </div>
         <div className="flex flex-col gap-3.5">
           {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}

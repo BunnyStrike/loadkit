@@ -12,18 +12,16 @@ export interface AppMenuCallbacks {
 }
 
 /**
- * Minimal native application menu, shown ONLY when the window is windowed (desktop). Fullscreen
- * Game Mode / big-picture presentation stays chromeless — `Menu.setApplicationMenu(null)` — since
- * a menu bar has no pointer to drive it there and breaks the full-bleed presentation (see the
- * comment above the existing `Menu.setApplicationMenu(null)` call in index.ts).
- *
- * Deliberately minimal (Quit / reload+Big-Picture / site link), not a full File/Edit bar — this
- * app's own UI is the primary navigation surface; the native menu just covers the handful of
- * things a windowed desktop user reasonably expects from an app menu (quit, reload, a way back to
- * the couch presentation, a link to the site).
+ * Native desktop commands. macOS needs the Edit roles for Cmd+C/V/X/A and undo/redo,
+ * including in fullscreen: its menu lives in the system menu bar, outside our content.
+ * Linux/Windows fullscreen stays chromeless for controller-driven Game Mode.
  */
-export function buildAppMenuTemplate(windowed: boolean, callbacks: AppMenuCallbacks): MenuItemConstructorOptions[] | null {
-  if (!windowed) return null;
+export function buildAppMenuTemplate(
+  windowed: boolean,
+  callbacks: AppMenuCallbacks,
+  platform: NodeJS.Platform = process.platform,
+): MenuItemConstructorOptions[] | null {
+  if (!windowed && platform !== 'darwin') return null;
   const { onBigPicture, onOpenSite } = callbacks;
   return [
     {
@@ -32,6 +30,7 @@ export function buildAppMenuTemplate(windowed: boolean, callbacks: AppMenuCallba
         { role: 'quit' },
       ],
     },
+    { label: 'Edit', role: 'editMenu' },
     {
       label: 'View',
       submenu: [

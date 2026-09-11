@@ -800,11 +800,10 @@ async function buildMinecraft() {
 // recently created window" is always the right target.
 let activeWebContents: Electron.WebContents | null = null;
 
-/** Re-derives and applies the Task 3 native-menu decision: a minimal Quit/View/Help menu when
- *  windowed (desktop), `null` (chromeless) when fullscreen (Game Mode/big-picture) — see
+/** Applies the native desktop menu, including standard editing commands. macOS retains it in
+ *  fullscreen; Linux/Windows use `null` for fullscreen Game Mode/big-picture — see
  *  `buildAppMenuTemplate`'s own doc comment. Called from `createWindow` (initial decision) and
- *  from `applyPresentation` below (so a runtime Desktop<->Big-Picture toggle adds/removes the
- *  menu live, not just on next launch). */
+ *  from `applyPresentation` below so the menu follows runtime presentation changes. */
 function applyAppMenu(windowed: boolean): void {
   const template = buildAppMenuTemplate(windowed, {
     onBigPicture: () => applyPresentation('big-picture'),
@@ -817,7 +816,7 @@ function applyAppMenu(windowed: boolean): void {
  *  the one — see `activeWebContents`'s doc comment above) — the same effect the
  *  `loadkit:setPresentation` IPC handler triggers from the renderer's own Presentation control,
  *  factored out so the native menu's "Big Picture" item can trigger the identical path. Re-applies
- *  the app-menu decision afterward since fullscreen and menu-presence always move together. */
+ *  the platform-specific app-menu decision afterward. */
 function applyPresentation(v: Presentation): void {
   writePresentationOverride(app.getPath('userData'), v);
   const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
@@ -1012,8 +1011,8 @@ else {
     // The app's own UI provides navigation and Escape/Back is already handled in the renderer.
     // No window/mode exists yet at this point in startup, so this is just a safe placeholder —
     // `createWindow` (below, still inside this same whenReady) immediately supersedes it with the
-    // real per-mode decision via `applyAppMenu` (Task 3: a minimal menu when windowed, still null
-    // in fullscreen Game Mode/big-picture).
+    // real platform/mode decision via `applyAppMenu` (macOS keeps native editing commands;
+    // Linux/Windows fullscreen Game Mode stays chromeless).
     Menu.setApplicationMenu(null);
     // Allowed roots for the loadkit-art:// handler: Steam's own library-cache art (only if a
     // Steam install was actually found on this machine) and our own art-cache directory (not

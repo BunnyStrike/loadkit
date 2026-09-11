@@ -12,15 +12,20 @@ function submenuOf(items: MenuItemConstructorOptions[], label: string): MenuItem
 }
 
 describe('buildAppMenuTemplate', () => {
-  it('windowed:false → null (fullscreen/Game Mode stays chromeless)', () => {
-    expect(buildAppMenuTemplate(false, callbacks())).toBeNull();
+  it.each(['linux', 'win32'] as const)('fullscreen on %s stays chromeless', (platform) => {
+    expect(buildAppMenuTemplate(false, callbacks(), platform)).toBeNull();
   });
 
-  it('windowed:true → a non-null template with Loadkit/View/Help top-level menus', () => {
+  it.each([true, false])('keeps native editing commands on macOS with windowed=%s', (windowed) => {
+    const template = buildAppMenuTemplate(windowed, callbacks(), 'darwin');
+    expect(template).toEqual(expect.arrayContaining([expect.objectContaining({ role: 'editMenu' })]));
+  });
+
+  it('windowed:true → a non-null template with Loadkit/Edit/View/Help top-level menus', () => {
     const template = buildAppMenuTemplate(true, callbacks());
     expect(template).not.toBeNull();
     const labels = template!.map((i) => i.label);
-    expect(labels).toEqual(['Loadkit', 'View', 'Help']);
+    expect(labels).toEqual(['Loadkit', 'Edit', 'View', 'Help']);
   });
 
   it('Loadkit submenu has a Quit item with role "quit"', () => {
