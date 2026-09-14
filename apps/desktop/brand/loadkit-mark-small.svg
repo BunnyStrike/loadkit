@@ -1,7 +1,0 @@
-<!-- Loadkit small mark - L only, for 16-24px (favicon, tray icon, dense UI).
-     The hexagon collapses into a blob below ~24px, so it is dropped here
-     rather than scaled down. Same currentColor contract as the full mark. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none" role="img" aria-label="Loadkit">
-  <polygon points="62,42 110,42 110,162 198,162 198,210 62,210"
-           fill="currentColor" stroke="currentColor" stroke-width="14" stroke-linejoin="round"/>
-</svg>
