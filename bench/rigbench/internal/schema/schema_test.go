@@ -312,7 +312,7 @@ func structWithUnknownField(t *testing.T, v interface{}) []byte {
 // leave a stale root copy that nothing else catches - there is no CI here to
 // notice either.
 func TestSchemaCopiesMatch(t *testing.T) {
-	for _, name := range []string{"manifest.schema.json", "metrics.schema.json", "profile.schema.json"} {
+	for _, name := range []string{"manifest.schema.json", "metrics.schema.json", "profile.schema.json", "record.schema.json"} {
 		canonical, err := os.ReadFile("v1/" + name)
 		if err != nil {
 			t.Fatalf("read canonical %s: %v", name, err)
