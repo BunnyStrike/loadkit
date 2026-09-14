@@ -72,6 +72,9 @@ func (w *Writer) Seal() (string, error) {
 	if err := os.WriteFile(filepath.Join(w.dir, manifestName), b, 0o644); err != nil {
 		return "", err
 	}
+	if err := writeSeal(w.dir, b); err != nil {
+		return "", err
+	}
 	return w.manifest.BundleHash, nil
 }
 
@@ -150,7 +153,7 @@ func hashDir(dir string) (map[string]string, error) {
 		return nil, err
 	}
 	for _, e := range entries {
-		if e.IsDir() || e.Name() == manifestName {
+		if e.IsDir() || e.Name() == manifestName || e.Name() == sealFileName {
 			continue
 		}
 		f, err := os.Open(filepath.Join(dir, e.Name()))

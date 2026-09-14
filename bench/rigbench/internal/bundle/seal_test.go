@@ -44,3 +44,43 @@ func TestReadSealMissingIsNotExist(t *testing.T) {
 		t.Fatalf("readSeal on empty dir: want os.ErrNotExist, got %v", err)
 	}
 }
+
+func TestSealWritesSidecarMatchingManifestBytes(t *testing.T) {
+	dir := t.TempDir()
+	w, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetManifest(Manifest{RunID: "r1", DeviceID: "d1", PlatformID: "p1", Workload: "wl"})
+	if _, err := w.Seal(); err != nil {
+		t.Fatalf("Seal: %v", err)
+	}
+
+	manifestBytes, err := os.ReadFile(filepath.Join(dir, manifestName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := readSeal(dir)
+	if err != nil {
+		t.Fatalf("readSeal after Seal: %v", err)
+	}
+	if s.ManifestSHA256 != sha256Hex(manifestBytes) {
+		t.Errorf("sidecar hash %q != sha256 of manifest.json bytes %q", s.ManifestSHA256, sha256Hex(manifestBytes))
+	}
+}
+
+func TestSealDoesNotHashSidecarAsPayload(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := New(dir)
+	w.SetManifest(Manifest{RunID: "r1", DeviceID: "d1", PlatformID: "p1", Workload: "wl"})
+	if _, err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	m, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m.Files[sealFileName]; ok {
+		t.Errorf("manifest.Files must not include %s", sealFileName)
+	}
+}
