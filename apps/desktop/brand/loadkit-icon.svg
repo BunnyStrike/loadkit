@@ -1,0 +1,32 @@
+<!-- Loadkit app icon - squared, self-contained (own background + glow).
+     For the Electron app icon, the Steam library tile, and favicons at 32px+.
+     Colors are locked to the default "lime" theme from src/renderer/styles/tokens.css.
+     For an in-app or in-page mark that should tint per theme, use loadkit-mark.svg. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Loadkit">
+  <defs>
+    <radialGradient id="lk-bloom" cx="50%" cy="42%" r="58%">
+      <stop offset="0%" stop-color="#c6ff3a" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#c6ff3a" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="lk-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.776  0 0 0 0 1  0 0 0 0 0.227  0 0 0 0.55 0"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="lk-clip"><rect width="256" height="256" rx="56" ry="56"/></clipPath>
+  </defs>
+
+  <rect width="256" height="256" rx="56" ry="56" fill="#0b0d11"/>
+  <rect width="256" height="256" fill="url(#lk-bloom)" clip-path="url(#lk-clip)"/>
+
+  <g color="#c6ff3a" filter="url(#lk-glow)" transform="translate(35.8 35.8) scale(0.72)">
+    <path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z"
+          fill="none" stroke="currentColor" stroke-width="17" stroke-linejoin="round"/>
+    <polygon points="92,61 120,61 120,141 166,141 166,171 92,171"
+             fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/>
+  </g>
+
+  <rect x="0.5" y="0.5" width="255" height="255" rx="55.5" ry="55.5"
+        fill="none" stroke="#e9f0fa" stroke-opacity="0.10"/>
+</svg>

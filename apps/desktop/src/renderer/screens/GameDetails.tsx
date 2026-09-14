@@ -1,0 +1,444 @@
+import { BattleNetLauncher } from '../components/BattleNetLauncher';
+import { AppleSilicon } from '../components/AppleSilicon';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeEntry } from '@shared/types';
+import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
+import { TIP_PANEL_TITLE } from '@shared/submission';
+import { FocusProvider } from '../lib/FocusProvider';
+import { useAtomValue } from 'jotai';
+import { platformAtom } from '../input/inputMode';
+import type { BenchmarkTarget } from '@shared/bench-types';
+import { TabStrip, type TabDef } from '../components/TabStrip';
+import { Benchmark, BenchmarkAffordance } from './Benchmark';
+import { useFocusScroll } from '../lib/useFocusScroll';
+import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
+import { CoverArt } from '../components/CoverArt';
+import { TipPanel } from './TipPanel';
+import { Guides } from './Guides';
+
+const loadGuides = () => window.loadkit.getGuides();
+
+// Same "no themed token for this" idiom RecipeView and Login already use, rather than
+// inventing a token for one screen.
+const WARN = 'text-[color:var(--danger,#ff5f6d)]';
+const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
+
+export type RecipeCtx = { installDir: string; gameKey: string };
+
+/** Which section a category belongs to. `fix` and `patch` share one — from a user's point of
+ *  view "something that makes the game work properly" is one idea, and splitting it three ways
+ *  would make a two-recipe game look like a filing cabinet. `mod` is genuinely different: it
+ *  changes the game rather than repairing it. */
+function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
+  if (category === 'fix' || category === 'patch') return 'fixes';
+  if (category === 'mod') return 'mods';
+  return 'unknown';
+}
+
+function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' | 'ok' }) {
+  const cls =
+    tone === 'warn' ? `${WARN} ${WARN_BORDER}`
+      : tone === 'ok' ? 'text-info border-info'
+        : 'text-muted border-line';
+  return (
+    <span className={`rounded-sm2 border px-1.5 py-0.5 text-[0.7em] uppercase tracking-wide ${cls}`}>
+      {children}
+    </span>
+  );
+}
+
+/** A recipe whose category this build does not know. It must still RENDER — silently dropping
+ *  it leaves someone believing they have seen everything that applies to their game, which is
+ *  the same reasoning KNOWN_STEP_KINDS already encodes for steps. It is deliberately NOT
+ *  openable: this build cannot be trusted to render a category it has never heard of. */
+function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
+  return (
+    <li className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+      <div className="font-semibold">{recipe.title}</div>
+      <div className="mt-0.5">This needs a newer version of Loadkit ({recipe.category}).</div>
+    </li>
+  );
+}
+
+export const recipeRowFocusKey = (recipeId: string): string => `game-details::recipe::${recipeId}`;
+
+function RecipeRow({
+  recipe, ctx, onOpenRecipe, applied,
+}: {
+  recipe: RecipeEntry; ctx: RecipeCtx;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  applied?: { applied: boolean; updatedUpstream: boolean };
+}) {
+  const centerOnFocus = useFocusScroll();
+  // An earlier version passed `autoRestoreFocus: autoFocus` here believing it meant "focus me
+  // on mount". It does not (it is Norigin's unmount-restore-to-parent switch), which is one of
+  // the reasons nothing on this screen was ever focused. Mount focus is the screen's job below.
+  const { ref, focused } = useFocusable({
+    focusKey: recipeRowFocusKey(recipe.id),
+    onEnterPress: () => onOpenRecipe(recipe, ctx),
+    onFocus: centerOnFocus,
+  });
+
+  return (
+    <li>
+      <button
+        ref={ref as React.RefObject<HTMLButtonElement>}
+        type="button"
+        data-focusable="true"
+        onClick={() => onOpenRecipe(recipe, ctx)}
+        className={`focus-ring w-full rounded-sm2 border p-2.5 text-left transition
+          ${focused ? 'border-info bg-surface-2 is-focused' : 'border-line bg-surface'}`}
+      >
+        <div className="flex items-baseline gap-2">
+          <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
+          <Badge>{recipe.category}</Badge>
+          {/* The risk badge is not decoration: a user is about to be shown a tool that works
+              around a copy-protection mechanism, and that should be legible before they open
+              it, not after. */}
+          {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
+          {applied?.applied ? <Badge tone="ok">Applied</Badge> : null}
+        </div>
+        {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
+        {recipe.problem ? (
+          <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
+        ) : null}
+        {applied?.updatedUpstream ? (
+          <div className={`mt-1 text-[0.78em] ${WARN}`}>Updated since you applied it.</div>
+        ) : null}
+      </button>
+    </li>
+  );
+}
+
+function Section({
+  title, recipes, ctx, onOpenRecipe, status,
+}: {
+  title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  status: Record<string, { applied: boolean; updatedUpstream: boolean }>;
+}) {
+  if (recipes.length === 0) return null;
+  return (
+    <section className="mt-5">
+      <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">{title}</h2>
+      <ul className="mt-2 space-y-1.5">
+        {recipes.map((recipe) => (
+          <RecipeRow key={recipe.id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe}
+            applied={status[recipe.id]} />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Everything Loadkit knows about ONE installed game: what can be fixed, patched or modded,
+ *  and whether it has been applied.
+ *
+ *  This screen exists because there was nowhere to look. `GameTile.openDetails()` opened a
+ *  recipe directly at one, expanded an inline picker at more than one, and `return`ed at zero —
+ *  a dead affordance on exactly the games a user is most likely to be asking about. */
+/**
+ * Play, as its own component so its `useFocusable` and its DOM element are created and
+ * destroyed together.
+ *
+ * It used to be a hook called unconditionally beside a button rendered only `{onLaunch ? … }`.
+ * With no `onLaunch` — every caller that cannot launch — Norigin held a focusable named
+ * `game-details::play` whose node was null: layout (0,0), which sits "above" and "left of"
+ * every real element, so UP or LEFT from anywhere on this screen could land on nothing and the
+ * selector would vanish. That is the 0.1.23 defect (164 node-less focusables) in miniature, and
+ * `GameDetails.test.tsx` asserts `nodelessFocusableKeys()` is empty precisely to catch it.
+ */
+function PlayButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::play', onEnterPress: onPress });
+  return (
+    <button
+      ref={ref as React.RefObject<HTMLButtonElement>}
+      type="button"
+      data-focusable="true"
+      onClick={onPress}
+      className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+    >
+      Play
+    </button>
+  );
+}
+
+function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
+  entry: LibraryGame;
+  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  onBack: () => void;
+  onLaunch?: (entry: LibraryGame) => void;
+  // Which presentation Loadkit is currently running in - forwarded to TipPanel so its send form
+  // (this task) and the later big-picture QR handoff (Task 11) render the right branch. Optional
+  // and defaulting to 'desktop' so every EXISTING caller/test (none of which pass this) keeps
+  // working unchanged.
+  mode?: 'desktop' | 'big-picture';
+}) {
+  const { installed, game } = entry;
+  // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
+  // been — so it is the default and the fallback when a tab disappears.
+  const [tab, setTab] = useState<'fixes' | 'guides' | 'bench'>('fixes');
+  const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
+  const os = useAtomValue(platformAtom).os;
+  // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
+  // and TabStrip hides the single tab.
+  const tabs: TabDef[] = game
+    ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }, { id: 'bench', label: 'Benchmark' }]
+    : [{ id: 'fixes', label: 'Fixes & Mods' }];
+  const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
+  const ctx: RecipeCtx = {
+    installDir: installed.installDir,
+    // The SAME `store:appId` composite the tile and the apply journal already use — not a third
+    // identity scheme.
+    gameKey: `${installed.store}:${installed.appId}`,
+  };
+
+  const recipes = entry.applicableRecipes;
+  const fixes = recipes.filter((r) => sectionFor(r.category) === 'fixes');
+  const mods = recipes.filter((r) => sectionFor(r.category) === 'mods');
+  const unknown = recipes.filter((r) => sectionFor(r.category) === 'unknown');
+
+  // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
+  // badge off rather than blanking the screen — the list of what's available is useful even
+  // when we cannot say what has been applied.
+  const [status, setStatus] = useState<Record<string, { applied: boolean; updatedUpstream: boolean }>>({});
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
+  useEffect(() => {
+    const api = window.loadkit?.recipeApplyStatus;
+    if (!api) return;
+    let cancelled = false;
+    Promise.all(recipes.map((r) =>
+      api(r, ctx.gameKey).then((s) => [r.id, s] as const).catch(() => null)))
+      .then((pairs) => {
+        if (cancelled || !alive.current) return;
+        const next: Record<string, { applied: boolean; updatedUpstream: boolean }> = {};
+        for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
+        setStatus(next);
+      })
+      .catch(() => { /* best-effort, see above */ });
+    return () => { cancelled = true; };
+    // Keyed on the recipe ids rather than the array identity: applicableRecipes is rebuilt on
+    // every library refresh, which would otherwise re-run this on every parent render.
+  }, [recipes.map((r) => r.id).join(','), ctx.gameKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const launch = useCallback(() => onLaunch?.(entry), [onLaunch, entry]);
+  const { ref: backRef, focused: backFocused } = useFocusable({
+    focusKey: 'game-details::back',
+    onEnterPress: onBack,
+  });
+
+  // The tip form (LOAD user-submissions Task 10). Local open-state, not a new App-level route:
+  // TipPanel is self-contained (its own Cancel/Done close it) and swaps in for this screen's own
+  // content, the same way RecipeView swaps in as a full route from Games.tsx.
+  //
+  // Rendered unconditionally below, regardless of recipe count. Games.tsx's `GameTile.openDetails`
+  // no longer returns early at zero recipes (that dead-affordance fix already landed in
+  // 7732c6c5, "patches & mods S2") - this button is the reason a zero-recipe game's Details
+  // screen is worth opening at all now.
+  const [tipOpen, setTipOpen] = useState(false);
+  const { ref: tipRef, focused: tipFocused } = useFocusable({
+    focusKey: 'game-details::tip',
+    onEnterPress: () => setTipOpen(true),
+  });
+
+  // A REGISTERED root, like every other screen. Until 2026-09-07 this screen's FocusProvider
+  // named a key ("game-details") nothing had registered, and nothing was focused on mount: the
+  // tile that was pressed had unmounted, Norigin held a key with no owner, every D-pad press was
+  // aborted, and the safety net's forced-focus fallback found no container to land on. Measured
+  // on the Steam Machine with the Dead Space 2 details page open (0.1.25 nav trail: 13
+  // recoveries via SN:ROOT, all no-ops). `forceFocus` is what gives that fallback a target.
+  const { ref: rootRef, focusKey: rootKey } = useFocusable({
+    focusKey: 'game-details-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
+  });
+  // Mount focus targets a LEAF the user can act on, in the order they read the page: the first
+  // fix, else the first mod, else Play, else Back. Same reasoning as Library.tsx: a container
+  // only delegates if a child is registered at that instant, so aim at the child.
+  const initialFocusKey = fixes[0] ? recipeRowFocusKey(fixes[0].id)
+    : mods[0] ? recipeRowFocusKey(mods[0].id)
+      : onLaunch ? 'game-details::play' : 'game-details::back';
+  useEffect(() => { setFocus(initialFocusKey); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (tipOpen) {
+    return <TipPanel entry={entry} mode={mode} onClose={() => setTipOpen(false)} />;
+  }
+
+  return (
+    <FocusProvider value={rootKey}>
+      <div ref={rootRef} className="mx-auto w-full max-w-[52rem] p-5">
+        <button
+          ref={backRef as React.RefObject<HTMLButtonElement>}
+          type="button"
+          data-focusable="true"
+          onClick={onBack}
+          className={`focus-ring rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg is-focused' : 'border-line text-muted'}`}
+        >
+          Back
+        </button>
+
+        <header className="mt-4 flex gap-4">
+          {game ? (
+            <CoverArt name={installed.name} art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...game.art }} kind="cover-2:3" className="aspect-[2/3] w-[7rem] shrink-0 self-start" />
+          ) : null}
+          <div className="min-w-0">
+            <h1 className="font-display text-[1.4em] font-semibold leading-tight text-fg">{installed.name}</h1>
+            <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}</div>
+            {/* The install path is shown because every fix on this screen applies THERE, and a
+                user with two copies (or a game on an SD card) has no other way to tell which
+                one they are about to change. */}
+            <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
+            <div className="mt-2.5 flex gap-2">
+              {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
+              {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
+              <button
+                ref={tipRef as React.RefObject<HTMLButtonElement>}
+                type="button"
+                data-focusable="true"
+                data-testid="game-details-tip"
+                onClick={() => setTipOpen(true)}
+                className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${tipFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+              >
+                {TIP_PANEL_TITLE}
+              </button>
+            </div>
+          </div>
+        </header>
+        <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} />
+
+        {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
+            the same split Steam uses, where the hero and Play button sit above its own tabs. */}
+        <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
+          onSelect={(id) => setTab(id as 'fixes' | 'guides' | 'bench')} />
+
+        {showing === 'guides' && game ? (
+          <Guides embedded gameSlug={game.id} load={loadGuides}
+            backLabel={`Back to ${installed.name}`} onBack={() => {
+              setTab('fixes');
+              setFocus('game-details::tab::guides');
+              rootRef.current?.scrollIntoView?.({ block: 'start' });
+            }} />
+        ) : null}
+
+        {showing === 'fixes' ? (
+          <>
+            <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
+              onOpenRecipe={onOpenRecipe} status={status} />
+            <Section title="Mods" recipes={mods} ctx={ctx}
+              onOpenRecipe={onOpenRecipe} status={status} />
+
+            {unknown.length > 0 ? (
+              <section className="mt-5">
+                <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Not supported by this version</h2>
+                <ul className="mt-2 space-y-1.5">
+                  {unknown.map((r) => <UnknownCategoryRow key={r.id} recipe={r} />)}
+                </ul>
+              </section>
+            ) : null}
+
+            {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
+                makes it read as an answer to the question the user asked, rather than as a
+                failure to load something. */}
+            {recipes.length === 0 ? (
+              <p className="mt-6 text-[0.88em] text-muted">
+                Loadkit has no fixes, patches or mods for {installed.name} yet.
+              </p>
+            ) : null}
+          </>
+        ) : null}
+
+        {/* `game` is non-null whenever this tab is reachable — the tabs array is built from it.
+            Benchmarking an INSTALLED game is what this affordance is for; it has until now only
+            been reachable from the catalog page, which cannot know whether you own the game. */}
+        {showing === 'bench' && game ? (
+          benchTarget ? (
+            <Benchmark target={benchTarget} gameName={installed.name}
+              onBack={() => setBenchTarget(null)} />
+          ) : (
+            <div className="mt-5">
+              <BenchmarkAffordance gameSlug={game.id} os={os} onStart={setBenchTarget} />
+            </div>
+          )
+        ) : null}
+      </div>
+    </FocusProvider>
+  );
+}
+
+export { sectionFor, KNOWN_RECIPE_CATEGORIES };
+
+
+/** Owned titles have their own read-only surface: no install context can reach recipe or bench APIs. */
+function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: () => void }) {
+  const store = entry.owned.store ?? 'steam';
+  const storeName = store === 'gog' ? 'GOG' : store === 'epic' ? 'Epic' : 'Steam';
+  const [tab, setTab] = useState('fixes');
+  const [hint, setHint] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+  const install = async () => {
+    if (busy || store !== 'steam') return;
+    setBusy(true);
+    try {
+      const result = await window.loadkit.steam.install(entry.owned.appId);
+      if (live.current) setHint(result.ok ? 'Continue installation in Steam, then reopen Games to scan your library.' : result.reason ?? 'Steam is needed to install this game.');
+    } catch { if (live.current) setHint('Could not open Steam. Check that Steam is installed and try again.'); }
+    finally { if (live.current) setBusy(false); }
+  };
+  const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
+  const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
+  const { ref: installRef, focused: installFocused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
+  useEffect(() => { setFocus(store === 'steam' ? 'game-details::install' : 'game-details::back'); }, [store]);
+  return (
+    <FocusProvider value={focusKey}>
+      <div ref={ref} className="mx-auto w-full max-w-[52rem] p-5">
+        <button ref={backRef} data-focusable="true" onClick={onBack}
+          className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>
+        <header className="mt-4 flex gap-4">
+          <CoverArt name={entry.owned.name} art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...entry.game?.art }} kind="cover-2:3" className="aspect-[2/3] w-[7rem] shrink-0 self-start" />
+          <div>
+            <h1 className="font-display text-[1.4em] font-semibold text-fg">{entry.owned.name}</h1>
+            <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
+            <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
+            {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
+              Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
+              {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
+              {` Refresh your ${storeName} connection in Account to check again.`}
+            </p>}
+            {store === 'steam' ? <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
+              className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button> : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.' : 'GOG installation through Loadkit is coming next.'} Compatibility for this copy has not been checked on your machine.</p>}
+            {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
+          </div>
+        </header>
+        <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} />
+        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & Mods' }]}
+          active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
+        {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
+          backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
+          <section className="mt-5">
+            <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>
+            {!entry.game && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
+            {entry.game && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
+            <ul className="mt-3 space-y-2">{entry.applicableRecipes.map((recipe) => <li key={recipe.id} className="rounded-sm2 border border-line p-3">
+              <div className="font-semibold text-fg">{recipe.title} <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
+              {recipe.problem && <p className="mt-1 text-muted">{recipe.problem}</p>}
+            </li>)}</ul>
+          </section>
+        )}
+      </div>
+    </FocusProvider>
+  );
+}
+
+export function GameDetails(props: {
+  entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  onBack: () => void; onLaunch?: (entry: LibraryGame) => void; mode?: 'desktop' | 'big-picture';
+}) {
+  return isInstalledLibraryGame(props.entry)
+    ? <InstalledGameDetails {...props} entry={props.entry} />
+    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} />;
+}

@@ -1,0 +1,500 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import type { InstalledGame } from '@shared/types';
+import { Games } from './Games';
+import { nodelessFocusableKeys } from '../input/navTrace';
+
+// Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
+// Library.nav.test.tsx, ...) — Games builds its own focusable tiles rather than reusing
+// Grid/FocusableTile (those are typed directly to AppEntry, not LibraryGame), but it uses the
+// same Norigin useFocusable() hook, which throws if init() hasn't run.
+//
+// setFocus is additionally mocked (like Library.test.tsx / Account.test.tsx) so the "which
+// focus key does mount/resolution target" tests below don't depend on jsdom's layout engine.
+vi.mock('@noriginmedia/norigin-spatial-navigation', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@noriginmedia/norigin-spatial-navigation')>();
+  return { ...actual, setFocus: vi.fn() };
+});
+
+init({ debug: false, visualDebug: false });
+
+const libraryGame = (name: string, recipeCount: number, store: InstalledGame['store'] = 'steam', appId = name) => ({
+  installed: { appId, name, installDir: `/games/${name}`, store, libraryPath: '/games' },
+  game: recipeCount ? { id: 'ds', name, art: {}, recipes: [] } : null,
+  applicableRecipes: Array.from({ length: recipeCount }, (_, i) => ({
+    id: `r${i}`, title: `Recipe ${i}`, category: 'fix', riskClass: 'standard', problem: 'p', steps: [],
+    appliesTo: ['steamdeck-lcd'], provenance: [], verifiedOn: [],
+  })),
+});
+
+beforeEach(() => {
+  (window as any).loadkit = {
+    getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Unknown', 0)]),
+    launchGame: vi.fn(async () => ({ ok: true })),
+  };
+  vi.mocked(setFocus).mockClear();
+});
+
+describe('Games', () => {
+  it('each game card has one real focus target, including manual games', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+      libraryGame('Dead Space', 1, 'steam'), libraryGame('Alan Wake 2', 0, 'epic'), libraryGame('Mine', 0, 'manual'),
+    ]);
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Alan Wake 2')).toBeInTheDocument());
+    expect(nodelessFocusableKeys()).toEqual([]);
+    for (const name of ['Dead Space', 'Alan Wake 2', 'Mine']) {
+      const tile = screen.getByText(name).closest('button')!;
+      expect(tile.parentElement!.querySelectorAll('[data-focusable="true"]')).toHaveLength(1);
+    }
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+  });
+
+  it('lists every installed game, including ones with no catalog row', async () => {
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeTruthy());
+    expect(screen.getByText('Unknown')).toBeTruthy();
+  });
+
+  it('shows a fix count for a game with applicable recipes', async () => {
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/1 fix/i)).toBeTruthy());
+  });
+
+  it('shows an honest empty state for a game with nothing known', async () => {
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/nothing known/i)).toBeTruthy());
+  });
+
+  it('shows an empty state when no games are installed, mentioning both Steam and Epic', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+    render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText(/no games found/i)).toBeTruthy());
+    expect(screen.getByText(/Connect Steam, Epic or GOG in Account/)).toBeTruthy();
+  });
+
+  describe('primary action opens the game page', () => {
+    it.each([0, 1, 2])('opens details with %i applicable recipes without launching or skipping to a recipe', async (recipeCount) => {
+      const entry = libraryGame('Dead Space', recipeCount);
+      window.loadkit.getGameLibrary = vi.fn(async () => [entry]);
+      const onOpenRecipe = vi.fn();
+      const onOpenGameDetails = vi.fn();
+      const onLaunch = vi.fn(async () => ({ ok: true }));
+      render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
+      fireEvent.click((await screen.findByText('Dead Space')).closest('button')!);
+      expect(onOpenGameDetails).toHaveBeenCalledWith(entry);
+      expect(onOpenRecipe).not.toHaveBeenCalled();
+      expect(onLaunch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('quick launch failures', () => {
+    it('degrades quietly (no throw) when launchGame resolves ok:false', async () => {
+      (window as any).loadkit.launchGame = vi.fn(async () => ({ ok: false, reason: 'open-failed' }));
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile);
+      expect(() => fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }))).not.toThrow();
+      expect(await screen.findByText(/couldn.?t launch/i)).toBeTruthy();
+    });
+
+    it('degrades quietly (no throw) when launchGame itself rejects', async () => {
+      (window as any).loadkit.launchGame = vi.fn(async () => { throw new Error('boom'); });
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile);
+      expect(() => fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }))).not.toThrow();
+      expect(await screen.findByText(/couldn.?t launch/i)).toBeTruthy();
+    });
+  });
+
+  describe('per-tile source badge', () => {
+    it('renders a Steam badge for a Steam-sourced entry', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      expect(screen.getByTestId('game-badge-steam:Dead Space').textContent).toBe('Steam');
+    });
+
+    it('renders an Epic badge for an Epic-sourced entry', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Control', 1, 'epic')]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Control'));
+      expect(screen.getByTestId('game-badge-epic:Control').textContent).toBe('Epic');
+    });
+  });
+
+  describe('composite key across stores', () => {
+    it('renders BOTH entries when the same appId exists under different stores, with no key warning', async () => {
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        libraryGame('Steam Copy', 1, 'steam', 'shared-id'),
+        libraryGame('Epic Copy', 1, 'epic', 'shared-id'),
+      ]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => expect(screen.getByText('Steam Copy')).toBeTruthy());
+      expect(screen.getByText('Epic Copy')).toBeTruthy();
+      expect(screen.getByTestId('game-badge-steam:shared-id').textContent).toBe('Steam');
+      expect(screen.getByTestId('game-badge-epic:shared-id').textContent).toBe('Epic');
+      // React's DUPLICATE-key warning (fired when two siblings share a `key`) is "Encountered
+      // two children with the same key, ..." — distinct from its MISSING-key warning ('unique
+      // "key" prop'), which this collision would never trigger since every element here DOES
+      // have a key, just not necessarily a unique one. Asserting the console.error spy was never
+      // called at all is the strongest form of this guard (any warning here is unexpected).
+      expect(errorSpy).not.toHaveBeenCalled();
+      errorSpy.mockRestore();
+    });
+
+    it('launches the correct entry when two tiles share an appId across stores', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        libraryGame('Steam Copy', 1, 'steam', 'shared-id'),
+        libraryGame('Epic Copy', 1, 'epic', 'shared-id'),
+      ]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const epicTile = (await waitFor(() => screen.getByText('Epic Copy'))).closest('button')!;
+      fireEvent.contextMenu(epicTile);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }));
+      expect(window.loadkit.launchGame).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 'shared-id', store: 'epic' }),
+      );
+    });
+  });
+
+  describe('initial focus (the exact hardware regression: nothing focused, arrow keys no-op)', () => {
+    it('focuses the grid once the scan resolves with games installed', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-grid'));
+      expect(setFocus).not.toHaveBeenCalledWith('games-back');
+    });
+
+    it('focuses the Back button directly, not the root, once the scan resolves with no games', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      // Previously this re-targeted the root ('games-root') on the bet that trackChildren would
+      // delegate to the Back button. CDP measurement of that same pattern on Library, with an
+      // empty catalog, showed focus landing on and staying on the empty root container instead —
+      // so this must target the Back button directly.
+      await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-back'));
+      expect(setFocus).not.toHaveBeenCalledWith('games-grid');
+      // 'games-back' must be the LAST call, winning over the unconditional root focus that also
+      // fires (during the transient scanning window, before Back is even mounted).
+      expect(vi.mocked(setFocus).mock.calls.at(-1)).toEqual(['games-back']);
+    });
+  });
+
+  // Task 4: the manual add-a-game UI. `Add a game` sits beside the <h1> in both the empty and
+  // populated states; the flow is native-dialog -> inline name field -> confirm/cancel.
+  describe('add a game', () => {
+    const EXEC = '/home/deck/Games/foo/foo.x86_64';
+
+    beforeEach(() => {
+      (window as any).loadkit.pickGameExecutable = vi.fn(async () => EXEC);
+      (window as any).loadkit.addManualGame = vi.fn(async () => ({
+        ok: true,
+        game: { id: 'm1', name: 'foo.x86_64', exec: EXEC },
+      }));
+    });
+
+    it('is visible in the populated state, beside the header, as a real focusable', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      const button = screen.getByTestId('games-add-button');
+      expect(button.getAttribute('data-focusable')).toBe('true');
+    });
+
+    it('is visible in the empty state too', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText(/no games found/i));
+      expect(screen.getByTestId('games-add-button')).toBeTruthy();
+    });
+
+    it('picks an executable, prefills the name field with its basename, and adds it on confirm', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await waitFor(() => expect(window.loadkit.pickGameExecutable).toHaveBeenCalledOnce());
+
+      const input = (await screen.findByTestId('games-add-name-input')) as HTMLInputElement;
+      expect(input.value).toBe('foo.x86_64');
+
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'foo.x86_64',
+      }));
+      // Re-fetches so the new manual tile shows up without a restart (mount call + this one).
+      await waitFor(() => expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2));
+    });
+
+    it('a custom name is trimmed and sent as-is', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: '  My Cool Game  ' } });
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'My Cool Game',
+      }));
+    });
+
+    it('pressing Enter in the name field submits, same as clicking Add', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: 'Keyboard Confirmed' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: 'Keyboard Confirmed',
+      }));
+    });
+
+    it('a blank/whitespace-only name is sent as undefined so the backend falls back to the basename', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      const input = await screen.findByTestId('games-add-name-input');
+      fireEvent.change(input, { target: { value: '   ' } });
+      fireEvent.click(screen.getByTestId('games-add-confirm'));
+      await waitFor(() => expect(window.loadkit.addManualGame).toHaveBeenCalledWith({
+        exec: EXEC, name: undefined,
+      }));
+    });
+
+    it('a canceled dialog does nothing: no name field, addManualGame never called', async () => {
+      (window as any).loadkit.pickGameExecutable = vi.fn(async () => null);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await waitFor(() => expect(window.loadkit.pickGameExecutable).toHaveBeenCalledOnce());
+      expect(screen.queryByTestId('games-add-name-input')).toBeNull();
+      expect(window.loadkit.addManualGame).not.toHaveBeenCalled();
+    });
+
+    it('Cancel on the name row closes it without calling addManualGame', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      fireEvent.click(screen.getByTestId('games-add-button'));
+      await screen.findByTestId('games-add-name-input');
+      fireEvent.click(screen.getByTestId('games-add-cancel'));
+      expect(screen.queryByTestId('games-add-name-input')).toBeNull();
+      expect(window.loadkit.addManualGame).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('remove a manual game', () => {
+    const manualGame = (name: string, id: string) => ({
+      installed: { appId: id, name, installDir: `/games/${name}`, store: 'manual' as const },
+      game: null,
+      applicableRecipes: [],
+    });
+
+    beforeEach(() => {
+      (window as any).loadkit.removeManualGame = vi.fn(async () => undefined);
+    });
+
+    it('renders an "Added" badge and offers Remove through its menu', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [manualGame('My Game', 'm1')]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('My Game'));
+      expect(screen.getByTestId('game-badge-manual:m1').textContent).toBe('Added');
+      fireEvent.contextMenu(screen.getByText('My Game').closest('button')!);
+      const remove = screen.getByRole('menuitem', { name: 'Remove' });
+      expect(remove).toBeInTheDocument();
+    });
+
+    it('does not render a remove control on a non-manual (Steam) tile', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('Dead Space'));
+      expect(screen.queryByTestId('game-remove-steam:Dead Space')).toBeNull();
+    });
+
+    it('removing calls removeManualGame with the tile\'s appId and re-fetches the library', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [manualGame('My Game', 'm1')]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      await waitFor(() => screen.getByText('My Game'));
+      fireEvent.contextMenu(screen.getByText('My Game').closest('button')!);
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+      await waitFor(() => expect(window.loadkit.removeManualGame).toHaveBeenCalledWith('m1'));
+      // Mount call + the post-remove refresh.
+      await waitFor(() => expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2));
+    });
+  });
+
+  // Task 2 (slice 2): right-click context menu. The menu itself is unit-tested in
+  // ContextMenu.test.tsx — these tests only cover how GameTile wires it up: which items appear
+  // for which tile, and that selecting one runs the SAME handler the tile's own buttons call
+  // (no new launch/details/remove logic lives in the context-menu wiring).
+  describe('right-click context menu', () => {
+    it('right-clicking a tile opens a menu with role="menu"', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      expect(screen.queryByRole('menu')).toBeNull();
+      fireEvent.contextMenu(tile, { clientX: 40, clientY: 60 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+    });
+
+    it('a manual tile\'s menu has Launch, Details/Fixes, and Remove', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        { installed: { appId: 'm1', name: 'My Game', installDir: '/games/My Game', store: 'manual' }, game: null, applicableRecipes: [] },
+      ]);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
+      expect(labels).toEqual(['Launch', 'Details', 'Remove']);
+    });
+
+    it('a non-manual (Steam) tile\'s menu has NO Remove item', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
+      expect(labels).not.toContain('Remove');
+      // Dead Space has 1 applicable recipe -> the item names the area, not the empty state.
+      // "Details" is now reserved for a game with nothing applicable, where the details screen
+      // is the whole answer rather than a route to a recipe.
+      expect(labels).toContain('Fixes & mods');
+    });
+
+    it('selecting Launch from the menu calls launchGame with that tile\'s entry, and closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }));
+      expect(window.loadkit.launchGame).toHaveBeenCalledWith(
+        expect.objectContaining({ appId: 'Dead Space', store: 'steam' }),
+      );
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('selecting Remove from a manual tile\'s menu calls removeManualGame and re-fetches, and closes the menu', async () => {
+      (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+        { installed: { appId: 'm1', name: 'My Game', installDir: '/games/My Game', store: 'manual' }, game: null, applicableRecipes: [] },
+      ]);
+      (window as any).loadkit.removeManualGame = vi.fn(async () => undefined);
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Remove' }));
+      await waitFor(() => expect(window.loadkit.removeManualGame).toHaveBeenCalledWith('m1'));
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('Escape closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('an outside click closes the menu', async () => {
+      render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menu')).toBeTruthy();
+      fireEvent.mouseDown(document.body);
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+
+    it('offers the game page separately without losing the single-fix shortcut', async () => {
+      const onOpenGameDetails = vi.fn();
+      const onOpenRecipe = vi.fn();
+      render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+      const tile = (await screen.findByText('Dead Space')).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Game details' }));
+      expect(onOpenGameDetails).toHaveBeenCalledWith(expect.objectContaining({ installed: expect.objectContaining({ appId: 'Dead Space' }) }));
+      expect(onOpenRecipe).not.toHaveBeenCalled();
+    });
+
+    it('keyboard Arrow+Enter selects the highlighted item', async () => {
+      // Menu order is Launch, Fixes (no Remove — not manual). ArrowDown from the pre-highlighted
+      // first item (Launch) lands on the second (Fixes); Enter selects it — opening the recipe
+      // rather than launching the game.
+      const onOpenRecipe = vi.fn();
+      render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
+      const tile = (await waitFor(() => screen.getByText('Dead Space'))).closest('button')!;
+      fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+      fireEvent.keyDown(document, { key: 'ArrowDown' });
+      fireEvent.keyDown(document, { key: 'Enter' });
+      expect(onOpenRecipe).toHaveBeenCalledOnce();
+      expect(window.loadkit.launchGame).not.toHaveBeenCalled();
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+  });
+});
+
+describe('combined library controls', () => {
+  const props = { onOpenRecipe: vi.fn(), onOpenGameDetails: vi.fn(), onLaunch: async () => ({ ok: true }), onBack: vi.fn() };
+
+  it('combines name, store and installation filters without mixing store copies', async () => {
+    const owned = { installed: null, game: null, applicableRecipes: [], owned: {
+      store: 'epic', appId: 'control', name: 'Control', source: 'live', status: 'connected', lastSyncedAt: null,
+    } };
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Control', 0), libraryGame('Other', 0, 'epic'), owned]);
+    const { rerender } = render(<Games {...props} query="  CONTROL " />);
+    await screen.findByText('2 of 3 games shown');
+    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    expect(screen.getByText('1 of 3 games shown')).toBeInTheDocument();
+    expect(screen.getByText('Control').closest('button')).toHaveTextContent('Not installed');
+    fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));
+    expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
+    rerender(<Games {...props} query="" />);
+    expect(screen.getByText('Other')).toBeInTheDocument();
+    expect(screen.queryByText('Control')).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('retains games on refresh failure and supports retry without clearing filters', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce([libraryGame('Control', 0, 'epic')])
+      .mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([libraryGame('Control Updated', 0, 'epic')]);
+    window.loadkit.getGameLibrary = fetch;
+    render(<Games {...props} query="Control" />);
+    await screen.findByText('Control');
+    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByRole('alert');
+    expect(screen.getByText('Control')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await screen.findByText('Control Updated');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('offers retry after an initial failure and prevents repeat refresh while busy', async () => {
+    let finish!: (value: unknown[]) => void;
+    const fetch = vi.fn().mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    window.loadkit.getGameLibrary = fetch;
+    render(<Games {...props} />);
+    await screen.findByRole('alert');
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+    fireEvent.click(screen.getByRole('button', { name: 'Refreshing…' }));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    finish([libraryGame('Found', 0)]);
+    await screen.findByText('Found');
+  });
+});
+
+it('combines native platform and store filters without treating unknown games as supported', async () => {
+  (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+    { ...libraryGame('Mac candidate', 0, 'gog'), storeMetadata: { platforms: ['macos'], cover: 'https://images-2.gog-statics.com/test.jpg' } },
+    { ...libraryGame('Windows game', 0, 'gog'), storeMetadata: { platforms: ['windows'] } },
+    libraryGame('Unverified game', 0, 'epic'),
+  ]);
+  render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+  await screen.findByText('Mac candidate');
+  fireEvent.click(screen.getByRole('button', { name: 'Mac' }));
+  expect(screen.getByText('Mac candidate')).toBeInTheDocument();
+  expect(screen.queryByText('Windows game')).not.toBeInTheDocument();
+  expect(screen.queryByText('Unverified game')).not.toBeInTheDocument();
+  expect(screen.getByRole('presentation')).toHaveAttribute('src', 'https://images-2.gog-statics.com/test.jpg');
+  fireEvent.click(screen.getByRole('button', { name: 'Unknown platform' }));
+  expect(screen.getByText('Unverified game')).toBeInTheDocument();
+});

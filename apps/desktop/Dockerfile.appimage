@@ -1,0 +1,16 @@
+# Build a Linux AppImage of loadkit-desktop from a CLEAN Linux install, so the dev host
+# (macOS) never has to cross-build Linux packaging. Build context = monorepo ROOT:
+#   docker build -f apps/loadkit-desktop/Dockerfile.appimage -t loadkit-appimage .
+# The AppImage lands at /repo/apps/loadkit-desktop/release/ — extract it with `docker cp`
+# (see scripts/pack-linux.sh). electronuserland/builder is Ubuntu-based and carries the
+# AppImage/fpm tooling electron-builder needs.
+FROM electronuserland/builder:latest
+WORKDIR /repo
+# .dockerignore keeps node_modules/.git out of the context, so this is source-only.
+COPY . .
+# Fresh Linux install of just loadkit-desktop and its workspace deps.
+RUN corepack enable && pnpm install --frozen-lockfile --filter @novalite/loadkit-desktop...
+# electron-vite build (main/preload/renderer) then the AppImage. The backend host is baked
+# from the module defaults (https://api.getloadkit.com) — no build arg needed.
+RUN pnpm --filter @novalite/loadkit-desktop exec electron-vite build
+RUN pnpm --filter @novalite/loadkit-desktop exec electron-builder --linux AppImage --publish never

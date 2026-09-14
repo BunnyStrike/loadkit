@@ -1,0 +1,6 @@
+"AppState"
+{
+	"appid"		"111111"
+	"name"		"Escape Test"
+	"installdir"		"../../escape"
+}

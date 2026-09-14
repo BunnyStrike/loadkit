@@ -1,0 +1,387 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { nodelessFocusableKeys } from '../input/navTrace';
+import type { LibraryGame, RecipeEntry } from '@shared/types';
+import { TIP_PANEL_TITLE } from '@shared/submission';
+import { GameDetails } from './GameDetails';
+
+// Real focus system, same as every other screen test in this suite — useFocusable() throws if
+// init() hasn't run.
+init({ debug: false, visualDebug: false });
+
+const recipe = (over: Partial<RecipeEntry> & { id: string }): RecipeEntry => ({
+  title: `Recipe ${over.id}`,
+  category: 'fix',
+  riskClass: 'standard',
+  steps: [],
+  appliesTo: ['steamdeck-lcd'],
+  provenance: [],
+  verifiedOn: [],
+  ...over,
+});
+
+const game = (recipes: RecipeEntry[]): LibraryGame => ({
+  installed: {
+    appId: '47780', name: 'Dead Space 2', installDir: '/games/Dead Space 2', store: 'steam',
+  },
+  game: { id: 'ds2', name: 'Dead Space 2', art: {}, recipes: [] },
+  applicableRecipes: recipes,
+});
+
+beforeEach(() => {
+  (window as any).loadkit = {
+    recipeApplyStatus: vi.fn(async () => ({ applied: false, updatedUpstream: false })),
+  };
+});
+
+describe('GameDetails', () => {
+  // The on-device failure (Steam Machine, 0.1.25, Dead Space 2 details): nothing focused on
+  // mount and no registered root, so the D-pad was dead on exactly the screen the pass tests.
+  describe('focus', () => {
+    const focusedEl = () => document.querySelector('.is-focused');
+
+    it('focuses the first fix row on mount', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      expect(focusedEl()!.textContent).toContain('Recipe a');
+    });
+
+    it('with no recipes, focuses Play; with no Play either, Back', async () => {
+      const { unmount } = render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()?.textContent).toBe('Play'));
+      unmount();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()?.textContent).toBe('Back'));
+    });
+
+    it('registers a real root under the key its children are grouped by, and nothing node-less', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      expect(doesFocusableExist('game-details-root')).toBe(true);
+      expect(doesFocusableExist('game-details')).toBe(false);
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
+    it('recovers from a lost focus through its root — the exact on-device state (mutation-checked: drop forceFocus and this fails)', async () => {
+      render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+      setFocus('no-such-component');
+      await waitFor(() => expect(focusedEl()).toBeNull());
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await waitFor(() => expect(focusedEl()).toBeTruthy());
+    });
+  });
+
+  it('groups fixes and patches together, and mods separately', async () => {
+    render(<GameDetails
+      entry={game([
+        recipe({ id: 'a', category: 'fix', title: 'Stop the stutter', problem: 'stutters' }),
+        recipe({ id: 'b', category: 'patch', title: 'MarkerPatch' }),
+        recipe({ id: 'c', category: 'mod', title: 'Nicer textures' }),
+      ])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+
+    expect(screen.getByText('Fixes and patches')).toBeTruthy();
+    expect(screen.getByText('Mods')).toBeTruthy();
+    expect(screen.getByText('Stop the stutter')).toBeTruthy();
+    expect(screen.getByText('MarkerPatch')).toBeTruthy();
+    expect(screen.getByText('Nicer textures')).toBeTruthy();
+  });
+
+  it('omits a section that has nothing in it', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a', category: 'fix', problem: 'p' })])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('Fixes and patches')).toBeTruthy();
+    expect(screen.queryByText('Mods')).toBeNull();
+  });
+
+  // Zero recipes is a NORMAL state. A blank panel reads as a failure to load; naming the game
+  // reads as an answer to the question the user asked.
+  it('shows a named empty state rather than a blank panel', () => {
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText(/no fixes, patches or mods for Dead Space 2/i)).toBeTruthy();
+  });
+
+  // Same contract as KNOWN_STEP_KINDS: the backend deploys independently, so a newer category
+  // WILL reach an older binary. Dropping it would leave a user believing they had seen
+  // everything that applies to their game.
+  it('renders an unknown category as "needs a newer version" instead of dropping it', () => {
+    render(<GameDetails entry={game([recipe({ id: 'x', category: 'shader-pack', title: 'Ray tracing' })])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('Ray tracing')).toBeTruthy();
+    expect(screen.getByText(/needs a newer version of Loadkit \(shader-pack\)/i)).toBeTruthy();
+  });
+
+  it('badges a drm-adjacent recipe so the risk is legible before it is opened', () => {
+    render(<GameDetails entry={game([recipe({ id: 'x', category: 'patch', riskClass: 'drm-adjacent' })])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('DRM')).toBeTruthy();
+  });
+
+  it('does not badge a standard recipe', () => {
+    render(<GameDetails entry={game([recipe({ id: 'x', category: 'patch' })])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.queryByText('DRM')).toBeNull();
+  });
+
+  it('opens a recipe with the installDir and gameKey the apply engine needs', () => {
+    const onOpenRecipe = vi.fn();
+    render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+      onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByText('Recipe a').closest('button')!);
+    expect(onOpenRecipe).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'a' }),
+      // The SAME store:appId composite the tile and the apply journal already use.
+      { installDir: '/games/Dead Space 2', gameKey: 'steam:47780' },
+    );
+  });
+
+  it('shows the install dir, so a user with two copies knows which one changes', () => {
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('/games/Dead Space 2')).toBeTruthy();
+  });
+
+  it('renders a fix\'s problem line and omits it for a mod that has none', () => {
+    render(<GameDetails
+      entry={game([
+        recipe({ id: 'a', category: 'fix', problem: 'Corpses fly across the room' }),
+        recipe({ id: 'b', category: 'mod', title: 'Texture pack' }),
+      ])}
+      onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('Corpses fly across the room')).toBeTruthy();
+    // The mod row exists but carries no problem line.
+    const modRow = screen.getByText('Texture pack').closest('button')!;
+    expect(modRow.textContent).not.toMatch(/Corpses/);
+  });
+
+  describe('applied state', () => {
+    it('badges a recipe the journal reports as applied', async () => {
+      (window as any).loadkit.recipeApplyStatus =
+        vi.fn(async () => ({ applied: true, updatedUpstream: false }));
+      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(await screen.findByText('Applied')).toBeTruthy();
+    });
+
+    it('warns when the recipe changed upstream after it was applied', async () => {
+      (window as any).loadkit.recipeApplyStatus =
+        vi.fn(async () => ({ applied: true, updatedUpstream: true }));
+      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(await screen.findByText(/Updated since you applied it/i)).toBeTruthy();
+    });
+
+    // The list of what is AVAILABLE is useful even when we cannot say what has been applied.
+    // A failed journal read must cost the badge, not the screen.
+    it('still lists recipes when the journal read rejects', async () => {
+      (window as any).loadkit.recipeApplyStatus = vi.fn(async () => { throw new Error('nope'); });
+      render(<GameDetails entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText('Still here')).toBeTruthy();
+      await waitFor(() => expect(screen.queryByText('Applied')).toBeNull());
+    });
+
+    it('still lists recipes when the IPC is missing entirely (older main process)', () => {
+      (window as any).loadkit = {};
+      render(<GameDetails entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText('Still here')).toBeTruthy();
+    });
+  });
+
+  it('calls onLaunch with the entry when Play is pressed', () => {
+    const onLaunch = vi.fn();
+    const entry = game([]);
+    render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
+    fireEvent.click(screen.getByText('Play'));
+    expect(onLaunch).toHaveBeenCalledWith(entry);
+  });
+
+  it('calls onBack from the Back control', () => {
+    const onBack = vi.fn();
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={onBack} />);
+    fireEvent.click(screen.getByText('Back'));
+    expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  // The tip entry point (LOAD user-submissions Task 10). The headline behaviour is that it does
+  // NOT depend on recipe count: a game with nothing on it is exactly the one a user is most
+  // likely to be asking about, and the tip button is the reason that screen is worth opening.
+  describe('the tip button', () => {
+    const stubSubmission = () => {
+      const send = vi.fn(async () => ({ ok: true }));
+      (window as any).loadkit.submission = { context: vi.fn(async () => null), send };
+      return send;
+    };
+
+    it('renders with no recipes at all', () => {
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+    });
+
+    it('renders with recipes, and with no Play either', () => {
+      const { unmount } = render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+      unmount();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText(TIP_PANEL_TITLE)).toBeTruthy();
+    });
+
+    it('opens the tip form on the game it was pressed from, and closes back to the screen', async () => {
+      stubSubmission();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('game-details-tip'));
+      expect(await screen.findByText(/About Dead Space 2/)).toBeTruthy();
+      // The panel replaces this screen's content rather than layering over it.
+      expect(screen.queryByText('Back')).toBeNull();
+      fireEvent.click(screen.getByTestId('tip-cancel'));
+      await waitFor(() => expect(screen.getByText('Back')).toBeTruthy());
+    });
+
+    // The panel is on the details screen of ONE game, so the launcher it reports is that game's
+    // store - never how Loadkit itself was started.
+    it('asks main for the context of the launcher THIS game came from', async () => {
+      stubSubmission();
+      render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      fireEvent.click(screen.getByTestId('game-details-tip'));
+      await waitFor(() => expect((window as any).loadkit.submission.context).toHaveBeenCalledWith('steam'));
+    });
+  });
+});
+
+describe('GameDetails tabs', () => {
+  it('opens a game guide and returns to that same game with visible focus', async () => {
+    (window as any).loadkit.getGuides = vi.fn(async () => ({ source: 'live', guides: [{
+      slug: 'ds2-setup', title: 'Get Dead Space 2 running', summary: 'Setup', body: 'Guide body', gameId: '7', gameSlug: 'ds2',
+    }] }));
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(await screen.findByText('Get Dead Space 2 running'));
+    expect(screen.getByText('Guide body')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
+    expect(screen.getByRole('heading', { name: 'Dead Space 2' })).toBeInTheDocument();
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    expect(screen.queryByText('Guide body')).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  // A game with no catalog match has no benchmark target, so it has exactly one panel — and a
+  // one-tab strip is a label pretending to be a control. This is the common case for anything
+  // Loadkit has not catalogued, so it is the default, not an edge case.
+  const uncatalogued = (recipes: RecipeEntry[]): LibraryGame => ({ ...game(recipes), game: null });
+
+  it('shows no tab strip for a game Loadkit has no catalog entry for', () => {
+    render(<GameDetails entry={uncatalogued([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.queryByRole('tablist')).toBeNull();
+    // ...and its fixes are still on screen, not hidden behind a tab that does not exist.
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  it('offers Fixes & Mods and Benchmark once there IS a catalog entry', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & Mods', 'Guides', 'Benchmark']);
+    expect(screen.getByRole('tab', { name: 'Fixes & Mods' })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('opens on the fixes panel, because that is what this screen has always been', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  it('swaps the panel when another tab is chosen, and swaps back', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    expect(screen.queryByText('Recipe a')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Benchmark' })).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  // The header is the page's identity, not a panel — it must survive a tab change, the way
+  // Steam keeps the hero and Play button above its own tabs.
+  it('keeps the game header and Play button across tab changes', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    expect(screen.getByText('Dead Space 2')).toBeInTheDocument();
+    expect(screen.getByText('Play')).toBeInTheDocument();
+  });
+
+  // The defect class this screen has produced twice. A tab that is not rendered must not leave
+  // a focusable behind, or the D-pad dies on exactly the screen the operator tests.
+  it('leaves no node-less focusable behind after switching tabs', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+});
+
+
+describe('Owned game details', () => {
+  const owned = () => ({ ...game([recipe({ id: 'a' })]), installed: null, owned: { appId: '47780', name: 'Dead Space 2' } });
+  it('shows read-only fixes and guides, installs through Steam and never reads apply status', async () => {
+    const install = vi.fn(async () => ({ ok: false, reason: 'Steam is not installed.' }));
+    (window as any).loadkit.steam = { install };
+    const onOpenRecipe = vi.fn();
+    const onLaunch = vi.fn();
+    render(<GameDetails entry={owned()} onOpenRecipe={onOpenRecipe} onBack={vi.fn()} onLaunch={onLaunch} />);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Install in Steam' })).toHaveClass('is-focused'));
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Recipe a/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: 'Benchmark' })).not.toBeInTheDocument();
+    expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+    expect(nodelessFocusableKeys()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Install in Steam' }));
+    expect(await screen.findByText('Steam is not installed.')).toBeInTheDocument();
+    expect(install).toHaveBeenCalledWith('47780');
+    expect(onOpenRecipe).not.toHaveBeenCalled();
+    expect(onLaunch).not.toHaveBeenCalled();
+  });
+
+  it('opens a guide and returns with a real selector before the game is installed', async () => {
+    (window as any).loadkit.getGuides = vi.fn(async () => ({ source: 'live', guides: [{
+      slug: 'ds2-setup', title: 'Owned game guide', summary: 'Setup', body: 'Read before installing', gameId: '7', gameSlug: 'ds2',
+    }] }));
+    render(<GameDetails entry={owned()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(await screen.findByText('Owned game guide'));
+    expect(screen.getByText('Read before installing')).toBeInTheDocument();
+    expect(nodelessFocusableKeys()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
+    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    expect(nodelessFocusableKeys()).toEqual([]);
+    expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+  });
+});
+
+
+it('labels a saved owned game with the last refresh and failed check state', () => {
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { appId: '620', name: 'Portal 2', source: 'live', status: 'unavailable', lastSyncedAt: '2026-09-10T10:00:00Z' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent('Last successful refresh:');
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent('Steam library is currently unavailable.');
+  expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent(new Date('2026-09-10T10:00:00Z').toLocaleString());
+  expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+});
+
+it('keeps owned GOG details and guides available without offering Steam installation', async () => {
+  const install = vi.fn();
+  Object.assign(window.loadkit.steam ?? (window.loadkit.steam = {} as typeof window.loadkit.steam), { install });
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'gog', appId: '123', name: 'GOG Fixture', source: 'cache', status: 'expired' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'Install in Steam' })).not.toBeInTheDocument();
+  expect(screen.getByText(/GOG · Saved ownership/)).toBeInTheDocument();
+  expect(screen.getByRole('tab', { name: 'Guides' })).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toHaveClass('is-focused'));
+  expect(install).not.toHaveBeenCalled();
+});
+
+it('shows owned Epic games without offering a Steam install', () => {
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'epic', appId: 'EpicGame', name: 'Epic Fixture', source: 'cloud' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByText(/Epic · Saved ownership/)).toBeInTheDocument();
+  expect(screen.getByText(/Install this game with Heroic/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Install in Steam' })).not.toBeInTheDocument();
+});

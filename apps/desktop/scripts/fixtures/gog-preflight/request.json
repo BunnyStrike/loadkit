@@ -1,0 +1,9 @@
+{
+  "game": { "store": "gog", "id": "123", "buildId": "build-1", "os": "windows", "arch": "x64" },
+  "host": { "os": "linux", "arch": "x64", "osVersion": "fixture-os", "deviceClass": "fixture-device" },
+  "ownership": "current",
+  "backend": { "revision": "4fe373914d625cbce75973e92f6c5c4faf9815e2", "available": true },
+  "runtime": { "kind": "proton", "version": "fixture-proton", "available": true, "provisionable": false },
+  "libraryRoot": "/home/test/My Games",
+  "language": "en-US"
+}

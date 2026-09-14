@@ -1,0 +1,9 @@
+<!-- Loadkit horizontal lockup - mark + wordmark.
+     "Loadkit" set in Chakra Petch Bold and converted to outlines, so the logo does not
+     depend on the font being installed or loaded. Chakra Petch is OFL-licensed;
+     outlining glyphs into a logo is permitted by that licence.
+     Regenerate: apps/loadkit-desktop/brand/scripts/build-wordmark.py -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 678.0 155.0" width="678.0" height="155.0" fill="none" role="img" aria-label="Loadkit">
+  <g transform="translate(67.9 77.5) scale(0.741627) translate(-128.0 -116.0)"><path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z" fill="none" stroke="currentColor" stroke-width="17" stroke-linejoin="round"/><polygon points="92,61 120,61 120,141 166,141 166,171 92,171" fill="currentColor" stroke="currentColor" stroke-width="8" stroke-linejoin="round"/></g>
+  <g fill="currentColor" transform="translate(182.1 27.5) scale(0.140056)"><g transform="translate(-65.0 714.0) scale(1 -1)"><path d="M65 700H201V115H551V0H65Z M619 104V394L722 498H1008L1111 394V104L1008 0H722ZM944 110 979 145V353L944 388H786L751 353V145L786 110Z M1214 92V206L1306 298H1559V361L1528 392H1378L1348 361V333H1218V390L1325 498H1582L1689 390V0H1570V71L1496 0H1306ZM1487 102 1559 171V204H1371L1344 177V127L1369 102Z M1802 104V394L1905 498H2103L2162 447V714H2294V0H2170V77L2093 0H1905ZM2081 112 2162 195V325L2094 386H1972L1934 347V151L1972 112Z M2422 714H2554V315H2641L2768 498H2914L2748 258L2924 0H2778L2638 203H2554V0H2422Z M2992 602V666L3038 712H3108L3154 666V602L3108 556H3038ZM3007 498H3139V0H3007Z M3322 102V387H3232V498H3324V660H3454V498H3606V386H3454V145L3488 112H3606V0H3425Z"/></g></g>
+</svg>
