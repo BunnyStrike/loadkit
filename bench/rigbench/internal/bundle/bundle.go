@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -90,9 +91,14 @@ func Open(dir string) (Manifest, error) {
 }
 
 // Verify recomputes every file hash and compares against the manifest, then
-// recomputes the manifest hash and compares against the recorded BundleHash -
-// so tampering with either the raw files or the manifest's own claims (e.g.
-// Primed, Settings, PowerSource) is detected.
+// checks the manifest itself against the seal.json sidecar: the sha256 of
+// manifest.json's exact on-disk bytes must match the sidecar's recorded
+// ManifestSHA256. This is byte-exact rather than a struct re-marshal, so it
+// does not depend on the in-memory Manifest shape staying stable release to
+// release - tampering with either the raw files or the manifest's own claims
+// (e.g. Primed, Settings, PowerSource) is still detected, and a bundle sealed
+// before the sidecar existed fails with an actionable "reseal" error instead
+// of silently trusting stale bytes.
 func Verify(dir string) error {
 	m, err := Open(dir)
 	if err != nil {
@@ -115,13 +121,22 @@ func Verify(dir string) error {
 		}
 	}
 
-	recorded := m.BundleHash
-	want, err := manifestHash(m)
+	// Integrity of the manifest itself is the sha256 of its exact on-disk bytes,
+	// recorded in seal.json — NOT a re-marshal of the current struct (which broke
+	// whenever a manifest field was added). Payload bytes are covered by Files above.
+	raw, err := os.ReadFile(filepath.Join(dir, manifestName))
 	if err != nil {
 		return err
 	}
-	if want != recorded {
-		return fmt.Errorf("bundle %s: bundle hash mismatch", dir)
+	seal, err := readSeal(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("bundle %s: no seal.json (pre-sidecar bundle); run: rigbench reseal %s", dir, dir)
+		}
+		return err
+	}
+	if sha256Hex(raw) != seal.ManifestSHA256 {
+		return fmt.Errorf("bundle %s: manifest hash mismatch", dir)
 	}
 	return nil
 }

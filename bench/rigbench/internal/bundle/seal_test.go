@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -92,4 +93,54 @@ func TestSealDoesNotHashSidecarAsPayload(t *testing.T) {
 	if _, ok := files[sealFileName]; ok {
 		t.Errorf("hashDir must skip %s once it exists on disk", sealFileName)
 	}
+}
+
+func TestVerifyPassesWithSidecar(t *testing.T) {
+	dir := sealTestBundle(t) // helper: New+SetManifest+Add one file+Seal
+	if err := Verify(dir); err != nil {
+		t.Fatalf("Verify on freshly sealed bundle: %v", err)
+	}
+}
+
+func TestVerifyDetectsManifestByteTamper(t *testing.T) {
+	dir := sealTestBundle(t)
+	// Flip a byte in manifest.json without touching the sidecar.
+	p := filepath.Join(dir, manifestName)
+	b, _ := os.ReadFile(p)
+	b = append(b, ' ') // trailing space changes the bytes, not the parsed struct
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := Verify(dir)
+	if err == nil || !strings.Contains(err.Error(), "manifest hash mismatch") {
+		t.Fatalf("want manifest hash mismatch, got %v", err)
+	}
+}
+
+func TestVerifyFailsWithoutSidecar(t *testing.T) {
+	dir := sealTestBundle(t)
+	if err := os.Remove(filepath.Join(dir, sealFileName)); err != nil {
+		t.Fatal(err)
+	}
+	err := Verify(dir)
+	if err == nil || !strings.Contains(err.Error(), "reseal") {
+		t.Fatalf("want an error naming reseal, got %v", err)
+	}
+}
+
+func sealTestBundle(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	w, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Add("frames.csv", strings.NewReader("frame,fps\n1,60\n")); err != nil {
+		t.Fatal(err)
+	}
+	w.SetManifest(Manifest{RunID: "r1", DeviceID: "d1", PlatformID: "p1", Workload: "wl"})
+	if _, err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
