@@ -83,4 +83,13 @@ func TestSealDoesNotHashSidecarAsPayload(t *testing.T) {
 	if _, ok := m.Files[sealFileName]; ok {
 		t.Errorf("manifest.Files must not include %s", sealFileName)
 	}
+
+	// hashDir run AFTER seal.json exists must skip it (the invariant under test).
+	files, err := hashDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := files[sealFileName]; ok {
+		t.Errorf("hashDir must skip %s once it exists on disk", sealFileName)
+	}
 }
