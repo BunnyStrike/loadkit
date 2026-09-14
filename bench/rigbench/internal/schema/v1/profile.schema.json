@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rigbench.dev/schema/v1/profile.schema.json",
+  "title": "rigbench device profile",
+  "description": "additionalProperties is deliberately false throughout: this schema is a closed contract consumed by couchrig, Games Revealed and loadkit. Adding a field to profile.Profile or score.Aggregate/score.Axes without adding it here is a silent breaking change. If your new struct field just started failing schema validation, that's this setting working as intended - add the field below too.",
+  "type": "object",
+  "required": [
+    "device_id",
+    "platform_id",
+    "baseline_device_id",
+    "baseline_platform_id",
+    "score_model",
+    "aggregates",
+    "axes",
+    "rig_index"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "device_id": { "type": "string", "minLength": 1 },
+    "platform_id": { "type": "string", "minLength": 1 },
+    "baseline_device_id": { "type": "string", "minLength": 1 },
+    "baseline_platform_id": { "type": "string", "minLength": 1 },
+    "rig_index": { "type": "number", "minimum": 0 },
+    "score_model": { "type": "string", "pattern": "^rigindex@v[0-9]+$" },
+    "power_source": { "enum": ["wall", "gpu-only", "none", ""] },
+    "axes": {
+      "type": "object",
+      "required": ["raster", "pacing", "efficiency"],
+      "additionalProperties": false,
+      "properties": {
+        "raster": { "type": "number", "minimum": 0 },
+        "pacing": { "type": "number", "minimum": 0 },
+        "efficiency": { "type": "number", "minimum": 0 }
+      }
+    },
+    "aggregates": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "workload",
+          "n_passes",
+          "fps_avg",
+          "fps_1pct_low",
+          "pacing_ms",
+          "spread_pct",
+          "bundle_hashes",
+          "valid"
+        ],
+        "additionalProperties": false,
+        "description": "n_passes and bundle_hashes are relaxed to 0 so that a workload whose every pass was quarantined can be published honestly (score.Aggregate_ emits n_passes: 0 with an empty bundle_hashes for it). That relaxation must not extend to an aggregate claiming to be USABLE: the if/then below re-imposes the floor whenever valid is true, so 'valid with no evidence' and 'valid from a single pass' stay unrepresentable in the published contract. score.Aggregate_ already refuses both - it sets an InvalidReason below score.minPasses and when everything was excluded - and this is that same invariant stated where external consumers (couchrig, Games Revealed, loadkit) can check it.",
+        "if": {
+          "required": ["valid"],
+          "properties": { "valid": { "const": true } }
+        },
+        "then": {
+          "properties": {
+            "n_passes": { "minimum": 2 },
+            "bundle_hashes": { "minItems": 2 }
+          }
+        },
+        "properties": {
+          "workload": { "type": "string" },
+          "n_passes": { "type": "integer", "minimum": 0 },
+          "fps_avg": { "type": "number", "minimum": 0 },
+          "fps_1pct_low": { "type": "number", "minimum": 0 },
+          "pacing_ms": { "type": "number", "minimum": 0 },
+          "native_score": { "type": "number" },
+          "native_score_unit": { "type": "string" },
+          "spread_pct": { "type": "number", "minimum": 0 },
+          "bundle_hashes": { "type": "array", "minItems": 0, "items": { "type": "string" } },
+          "excluded": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["bundle_hash", "reason", "source"],
+              "additionalProperties": false,
+              "properties": {
+                "bundle_hash": { "type": "string" },
+                "reason": { "type": "string" },
+                "source": { "type": "string" }
+              }
+            }
+          },
+          "valid": { "type": "boolean" },
+          "invalid_reason": { "type": "string" },
+          "raster_unusable": { "type": "boolean" },
+          "frame_cap_hz": { "type": "number", "exclusiveMinimum": 0 },
+          "multi_regime": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+2400 frames 40.000 seconds 60.00 fps ( 16.67 ms/f) 5.234 fps variability

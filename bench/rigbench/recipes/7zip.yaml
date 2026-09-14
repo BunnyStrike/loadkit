@@ -1,0 +1,9 @@
+id: 7zip
+kind: micro
+platforms:
+  linux:
+    command: ["7z", "b"]
+    capture: none
+    end: exit
+    score_regex: 'Tot:\s+\d+\s+\d+\s+(\d+)'
+    score_unit: mips

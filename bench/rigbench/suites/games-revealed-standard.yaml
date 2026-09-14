@@ -1,0 +1,70 @@
+# games-revealed-standard - the Steam Machine series matrix (video pipeline spec §4/§5).
+#
+# A suite sits ABOVE recipes/plans/ladders: it names WHICH titles run at WHICH
+# settings, and `rigbench suite run` hands each cell to the existing gamerun path
+# exactly as an operator would. Cell settings = preset ∪ variant (variant wins).
+# Titles are recipe ids (recipes/games/*.yaml). Tier: A = benchmark mode /
+# standalone exe, B = fixed route / save scenario, C = compat-only (never launched;
+# every cell is recorded as status:blocked reason compat_only).
+#
+# Settings keys are the RECIPE's vocabulary (what its ladder / --settings expect),
+# not a normalised one - the record carries them verbatim as config.settings and
+# the population key is built from them. Preset/variant NAMES are the suite's own
+# labels and travel as config.preset / config.variant.
+id: games-revealed-standard
+version: 1
+passes: 3
+titles:
+  - id: cyberpunk2077
+    label: "Cyberpunk 2077"
+    tier: A
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+      couch-1440: { resolution: "2560x1440" }
+    variants:
+      rt-off: { preset: "High" }
+      rt-low: { preset: "RayTracingLow" }
+
+  - id: alien-isolation
+    label: "Alien: Isolation"
+    tier: A
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+      couch-4k:   { resolution: "3840x2160" }
+    notes: "60 Hz-capped on the box's display at 1080p (FINDINGS); the cap detector will mark it."
+
+  - id: metro-exodus
+    label: "Metro Exodus Enhanced Edition"
+    tier: A
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+    notes: "requires_session desktop in its recipe - in game mode the cell is recorded as skipped/session_mismatch."
+
+  - id: portal2
+    label: "Portal 2"
+    tier: A
+    presets:
+      couch-1080: {}
+    notes: "Source timedemo; the demo must be build-matched (FINDINGS) or the aggregate is garbage."
+
+  - id: spider-man-remastered
+    label: "Marvel's Spider-Man Remastered"
+    tier: B
+    presets:
+      couch-1440: { preset: "high", resolution: "1440p", upscaling: "fsr-quality" }
+    flags: ["--curated-is-mine"]
+    notes: "fixed_route; settings here are the operator's CLAIM of the in-game settings, as --settings always was."
+
+  - id: starfield
+    label: "Starfield"
+    tier: B
+    presets:
+      couch-1080: { preset: "medium", resolution: "1080p", upscaling: "fsr-quality" }
+    flags: ["--curated-is-mine"]
+
+  - id: elden-ring
+    label: "Elden Ring"
+    tier: C
+    compat_only: true
+    passes: 1
+    notes: "60 fps hard lock - a playability entry, never a throughput number. Recorded as a compat check."

@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+# rig - move rigbench and its data between the Mac and a device under test.
+#
+# Assumes an SSH host alias (see docs/ssh-to-steamos.md). Override with RIG_HOST.
+#
+#   ./scripts/rig link <alias> <host>   onboard a NEW device: keys, ssh config, doctor, register
+#   ./scripts/rig devices           list every registered device and its id
+#   ./scripts/rig push              build for linux/amd64 and copy the binary + scripts
+#   ./scripts/rig pull              fetch captures and harvest tarballs back to ~/Downloads
+#   ./scripts/rig doctor            run `rigbench doctor` on the device
+#   ./scripts/rig harvest           run harvest-capture.sh on the device, then pull the result
+#   ./scripts/rig shell             open a shell there
+#   ./scripts/rig send <file>...    copy arbitrary files to the device's home
+#   ./scripts/rig get <remote>...   copy arbitrary files back to ~/Downloads
+#
+# rsync is used where available: it resumes, skips unchanged files, and shows
+# progress - which matters once you are moving multi-hundred-MB capture sets.
+
+set -euo pipefail
+
+HOST="${RIG_HOST:-steammachine}"
+REMOTE_DIR="${RIG_REMOTE_DIR:-/home/deck/rigbench-work}"
+LOCAL_IN="${RIG_LOCAL_IN:-$HOME/Downloads}"
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# The device registry lives OUTSIDE the repo: which machines you happen to own is
+# your setup, not part of the project. Bundles already carry their own device_id,
+# so nothing downstream depends on this file - it is a convenience index.
+REG_DIR="${RIG_REGISTRY_DIR:-$HOME/.rigbench}"
+REG="${REG_DIR}/devices.json"
+
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# copy_to/copy_from prefer rsync and fall back to scp so this works on a
+# machine that has never had rsync installed.
+copy_to() {
+  if have rsync; then rsync -avhP -e ssh "$@" "${HOST}:${REMOTE_DIR}/"
+  else scp -r "$@" "${HOST}:${REMOTE_DIR}/"; fi
+}
+copy_from() {
+  if have rsync; then rsync -avhP -e ssh "${HOST}:$1" "$2"
+  else scp -r "${HOST}:$1" "$2"; fi
+}
+
+cmd="${1:-}"; shift || true
+
+case "$cmd" in
+  link)
+    alias_name="${1:-}"; target="${2:-}"
+    if [ -z "$alias_name" ] || [ -z "$target" ]; then
+      echo "usage: rig link <alias> <host-or-ip> [remote-user]" >&2
+      echo "  e.g. rig link deck 192.168.1.42" >&2
+      exit 2
+    fi
+    ruser="${3:-deck}"
+    mkdir -p "$REG_DIR"
+
+    echo "==> 1/5 ssh key"
+    if [ ! -f "$HOME/.ssh/id_ed25519.pub" ]; then
+      echo "    no key found - generating one"
+      ssh-keygen -t ed25519 -N "" -f "$HOME/.ssh/id_ed25519"
+    else
+      echo "    using existing ~/.ssh/id_ed25519.pub"
+    fi
+
+    echo "==> 2/5 ssh config entry for '${alias_name}'"
+    touch "$HOME/.ssh/config"; chmod 600 "$HOME/.ssh/config"
+    if grep -qE "^[Hh]ost[[:space:]]+${alias_name}\\b" "$HOME/.ssh/config"; then
+      echo "    entry already present - leaving it alone"
+    else
+      # ServerAliveInterval matters: an unattended matrix can run for an hour
+      # with no traffic on the channel, and a dropped session kills the run.
+      cat >> "$HOME/.ssh/config" <<EOC
+
+Host ${alias_name}
+    HostName ${target}
+    User ${ruser}
+    IdentityFile ~/.ssh/id_ed25519
+    ServerAliveInterval 30
+EOC
+      echo "    added"
+    fi
+
+    echo "==> 3/5 installing key (you may be asked for ${ruser}'s password once)"
+    ssh-copy-id -o StrictHostKeyChecking=accept-new "${alias_name}" >/dev/null 2>&1 \
+      || echo "    ssh-copy-id reported an issue - continuing, key may already be installed"
+
+    if ! ssh -o BatchMode=yes -o ConnectTimeout=10 "${alias_name}" true 2>/dev/null; then
+      echo "!! key login to '${alias_name}' failed." >&2
+      echo "   Is sshd running on the device? See docs/ssh-to-steamos.md steps 1-2." >&2
+      exit 1
+    fi
+    echo "    key login works"
+
+    # If the ssh config entry already existed we may have been handed a stale or
+    # wrong address on the command line. Ask ssh what it ACTUALLY resolves to, so
+    # the registry records the address that works rather than the one we were told.
+    resolved="$(ssh -G "${alias_name}" 2>/dev/null | awk '/^hostname /{print $2; exit}')"
+    if [ -n "$resolved" ] && [ "$resolved" != "$target" ]; then
+      echo "    note: ssh config resolves '${alias_name}' to ${resolved}, not ${target} - recording ${resolved}"
+      target="$resolved"
+    fi
+
+    echo "==> 4/5 pushing rigbench and probing the device"
+    RIG_HOST="${alias_name}" "$0" push >/dev/null
+    probe="$(ssh "${alias_name}" "cd '${REMOTE_DIR}' && ./rigbench doctor --json" 2>/dev/null || true)"
+    if [ -z "$probe" ]; then
+      echo "!! doctor produced no JSON - the device is reachable but rigbench did not run." >&2
+      echo "   Try: RIG_HOST=${alias_name} ./scripts/rig doctor" >&2
+      exit 1
+    fi
+
+    echo "==> 5/5 registering"
+    ALIAS="$alias_name" TARGET="$target" RUSER="$ruser" REG="$REG" \
+    python3 - "$probe" <<'PYEOF'
+import json, os, sys, datetime
+probe = json.loads(sys.argv[1])
+reg_path = os.environ["REG"]
+try:
+    reg = json.load(open(reg_path))
+except Exception:
+    reg = {"devices": []}
+
+dev, plat = probe.get("device", {}), probe.get("platform", {})
+entry = {
+    "alias": os.environ["ALIAS"],
+    "host": os.environ["TARGET"],
+    "user": os.environ["RUSER"],
+    "device_id": dev.get("id", ""),
+    "platform_id": plat.get("id", ""),
+    "cpu": dev.get("cpu_model", ""),
+    "logical_cpus": dev.get("cpu_logical_count", 0),
+    "board": f"{dev.get('sys_vendor','')} {dev.get('product_name','')}".strip(),
+    "gpus": dev.get("gpus", []),
+    "ram_bytes": dev.get("ram_bytes", 0),
+    "os": plat.get("os", ""),
+    "session": plat.get("session", ""),
+    "linked_at": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+}
+
+# device_id is the identity, NOT the alias - the same box reachable under two
+# names must not become two devices. Replace by device_id when known.
+key = entry["device_id"] or f"alias:{entry['alias']}"
+kept = [d for d in reg["devices"]
+        if (d.get("device_id") or f"alias:{d.get('alias')}") != key]
+if len(kept) != len(reg["devices"]):
+    print(f"    device {key[:16]} already registered - updating it")
+reg["devices"] = kept + [entry]
+os.makedirs(os.path.dirname(reg_path), exist_ok=True)
+json.dump(reg, open(reg_path, "w"), indent=2)
+
+fails = [c for c in probe.get("checks", []) if c.get("status") == "fail"]
+print(f"    registered {entry['alias']}  device={entry['device_id']}  platform={entry['platform_id']}")
+print(f"    {entry['cpu']} / {entry['board']} / {entry['logical_cpus']} logical cpus / session={entry['session']}")
+if fails:
+    print(f"    WARNING: {len(fails)} doctor check(s) FAILED - a plan will refuse to run:")
+    for c in fails:
+        print(f"      [fail] {c.get('name')}: {c.get('detail')}")
+PYEOF
+
+    echo
+    echo "Done. Use it with:  RIG_HOST=${alias_name} ./scripts/rig push"
+    ;;
+
+  devices)
+    if [ ! -f "$REG" ]; then
+      echo "No devices registered yet. Add one with: ./scripts/rig link <alias> <host>"
+      exit 0
+    fi
+    REG="$REG" python3 - <<'PYEOF'
+import json, os
+reg = json.load(open(os.environ["REG"]))
+devs = reg.get("devices", [])
+if not devs:
+    print("No devices registered yet.")
+else:
+    print(f"{'ALIAS':<14} {'DEVICE ID':<18} {'CPU':<26} {'SESSION':<10} HOST")
+    print("-" * 88)
+    for d in sorted(devs, key=lambda x: x.get("alias", "")):
+        print(f"{d.get('alias',''):<14} {d.get('device_id',''):<18} "
+              f"{d.get('cpu','')[:26]:<26} {d.get('session',''):<10} {d.get('host','')}")
+    print()
+    print("device_id is the identity - the same machine under two aliases is ONE device.")
+PYEOF
+    ;;
+
+  push)
+    echo "==> building linux/amd64"
+    make -C "$REPO" build-linux >/dev/null
+    ssh "$HOST" "mkdir -p '${REMOTE_DIR}'"
+    echo "==> copying to ${HOST}:${REMOTE_DIR}"
+    copy_to "$REPO/dist/rigbench-linux-amd64" \
+            "$REPO/scripts/collect-fixtures-linux.sh" \
+            "$REPO/scripts/harvest-capture.sh" \
+            "$REPO/recipes" "$REPO/suites"
+    ssh "$HOST" "cd '${REMOTE_DIR}' && mv -f rigbench-linux-amd64 rigbench && chmod +x rigbench *.sh"
+    echo "==> done. On the device: cd ${REMOTE_DIR} && ./rigbench doctor"
+    ;;
+
+  pull)
+    echo "==> fetching captures and tarballs into ${LOCAL_IN}"
+    # Trailing-slash-less source so rsync recreates the directory locally.
+    copy_from "rigbench-harvest" "$LOCAL_IN/" 2>/dev/null || echo "   (no harvest dir yet)"
+    copy_from "rigbench-fixtures" "$LOCAL_IN/" 2>/dev/null || echo "   (no fixtures dir yet)"
+    copy_from "${REMOTE_DIR}/bundles" "$LOCAL_IN/" 2>/dev/null || echo "   (no bundles yet)"
+    echo "==> done"
+    ;;
+
+  doctor)
+    ssh "$HOST" "cd '${REMOTE_DIR}' && ./rigbench doctor"
+    ;;
+
+  harvest)
+    ssh "$HOST" "cd '${REMOTE_DIR}' && ./harvest-capture.sh"
+    copy_from "rigbench-harvest" "$LOCAL_IN/"
+    echo "==> harvest pulled into ${LOCAL_IN}/rigbench-harvest"
+    ;;
+
+  shell)
+    exec ssh "$HOST"
+    ;;
+
+  send)
+    [ $# -gt 0 ] || { echo "usage: rig send <file>..." >&2; exit 2; }
+    ssh "$HOST" "mkdir -p '${REMOTE_DIR}'"
+    copy_to "$@"
+    ;;
+
+  get)
+    [ $# -gt 0 ] || { echo "usage: rig get <remote-path>..." >&2; exit 2; }
+    for p in "$@"; do copy_from "$p" "$LOCAL_IN/"; done
+    ;;
+
+  *)
+    sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac

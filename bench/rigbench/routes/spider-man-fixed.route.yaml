@@ -1,0 +1,21 @@
+name: spider-man-fixed
+# AUTHORED against the installed game 2026-07-26. Flow verified on hardware:
+#   main menu → dismiss "New Suit Unlocked" popup (btn:a) → CONTINUE (btn:a) loads a save
+#   that drops Spider-Man onto a Manhattan ROOFTOP overlooking the skyline + Central Park +
+#   streets below. Static view holds GPU ~74% (real render load) and is REPEATABLE (the save
+#   always spawns here). The measured window is a held camera over that view.
+# REMAINING to finish (needs the runner + a tuning pass):
+#   - MangoHud must be armed at launch (Steam launch options: MANGOHUD=1 MANGOHUD_CONFIG=...);
+#     it is the RUNNER's job, not a route step.
+#   - author an expect: checkpoint unique to the rooftop scene (determinism guard).
+#   - optional: a fixed right-stick nudge to face the busier street/park view before capture.
+steps:
+  - wait:3000                       # main menu settled
+  - btn:a                           # dismiss "New Suit Unlocked" popup
+  - wait:2500
+  - btn:a                           # CONTINUE -> load save
+  - wait:45000                      # save load is long
+  # TODO determinism guard: author an `expect:<signature>` checkpoint unique
+  # to the rooftop scene, so a wrong-scene load aborts instead of measuring.
+  - capture:60                      # measured window: hold the camera over the city view
+  # teardown: runner quits via steam://close after the capture window

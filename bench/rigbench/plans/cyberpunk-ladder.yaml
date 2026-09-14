@@ -1,0 +1,4 @@
+game: cyberpunk2077
+rungs:
+  - { ray_tracing: true }
+  - { ray_tracing: false }

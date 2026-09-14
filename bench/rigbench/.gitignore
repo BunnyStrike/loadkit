@@ -1,0 +1,23 @@
+# Anchored to repo root: this is `make build`'s output directory. It must
+# NOT match internal/uiserver/web/dist - that directory's index.html is a
+# committed placeholder go:embed needs to compile on a machine with no Node
+# (see internal/uiserver/embed.go), so it gets its own narrower rule below
+# rather than being caught by a bare "dist/" here.
+/dist/
+*.sqlite
+*.sqlite-journal
+bundles/
+.DS_Store
+/rigbench
+
+# The console SPA's toolchain. node_modules is reproducible from
+# package.json via `make ui`; nothing under it is ever committed.
+node_modules/
+
+# `make ui` (a Vite build) writes the SPA's compiled JS/CSS bundles here,
+# which go:embed picks up but which git should not track - they're
+# regenerated from source on every build. index.html is the one exception:
+# it is committed as a placeholder so a Node-free clone still has something
+# for go:embed to find (see internal/uiserver/embed.go).
+internal/uiserver/web/dist/*
+!internal/uiserver/web/dist/index.html

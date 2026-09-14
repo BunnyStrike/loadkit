@@ -1,0 +1,11 @@
+name: tier0
+tier: "0"
+passes: 3
+max_spread_pct: 5
+# Recipe ids, not display names - must match the `id:` field in
+# recipes/*.yaml exactly (blender's recipe id is "blender-monster", not
+# "blender": it was renamed when the recipe became single-scene).
+workloads:
+  - blender-monster
+  - y-cruncher
+  - 7zip

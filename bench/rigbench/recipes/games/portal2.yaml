@@ -1,0 +1,40 @@
+# Portal 2 benchmark recipe (standalone_benchmark, Source-engine timedemo).
+# Native Linux (portal2_linux, no Proton) - Proton (portal2.exe) also works on
+# Linux/SteamOS, but this recipe runs the native binary; switch process_name to
+# "portal2.exe" if you switch this platform back to Proton. Benchmark =
+# `timedemo <demo>` via launch args; needs a recorded .dem demo in the game dir
+# (see RUNBOOK - not yet recorded). The .dem must be recorded on the SAME build
+# the timedemo runs on - Source demos are build-pinned and will desync/garbage-out
+# on a mismatched build (see the pts3-demo-version-incompatible finding).
+# -forcenovsync + fps_max 0 => UNCAPPED (unlike the 60Hz-capped Alien: Isolation).
+# result: console.log (via -condebug) contains the "N frames X seconds Y fps" line;
+# result_glob + exact output CONFIRMED on-device before first real run.
+id: portal2
+appid: "620"
+requires_session: any
+notes: "timedemo PLAYBACK runs in either mode; RECORDING a build-matched demo needs a desktop session (gamescope drops synthetic keyboard input to in-game binds)."
+kind: standalone_benchmark
+result_format: source-timedemo
+passes: 3
+launch_args:
+  - "-condebug"
+  - "-forcenovsync"
+  - "+fps_max"
+  - "0"
+  - "+timedemo"
+  - "pts3"
+platforms:
+  linux:
+    # NATIVE (portal2_linux). Proton also works here (process_name would then
+    # be "portal2.exe") but this platform runs the native binary.
+    run_mode:     "native"
+    install_dir:  "{steamapps}/common/Portal 2"
+    result_glob:  "portal2/console.log"
+    process_name: "portal2_linux"
+    # no trigger_file/template_file: timedemo is launch-arg-driven, nothing to write
+  windows:
+    # UNVERIFIED: confirm on a real Windows machine.
+    run_mode:     "native"
+    install_dir:  "{steamapps}/common/Portal 2"
+    result_glob:  "portal2/console.log"
+    process_name: "portal2.exe"

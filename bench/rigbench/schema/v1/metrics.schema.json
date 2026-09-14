@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rigbench.dev/schema/v1/metrics.schema.json",
+  "title": "rigbench per-run metrics",
+  "description": "fps_1pct_low is 1000 / mean(slowest 1% of frametimes in ms). fps_0p1pct_low likewise. The industry uses incompatible definitions; this is rigbench's. frame_count is the VALID frame count (corrupt frames excluded); corrupt_frames counts frames MangoHud corrupted (absolute-clock leak into the frametime cell) and excluded from every distribution figure. fps_avg is the exception - it is throughput, not a distribution figure, and counts every presented frame including corrupt ones, so frame_count+corrupt_frames recovers the population fps_avg used. frame_cap_hz is present (a number) only when a compositor/engine frame-rate cap was detected in the frametime distribution (a hard floor, not a hardcoded refresh-rate match - see internal/metrics/framecap.go); absent means not capped, and must never be confused with a cap of 0. frame_cap_fraction is the share of valid frames sitting in that cap's cluster, 0 when not capped. multi_regime is true when the frametime distribution splits into 2+ well-separated, non-trivial modes - the signature of a route that mixes distinct workloads (e.g. menu + gameplay + a cutscene) rather than measuring one thing (see internal/metrics/regime.go); it is a WARNING, not grounds to exclude fps_avg automatically - the raw log is still evidence. regime_count is the number of surviving modes (0 or 1 when multi_regime is false). regime_modes is the evidence behind the call: each surviving mode's centre frametime (ms) and share of valid frames (%), omitted when regime_count is 0. A capped run and a multi-regime run are independent findings and either or both may be present on the same metrics object. paired_presents is true when the capture emitted MORE THAN ONE PRESENT PER DISPLAYED FRAME (see internal/metrics/pairedpresent.go). It is stronger than frame_cap_hz: a capped run is honest but not comparable, whereas a paired-present run makes fps_avg WRONG - the phantom presents halve the mean frametime, so fps_avg reports roughly twice the displayed rate - and rigbench import REFUSES such a capture rather than sealing it. paired_present_fraction is the share of valid frames that are implausibly fast relative to the trace's own p75, and paired_present_alternation is how reliably those fast frames follow a normal one (~1.0 for a true double-present); both are 0 when paired_presents is false. aggregate is true when the source only gave per-scene/per-run AGGREGATE values (e.g. Alien: Isolation's benchmark CSV - see internal/capture/alienisolation.go), not per-frame samples: when true, every distribution figure above (fps_1pct_low, fps_0p1pct_low, frametime_p50/95/99_ms, stutter_pct, longest_bad_streak, pacing_ms, frame_cap_hz/frame_cap_fraction, multi_regime/regime_count/regime_modes) is left at its zero value rather than fabricated from data that cannot support it - only frame_count, duration_ms, and fps_avg are meaningful. additionalProperties is deliberately false: this schema is a closed contract consumed by couchrig, Games Revealed and loadkit. Adding a field to metrics.Metrics without adding it here is a silent breaking change. If your new struct field just started failing schema validation, that's this setting working as intended - add the field below too.",
+  "type": "object",
+  "required": ["frame_count", "fps_avg", "fps_1pct_low"],
+  "additionalProperties": false,
+  "properties": {
+    "frame_count": { "type": "integer", "minimum": 0 },
+    "aggregate": { "type": "boolean" },
+    "corrupt_frames": { "type": "integer", "minimum": 0 },
+    "duration_ms": { "type": "number", "minimum": 0 },
+    "fps_avg": { "type": "number", "minimum": 0 },
+    "fps_1pct_low": { "type": "number", "minimum": 0 },
+    "fps_0p1pct_low": { "type": "number", "minimum": 0 },
+    "frametime_p50_ms": { "type": "number", "minimum": 0 },
+    "frametime_p95_ms": { "type": "number", "minimum": 0 },
+    "frametime_p99_ms": { "type": "number", "minimum": 0 },
+    "stutter_pct": { "type": "number", "minimum": 0, "maximum": 100 },
+    "longest_bad_streak": { "type": "integer", "minimum": 0 },
+    "pacing_ms": { "type": "number", "minimum": 0 },
+    "frame_cap_hz": { "type": "number", "exclusiveMinimum": 0 },
+    "frame_cap_fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "paired_presents": { "type": "boolean" },
+    "paired_present_fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "paired_present_alternation": { "type": "number", "minimum": 0, "maximum": 1 },
+    "multi_regime": { "type": "boolean" },
+    "regime_count": { "type": "integer", "minimum": 0 },
+    "regime_modes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["center_ms", "share_pct"],
+        "properties": {
+          "center_ms": { "type": "number", "minimum": 0 },
+          "share_pct": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,9 @@
+[
+  {
+    "appid": "214490",
+    "id": "alien-isolation",
+    "kind": "standalone_benchmark",
+    "passes": 3,
+    "requires_session": "any"
+  }
+]

@@ -1,0 +1,36 @@
+{
+  "profile": {
+    "aggregates": {
+      "alien-isolation": {
+        "bundle_hashes": [
+          "abc123def456",
+          "bcd234efa567",
+          "cde345fab678"
+        ],
+        "fps_1pct_low": 0,
+        "fps_avg": 166.778,
+        "n_passes": 3,
+        "pacing_ms": 0,
+        "spread_pct": 0,
+        "valid": true,
+        "workload": "alien-isolation"
+      }
+    },
+    "axes": {
+      "efficiency": 0,
+      "pacing": 0,
+      "raster": 100
+    },
+    "baseline_device_id": "devA",
+    "baseline_platform_id": "platA",
+    "device_id": "devA",
+    "platform_id": "platA",
+    "power_source": "",
+    "rig_index": 100.00000000000004,
+    "score_model": "rigindex@v0"
+  },
+  "workloads": [
+    "alien-isolation",
+    "cyberpunk2077"
+  ]
+}

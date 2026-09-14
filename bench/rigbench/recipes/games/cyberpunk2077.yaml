@@ -1,0 +1,66 @@
+# Cyberpunk 2077 benchmark recipe
+# Linux platform paths: verified on hardware (real Steam Machine under Proton)
+# Windows platform paths: standard CD Projekt Red convention, NOT yet tested on Windows
+id: cyberpunk2077
+appid: "1091500"
+result_format: cyberpunk
+passes: 3
+# route_game_version: the game version this recipe's route (below, per
+# platform) was authored/verified against. The executor reads the actual
+# version back out of each pass's summary.json and warns loudly (does not
+# fail) if the game has patched since - 2.31 is the version verified on
+# hardware; the benchmark's own summary.json reported gameVersion 2.31.
+route_game_version: "2.31"
+launcher:
+  name: REDlauncher
+  clear: "btn:a"          # verified: gamepad A clicks Play via Steam Input
+  process: REDprelauncher # OS process name, killed to clear a stale launcher between passes
+  # detect: visually confirm the launcher is up so the runner clicks Play only
+  # WHILE it's on screen (Play is not always focused the instant we first press;
+  # retrying across the load window and stopping when it vanishes is robust).
+  # Region keys on the "Cyberpunk 2077 / Ultimate Edition" title block, which is
+  # identical whether Play is focused (yellow) or not (white) and unlike the
+  # game's own main menu. Tuned: launcher scores ~0.00, game menu/settings ~0.25-0.31.
+  # WARNING (latent, not live today): assets/cp-redlauncher.png's black side
+  # borders make its detected content box 900x540 (aspect 1.667), not the
+  # frame's 960x540 (16:9, aspect 1.778). LauncherDetect has no aspect: field
+  # today so this cannot fire, but if one is ever added here, setting
+  # aspect: "16:9" against this reference would trip screendetect's
+  # ErrMalformedSignature - the correct value would be the CONTENT box's own
+  # aspect, not the frame's.
+  detect:
+    reference: assets/cp-redlauncher.png
+    region: [0.10, 0.14, 0.36, 0.24]
+    threshold: 0.10
+  # needs_desktop: true marks a launcher that only works in SteamOS desktop
+  # mode, not game mode (gamescope) - e.g. a launcher that renders nothing or
+  # refuses input under gamescope. Absent/false here because REDlauncher is
+  # verified to work in game mode (btn:a clears it in gamescope). Future
+  # recipes for desktop-only launchers should set this.
+settings_map:
+  ray_tracing:   RayTracing
+  fsr_sharpness: FSR2_Sharpness
+  # extend as the ladder grows; each maps a rung field -> the game's setting name
+platforms:
+  linux:
+    settings_file: "{prefix}/drive_c/users/steamuser/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json"
+    result_dir:    "{prefix}/drive_c/users/steamuser/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults"
+    route: cyberpunk-benchmark
+    quit_route: cyberpunk-quit
+    # modals: blocking dialogs to auto-dismiss during navigation. region/threshold
+    # tuned against real hardware captures (internal/screendetect/testdata) -
+    # tight on the icon+title row of the opaque dialog banner so a bright
+    # background behind the modal (main menu) does not swamp the signature.
+    modals:
+      - name: controller_disconnected
+        reference: assets/cp-controller-disconnected.png   # resolved relative to recipes/games
+        region: [0.40, 0.30, 0.59, 0.34]
+        threshold: 0.05
+        dismiss: "btn:a"
+  # UNVERIFIED: standard CD Projekt Red paths, to be confirmed on real Windows hardware
+  windows:
+    settings_file: "{userprofile}/AppData/Local/CD Projekt Red/Cyberpunk 2077/UserSettings.json"
+    result_dir:    "{userprofile}/Documents/CD Projekt Red/Cyberpunk 2077/benchmarkResults"
+    route: cyberpunk-benchmark
+    quit_route: cyberpunk-quit
+  # no mac: Cyberpunk does not run natively on Mac

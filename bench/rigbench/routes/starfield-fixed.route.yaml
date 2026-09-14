@@ -1,0 +1,24 @@
+name: starfield-fixed
+# AUTHORED against the installed game 2026-07-26. Starfield menus are KEYBOARD-driven (not the
+# virtual gamepad): the title/menus respond to key:enter / key:e / key:up / key:tab, NOT btn:*.
+# Relaunch flow (EULA already accepted, so it does NOT re-show; the Terran Armada banner is a
+# non-blocking corner decoration):
+#   title "press any button" → key:enter → main menu (cursor defaults to NEW)
+#   → key:up (NEW→CONTINUE) → key:e (→ "Continue from your last saved game?" confirm)
+#   → key:e (confirm) → long world stream-in → the scene.
+# CONTINUE loads the NEWEST save; during a bench the save-swap makes the ONLY save in the dir the
+# curated Autosave3 (Akila), so CONTINUE loads Akila. The runner's LoadWait (90s) covers boot→title.
+steps:
+  - wait:4000                    # title settle
+  - key:enter                    # title → main menu
+  - wait:3500
+  - key:up                       # NEW → CONTINUE
+  - wait:1000
+  - key:e                        # CONTINUE → "continue from last save?" confirm
+  - wait:2500
+  - key:e                        # confirm → load
+  - wait:75000                   # world stream-in is long
+  # TODO determinism guard: author an `expect:<signature>` checkpoint unique
+  # to the Akila scene, so a wrong-scene load aborts instead of measuring.
+  - capture:60                   # measured window: held camera over the Akila daytime vista
+  # teardown: runner quits via steam://close (+ pkill fallback) after the capture window

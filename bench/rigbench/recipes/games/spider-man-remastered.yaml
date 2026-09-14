@@ -1,0 +1,54 @@
+id: spider-man-remastered
+appid: "1817070"
+kind: fixed_route
+requires_session: any
+result_format: mangohud
+notes: |
+  DRAFT (2026-07-26) — Spider-Man Remastered has NO built-in benchmark. Benched via a
+  DETERMINISTIC fixed route: load a set save, hold the camera over a crowded scene for the
+  capture window, MangoHud logs it, import --format mangohud (capture_source=imported —
+  weaker evidence than a benchmark writer; label accordingly, never present as equal).
+  The route (routes/spider-man-fixed.route.yaml) + the save MUST be authored against the
+  installed game via the screenshot loop before this produces real numbers.
+  Scene: fixed camera hold over a crowded intersection (TBD) from save (TBD).
+  CONFIRMED 2026-07-26: process=Spider-Man.exe; a manual save exists and CONTINUE loads it
+  onto a repeatable Manhattan rooftop (skyline+park+streets, GPU ~74% static). Route authored.
+
+  OPERATOR SETUP (one-time, before the first run):
+  1. MangoHud: Steam → Spider-Man → Properties → Launch Options, set:
+       MANGOHUD=1 MANGOHUD_CONFIG=output_folder=/home/deck/rigbench-work/mangohud-logs,log_interval=0,autostart_log=1,fps_limit=0 %command%
+     (settable in the UI with Steam running — no restart needed. The runner asserts a
+     fresh log appeared post-launch and fails loud if these options are missing.)
+  2. In-game: set the graphics preset/resolution you want to bench; pass the SAME as
+     --settings "preset=...,resolution=...,upscaling=..." so the bundle's claim is honest.
+  RUN (on the box, in ~/rigbench-run):
+    rigbench input serve   (must be running for the route's btn:a presses; use systemd-run --user
+                            so it survives the ssh session)
+    rigbench gamerun --game spider-man-remastered --recipes recipes/games --routes routes \\
+       --curated-is-mine --build-id <appmanifest buildid> \\
+       --settings "preset=<...>,resolution=<...>" --device <id> --platform <id>
+  NOTE: the run CLOSES + relaunches the game each pass (cold start = comparable). --curated-is-mine
+  affirms the curated save is this box's own account (76561197969473924) so the no-op cloud guard is
+  safe here; OTHER users bench with Steam Offline + --steam-offline until real cloud-flip lands.
+
+  BENCHMARK SETTINGS (one-time, in-game → Settings → Display and Graphics):
+  - VSYNC = OFF. This is REQUIRED — with VSync ON the game hard-caps at the 60 Hz display refresh and
+    the number measures the cap, not the hardware (fps pinned at 60.0). VSync OFF → ~68 fps uncapped.
+  - Display settings persist in the Wine REGISTRY (user.reg → Insomniac Games\...\Graphics), NOT the
+    save dir, so setting VSync off ONCE survives relaunch + the curated-save swap. No need to bake it
+    into the curated save.
+  - Settings pages auto-REVERT after ~23 s ("keep changes? reverting in N seconds") — confirm quickly.
+  Verified result (High / 1440p / FSR-Quality, VSync off): fps_avg 68.3, 1% low 61.8, 0.1% low 50.5.
+platforms:
+  linux:
+    run_mode: proton
+    install_dir: "{steamapps}/common/Marvel's Spider-Man Remastered"
+    process_name: "Spider-Man.exe"
+    route: spider-man-fixed
+    # The dir CONTAINING the per-account save folder; the runner resolves the
+    # STEAMID64 subdir under it at run time (a sibling "Screenshots" dir is
+    # ignored — only the all-digits account folder is the save dir).
+    save_parent: "{prefix}/drive_c/users/steamuser/Documents/Marvel's Spider-Man Remastered"
+    # The curated benchmark save (operator's own account save of the rooftop
+    # scene), installed non-destructively for the run. Relative to recipes/games.
+    curated_save: "cache/spider-man-remastered-benchmark"

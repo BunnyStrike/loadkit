@@ -1,0 +1,13 @@
+Average Frame Time(ms),Min Frame Time(ms),Average FPS,Max FPS,Benchmark Name
+16.67,15.15,60.00,66.01,tessellation
+16.67,16.33,60.00,61.23,lab_room_flyby
+16.67,16.41,60.00,60.95,volumetric_light
+16.67,16.38,60.00,61.06,large_shadowcaster
+16.67,16.46,60.00,60.76,lab_room
+,,,,
+,,,,
+16.67,15.15,60.00,66.01,Summary
+,,,,
+,,,,
+Engine Settings,,,,
+GraphicsStereo Mode=OffDepth of Field=OnLevel of Detail=UltraTexture Filtering=Anisotropic 16xFull Screen=FullScreenDeep Colour (30bpp)=OnFullScreen Resolution 30bpp=2560x1440FullScreen Resolution 24bpp=2560x1440Windowed Resolution=1920x1200Vertical Sync=OnParticles=UltraShadowMapResolution=2048ShadowMapping=UltraMotionBlur=OnChromaticAberrations=OnFilmGrainIntensity=1.0Planar Reflections=OnScreen Space Ambient Occlusion=StandardStreaming Texture Heap Size=DefaultStreaming Model Heap Size=DefaultAntiAliasing=SMAA T1xField Of View=47Volumetric Lighting=OnMultithreaded Shadow Rendering=OffAudioSFX Volume=10Music Volume=10Speaker Mode=SurroundAudio Language=System

@@ -1,0 +1,588 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rigbench.dev/schema/v1/record.schema.json",
+  "title": "rigbench canonical run record",
+  "description": "One record per run, including runs that never sealed a bundle. A DERIVED view of a sealed bundle (internal/bundle) for the video pipeline, couchrig and decks: identity (run_id, device.id, os.platform_id, bundle_hash) is copied from the bundle, metrics is metrics.json verbatim, and every field with no source is null - never 0, never \"unknown\". A record with status other than ok has bundle_hash and metrics null and still carries the full device/os/runtime block. additionalProperties is false at every level for the same reason as manifest.schema.json: this is a closed contract, and a struct field not listed here must fail validation rather than ship unnoticed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "bundle_hash",
+    "bundle_dir",
+    "captured_at",
+    "suite",
+    "rigbench",
+    "device",
+    "os",
+    "runtime",
+    "title",
+    "config",
+    "run_index",
+    "validity",
+    "metrics",
+    "telemetry",
+    "environment",
+    "status",
+    "failure_reason",
+    "failure_detail",
+    "notes"
+  ],
+  "$defs": {
+    "nstr": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "nnum": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "stat": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "avg",
+        "min",
+        "peak",
+        "n"
+      ],
+      "properties": {
+        "avg": {
+          "type": "number"
+        },
+        "min": {
+          "type": "number"
+        },
+        "peak": {
+          "type": "number"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "properties": {
+    "schema": {
+      "const": "rigbench.run-record/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "bundle_hash": {
+      "$ref": "#/$defs/nstr"
+    },
+    "bundle_dir": {
+      "$ref": "#/$defs/nstr"
+    },
+    "captured_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "suite": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "runset_id"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "runset_id": {
+          "type": "string"
+        }
+      }
+    },
+    "rigbench": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "commit"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": "string"
+        }
+      }
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "alias",
+        "label",
+        "class",
+        "cpu",
+        "cpu_logical_count",
+        "gpus",
+        "ram_gb",
+        "board",
+        "display_out",
+        "storage",
+        "storage_bytes",
+        "msrp_usd"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "alias": {
+          "$ref": "#/$defs/nstr"
+        },
+        "label": {
+          "$ref": "#/$defs/nstr"
+        },
+        "class": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "console-like",
+            "handheld",
+            "sff",
+            "desktop",
+            "laptop",
+            null
+          ]
+        },
+        "cpu": {
+          "type": "string"
+        },
+        "cpu_logical_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gpus": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ram_gb": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "board": {
+          "type": "string"
+        },
+        "display_out": {
+          "$ref": "#/$defs/nstr"
+        },
+        "storage": {
+          "$ref": "#/$defs/nstr"
+        },
+        "storage_bytes": {
+          "description": "Summed capacity of every FIXED, physical block device, in raw bytes. The MEASUREMENT that pairs with the operator-typed `storage` claim above. Null when no sys/block was readable (a non-Linux importer, a fixture, a restricted environment) - never 0, which would read as a machine with no disk. Consumers must convert using the unit the marketing uses, which for storage is DECIMAL GB: a drive sold as 512 GB holds 512000000000 bytes, or 476.8 GiB, and comparing the GiB figure against a marketed 512 invents a 35-unit shortfall. This differs from ram_gb, which is marketed as GB and sold as GiB.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "storage_devices": {
+          "description": "The fixed block devices behind storage_bytes, so a reader can see that a 1 TB total is two drives rather than one - which matters when it is compared against a single marketed figure.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "name",
+              "bytes"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "msrp_usd": {
+          "$ref": "#/$defs/nnum"
+        }
+      }
+    },
+    "os": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform_id",
+        "name",
+        "version",
+        "build_id",
+        "branch",
+        "kernel",
+        "gpu_driver",
+        "gpu_driver_info",
+        "mesa_version",
+        "session",
+        "steam_packaging"
+      ],
+      "properties": {
+        "platform_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "build_id": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "kernel": {
+          "type": "string"
+        },
+        "gpu_driver": {
+          "type": "string"
+        },
+        "gpu_driver_info": {
+          "type": "string"
+        },
+        "mesa_version": {
+          "type": "string"
+        },
+        "session": {
+          "type": "string"
+        },
+        "steam_packaging": {
+          "type": "string"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proton",
+        "proton_source",
+        "dxvk",
+        "vkd3d",
+        "native_linux"
+      ],
+      "properties": {
+        "proton": {
+          "$ref": "#/$defs/nstr"
+        },
+        "proton_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "compatdata-version",
+            "operator",
+            null
+          ]
+        },
+        "dxvk": {
+          "$ref": "#/$defs/nstr"
+        },
+        "vkd3d": {
+          "$ref": "#/$defs/nstr"
+        },
+        "native_linux": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "title": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "appid",
+        "label",
+        "build_id",
+        "build_id_source",
+        "tier",
+        "kind",
+        "capture_source",
+        "capture_tool"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "appid": {
+          "$ref": "#/$defs/nstr"
+        },
+        "label": {
+          "$ref": "#/$defs/nstr"
+        },
+        "build_id": {
+          "$ref": "#/$defs/nstr"
+        },
+        "build_id_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "appmanifest",
+            "game-reported",
+            "operator",
+            null
+          ]
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "A",
+            "B",
+            "C",
+            null
+          ]
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "game_benchmark",
+            "standalone_benchmark",
+            "fixed_route",
+            null
+          ]
+        },
+        "capture_source": {
+          "enum": [
+            "runner",
+            "imported",
+            "benchmark",
+            ""
+          ]
+        },
+        "capture_tool": {
+          "type": "string"
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "preset",
+        "variant",
+        "settings",
+        "scenario"
+      ],
+      "properties": {
+        "preset": {
+          "$ref": "#/$defs/nstr"
+        },
+        "variant": {
+          "$ref": "#/$defs/nstr"
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "scenario": {
+          "type": "string"
+        }
+      }
+    },
+    "run_index": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "validity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "primed",
+        "cache_warmed",
+        "shader_cache_state"
+      ],
+      "properties": {
+        "primed": {
+          "type": "boolean"
+        },
+        "cache_warmed": {
+          "type": "boolean"
+        },
+        "shader_cache_state": {
+          "enum": [
+            "cold",
+            "warmed",
+            "precompiled-present",
+            ""
+          ]
+        }
+      }
+    },
+    "metrics": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "telemetry": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "power_source",
+        "sample_count",
+        "gpu_power_w",
+        "wall_power_w",
+        "gpu_temp_c",
+        "cpu_temp_c",
+        "gpu_clock_mhz",
+        "gpu_busy_pct",
+        "fan_rpm",
+        "gpu_fan_rpm",
+        "fan_dba",
+        "timeline_csv",
+        "window"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "sampler",
+            "mangohud"
+          ]
+        },
+        "power_source": {
+          "enum": [
+            "wall",
+            "gpu-only",
+            "none",
+            ""
+          ]
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gpu_power_w": {
+          "$ref": "#/$defs/stat"
+        },
+        "wall_power_w": {
+          "$ref": "#/$defs/stat"
+        },
+        "gpu_temp_c": {
+          "$ref": "#/$defs/stat"
+        },
+        "cpu_temp_c": {
+          "$ref": "#/$defs/stat"
+        },
+        "gpu_clock_mhz": {
+          "$ref": "#/$defs/stat"
+        },
+        "gpu_busy_pct": {
+          "$ref": "#/$defs/stat"
+        },
+        "fan_rpm": {
+          "$ref": "#/$defs/stat"
+        },
+        "gpu_fan_rpm": {
+          "$ref": "#/$defs/stat"
+        },
+        "fan_dba": {
+          "$ref": "#/$defs/stat"
+        },
+        "timeline_csv": {
+          "$ref": "#/$defs/nstr"
+        },
+        "window": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": false,
+          "required": [
+            "from",
+            "to"
+          ],
+          "properties": {
+            "from": {
+              "type": "string"
+            },
+            "to": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ambient_c"
+      ],
+      "properties": {
+        "ambient_c": {
+          "$ref": "#/$defs/nnum"
+        }
+      }
+    },
+    "status": {
+      "enum": [
+        "ok",
+        "failed",
+        "skipped",
+        "blocked"
+      ]
+    },
+    "failure_reason": {
+      "$ref": "#/$defs/nstr"
+    },
+    "failure_detail": {
+      "$ref": "#/$defs/nstr"
+    },
+    "notes": {
+      "type": "string"
+    }
+  }
+}

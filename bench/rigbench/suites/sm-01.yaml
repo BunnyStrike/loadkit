@@ -1,0 +1,96 @@
+# sm-01 - the matrix for the Steam Machine review video (SM-01 The Review).
+#
+# A DELIBERATE SUBSET of games-revealed-standard. The production doc's scope guard is
+# explicit: four titles, two resolution presets, and no 1440p. Full benchmark tables and
+# any depth of SteamOS-versus-Windows belong to SM-02, and the video says so on camera.
+# Charts cap at 4 games on screen, so a fifth title here would produce a number that
+# cannot be shown.
+#
+# Run it with:
+#   rigbench suite cells --suite suites/sm-01.yaml          # print the expansion
+#   rigbench suite run   --suite suites/sm-01.yaml --records runs --ambient-c <room temp>
+#
+# THREE THINGS IN HERE ARE NOT READY. They are written down rather than quietly omitted,
+# because a matrix that silently drops a cell reads as a complete run:
+#
+#   1. QUALITY PRESETS ARE NOT DECIDED. The production doc pins RESOLUTION (couch-1080,
+#      couch-4k) and says nothing about quality. Every `resolution:` below is from the
+#      doc; there is no `preset:` key anywhere because inventing one would put a number
+#      on screen that nobody chose. Add the quality key each recipe expects BEFORE the
+#      first real run, or the runner writes only the resolution and the rest of the
+#      settings stay at whatever the game was last left on - which is the unverified
+#      -settings problem the whole bundle format exists to prevent.
+#
+#   2. TWO RECIPES DO NOT EXIST (baldurs-gate-3, counter-strike-2). Listed anyway. The
+#      suite records each cell as `skipped / not_runnable_here` naming the missing
+#      recipe, so the run-set manifest stays a complete statement of the matrix instead
+#      of pretending the title was never in it.
+#
+#   3. THE ANTI-CHEAT CELL IS NOT A LAUNCH CHECK. rigbench has no launch-check mode.
+#      `compat_only` records `blocked / compat_only` WITHOUT launching, which is not the
+#      pass/fail the doc asks for - it says "not attempted", not "tried it, it refused".
+#      Building the real thing is step 3 of GAME-16.
+id: sm-01
+version: 1
+passes: 3
+
+titles:
+  # The universal comparison point. One chart, establishes the performance class, then
+  # the video moves on - this beat is capped at three minutes.
+  - id: cyberpunk2077
+    label: "Cyberpunk 2077"
+    tier: A
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+      couch-4k: { resolution: "3840x2160" }
+    notes: |
+      Recipe exists and works; already produced an approved couchrig row at 1440p.
+      Quality preset UNDECIDED - see note 1 at the top of this file. The existing
+      capture used RayTracingLow, which is a different claim from whatever SM-01 shows.
+
+  # The CPU worst case, and the one with the largest audience. Act 3 city is the
+  # scenario everyone quotes.
+  - id: baldurs-gate-3
+    label: "Baldur's Gate 3"
+    tier: B
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+      couch-4k: { resolution: "3840x2160" }
+    notes: |
+      NO RECIPE YET. Needs the fixed-route treatment Spider-Man got: a curated Act 3
+      save, a deterministic route to a repeatable camera hold, and MangoHud armed in the
+      launch options. capture_source will be `imported`, which is weaker evidence than a
+      benchmark writer - label it that way on screen, never as equal to Cyberpunk's.
+
+  # The ceiling test. Native Linux and uncapped, which is the point: this is where the
+  # HDMI 2.0 limit stops being an asserted spec and becomes a demonstrated one.
+  - id: counter-strike-2
+    label: "Counter-Strike 2"
+    tier: A
+    presets:
+      couch-1080: { resolution: "1920x1080" }
+    notes: |
+      NO RECIPE YET. Demo playback, so it is deterministic once a demo is pinned - and
+      the demo must be version-matched, the same trap that made the Portal 2 timedemo
+      produce garbage after a game update.
+      1080p ONLY and deliberately so: the doc runs this as a ceiling test, not a
+      resolution sweep. Whatever the recipe uses for "uncapped" (vsync off, fps_max 0)
+      belongs in the recipe, not here, because it is how the game is driven rather than
+      what the cell is measuring.
+      Watch the frame-cap detector on this one. A capped result here would measure the
+      port or the compositor rather than the machine, which is exactly the finding the
+      beat is chasing.
+
+  # Compatibility is a living-room question: does the thing my friends play run at all.
+  - id: anticheat-rotating
+    label: "Rotating anti-cheat title"
+    tier: C
+    compat_only: true
+    passes: 1
+    notes: |
+      RENAME THIS before the run. The doc says "rotating", meaning the title is chosen
+      per video; `anticheat-rotating` is a placeholder id, not a game.
+      Recorded as `blocked / compat_only` without launching - see note 3 at the top.
+      That is honest about what happened but it is NOT the pass/fail the doc wants, so
+      until a launch-check mode exists the actual verdict is an operator observation,
+      not a run record.

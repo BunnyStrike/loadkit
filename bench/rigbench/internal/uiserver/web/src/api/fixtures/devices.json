@@ -1,0 +1,13 @@
+[
+  {
+    "alias": "steammachine",
+    "board": "Valve Fremont",
+    "cpu": "AMD Custom CPU 1772",
+    "device_id": "dd2893b5b4d4b3b8",
+    "host": "192.0.2.10",
+    "os": "steamos",
+    "platform_id": "b4b7fd2c7514086d",
+    "session": "gamescope",
+    "user": "deck"
+  }
+]

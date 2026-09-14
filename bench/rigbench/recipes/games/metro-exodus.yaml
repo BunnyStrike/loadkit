@@ -1,0 +1,37 @@
+id: metro-exodus
+appid: "1449560"
+kind: standalone_benchmark
+requires_session: desktop
+notes: |
+  VERIFIED on hardware 2026-07-24 (desktop mode). Metro Exodus EE's benchmark
+  needs a DESKTOP session: its Benchmark.exe (a .NET WinForms GUI) renders in a
+  plasma session but CRASHES under gamescope. Launch is GUI-DRIVEN, not headless:
+  run Benchmark.exe via the game's Proton prefix onto the XWayland display
+  (DISPLAY=:0), then drive it with xdotool — select a preset (e.g. Extreme) so
+  Run enables, click Run, dismiss the RTX/DLSS-override dialog (Yes) and the
+  "previous launch unsuccessful / safe mode?" dialog (No). See FINDINGS
+  "Metro Exodus EE: REAL benchmark captured in DESKTOP mode via the GUI".
+  RESULT: written to (inside the Proton prefix)
+    Documents/4A Games/METRO EXODUS ENHANCED/Benchmark/<timestamp>/run_0/res_csv.csv
+  a PER-FRAME CSV (frame, fps, time) — import with `--format metro-exodus`.
+  HONESTY: on an AMD GPU the GUI FORCES RT + DLSS OFF (it warns first); label the
+  bundle settings accordingly (e.g. preset=extreme,rt=off,dlss=off), NOT "Extreme
+  with RT". The direct `MetroExodus.exe -benchmark 1 -bench_output 1 -bench_runs 1
+  -bench_track 12_valley_benchmark -bench_preset_name <name>` path (launch_args
+  below) crashes without a preset; a preset now exists in the wine registry
+  (Software\4A-Games\METRO EXODUS ENHANCED\Benchmark) so it MIGHT work headless —
+  UNTESTED. Until confirmed, `gamerun` cannot auto-launch Metro; capture via the
+  GUI, then `import --format metro-exodus`.
+result_format: metro-exodus
+launch_args: ["-benchmark", "1", "-bench_output", "1", "-bench_runs", "1", "-bench_track", "12_valley_benchmark"]
+platforms:
+  linux:
+    run_mode: proton
+    install_dir: "{steamapps}/common/Metro Exodus Enhanced Edition"
+    # The real result is res_csv.csv, but it is written INSIDE the Proton prefix
+    # under Documents/4A Games/METRO EXODUS ENHANCED/Benchmark/<ts>/run_0/, NOT in
+    # install_dir - so the standalone executor's install_dir-relative glob can't
+    # reach it. This is a second reason Metro is not gamerun-auto-launchable yet
+    # (see notes); capture via the GUI, then import res_csv.csv by hand.
+    result_glob: "res_csv.csv"
+    process_name: "MetroExodus.exe"

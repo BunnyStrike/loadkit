@@ -1,0 +1,4 @@
+game: alien-isolation
+rungs:
+  - { resolution: "3840x2160" }   # 4K native — may drop below the 60Hz cap = real GPU-load data
+  - { resolution: "1920x1080" }   # 1080p — light, expected 60-capped on this display

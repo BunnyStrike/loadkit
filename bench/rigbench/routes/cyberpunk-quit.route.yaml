@@ -1,0 +1,9 @@
+name: cyberpunk-quit
+# From the benchmark result screen: Exit to Main Menu, then Quit Game.
+# Belt-and-suspenders only — the executor prefers steam://close (Task 5),
+# which is more reliable; this route exists for cases where that is unavailable.
+steps:
+  # TODO determinism guard: author an `expect:<signature>` checkpoint that
+  # confirms "Exit to Main Menu" is on screen before pressing past it.
+  - btn:b
+  - wait:2000

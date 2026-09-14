@@ -1,0 +1,32 @@
+id: y-cruncher
+kind: micro
+platforms:
+  linux:
+    # skip-warnings is REQUIRED for an unattended run: without it y-cruncher
+    # can block on a startup prompt and hang forever, which is the exact
+    # failure mode the whole toolkit exists to avoid. See "Command Lines.txt"
+    # in the y-cruncher distribution for the documented non-interactive form
+    # (`y-cruncher skip-warnings bench <size>`).
+    #
+    # Size: 1b (one billion digits). MEASURED on Device A, a Valve Steam
+    # Machine (AMD Custom CPU 1772, 12 threads / 6 cores), 2026-07-22:
+    #
+    #     25m   ->  0.608s   far too short to be a stable measurement
+    #     500m  -> 19.657s   under the 30-120s target band
+    #     1b    -> 45.498s and 45.430s on two consecutive runs
+    #
+    # Two consecutive 1b runs differed by 0.15%, against the plan's default
+    # 5% variance band - this is an exceptionally repeatable workload, which
+    # is exactly what a reference-set member needs to be. These numbers are
+    # READ OFF THE HARDWARE, not estimated.
+    #
+    # Note the figure captured is Total Computation Time, not wall time: wall
+    # was ~48s in both runs, so ~2.5s of process startup and teardown sits
+    # outside the measured interval. That is the right choice - startup cost
+    # is not what this workload is measuring.
+    command: ["./y-cruncher", "skip-warnings", "bench", "1b"]
+    workdir: tools/y-cruncher
+    capture: none
+    end: exit
+    score_regex: 'Total Computation Time:\s*([0-9.]+)'
+    score_unit: seconds_lower_is_better

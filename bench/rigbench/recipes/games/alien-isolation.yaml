@@ -1,0 +1,42 @@
+# Alien: Isolation benchmark recipe (standalone_benchmark kind).
+# Verified on hardware 2026-07-23: `steam -applaunch 214490 -benchmark
+# -engine_settings=BENCHMARK.TXT` runs the flythrough (no menu/input), writes
+# benchmark_<ts>.csv in the install dir (per-scene + Summary aggregates), and
+# AI.exe exits. The Windows exe under Proton honors -benchmark (the native Linux
+# port does not). GOTCHA: launch can block on a Steam Cloud "Unable to Sync"
+# dialog on a flaky network - disable Steam Cloud for unattended runs. The 60Hz
+# display caps fps at 60; use a >60Hz output for uncapped throughput.
+id: alien-isolation
+appid: "214490"
+requires_session: any
+notes: "Headless -benchmark launch flag; verified in gamescope game mode, no known mode requirement."
+kind: standalone_benchmark
+result_format: alien-isolation
+passes: 3
+launch_args:
+  - "-benchmark"
+  - "-engine_settings=BENCHMARK.TXT"
+settings_map:
+  # rung field -> BENCHMARK.TXT key (its own names; keys live in data/engine_settings.xml).
+  # resolution VERIFIED to apply (readback matched). vsync did NOT apply on-device
+  # (readback stayed On) - omitted until understood; the 60Hz display caps anyway.
+  resolution: "FullScreen Resolution 30bpp"
+platforms:
+  linux:
+    # VERIFIED on SteamOS/Proton (see the file header note above): the Windows
+    # exe honors -benchmark under Proton; the native Linux port reportedly
+    # ignores it, so this platform runs the Windows build via Proton.
+    run_mode:      "proton"
+    install_dir:   "{steamapps}/common/Alien Isolation"
+    trigger_file:  "BENCHMARK.TXT"
+    template_file: "BENCHMARK_TEMPLATE.TXT"
+    result_glob:   "benchmark_*.csv"
+    process_name:  "AI.exe"
+  windows:
+    # UNVERIFIED: standard Windows layout, confirm on a real Windows machine.
+    run_mode:      "native"
+    install_dir:   "{steamapps}/common/Alien Isolation"
+    trigger_file:  "BENCHMARK.TXT"
+    template_file: "BENCHMARK_TEMPLATE.TXT"
+    result_glob:   "benchmark_*.csv"
+    process_name:  "AI.exe"

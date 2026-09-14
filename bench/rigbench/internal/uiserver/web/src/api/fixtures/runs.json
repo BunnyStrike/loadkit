@@ -1,0 +1,47 @@
+[
+  {
+    "bundle_hash": "abc123def456",
+    "capture_source": "benchmark",
+    "device_id": "devA",
+    "fps_1pct_low": 0,
+    "fps_avg": 166.778,
+    "pass": 1,
+    "platform_id": "platA",
+    "run_id": "run-1",
+    "workload": "alien-isolation"
+  },
+  {
+    "bundle_hash": "bcd234efa567",
+    "capture_source": "benchmark",
+    "device_id": "devA",
+    "fps_1pct_low": 0,
+    "fps_avg": 166.778,
+    "pass": 2,
+    "platform_id": "platA",
+    "run_id": "run-1b",
+    "workload": "alien-isolation"
+  },
+  {
+    "bundle_hash": "cde345fab678",
+    "capture_source": "benchmark",
+    "device_id": "devA",
+    "fps_1pct_low": 0,
+    "fps_avg": 166.778,
+    "pass": 3,
+    "platform_id": "platA",
+    "run_id": "run-1c",
+    "workload": "alien-isolation"
+  },
+  {
+    "bundle_hash": "def789abc012",
+    "capture_source": "benchmark",
+    "device_id": "devB",
+    "fps_1pct_low": 58.1,
+    "fps_avg": 59.94,
+    "frame_cap_hz": 60,
+    "pass": 1,
+    "platform_id": "platB",
+    "run_id": "run-2",
+    "workload": "alien-isolation"
+  }
+]

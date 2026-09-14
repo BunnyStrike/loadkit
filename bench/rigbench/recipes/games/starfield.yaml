@@ -1,0 +1,50 @@
+id: starfield
+appid: "1716740"
+kind: fixed_route
+requires_session: any
+result_format: mangohud
+notes: |
+  DRAFT (2026-07-26) — SCAFFOLDED before install; VERIFY every path/value against the
+  installed game before trusting numbers. Starfield has NO built-in benchmark → fixed-route
+  (curated save → held/orbit camera over a demanding scene → MangoHud → import --format mangohud,
+  capture_source=imported — weaker evidence, never presented as equal to a benchmark writer).
+  This reuses the PROVEN Spider-Man flow; see docs/superpowers/plans/2026-07-26-starfield-fixed-route.md.
+
+  TO VERIFY / DO WHEN INSTALLED (learned from Spider-Man):
+  1. process_name — confirm the OS process (likely "Starfield.exe"; check `pgrep -f Starfield`).
+  2. save_parent — Starfield saves go in the Proton prefix at
+       drive_c/users/steamuser/Documents/My Games/Starfield/Saves/
+     and (unlike Spider-Man) have NO per-account STEAMID64 subdir → save_dir_direct: true.
+     CONFIRM this path + that .sfs saves land there.
+  3. UNCAP FIRST. Starfield has a frame-rate cap / VSync (Settings → Display). With it ON the
+     number measures the cap (the Spider-Man trap). Set VSync/FPS cap OFF, confirm uncapped in
+     MangoHud, and remember: display settings persist in the game's config/registry, NOT the save,
+     and settings pages auto-revert after ~seconds (confirm the change fast).
+  4. Curate a demanding, REPEATABLE scene (e.g. a dense city like New Atlantis / Akila plaza with
+     NPCs + foliage) → manual save → cache it under curated_save. Author the route + an expect:
+     checkpoint (a committed reference crop + measured threshold) as the determinism guard.
+  5. MangoHud arming = the game's Steam launch options (set in DESKTOP mode; game mode clobbers
+     localconfig): MANGOHUD=1 MANGOHUD_CONFIG=output_folder=/home/deck/rigbench-work/mangohud-logs,
+     log_interval=0,autostart_log=1,fps_limit=0 %command%  (INLINE config — a MangoHud.conf is
+     overridden by gamescope's MANGOHUD_CONFIGFILE). Runner asserts a fresh log or fails loud.
+  6. Push: rigbench push from a CLEAN index (only the 3 good passes), --proton "Proton Experimental",
+     --build-id 23518663, and set couchrig games.rigbench_workload='starfield' first (row exists but
+     unmapped), else the push "skips: no game mapped". Fix the couchrig scene label (it hardcodes
+     "Built-in benchmark" — false here; see novalite memory couchrig-ingest-hardcodes-...).
+
+  BLOCKER (2026-07-26): the bench RUNS e2e (captured 66.3 fps uncapped) BUT Steam Cloud re-syncs all
+  of the operator's saves into the swapped-in Saves dir on launch (the --curated-is-mine guard is a
+  no-op), so the curated single-Akila-save isolation does NOT hold and CONTINUE loads the NEWEST save
+  (the ship) instead. A clean, durable, reproducible curated-scene Starfield number REQUIRES a real
+  Steam Cloud guard (disable cloud for the app, or bench Steam-offline) — the deferred hardening. Not
+  pushed until then. See FINDINGS "Starfield fixed-route".
+platforms:
+  linux:
+    run_mode: proton
+    install_dir: "{steamapps}/common/Starfield"
+    process_name: "Starfield.exe"        # VERIFY
+    route: starfield-fixed
+    # Starfield saves live directly here (no STEAMID64 subdir) → swap this dir itself.
+    save_parent: "{prefix}/drive_c/users/steamuser/Documents/My Games/Starfield/Saves"   # VERIFY
+    save_dir_direct: true
+    curated_save: "cache/starfield-benchmark"   # populate once a curated save is made

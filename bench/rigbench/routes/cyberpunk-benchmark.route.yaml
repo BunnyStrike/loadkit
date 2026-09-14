@@ -1,0 +1,52 @@
+name: cyberpunk-benchmark
+# Preconditions: game launched, past the launcher (btn:a) and the
+# "PRESS TO CONTINUE" splash (btn:start), sitting on the MAIN MENU.
+steps:
+  - dismiss:controller_disconnected   # clear a controller-disconnect modal on arrival
+  - wait:400
+  # TODO determinism guard: author an `expect:<signature>` checkpoint that
+  # confirms the main menu (CONTINUE item present) before proceeding.
+  - btn:ddown
+  - wait:400
+  - btn:ddown
+  - wait:400
+  - btn:ddown
+  - wait:500
+  - btn:a                    # enter Settings
+  - wait:1200
+  # TODO determinism guard: author an `expect:<signature>` checkpoint that
+  # confirms we're inside Settings (SOUND tab visible) before tab-seeking.
+  # Seek-to-edge tab navigation (verified on hardware, FINDINGS 2026-07-23):
+  # timed btn:rb bumper presses drop under gamescope and over/under-shoot (3x
+  # rb from SOUND landed on LANGUAGE, not GRAPHICS) — unsafe blind. Tabs do NOT
+  # wrap, so mashing btn:lb far past the leftmost tab is a no-op once there,
+  # guaranteeing we land on SOUND (the leftmost tab) regardless of start
+  # position. From SOUND, exactly 3x btn:rb deterministically reaches GRAPHICS.
+  # This makes the route reliable without a checkpoint here; the confirm
+  # dialog below (see the TODO near btn:x) is the one planned as a real
+  # expect: check once a reference crop is authored on-device.
+  - btn:lb
+  - btn:lb
+  - btn:lb
+  - wait:200
+  - btn:lb
+  - btn:lb
+  - btn:lb
+  - wait:200
+  - btn:lb
+  - btn:lb
+  - btn:lb                   # 9x lb: guaranteed on leftmost tab (SOUND)
+  - wait:600
+  - btn:rb
+  - wait:500
+  - btn:rb
+  - wait:500
+  - btn:rb                   # exactly 3x rb from SOUND: deterministically GRAPHICS
+  - wait:600
+  - dismiss:controller_disconnected   # clear the modal right before the critical press
+  - wait:400
+  - btn:x                    # open the Run Benchmark confirm dialog
+  - wait:1200
+  # TODO determinism guard: author an `expect:<signature>` checkpoint that
+  # confirms the Run Benchmark confirm dialog is up before pressing CONFIRM.
+  - btn:a                    # CONFIRM — benchmark starts
