@@ -54,6 +54,16 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Printf("%s: intact\n", args[1])
+	case "reseal":
+		if len(args) < 2 {
+			fmt.Fprintln(os.Stderr, "usage: rigbench reseal <bundle-dir>")
+			os.Exit(2)
+		}
+		if err := bundle.Reseal(args[1]); err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("%s: resealed\n", args[1])
 	case "input-selftest":
 		os.Exit(runInputSelftest(args[1:]))
 	case "input":
@@ -234,6 +244,9 @@ usage: rigbench <command>
 commands:
   version   print build identity
   verify    check a sealed bundle against its recorded hashes
+  reseal    migrate a pre-sidecar bundle by generating seal.json from its
+            current manifest.json bytes; refuses (writes nothing) if any
+            payload file no longer matches manifest.Files
   doctor    probe this machine and report what is available
             (--json emits the report as JSON to stdout, nothing else)
   input-selftest

@@ -128,6 +128,38 @@ func TestVerifyFailsWithoutSidecar(t *testing.T) {
 	}
 }
 
+func TestResealMigratesPreSidecarBundle(t *testing.T) {
+	dir := sealTestBundle(t)
+	// Simulate a pre-sidecar bundle: the sidecar simply doesn't exist yet.
+	if err := os.Remove(filepath.Join(dir, sealFileName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Verify(dir); err == nil {
+		t.Fatal("precondition: Verify should fail without a sidecar")
+	}
+	if err := Reseal(dir); err != nil {
+		t.Fatalf("Reseal: %v", err)
+	}
+	if err := Verify(dir); err != nil {
+		t.Fatalf("Verify after Reseal: %v", err)
+	}
+}
+
+func TestResealRefusesTamperedPayload(t *testing.T) {
+	dir := sealTestBundle(t)
+	os.Remove(filepath.Join(dir, sealFileName))
+	// Corrupt a payload file that manifest.Files still vouches for.
+	if err := os.WriteFile(filepath.Join(dir, "frames.csv"), []byte("tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reseal(dir); err == nil {
+		t.Fatal("Reseal must refuse a bundle whose payload no longer matches manifest.Files")
+	}
+	if _, err := os.Stat(filepath.Join(dir, sealFileName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("Reseal must not write a sidecar when it refuses")
+	}
+}
+
 func sealTestBundle(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

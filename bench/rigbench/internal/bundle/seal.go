@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -50,4 +51,32 @@ func readSeal(dir string) (SealSidecar, error) {
 		return s, err
 	}
 	return s, json.Unmarshal(b, &s)
+}
+
+// Reseal writes seal.json for a pre-sidecar bundle from the manifest's current
+// on-disk bytes, WITHOUT modifying manifest.json or any payload file. It refuses
+// unless every payload file still matches manifest.Files, so a tampered bundle
+// can never be quietly re-sealed. Idempotent.
+func Reseal(dir string) error {
+	m, err := Open(dir)
+	if err != nil {
+		return err
+	}
+	files, err := hashDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(files) != len(m.Files) {
+		return fmt.Errorf("reseal %s: file count changed (%d recorded, %d present) — refusing", dir, len(m.Files), len(files))
+	}
+	for name, want := range m.Files {
+		if files[name] != want {
+			return fmt.Errorf("reseal %s: %s hash mismatch — refusing to reseal tampered content", dir, name)
+		}
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, manifestName))
+	if err != nil {
+		return err
+	}
+	return writeSeal(dir, raw)
 }
