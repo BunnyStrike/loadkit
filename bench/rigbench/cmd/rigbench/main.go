@@ -41,6 +41,28 @@ func main() {
 	}
 	args := os.Args[1:]
 
+	if kp := os.Getenv("RIGBENCH_SIGNING_KEY"); kp != "" {
+		seed, err := os.ReadFile(kp)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench: read signing key:", err)
+			os.Exit(1)
+		}
+		priv, err := bundle.ParsePrivateKeyBase64(string(seed))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench:", err)
+			os.Exit(1)
+		}
+		bundle.SigningKey = priv
+	}
+	if pk := os.Getenv("RIGBENCH_TRUSTED_PUBKEY"); pk != "" {
+		pub, err := bundle.ParsePublicKeyBase64(pk)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench:", err)
+			os.Exit(1)
+		}
+		bundle.TrustedKey = pub
+	}
+
 	switch args[0] {
 	case "version":
 		fmt.Println(version.String())
@@ -53,7 +75,28 @@ func main() {
 			fmt.Fprintln(os.Stderr, "rigbench:", err)
 			os.Exit(1)
 		}
-		fmt.Printf("%s: intact\n", args[1])
+		s, _ := bundle.ReadSeal(args[1])
+		switch {
+		case s.Signature == nil:
+			fmt.Printf("%s: intact (unsigned)\n", args[1])
+		case bundle.TrustedKey != nil:
+			fp := "?"
+			if s.PublicKey != nil {
+				if pub, err := bundle.ParsePublicKeyBase64(*s.PublicKey); err == nil {
+					fp = bundle.Fingerprint(pub)
+				}
+			}
+			fmt.Printf("%s: intact (signed, verified %s)\n", args[1], fp)
+		default:
+			fp := "?"
+			if s.PublicKey != nil {
+				if pub, err := bundle.ParsePublicKeyBase64(*s.PublicKey); err == nil {
+					fp = bundle.Fingerprint(pub)
+				}
+			}
+			fmt.Fprintf(os.Stderr, "rigbench: WARNING %s is signed by %s but UNVERIFIED — set RIGBENCH_TRUSTED_PUBKEY to enforce\n", args[1], fp)
+			fmt.Printf("%s: intact (signed, unverified)\n", args[1])
+		}
 	case "reseal":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rigbench reseal <bundle-dir>")
@@ -70,6 +113,10 @@ func main() {
 		os.Exit(runInput(args[1:]))
 	case "import":
 		os.Exit(runImport(args[1:]))
+	case "keygen":
+		os.Exit(runKeygen(args[1:]))
+	case "sign":
+		os.Exit(runSign(args[1:]))
 	case "index":
 		os.Exit(runIndex(args[1:]))
 	case "push":
@@ -243,10 +290,20 @@ usage: rigbench <command>
 
 commands:
   version   print build identity
-  verify    check a sealed bundle against its recorded hashes
+  verify    check a sealed bundle against its recorded hashes; reports
+            whether it is unsigned, signed+verified, or signed+unverified
+            (enforced/verified only when $RIGBENCH_TRUSTED_PUBKEY is set)
   reseal    migrate a pre-sidecar bundle by generating seal.json from its
             current manifest.json bytes; refuses (writes nothing) if any
             payload file no longer matches manifest.Files
+  keygen    generate an Ed25519 signing keypair, writing the private key
+            (base64 seed) to --out (default ~/.rigbench/signing.key, 0600,
+            refuses to overwrite) and printing the public key to share as
+            $RIGBENCH_TRUSTED_PUBKEY
+  sign      sign an already-sealed bundle with a key from --key or
+            $RIGBENCH_SIGNING_KEY (see 'rigbench keygen'); every seal path
+            auto-signs when $RIGBENCH_SIGNING_KEY is set at startup, so
+            'sign' is mainly for signing bundles sealed before a key existed
   doctor    probe this machine and report what is available
             (--json emits the report as JSON to stdout, nothing else)
   input-selftest
