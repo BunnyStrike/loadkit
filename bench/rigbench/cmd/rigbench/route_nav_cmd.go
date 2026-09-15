@@ -12,8 +12,10 @@
 // carries no direct dependency on Steam, gamescopectl, the input-serve
 // socket, or Workers AI. runNav is the CLI shell: it parses flags, builds
 // the real navDeps (matching map_cmd.go's captureShot/sendInputSteps and
-// fixedroute_cmd.go's saveswap/cloudGuardFor/stopGame/verifySaveIsolation),
-// runs the session, and writes the transcript.
+// fixedroute_cmd.go's saveswap/cloudGuardFor/stopGame), runs the session,
+// and writes the transcript. It deliberately does NOT wire
+// fixedroute_cmd.go's verifySaveIsolation here — see the VerifyIsolation
+// comment in runNav below for why that check doesn't apply to this path.
 package main
 
 import (
@@ -149,10 +151,23 @@ flags:
 			_ = stopGame(*appid, *process)
 			return steam.Launch(*appid)
 		},
-		VerifyIsolation: func() error { return verifySaveIsolation(*saveDir, scratchDir) },
-		LoadWaitMs:      int(loadWait.Milliseconds()),
-		Now:             time.Now,
-		Wall:            *wallTimeout,
+		// VerifyIsolation is deliberately left nil (unset) here, not wired to
+		// verifySaveIsolation as fixed_route does. verifySaveIsolation treats ANY
+		// file in the live save dir not present in the baseline as evidence that
+		// Steam Cloud re-synced the operator's real saves in — that check is sound
+		// against fixed_route's curated baseline, which is expected to be static,
+		// but wrong here: scratchDir starts EMPTY, and a legitimate New-Game launch
+		// itself writes fresh profile/config files into the save dir, so this would
+		// false-positive-abort nearly every game. New-Game-nav save-safety instead
+		// rests entirely on gamerun.WithSaveGuard's backup->restore + cloud-disable
+		// (refuse-if-impossible) below. A cloud-resync-aware isolation check for the
+		// New-Game path (one that can tell "cloud re-synced a real save" apart from
+		// "the new game wrote its own fresh files") is a slice-3 item pending
+		// hardware validation. runNavSession already guards on d.VerifyIsolation
+		// != nil, so leaving this nil is handled cleanly with no loop/launch change.
+		LoadWaitMs: int(loadWait.Milliseconds()),
+		Now:        time.Now,
+		Wall:       *wallTimeout,
 		Goals: []navloop.SubGoal{
 			{Name: "G1", Target: vision.ClassMainMenu, StepBudget: 40, ConfidenceFloor: 0.7},
 			{Name: "G3", Target: vision.ClassGameplay, StepBudget: 60, ConfidenceFloor: 0.7},
@@ -165,19 +180,21 @@ flags:
 	tr := &navloop.Transcript{}
 	out := runNavSession(*appid, *planModel, d, tr)
 
-	sessionDir := filepath.Join(*outDir, fmt.Sprintf("%s-%d", *appid, time.Now().Unix()))
-	transcriptPath := filepath.Join(sessionDir, "session-transcript.json")
-	if err := tr.Save(transcriptPath); err != nil {
-		fmt.Fprintln(os.Stderr, "rigbench route nav: writing transcript:", err)
-		return 1
-	}
-
+	// Print the outcome before attempting tr.Save so an operator keeps
+	// visibility into what the session did even if the transcript write fails.
 	reasonSuffix := ""
 	if out.Reason != "" {
 		reasonSuffix = fmt.Sprintf(" — %s", out.Reason)
 	}
 	fmt.Printf("rigbench route nav: outcome: %s (%s)%s\n", out.Status, out.SubGoal, reasonSuffix)
 	fmt.Printf("rigbench route nav: neurons used: %d\n", budget.Used())
+
+	sessionDir := filepath.Join(*outDir, fmt.Sprintf("%s-%d", *appid, time.Now().Unix()))
+	transcriptPath := filepath.Join(sessionDir, "session-transcript.json")
+	if err := tr.Save(transcriptPath); err != nil {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: writing transcript:", err)
+		return 1
+	}
 
 	if out.Status != "reached" {
 		return 1

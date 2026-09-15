@@ -33,6 +33,12 @@ type Action struct {
 // (re-prompt), never sends garbage input.
 var ErrBadAction = errors.New("vision: planner returned an unknown action kind")
 
+// maxProposeWaitMs bounds a proposed wait action. RunSubGoal's d.Sleep(act.WaitMs)
+// runs mid-sub-goal, where the wall-clock isn't re-checked — a hallucinated
+// wait_ms (or a negative one) must not be able to sleep the loop for minutes
+// or days. A legitimate long load just re-grounds across several capped waits.
+const maxProposeWaitMs = 15000
+
 const proposeSchema = `{"type":"object","properties":{
 "kind":{"type":"string","enum":["press","wait","give_up"]},
 "token":{"type":"string"},"wait_ms":{"type":"integer"},
@@ -69,5 +75,11 @@ func (r *Reader) Propose(imagePNG []byte, transcript, goal string) (Action, int,
 	if kind != ActionPress && kind != ActionWait && kind != ActionGiveUp {
 		return Action{}, res.Neurons, fmt.Errorf("%w: %q", ErrBadAction, a.Kind)
 	}
-	return Action{Kind: kind, Token: a.Token, WaitMs: a.WaitMs, Reasoning: a.Reasoning, Prediction: a.Prediction, Confidence: a.Confidence}, res.Neurons, nil
+	waitMs := a.WaitMs
+	if waitMs < 0 {
+		waitMs = 0
+	} else if waitMs > maxProposeWaitMs {
+		waitMs = maxProposeWaitMs
+	}
+	return Action{Kind: kind, Token: a.Token, WaitMs: waitMs, Reasoning: a.Reasoning, Prediction: a.Prediction, Confidence: a.Confidence}, res.Neurons, nil
 }

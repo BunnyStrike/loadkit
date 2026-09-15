@@ -43,6 +43,28 @@ func TestProposeWaitAndGiveUp(t *testing.T) {
 	}
 }
 
+func TestProposeClampsWaitMs(t *testing.T) {
+	fHuge := &fakeRunner{res: &RunResult{ToolName: "propose_action", Neurons: 100,
+		Arguments: json.RawMessage(`{"kind":"wait","wait_ms":999999999,"reasoning":"loading","prediction":"gameplay","confidence":0.6}`)}}
+	a, _, err := (&Reader{R: fHuge, PlanModel: "m"}).Propose([]byte("x"), "", "g")
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	if a.WaitMs != maxProposeWaitMs {
+		t.Errorf("WaitMs = %d, want clamped to %d", a.WaitMs, maxProposeWaitMs)
+	}
+
+	fNeg := &fakeRunner{res: &RunResult{ToolName: "propose_action", Neurons: 100,
+		Arguments: json.RawMessage(`{"kind":"wait","wait_ms":-5000,"reasoning":"loading","prediction":"gameplay","confidence":0.6}`)}}
+	a, _, err = (&Reader{R: fNeg, PlanModel: "m"}).Propose([]byte("x"), "", "g")
+	if err != nil {
+		t.Fatalf("Propose: %v", err)
+	}
+	if a.WaitMs != 0 {
+		t.Errorf("WaitMs = %d, want clamped to 0", a.WaitMs)
+	}
+}
+
 func TestProposeUnknownKindIsError(t *testing.T) {
 	f := &fakeRunner{res: &RunResult{ToolName: "propose_action", Neurons: 50,
 		Arguments: json.RawMessage(`{"kind":"teleport","confidence":0.9}`)}}

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // ErrNoToolCall reports that the model answered without emitting a tool call
@@ -49,10 +50,15 @@ type Client struct {
 	baseURL string
 }
 
-// NewClient builds a Client. httpClient nil defaults to http.DefaultClient.
+// NewClient builds a Client. httpClient nil defaults to a client with a
+// 60s request timeout (not http.DefaultClient, which has none) — this is
+// the loop's only backstop against a stalled Workers AI call hanging
+// RunSubGoal forever, since the loop's step/neuron/recover budgets only
+// tick after a call returns and RunSession's wall-clock is only checked
+// between sub-goals.
 func NewClient(httpClient *http.Client, accountID, apiToken string) *Client {
 	if httpClient == nil {
-		httpClient = http.DefaultClient
+		httpClient = &http.Client{Timeout: 60 * time.Second}
 	}
 	return &Client{http: httpClient, account: accountID, token: apiToken, baseURL: defaultBaseURL}
 }
