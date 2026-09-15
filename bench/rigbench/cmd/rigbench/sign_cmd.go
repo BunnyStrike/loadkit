@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -30,6 +31,9 @@ func runKeygen(args []string) int {
 	if _, err := os.Stat(*out); err == nil {
 		fmt.Fprintf(os.Stderr, "rigbench: refusing to overwrite existing key %s\n", *out)
 		return 1
+	} else if !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(os.Stderr, "rigbench: checking %s: %v\n", *out, err)
+		return 1
 	}
 	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -49,6 +53,31 @@ func runKeygen(args []string) int {
 	fmt.Printf("private key written to %s (keep it secret)\n", *out)
 	fmt.Printf("public key (share as RIGBENCH_TRUSTED_PUBKEY): %s\n", pubB64)
 	return 0
+}
+
+// verifyStatus formats the status line for a bundle that already passed bundle.Verify.
+// When bundle.TrustedKey is set, the fingerprint shown is the TRUSTED key's (the key the
+// signature was checked against), never the sidecar's embedded, unauthenticated public_key —
+// bundle.Verify never consults SealSidecar.PublicKey, so printing that field's fingerprint in
+// the "verified" case would show an attacker-controlled value even though nothing was actually
+// authenticated against it.
+func verifyStatus(dir string) (line, warn string) {
+	s, _ := bundle.ReadSeal(dir)
+	switch {
+	case s.Signature == nil:
+		return fmt.Sprintf("%s: intact (unsigned)", dir), ""
+	case bundle.TrustedKey != nil:
+		return fmt.Sprintf("%s: intact (signed, verified %s)", dir, bundle.Fingerprint(bundle.TrustedKey)), ""
+	default:
+		fp := "?"
+		if s.PublicKey != nil {
+			if pub, err := bundle.ParsePublicKeyBase64(*s.PublicKey); err == nil {
+				fp = bundle.Fingerprint(pub)
+			}
+		}
+		return fmt.Sprintf("%s: intact (signed, unverified)", dir),
+			fmt.Sprintf("rigbench: WARNING %s is signed by %s but UNVERIFIED — set RIGBENCH_TRUSTED_PUBKEY to enforce", dir, fp)
+	}
 }
 
 // runSign signs an already-sealed bundle with the key from --key or $RIGBENCH_SIGNING_KEY.

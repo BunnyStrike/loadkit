@@ -41,26 +41,31 @@ func main() {
 	}
 	args := os.Args[1:]
 
-	if kp := os.Getenv("RIGBENCH_SIGNING_KEY"); kp != "" {
-		seed, err := os.ReadFile(kp)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "rigbench: read signing key:", err)
-			os.Exit(1)
+	// Skip loading keys for commands that don't consume them, so a malformed
+	// RIGBENCH_SIGNING_KEY/RIGBENCH_TRUSTED_PUBKEY can never lock an operator
+	// out of the very commands (keygen, version) needed to fix it.
+	if args[0] != "keygen" && args[0] != "version" {
+		if kp := os.Getenv("RIGBENCH_SIGNING_KEY"); kp != "" {
+			seed, err := os.ReadFile(kp)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "rigbench: read signing key:", err)
+				os.Exit(1)
+			}
+			priv, err := bundle.ParsePrivateKeyBase64(string(seed))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "rigbench:", err)
+				os.Exit(1)
+			}
+			bundle.SigningKey = priv
 		}
-		priv, err := bundle.ParsePrivateKeyBase64(string(seed))
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "rigbench:", err)
-			os.Exit(1)
+		if pk := os.Getenv("RIGBENCH_TRUSTED_PUBKEY"); pk != "" {
+			pub, err := bundle.ParsePublicKeyBase64(pk)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "rigbench:", err)
+				os.Exit(1)
+			}
+			bundle.TrustedKey = pub
 		}
-		bundle.SigningKey = priv
-	}
-	if pk := os.Getenv("RIGBENCH_TRUSTED_PUBKEY"); pk != "" {
-		pub, err := bundle.ParsePublicKeyBase64(pk)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "rigbench:", err)
-			os.Exit(1)
-		}
-		bundle.TrustedKey = pub
 	}
 
 	switch args[0] {
@@ -75,28 +80,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, "rigbench:", err)
 			os.Exit(1)
 		}
-		s, _ := bundle.ReadSeal(args[1])
-		switch {
-		case s.Signature == nil:
-			fmt.Printf("%s: intact (unsigned)\n", args[1])
-		case bundle.TrustedKey != nil:
-			fp := "?"
-			if s.PublicKey != nil {
-				if pub, err := bundle.ParsePublicKeyBase64(*s.PublicKey); err == nil {
-					fp = bundle.Fingerprint(pub)
-				}
-			}
-			fmt.Printf("%s: intact (signed, verified %s)\n", args[1], fp)
-		default:
-			fp := "?"
-			if s.PublicKey != nil {
-				if pub, err := bundle.ParsePublicKeyBase64(*s.PublicKey); err == nil {
-					fp = bundle.Fingerprint(pub)
-				}
-			}
-			fmt.Fprintf(os.Stderr, "rigbench: WARNING %s is signed by %s but UNVERIFIED — set RIGBENCH_TRUSTED_PUBKEY to enforce\n", args[1], fp)
-			fmt.Printf("%s: intact (signed, unverified)\n", args[1])
+		line, warn := verifyStatus(args[1])
+		if warn != "" {
+			fmt.Fprintln(os.Stderr, warn)
 		}
+		fmt.Println(line)
 	case "reseal":
 		if len(args) < 2 {
 			fmt.Fprintln(os.Stderr, "usage: rigbench reseal <bundle-dir>")
