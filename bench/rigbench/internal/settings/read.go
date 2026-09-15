@@ -1,7 +1,6 @@
 package settings
 
 import (
-	"bufio"
 	"os"
 	"strings"
 )
@@ -9,19 +8,19 @@ import (
 // ReadKeyValue parses a Key=Value config (the same shape WriteKeyValue
 // writes) into a map. The key is the text before the first '=' (trimmed);
 // the value is the text after it (trimmed). Lines with no '=' (section
-// headers, comments, blanks) are ignored. This is the read half of the
-// screen-vs-config cross-check: the mapper reads a setting off the screen,
-// then confirms it against the value this returns.
+// headers, comments, blanks) are ignored. Handles CRLF, lone CR, and LF
+// line endings. This is the read half of the screen-vs-config cross-check:
+// the mapper reads a setting off the screen, then confirms it against the
+// value this returns.
 func ReadKeyValue(path string) (map[string]string, error) {
-	f, err := os.Open(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	eol := detectEOL(raw)
+	lines := strings.Split(string(raw), eol)
 	out := map[string]string{}
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		line := sc.Text()
+	for _, line := range lines {
 		eq := strings.IndexByte(line, '=')
 		if eq < 0 {
 			continue
@@ -29,9 +28,6 @@ func ReadKeyValue(path string) (map[string]string, error) {
 		key := strings.TrimSpace(line[:eq])
 		val := strings.TrimSpace(line[eq+1:])
 		out[key] = val
-	}
-	if err := sc.Err(); err != nil {
-		return nil, err
 	}
 	return out, nil
 }
