@@ -3,7 +3,9 @@
 package bundle
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -76,6 +78,11 @@ func (w *Writer) Seal() (string, error) {
 	if err := writeSeal(w.dir, b); err != nil {
 		return "", err
 	}
+	if SigningKey != nil {
+		if err := Sign(w.dir, SigningKey); err != nil {
+			return "", err
+		}
+	}
 	return w.manifest.BundleHash, nil
 }
 
@@ -137,6 +144,16 @@ func Verify(dir string) error {
 	}
 	if sha256Hex(raw) != seal.ManifestSHA256 {
 		return fmt.Errorf("bundle %s: manifest hash mismatch", dir)
+	}
+
+	if seal.Signature != nil && TrustedKey != nil {
+		sig, err := base64.StdEncoding.DecodeString(*seal.Signature)
+		if err != nil {
+			return fmt.Errorf("bundle %s: bad signature encoding: %w", dir, err)
+		}
+		if !ed25519.Verify(TrustedKey, []byte(seal.ManifestSHA256), sig) {
+			return fmt.Errorf("bundle %s: signature verification failed", dir)
+		}
 	}
 	return nil
 }

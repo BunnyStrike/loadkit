@@ -72,3 +72,61 @@ func TestSignMissingSidecar(t *testing.T) {
 		t.Fatalf("want reseal error, got %v", err)
 	}
 }
+
+func TestVerifyEnforcesSignatureAgainstTrustedKey(t *testing.T) {
+	dir := sealTestBundle(t)
+	priv, _ := newTestKey(t)
+	if err := Sign(dir, priv); err != nil {
+		t.Fatal(err)
+	}
+	trusted := priv.Public().(ed25519.PublicKey)
+
+	// Correct trusted key → passes.
+	TrustedKey = trusted
+	t.Cleanup(func() { TrustedKey = nil })
+	if err := Verify(dir); err != nil {
+		t.Fatalf("Verify with correct trusted key: %v", err)
+	}
+
+	// Wrong trusted key → fails.
+	otherPriv, _ := newTestKey(t)
+	TrustedKey = otherPriv.Public().(ed25519.PublicKey)
+	err := Verify(dir)
+	if err == nil || !strings.Contains(err.Error(), "signature verification failed") {
+		t.Fatalf("want signature verification failed, got %v", err)
+	}
+
+	// No trusted key → not enforced (signature present but unverified).
+	TrustedKey = nil
+	if err := Verify(dir); err != nil {
+		t.Fatalf("Verify with no trusted key must not fail on a signature: %v", err)
+	}
+}
+
+func TestSealAutoSignsWhenKeyConfigured(t *testing.T) {
+	priv, _ := newTestKey(t)
+	SigningKey = priv
+	t.Cleanup(func() { SigningKey = nil })
+
+	dir := t.TempDir()
+	w, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.SetManifest(Manifest{RunID: "r1", DeviceID: "d1", PlatformID: "p1", Workload: "wl"})
+	if _, err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := ReadSeal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Signature == nil {
+		t.Fatal("Seal must auto-sign when SigningKey is set")
+	}
+	TrustedKey = priv.Public().(ed25519.PublicKey)
+	t.Cleanup(func() { TrustedKey = nil })
+	if err := Verify(dir); err != nil {
+		t.Fatalf("auto-signed bundle failed Verify with matching trusted key: %v", err)
+	}
+}
