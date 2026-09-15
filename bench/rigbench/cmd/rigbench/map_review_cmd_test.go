@@ -42,3 +42,33 @@ func TestReviewMapRejectLeavesUnresolved(t *testing.T) {
 		t.Error("map must not be trusted while a critical is unresolved")
 	}
 }
+
+func TestDecideFromLine(t *testing.T) {
+	const currentRead = "High"
+	cases := []struct {
+		name string
+		line string
+		want reviewDecision
+	}{
+		{"empty is a skip, not accept", "", reviewDecision{Confirm: false}},
+		{"whitespace-only is a skip", "   ", reviewDecision{Confirm: false}},
+		{"lowercase r rejects", "r", reviewDecision{Confirm: false}},
+		{"reject rejects", "reject", reviewDecision{Confirm: false}},
+		{"uppercase R rejects (not treated as a corrected value)", "R", reviewDecision{Confirm: false}},
+		{"uppercase REJECT rejects", "REJECT", reviewDecision{Confirm: false}},
+		{"lowercase s skips", "s", reviewDecision{Confirm: false}},
+		{"skip skips", "skip", reviewDecision{Confirm: false}},
+		{"lowercase y accepts the read", "y", reviewDecision{Value: currentRead, Confirm: true}},
+		{"uppercase Y accepts the read", "Y", reviewDecision{Value: currentRead, Confirm: true}},
+		{"yes accepts the read", "yes", reviewDecision{Value: currentRead, Confirm: true}},
+		{"a real typed value is a correction", "High", reviewDecision{Value: "High", Confirm: true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := decideFromLine(tc.line, currentRead)
+			if got != tc.want {
+				t.Errorf("decideFromLine(%q, %q) = %+v, want %+v", tc.line, currentRead, got, tc.want)
+			}
+		})
+	}
+}

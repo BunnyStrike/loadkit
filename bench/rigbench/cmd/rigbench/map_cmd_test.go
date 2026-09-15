@@ -98,6 +98,51 @@ func TestRunMapSessionAttendedConfirmPromotes(t *testing.T) {
 	}
 }
 
+// TestParseConfirmLineNeverAutoPromotesOnBlankOrFumble reproduces the final
+// review's finding on the attended inline-confirm path: a bare Enter used to
+// return an entry for EVERY critical setting on the page (defaulted to its
+// current read), silently promoting all of them to human_confirmed. It must
+// now leave every unanswered/blank/unrecognized setting out of the map
+// entirely, and only promote a setting the operator explicitly answered.
+func TestParseConfirmLineNeverAutoPromotesOnBlankOrFumble(t *testing.T) {
+	critical := []capmap.Setting{
+		{Name: "Frame Generation", Current: "On"},
+		{Name: "Upscaling", Current: "FSR3"},
+		{Name: "VSync", Current: "Off"},
+	}
+
+	t.Run("blank line promotes nothing", func(t *testing.T) {
+		out := parseConfirmLine("", critical)
+		if len(out) != 0 {
+			t.Errorf("blank line: got %v, want empty map (no auto-accept)", out)
+		}
+	})
+
+	t.Run("fewer fields than criticals leaves the rest unresolved", func(t *testing.T) {
+		out := parseConfirmLine("y", critical) // only answers setting 0
+		if len(out) != 1 || out[0] != "On" {
+			t.Errorf("got %v, want only index 0 = %q", out, "On")
+		}
+	})
+
+	t.Run("mixed y/reject/correction/fumble per field", func(t *testing.T) {
+		// y=accept, R=reject (case-insensitive, NOT a corrected value),
+		// FSR2=a real typed correction.
+		out := parseConfirmLine("y|R|FSR2", []capmap.Setting{
+			{Name: "Frame Generation", Current: "On"},
+			{Name: "VSync", Current: "Off"},
+			{Name: "Upscaling", Current: "FSR3"},
+		})
+		want := map[int]string{0: "On", 2: "FSR2"}
+		if len(out) != len(want) || out[0] != want[0] || out[2] != want[2] {
+			t.Errorf("got %v, want %v (index 1 rejected, left out)", out, want)
+		}
+		if _, ok := out[1]; ok {
+			t.Errorf("index 1 (R = reject) must not appear in the map, got %q", out[1])
+		}
+	})
+}
+
 // TestReadLineSharedChannelSurvivesATimedOutPrior reproduces the review
 // finding directly: a first prompt times out waiting for input, then a
 // second prompt reads from the SAME channel (as buildConfirmFunc's single

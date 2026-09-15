@@ -51,6 +51,38 @@ func reviewMap(g capmap.GameCapabilities, reviewer, now string, decide func(capm
 	return g
 }
 
+// decideFromLine is the pure line->decision logic shared by the review gate
+// (runMapReview) and, via the same rules, the attended inline-confirm
+// (buildConfirmFunc in map_cmd.go). It is deliberately conservative: this is
+// a trust checkpoint gating published numbers, so the default on anything
+// ambiguous is SAFE — leave the setting unresolved rather than promote it.
+//
+//   - An empty (or whitespace-only) line is a skip, NOT an accept. A bare
+//     Enter must never silently promote a critical setting.
+//   - "r", "reject", "s", "skip" (case-insensitive) are a skip too — an
+//     operator rejecting or skipping a setting should not need to match case.
+//   - "y" or "yes" (case-insensitive) is an explicit accept of the read value
+//     as-is.
+//   - Anything else is treated as a typed correction value, verbatim
+//     (trimmed). Because blank/reject/accept are all handled above, a
+//     non-reserved typed string is unambiguously a deliberate correction, not
+//     a fumble — so a stray "R" typo (uppercase) does NOT fall through to
+//     here; it is still caught by the case-insensitive reject match.
+func decideFromLine(line, currentRead string) reviewDecision {
+	trimmed := strings.TrimSpace(line)
+	switch {
+	case trimmed == "":
+		return reviewDecision{Confirm: false}
+	case strings.EqualFold(trimmed, "r"), strings.EqualFold(trimmed, "reject"),
+		strings.EqualFold(trimmed, "s"), strings.EqualFold(trimmed, "skip"):
+		return reviewDecision{Confirm: false}
+	case strings.EqualFold(trimmed, "y"), strings.EqualFold(trimmed, "yes"):
+		return reviewDecision{Value: currentRead, Confirm: true}
+	default:
+		return reviewDecision{Value: trimmed, Confirm: true}
+	}
+}
+
 // runMapReview parses `rigbench map review` flags, loads the capabilities
 // artifact at --file, walks its unresolved critical settings prompting the
 // operator on stdin for each, saves the result back to --file, and reports
@@ -93,21 +125,13 @@ flags:
 
 	scanner := bufio.NewScanner(os.Stdin)
 	decide := func(s capmap.Setting) reviewDecision {
-		fmt.Printf("%s [read=%s config=%s conf=%.2f menu=%s] — confirm value (enter to accept read, type to correct, 'r' to reject): ",
+		fmt.Printf("%s [read=%s config=%s conf=%.2f menu=%s] [y=accept read, r=reject/skip, or type a corrected value; Enter=skip]: ",
 			s.Name, s.Current, s.ConfigValue, s.Confidence, s.MenuPath)
 		if !scanner.Scan() {
 			// stdin closed/EOF: treat as a rejection rather than guessing.
 			return reviewDecision{Confirm: false}
 		}
-		line := strings.TrimSpace(scanner.Text())
-		switch {
-		case line == "":
-			return reviewDecision{Value: s.Current, Confirm: true}
-		case line == "r" || line == "reject":
-			return reviewDecision{Confirm: false}
-		default:
-			return reviewDecision{Value: line, Confirm: true}
-		}
+		return decideFromLine(scanner.Text(), s.Current)
 	}
 
 	g = reviewMap(g, *reviewer, time.Now().UTC().Format(time.RFC3339), decide)

@@ -234,7 +234,7 @@ func runMap(args []string) int {
 	appid := fs.String("appid", "", "Steam appid of the game being mapped (required)")
 	buildID := fs.String("build-id", "", "build id of the game being mapped (required)")
 	readModel := fs.String("read-model", "", "Workers AI model id for settings reads (required)")
-	classifyModel := fs.String("model", "", "Workers AI model id for screen classification (defaults to --read-model)")
+	classifyModel := fs.String("model", "", "Workers AI model id for screen classification — reserved for the slice-2 nav/OBSERVE screen-classification guard; NOT used yet (reads use --read-model)")
 	socketPath := fs.String("socket", defaultSocketPath, "unix domain socket of a running 'rigbench input serve'")
 	tabAdvance := fs.String("tab-advance", "btn:rb", "input step(s) sent between settings pages")
 	pages := fs.Int("pages", 8, "maximum settings pages to walk")
@@ -309,6 +309,10 @@ flags:
 	}
 
 	client := vision.NewClient(nil, accountID, apiToken)
+	// ClassifyModel is plumbed here but Classify() is never called in this
+	// walk (slice 1 assumes the operator has already parked the game on its
+	// graphics settings screen); wiring the slice-2 nav/OBSERVE
+	// screen-classification step lands later, not in this fix wave.
 	reader := &vision.Reader{R: client, ClassifyModel: *classifyModel, ReadModel: *readModel}
 
 	shotDir := "map-shots"
@@ -363,11 +367,12 @@ flags:
 }
 
 // captureShot takes a screenshot of the current display to shotDir via
-// gamescopectl and returns its path. This is the same capture mechanism
-// deviceDriver.Capture (gamerun_cmd.go) uses for dismiss-guard screenshots
-// during a route — factored out here so `map` and gamerun share one
-// gamescopectl-invocation-plus-settle-wait implementation instead of two
-// copies drifting apart.
+// gamescopectl and returns its path. It mirrors the same
+// gamescopectl-invocation-plus-settle-wait mechanism deviceDriver.Capture
+// (gamerun_cmd.go) uses for dismiss-guard screenshots during a route — a
+// deliberate small copy, not a shared implementation. gamerun_cmd.go keeps
+// its own inline Capture/Shoot; extracting a single shared implementation is
+// out of scope for this slice.
 func captureShot(shotDir, label string) (string, error) {
 	if err := os.MkdirAll(shotDir, 0o755); err != nil {
 		return "", err
@@ -432,6 +437,31 @@ func sendInputSteps(socketPath, steps string) error {
 // left the previous, timed-out goroutine still blocked on Scan(), so a later
 // page's reader raced it for the operator's next typed line (see the Task 7
 // review finding this fixes).
+// parseConfirmLine turns one operator-typed line (one '|'-separated field per
+// critical setting, in order) into the confirmed-value map buildConfirmFunc's
+// confirmFunc returns. Per-setting decisions reuse decideFromLine
+// (map_review_cmd.go) so this attended path and the `map review` gate share
+// the same safe posture: blank never promotes, reject is case-insensitive,
+// and only an explicit "y"/"yes" or a real typed value confirms a setting. A
+// setting whose field is missing (line has fewer fields than critical
+// settings), blank, or unrecognized is simply left out of the returned map —
+// escalate() (map_cmd.go) treats a missing index as needs_confirm, never as
+// a guessed accept.
+func parseConfirmLine(line string, critical []capmap.Setting) map[int]string {
+	out := map[int]string{}
+	fields := strings.Split(line, "|")
+	for i, s := range critical {
+		var field string
+		if i < len(fields) {
+			field = fields[i]
+		}
+		if d := decideFromLine(field, s.Current); d.Confirm {
+			out[i] = d.Value
+		}
+	}
+	return out
+}
+
 func buildConfirmFunc(unattended bool, timeout time.Duration) confirmFunc {
 	if unattended || !stdinIsTerminal() {
 		return nil
@@ -443,26 +473,15 @@ func buildConfirmFunc(unattended bool, timeout time.Duration) confirmFunc {
 			fmt.Printf("  evidence: %s\n", shot)
 		}
 		for i, s := range critical {
-			fmt.Printf("  [%d] %s (read: %q) - confirm value, or press Enter to accept as read: ", i, s.Name, s.Current)
+			fmt.Printf("  [%d] %s (read: %q) - y=accept read, r=reject/skip, or type a corrected value: ", i, s.Name, s.Current)
 		}
-		fmt.Printf("\nenter one line per setting above, in order, separated by '|' (blank line = accept all as read), within %s:\n", timeout)
+		fmt.Printf("\nenter one line per setting above, in order, separated by '|' (blank = skip that setting; nothing is promoted on a fumble), within %s:\n", timeout)
 
 		line, err := readLine(lines, timeout)
 		if err != nil {
 			return nil, err
 		}
-		out := map[int]string{}
-		fields := strings.Split(line, "|")
-		for i, s := range critical {
-			val := s.Current
-			if i < len(fields) {
-				if v := strings.TrimSpace(fields[i]); v != "" {
-					val = v
-				}
-			}
-			out[i] = val
-		}
-		return out, nil
+		return parseConfirmLine(line, critical), nil
 	}
 }
 
