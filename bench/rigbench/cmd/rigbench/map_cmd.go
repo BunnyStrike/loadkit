@@ -362,17 +362,6 @@ flags:
 	return 0
 }
 
-// runMapReview is a stub: `rigbench map review` is implemented by Task 8
-// (the operator review/promote-to-human_confirmed workflow over an
-// already-written capabilities artifact). It exists here only so `rigbench
-// map review ...` fails clearly instead of falling through to a plain
-// unrecognized-flag error, and so this package builds and dispatches ahead
-// of that task landing.
-func runMapReview(args []string) int {
-	fmt.Fprintln(os.Stderr, "rigbench map review: not implemented yet (implemented in a later task)")
-	return 2
-}
-
 // captureShot takes a screenshot of the current display to shotDir via
 // gamescopectl and returns its path. This is the same capture mechanism
 // deviceDriver.Capture (gamerun_cmd.go) uses for dismiss-guard screenshots
