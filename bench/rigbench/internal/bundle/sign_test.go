@@ -64,6 +64,13 @@ func TestSignPopulatesSidecarAndVerifies(t *testing.T) {
 	}
 }
 
+func TestSignRejectsShortKey(t *testing.T) {
+	dir := sealTestBundle(t)
+	if err := Sign(dir, ed25519.PrivateKey("short")); err == nil {
+		t.Fatal("expected error for malformed (wrong-length) private key, got nil")
+	}
+}
+
 func TestSignMissingSidecar(t *testing.T) {
 	dir := t.TempDir()
 	priv, _ := newTestKey(t)

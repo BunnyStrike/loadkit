@@ -43,8 +43,11 @@ func main() {
 
 	// Skip loading keys for commands that don't consume them, so a malformed
 	// RIGBENCH_SIGNING_KEY/RIGBENCH_TRUSTED_PUBKEY can never lock an operator
-	// out of the very commands (keygen, version) needed to fix it.
-	if args[0] != "keygen" && args[0] != "version" {
+	// out of the very commands (keygen, version) needed to fix it. "sign" is
+	// included too: it reads its own key via --key/$RIGBENCH_SIGNING_KEY inside
+	// runSign and never touches bundle.SigningKey, so a malformed env var here
+	// must not block a valid `rigbench sign --key <path>`.
+	if args[0] != "keygen" && args[0] != "version" && args[0] != "sign" {
 		if kp := os.Getenv("RIGBENCH_SIGNING_KEY"); kp != "" {
 			seed, err := os.ReadFile(kp)
 			if err != nil {

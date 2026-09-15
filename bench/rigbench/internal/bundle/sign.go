@@ -61,6 +61,9 @@ func Fingerprint(pub ed25519.PublicKey) string {
 // with priv and records the base64 signature + public key in seal.json. It never
 // touches manifest.json or payload bytes. Idempotent (re-sign overwrites).
 func Sign(dir string, priv ed25519.PrivateKey) error {
+	if len(priv) != ed25519.PrivateKeySize {
+		return fmt.Errorf("bundle: signing key must be %d bytes, got %d", ed25519.PrivateKeySize, len(priv))
+	}
 	s, err := readSeal(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {

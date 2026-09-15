@@ -65,7 +65,11 @@ func verifyStatus(dir string) (line, warn string) {
 	s, _ := bundle.ReadSeal(dir)
 	switch {
 	case s.Signature == nil:
-		return fmt.Sprintf("%s: intact (unsigned)", dir), ""
+		line = fmt.Sprintf("%s: intact (unsigned)", dir)
+		if bundle.TrustedKey != nil {
+			warn = fmt.Sprintf("rigbench: WARNING %s is UNSIGNED but a trusted key is configured — a signature may have been stripped", dir)
+		}
+		return line, warn
 	case bundle.TrustedKey != nil:
 		return fmt.Sprintf("%s: intact (signed, verified %s)", dir, bundle.Fingerprint(bundle.TrustedKey)), ""
 	default:

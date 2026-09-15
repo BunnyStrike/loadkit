@@ -55,6 +55,48 @@ func TestRunSignSignsBundle(t *testing.T) {
 	}
 }
 
+// TestVerifyStatusWarnsOnUnsignedWithTrustedKey proves the fix for the
+// signature-strip downgrade: an UNSIGNED bundle must still pass verify (exit
+// 0, same "intact (unsigned)" line) for corpus back-compat, but if a trusted
+// key IS configured, verifyStatus must also surface a non-empty warning —
+// an attacker who strips seal.json's signature+public_key fields off an
+// otherwise-signed bundle produces exactly this shape, and the operator
+// needs a signal that a signature may have been stripped.
+func TestVerifyStatusWarnsOnUnsignedWithTrustedKey(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := bundle.New(dir)
+	w.SetManifest(bundle.Manifest{RunID: "r1", DeviceID: "d1", PlatformID: "p1", Workload: "wl"})
+	if _, err := w.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	// Never signed: no TrustedKey configured → no warning, same line.
+	bundle.TrustedKey = nil
+	line, warn := verifyStatus(dir)
+	if warn != "" {
+		t.Fatalf("expected no warning with no trusted key configured, got %q", warn)
+	}
+	if line != dir+": intact (unsigned)" {
+		t.Fatalf("unexpected line: %q", line)
+	}
+
+	// A trusted key IS configured, but the bundle is still unsigned → warn
+	// non-empty, but the line (and thus the exit code path) is unchanged.
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle.TrustedKey = pub
+	t.Cleanup(func() { bundle.TrustedKey = nil })
+
+	line, warn = verifyStatus(dir)
+	if warn == "" {
+		t.Fatal("expected a non-empty warning when unsigned but a trusted key is configured")
+	}
+	if line != dir+": intact (unsigned)" {
+		t.Fatalf("unexpected line: %q", line)
+	}
+}
+
 // TestVerifyStatusUsesTrustedKeyNotEmbedded proves the fix for the "verify"
 // status line's security bug: bundle.Verify checks a signature against
 // bundle.TrustedKey and never consults the sidecar's embedded, unauthenticated
