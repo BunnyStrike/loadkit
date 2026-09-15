@@ -39,6 +39,7 @@ type Reader struct {
 	R             Runner
 	ClassifyModel string
 	ReadModel     string
+	PlanModel     string // planner model for Propose (nav loop); zero value fine when unused
 }
 
 const classifySchema = `{"type":"object","properties":{
