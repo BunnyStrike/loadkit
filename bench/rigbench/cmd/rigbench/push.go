@@ -32,6 +32,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bunnystrike/rigbench/internal/bundle"
 	"github.com/bunnystrike/rigbench/internal/couchrig"
 	"github.com/bunnystrike/rigbench/internal/device"
 	"github.com/bunnystrike/rigbench/internal/plan"
@@ -345,7 +346,7 @@ func runPush(args []string) {
 		fatal("no runner token: pass --token or set $%s", *tokenEnv)
 	}
 
-	resp, err := couchrig.Post(nil, *url, tok, payload)
+	resp, err := couchrig.Post(nil, *url, tok, payload, bundle.SigningKey)
 	if err != nil {
 		fatal(err.Error())
 	}

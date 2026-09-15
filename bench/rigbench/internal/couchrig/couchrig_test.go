@@ -1,6 +1,8 @@
 package couchrig
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -98,7 +100,7 @@ func TestPostSendsBearerAndReturnsResponse(t *testing.T) {
 		Platform:  Platform{OS: "steamos", Session: "gamescope"},
 		Manifests: []Manifest{{RunID: "r1", Workload: "w", BundleHash: "h1", Settings: Settings{Resolution: "1440p", Preset: "high", Upscaling: "none"}}},
 	}
-	resp, err := Post(srv.Client(), srv.URL, "rbk_secret", p)
+	resp, err := Post(srv.Client(), srv.URL, "rbk_secret", p, nil)
 	if err != nil {
 		t.Fatalf("Post: %v", err)
 	}
@@ -122,7 +124,7 @@ func TestPostNon2xxIsError(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":false,"error":"unauthorized"}`))
 	}))
 	defer srv.Close()
-	if _, err := Post(srv.Client(), srv.URL, "bad", Payload{}); err == nil {
+	if _, err := Post(srv.Client(), srv.URL, "bad", Payload{}, nil); err == nil {
 		t.Fatal("expected error on 401, got nil")
 	}
 }
@@ -215,5 +217,49 @@ func TestPlatformOmitsUnknownBuildAndBranch(t *testing.T) {
 		if strings.Contains(string(b), absent) {
 			t.Errorf("payload %s should omit %q entirely when unknown", b, absent)
 		}
+	}
+}
+
+func TestPostSignsBodyWhenKeyProvided(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotSig, gotBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Rigbench-Signature")
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+
+	if _, err := Post(srv.Client(), srv.URL, "rbk_secret", Payload{}, priv); err != nil {
+		t.Fatal(err)
+	}
+	if gotSig == "" {
+		t.Fatal("expected X-Rigbench-Signature header")
+	}
+	sig, err := base64.StdEncoding.DecodeString(gotSig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ed25519.Verify(pub, []byte(gotBody), sig) {
+		t.Fatal("signature does not verify over the exact request body")
+	}
+}
+
+func TestPostOmitsSignatureWhenNoKey(t *testing.T) {
+	var gotSig string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSig = r.Header.Get("X-Rigbench-Signature")
+		w.Write([]byte(`{"ok":true}`))
+	}))
+	defer srv.Close()
+	if _, err := Post(srv.Client(), srv.URL, "rbk_secret", Payload{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if gotSig != "" {
+		t.Fatalf("expected no signature header, got %q", gotSig)
 	}
 }

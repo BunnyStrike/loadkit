@@ -13,6 +13,8 @@ package couchrig
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -259,7 +261,13 @@ var fsrQualityTier = map[string]string{
 // Post uploads a payload to couchrig's ingest endpoint with a runner bearer
 // token. Returns the decoded response (written/skipped) on 2xx, or an error
 // carrying the status + body on anything else - a non-2xx is never swallowed.
-func Post(client *http.Client, url, token string, p Payload) (*Response, error) {
+//
+// signKey, when a valid ed25519 private key, signs the exact marshaled body
+// and carries the signature in X-Rigbench-Signature (base64-std) so couchrig
+// can verify the upload came from a runner holding the matching key. A nil or
+// short key sends no header - the upload stays unsigned rather than sending a
+// header that would fail verification.
+func Post(client *http.Client, url, token string, p Payload, signKey ed25519.PrivateKey) (*Response, error) {
 	body, err := json.Marshal(p)
 	if err != nil {
 		return nil, fmt.Errorf("couchrig: marshal payload: %w", err)
@@ -270,6 +278,10 @@ func Post(client *http.Client, url, token string, p Payload) (*Response, error) 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	if len(signKey) == ed25519.PrivateKeySize { // sign the exact body when a key is configured
+		sig := ed25519.Sign(signKey, body)
+		req.Header.Set("X-Rigbench-Signature", base64.StdEncoding.EncodeToString(sig))
+	}
 	if client == nil {
 		client = &http.Client{Timeout: 30 * time.Second}
 	}
