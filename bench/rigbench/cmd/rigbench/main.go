@@ -114,6 +114,8 @@ func main() {
 		runPush(args[1:])
 	case "gamerun":
 		os.Exit(runGamerun(args[1:]))
+	case "map":
+		os.Exit(runMap(args[1:]))
 	case "record":
 		os.Exit(runRecord(args[1:]))
 	case "suite":
@@ -325,6 +327,13 @@ commands:
             settings, launch, run the benchmark route N passes, import each
             result, next rung (requires 'rigbench input serve' running)
             (see 'rigbench gamerun --help')
+  map       walk a running game's settings pages, read every graphics/display
+            option via Workers AI vision, cross-check against the game's own
+            config, and write a capabilities artifact + discovery.json
+            (critical settings the config can't confirm are escalated to an
+            inline confirm, attended, or needs_confirm, unattended;
+            see 'rigbench map --help'); 'map review' resolves needs_confirm
+            settings against fresh evidence (see 'rigbench map review --help')
   suite run --suite <file>
             run a whole matrix (titles x presets x variants x passes) through
             gamerun and emit ONE canonical run record per run - failures,
