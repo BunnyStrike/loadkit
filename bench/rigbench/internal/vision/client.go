@@ -102,7 +102,7 @@ func (c *Client) Run(model string, imagePNG []byte, systemPrompt, userPrompt str
 		return nil, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("vision: workers-ai %s: HTTP %d: %s", model, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}

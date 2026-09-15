@@ -79,3 +79,22 @@ func TestRunNon2xxIsError(t *testing.T) {
 		t.Fatal("want error on 401, got nil")
 	}
 }
+
+func TestRunNeuronsFromUsageWhenPresent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(200)
+		_, _ = w.Write([]byte(`{"success":true,"result":{"tool_calls":[{"name":"classify_screen","arguments":{"class":"settings"}}],"usage":{"neurons":4200,"total_tokens":1234}}}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.Client(), "acct123", "cf_token").WithBaseURL(srv.URL)
+	tools := []Tool{{Name: "classify_screen", Description: "classify", Parameters: json.RawMessage(`{"type":"object"}`)}}
+	res, err := c.Run("@cf/google/gemma-4-26b-a4b-it", []byte("PNGDATA"), "sys", "user", tools)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Neurons != 4200 {
+		t.Errorf("Neurons = %d, want 4200 (reported neuron count)", res.Neurons)
+	}
+}
