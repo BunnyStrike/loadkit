@@ -22,9 +22,10 @@ const sealFileName = "seal.json"
 // SealSidecar pins the exact on-disk bytes of manifest.json. Signature is
 // reserved for HMAC signing (a later slice) and stays nil until then.
 type SealSidecar struct {
-	Schema         string  `json:"schema"`          // "seal/v1"
-	ManifestSHA256 string  `json:"manifest_sha256"` // hex sha256 of manifest.json's raw bytes
-	Signature      *string `json:"signature"`       // reserved for HMAC; nil for now
+	Schema         string  `json:"schema"`               // "seal/v1"
+	ManifestSHA256 string  `json:"manifest_sha256"`      // hex sha256 of manifest.json's raw bytes
+	Signature      *string `json:"signature"`            // base64 Ed25519 sig over manifest_sha256; nil = unsigned
+	PublicKey      *string `json:"public_key,omitempty"` // base64 signing pubkey (fingerprint/hint; NOT trust)
 }
 
 func sha256Hex(b []byte) string {
@@ -80,3 +81,7 @@ func Reseal(dir string) error {
 	}
 	return writeSeal(dir, raw)
 }
+
+// ReadSeal reads the sidecar (for callers outside the package, e.g. the CLI
+// status line). The error wraps os.ErrNotExist when seal.json is absent.
+func ReadSeal(dir string) (SealSidecar, error) { return readSeal(dir) }
