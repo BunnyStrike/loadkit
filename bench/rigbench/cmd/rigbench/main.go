@@ -116,6 +116,8 @@ func main() {
 		os.Exit(runGamerun(args[1:]))
 	case "map":
 		os.Exit(runMap(args[1:]))
+	case "route":
+		os.Exit(runRoute(args[1:]))
 	case "record":
 		os.Exit(runRecord(args[1:]))
 	case "suite":
@@ -334,6 +336,10 @@ commands:
             inline confirm, attended, or needs_confirm, unattended;
             see 'rigbench map --help'); 'map review' resolves needs_confirm
             settings against fresh evidence (see 'rigbench map review --help')
+  route nav drive the AI nav loop's observe→plan→act→verify engine to G1 (main
+            menu) then G3 (gameplay), inside the save guard, so the game is
+            never launched without the operator's real saves backed up first
+            (see 'rigbench route nav --help')
   suite run --suite <file>
             run a whole matrix (titles x presets x variants x passes) through
             gamerun and emit ONE canonical run record per run - failures,

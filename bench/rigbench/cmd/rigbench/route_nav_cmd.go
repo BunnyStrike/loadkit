@@ -1,0 +1,196 @@
+// This file backs `rigbench route nav`, the AI route-authoring nav-loop
+// orchestration command (slice 2). It wires internal/navloop's pure
+// observe→plan→act→verify engine to the real device hooks (gamescopectl
+// capture, the input-serve socket, Workers AI vision) and runs it for G1
+// (main menu) then G3 (gameplay) — see internal/navloop's own doc — INSIDE
+// the save guard, so the game is never launched without the operator's real
+// saves backed up first.
+//
+// runNavSession is the pure-ish core: everything it touches (launch,
+// isolation verification, the loop itself, the clock, the save guard) is a
+// field on navDeps, so the session driver is unit-tested with fakes and
+// carries no direct dependency on Steam, gamescopectl, the input-serve
+// socket, or Workers AI. runNav is the CLI shell: it parses flags, builds
+// the real navDeps (matching map_cmd.go's captureShot/sendInputSteps and
+// fixedroute_cmd.go's saveswap/cloudGuardFor/stopGame/verifySaveIsolation),
+// runs the session, and writes the transcript.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/bunnystrike/rigbench/internal/gamerun"
+	"github.com/bunnystrike/rigbench/internal/navloop"
+	"github.com/bunnystrike/rigbench/internal/saveswap"
+	"github.com/bunnystrike/rigbench/internal/steam"
+	"github.com/bunnystrike/rigbench/internal/vision"
+)
+
+// navDeps is everything runNavSession needs, as small seams so the session
+// driver is testable without Steam, gamescopectl, an input-serve socket, or
+// Workers AI.
+type navDeps struct {
+	LoopDeps        navloop.Deps
+	Launch          func() error
+	VerifyIsolation func() error
+	LoadWaitMs      int
+	Now             func() time.Time
+	Wall            time.Duration
+	Goals           []navloop.SubGoal
+	Guard           func(body func() error) error // wraps launch+loop in the save guard
+}
+
+// runNavSession is the device/network-free core: it runs the launch + nav loop
+// INSIDE the save guard so the game is never launched without the user's saves
+// backed up. Any guard/launch/verify failure is returned as an aborted Outcome.
+func runNavSession(game, planModel string, d navDeps, tr *navloop.Transcript) navloop.Outcome {
+	tr.Game = game
+	tr.PlanModel = planModel
+	var out navloop.Outcome
+	gerr := d.Guard(func() error {
+		if err := d.Launch(); err != nil {
+			out = navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("launch: %v", err)}
+			return nil // guard cleanup still runs; not a guard failure
+		}
+		d.LoopDeps.Sleep(d.LoadWaitMs)
+		if d.VerifyIsolation != nil {
+			if err := d.VerifyIsolation(); err != nil {
+				out = navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("save isolation: %v", err)}
+				return nil
+			}
+		}
+		out = navloop.RunSession(d.LoopDeps, d.Goals, d.Now, d.Wall, tr)
+		return nil
+	})
+	if gerr != nil {
+		return navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("save guard: %v", gerr)}
+	}
+	return out
+}
+
+// runNav parses `rigbench route nav` flags, wires the real navDeps (gamescopectl
+// capture, the input-serve socket, Workers AI vision, the save guard reusing
+// fixedroute_cmd.go's saveswap/cloudGuardFor/stopGame/verifySaveIsolation),
+// runs the session for G1 then G3, and writes the transcript.
+func runNav(args []string) int {
+	fs := flag.NewFlagSet("route nav", flag.ContinueOnError)
+	appid := fs.String("appid", "", "Steam appid of the game to navigate (required)")
+	saveDir := fs.String("save-dir", "", "the game's save directory to guard (required)")
+	socketPath := fs.String("socket", defaultSocketPath, "unix domain socket of a running 'rigbench input serve'")
+	planModel := fs.String("plan-model", "@cf/google/gemma-4-26b-a4b-it", "Workers AI model id for action proposals")
+	classifyModel := fs.String("classify-model", "@cf/google/gemma-4-26b-a4b-it", "Workers AI model id for screen classification")
+	neuronCap := fs.Int("neuron-cap", 20000, "per-session Workers AI neuron budget (<=0 = unlimited)")
+	wallTimeout := fs.Duration("wall-timeout", 20*time.Minute, "session wall-clock budget")
+	loadWait := fs.Duration("load-wait", 90*time.Second, "how long to wait after launch before the first capture")
+	steamOffline := fs.Bool("steam-offline", false, "operator affirms Steam is in Offline Mode (see cloudGuardFor)")
+	shotDir := fs.String("shot-dir", "nav-shots", "directory to write capture screenshots into")
+	outDir := fs.String("out", "nav-sessions", "directory to write the session transcript into")
+	process := fs.String("process", "", "process name to wait/kill on stop (see stopGame)")
+	fs.Usage = func() {
+		fmt.Fprintf(os.Stderr, `usage: rigbench route nav --appid ID --save-dir DIR [flags]
+
+Runs the AI nav loop's observe→plan→act→verify engine for G1 (main menu)
+then G3 (gameplay), inside the save guard, so the game is never launched
+without the operator's real saves backed up first.
+
+flags:
+`)
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *appid == "" || *saveDir == "" {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: --appid and --save-dir are required")
+		fs.Usage()
+		return 2
+	}
+
+	accountID := os.Getenv("CLOUDFLARE_ACCOUNT_ID")
+	apiToken := os.Getenv("CLOUDFLARE_API_TOKEN")
+	if accountID == "" || apiToken == "" {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN must both be set")
+		return 1
+	}
+
+	client := vision.NewClient(nil, accountID, apiToken)
+	reader := &vision.Reader{R: client, ClassifyModel: *classifyModel, PlanModel: *planModel}
+	budget := vision.NewBudget(*neuronCap)
+
+	scratchDir, err := os.MkdirTemp("", "rigbench-nav-scratch-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: creating scratch save dir:", err)
+		return 1
+	}
+	defer os.RemoveAll(scratchDir)
+
+	saves := saveswap.New(*saveDir)
+	cloud := cloudGuardFor(false, *steamOffline)
+
+	d := navDeps{
+		LoopDeps: navloop.Deps{
+			Capture:   func(label string) (string, error) { return captureShot(*shotDir, label) },
+			ReadImage: os.ReadFile,
+			Classify:  func(img []byte) (vision.Classification, int, error) { return reader.Classify(img) },
+			Propose: func(img []byte, transcript, goal string) (vision.Action, int, error) {
+				return reader.Propose(img, transcript, goal)
+			},
+			Send:          func(steps string) error { return sendInputSteps(*socketPath, steps) },
+			Sleep:         func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) },
+			Budget:        budget,
+			DismissTokens: []string{"btn:b", "key:esc"},
+			MaxStalls:     3,
+		},
+		Launch: func() error {
+			_ = stopGame(*appid, *process)
+			return steam.Launch(*appid)
+		},
+		VerifyIsolation: func() error { return verifySaveIsolation(*saveDir, scratchDir) },
+		LoadWaitMs:      int(loadWait.Milliseconds()),
+		Now:             time.Now,
+		Wall:            *wallTimeout,
+		Goals: []navloop.SubGoal{
+			{Name: "G1", Target: vision.ClassMainMenu, StepBudget: 40, ConfidenceFloor: 0.7},
+			{Name: "G3", Target: vision.ClassGameplay, StepBudget: 60, ConfidenceFloor: 0.7},
+		},
+		Guard: func(body func() error) error {
+			return gamerun.WithSaveGuard(saves, cloud, scratchDir, body)
+		},
+	}
+
+	tr := &navloop.Transcript{}
+	out := runNavSession(*appid, *planModel, d, tr)
+
+	sessionDir := filepath.Join(*outDir, fmt.Sprintf("%s-%d", *appid, time.Now().Unix()))
+	transcriptPath := filepath.Join(sessionDir, "session-transcript.json")
+	if err := tr.Save(transcriptPath); err != nil {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: writing transcript:", err)
+		return 1
+	}
+
+	reasonSuffix := ""
+	if out.Reason != "" {
+		reasonSuffix = fmt.Sprintf(" — %s", out.Reason)
+	}
+	fmt.Printf("rigbench route nav: outcome: %s (%s)%s\n", out.Status, out.SubGoal, reasonSuffix)
+	fmt.Printf("rigbench route nav: neurons used: %d\n", budget.Used())
+
+	if out.Status != "reached" {
+		return 1
+	}
+	return 0
+}
+
+// runRoute sub-dispatches `rigbench route <subcommand>`. Slices 3-5 add more
+// route subcommands alongside nav.
+func runRoute(args []string) int {
+	if len(args) > 0 && args[0] == "nav" {
+		return runNav(args[1:])
+	}
+	fmt.Fprintln(os.Stderr, "usage: rigbench route nav --appid ID --save-dir DIR [flags]")
+	return 2
+}

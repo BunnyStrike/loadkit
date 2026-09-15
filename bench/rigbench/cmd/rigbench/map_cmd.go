@@ -398,8 +398,14 @@ func captureShot(shotDir, label string) (string, error) {
 
 // sendInputSteps dials a running 'rigbench input serve' the same way
 // input_cmd.go's client does and sends one line of step syntax, returning an
-// error if the ack itself reports one.
+// error if the ack itself reports one. An empty steps string is refused
+// outright rather than sent as a blank line — the nav loop's planner can
+// propose a press action with an empty Token (see vision.Action), and
+// silently sending nothing would look like a successful input to the caller.
 func sendInputSteps(socketPath, steps string) error {
+	if steps == "" {
+		return fmt.Errorf("sendInputSteps: empty steps string")
+	}
 	conn, err := net.DialTimeout("unix", socketPath, dialTimeout)
 	if err != nil {
 		return fmt.Errorf("connect to %s: %w (is 'rigbench input serve' running?)", socketPath, err)
