@@ -33,11 +33,24 @@ Adds a cloud dependency + latency to something that works locally; a run couldn'
 site or internet is down (and the box already has network-stability issues); more attack surface.
 The cloud's job is durable storage + publishing + public submissions — not real-time device control.
 
-## HARD DEPENDENCY: signing
+## HARD DEPENDENCY: signing — SATISFIED for the operator-trusted path (2026-09-14)
 The moment results flow into a **shared** couchrig DB — and absolutely for public submissions —
 `bundle_hash` (a content hash) is insufficient: anyone can edit a manifest and recompute a matching
-hash. Needs **HMAC or signing** first, which changes the `Verify` interface. Already recorded in
-the spec (§B4) and FINDINGS.md. This gates any host-side trust of uploaded bundles.
+hash. Needs **HMAC or signing** first, which changes the `Verify` interface.
+
+**Done via Ed25519** (chosen over HMAC so the tool can be open-sourced and third parties can verify
+with only a public key). Two layers shipped:
+- **At-rest bundle signing** — `rigbench sign`/`keygen`, signature in the `seal.json` sidecar, verified
+  against a configured `RIGBENCH_TRUSTED_PUBKEY` (spec `docs/superpowers/specs/2026-09-14-rigbench-ed25519-signing-design.md`).
+- **Upload signing** — `rigbench push` signs the exact upload payload with the runner's key
+  (`X-Rigbench-Signature` header); couchrig's ingest verifies it against `Runners.signingPublicKey`
+  and rejects a key-registered runner's unsigned/invalid uploads (spec
+  `docs/superpowers/specs/2026-09-14-couchrig-verify-ingest-signature-design.md`). Go-sign ↔ Node-verify
+  interop proven.
+
+Enforcement is per-runner and opt-in: a runner with no registered key is grandfathered until the
+operator registers one. **Still open:** community/public submissions (multi-key trust tiers, rotation,
+revocation) and recomputing the aggregate from signed frametimes.
 
 ## Operator's "communicate through it" idea
 Beyond results upload, a host-mediated **control/status channel** (trigger a run, see fleet status
