@@ -97,6 +97,19 @@ func changed(c bool) string {
 	return "screen did NOT change"
 }
 
+// baseTurn constructs a base Turn with the common classification data;
+// callers set Action, Reasoning, Prediction, Note as needed.
+func baseTurn(goal SubGoal, shot string, cl vision.Classification, changedScreen bool, neurons int) Turn {
+	return Turn{
+		SubGoal:       goal.Name,
+		Shot:          shot,
+		Class:         string(cl.Class),
+		Confidence:    cl.Confidence,
+		ScreenChanged: changedScreen,
+		Neurons:       neurons,
+	}
+}
+
 // RunSubGoal drives one sub-goal to completion or abort, appending a Turn per
 // iteration to tr. It never returns a Go error — every failure is an Outcome —
 // so the session driver decides whether to continue.
@@ -121,6 +134,10 @@ func RunSubGoal(d Deps, goal SubGoal, tr *Transcript) Outcome {
 		}
 		cl, neurons, err := d.Classify(img)
 		if berr := d.Budget.Add(neurons); berr != nil {
+			changedScreen := prevClass != "" && cl.Class != prevClass
+			turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+			turn.Note = "neuron budget exceeded"
+			tr.Turns = append(tr.Turns, turn)
 			return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: "neuron budget exceeded"}
 		}
 		if err != nil {
@@ -130,48 +147,59 @@ func RunSubGoal(d Deps, goal SubGoal, tr *Transcript) Outcome {
 
 		// Reached?
 		if cl.Class == goal.Target && cl.Confidence >= goal.ConfidenceFloor {
-			tr.Turns = append(tr.Turns, Turn{SubGoal: goal.Name, Shot: shot, Class: string(cl.Class),
-				Confidence: cl.Confidence, ScreenChanged: changedScreen, Neurons: neurons, Note: "target reached"})
+			turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+			turn.Note = "target reached"
+			tr.Turns = append(tr.Turns, turn)
 			return Outcome{Status: "reached", SubGoal: goal.Name}
 		}
 
 		// RECOVER on a modal or repeated stall.
 		if cl.Class == vision.ClassModal || stalls > d.MaxStalls {
 			if recovers >= recoverCap {
-				tr.Turns = append(tr.Turns, Turn{SubGoal: goal.Name, Shot: shot, Class: string(cl.Class),
-					Confidence: cl.Confidence, ScreenChanged: changedScreen, Neurons: neurons, Note: "recover budget exhausted"})
+				turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+				turn.Note = "recover budget exhausted"
+				tr.Turns = append(tr.Turns, turn)
 				return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: "recover budget exhausted"}
 			}
 			token := ""
 			if len(d.DismissTokens) > 0 {
 				token = d.DismissTokens[recovers%len(d.DismissTokens)]
 				if err := d.Send(token); err != nil {
+					turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+					turn.Action = token
+					turn.Note = fmt.Sprintf("recover send: %v", err)
+					tr.Turns = append(tr.Turns, turn)
 					return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: fmt.Sprintf("recover send: %v", err)}
 				}
 			}
 			recovers++
 			stalls = 0
 			d.Sleep(500)
-			tr.Turns = append(tr.Turns, Turn{SubGoal: goal.Name, Shot: shot, Class: string(cl.Class),
-				Confidence: cl.Confidence, Action: token, ScreenChanged: changedScreen, Neurons: neurons, Note: "recover"})
+			turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+			turn.Action = token
+			turn.Note = "recover"
+			tr.Turns = append(tr.Turns, turn)
 			prevClass = cl.Class
 			continue
 		}
 
 		// Step budget guards the acted turns below.
 		if steps >= goal.StepBudget {
-			tr.Turns = append(tr.Turns, Turn{SubGoal: goal.Name, Shot: shot, Class: string(cl.Class),
-				Confidence: cl.Confidence, ScreenChanged: changedScreen, Neurons: neurons, Note: "step budget exhausted"})
+			turn := baseTurn(goal, shot, cl, changedScreen, neurons)
+			turn.Note = "step budget exhausted"
+			tr.Turns = append(tr.Turns, turn)
 			return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: "step budget exhausted"}
 		}
 
 		// Plan.
 		act, pneurons, perr := d.Propose(img, summarize(tr, 6), fmt.Sprintf("reach %s", goal.Target))
 		if berr := d.Budget.Add(pneurons); berr != nil {
+			turn := baseTurn(goal, shot, cl, changedScreen, neurons+pneurons)
+			turn.Note = "neuron budget exceeded"
+			tr.Turns = append(tr.Turns, turn)
 			return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: "neuron budget exceeded"}
 		}
-		turn := Turn{SubGoal: goal.Name, Shot: shot, Class: string(cl.Class), Confidence: cl.Confidence,
-			ScreenChanged: changedScreen, Neurons: neurons + pneurons}
+		turn := baseTurn(goal, shot, cl, changedScreen, neurons+pneurons)
 		if perr != nil {
 			// A bad/unparseable action is a stall, not a crash: re-observe.
 			if errors.Is(perr, vision.ErrBadAction) {
@@ -181,6 +209,7 @@ func RunSubGoal(d Deps, goal SubGoal, tr *Transcript) Outcome {
 				prevClass = cl.Class
 				continue
 			}
+			// Propose error: record it and abort.
 			turn.Note = fmt.Sprintf("propose error: %v", perr)
 			tr.Turns = append(tr.Turns, turn)
 			return Outcome{Status: "aborted", SubGoal: goal.Name, Reason: fmt.Sprintf("propose: %v", perr)}

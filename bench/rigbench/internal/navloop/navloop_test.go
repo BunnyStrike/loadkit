@@ -104,9 +104,19 @@ func TestRunSubGoalNeuronBudgetAborts(t *testing.T) {
 		actions: []vision.Action{{Kind: vision.ActionPress, Token: "btn:a", Prediction: "x"}},
 	}
 	// Budget 150 < first classify (100) + propose (200): trips mid-turn.
-	out := RunSubGoal(deps(s, 150), SubGoal{Name: "G1", Target: vision.ClassMainMenu, StepBudget: 99, ConfidenceFloor: 0.8}, &Transcript{})
+	tr := &Transcript{}
+	out := RunSubGoal(deps(s, 150), SubGoal{Name: "G1", Target: vision.ClassMainMenu, StepBudget: 99, ConfidenceFloor: 0.8}, tr)
 	if out.Status != "aborted" || out.Reason != "neuron budget exceeded" {
 		t.Fatalf("out = %+v, want aborted/neuron budget exceeded", out)
+	}
+	// Verify transcript records the abort: should have at least one turn with a note mentioning the budget.
+	if len(tr.Turns) == 0 {
+		t.Error("transcript should record a turn on budget abort")
+	} else {
+		lastTurn := tr.Turns[len(tr.Turns)-1]
+		if lastTurn.Note != "neuron budget exceeded" {
+			t.Errorf("last turn note = %q, want 'neuron budget exceeded'", lastTurn.Note)
+		}
 	}
 }
 
