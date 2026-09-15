@@ -1,0 +1,44 @@
+{
+  "profile": {
+    "aggregates": {
+      "metro-exodus": {
+        "fps_avg": 62.34,
+        "fps_1pct_low": 47.5,
+        "bundle_hashes": [
+          "h1",
+          "h2",
+          "h3"
+        ],
+        "valid": true
+      }
+    },
+    "rig_index": 123.4
+  },
+  "platform": {
+    "os": "steamos",
+    "steamos_version": "3.8.25",
+    "proton_version": "10.1000-105",
+    "mesa_version": "26.2.0-devel",
+    "steamos_build_id": "20260807.2",
+    "steamos_branch": "beta",
+    "gamescope_version": "3.16.4",
+    "mangohud_version": "0.8.1",
+    "session": "gamescope"
+  },
+  "manifests": [
+    {
+      "run_id": "run-1",
+      "workload": "metro-exodus",
+      "bundle_hash": "h1",
+      "steam_build_id": "4940658",
+      "capture_tool": "metro-exodus",
+      "capture_source": "benchmark",
+      "scene": "12_valley_benchmark",
+      "settings": {
+        "resolution": "1080p",
+        "preset": "Extreme",
+        "upscaling": "none"
+      }
+    }
+  ]
+}
