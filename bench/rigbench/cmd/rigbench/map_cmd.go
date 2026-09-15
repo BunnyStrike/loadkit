@@ -28,6 +28,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -40,12 +41,6 @@ import (
 	"github.com/bunnystrike/rigbench/internal/vision"
 	"gopkg.in/yaml.v3"
 )
-
-// mapPage is one captured+read settings screen.
-type mapPage struct {
-	shotPath string
-	reads    []vision.SettingRead
-}
 
 // confirmFunc prompts an operator to resolve this page's critical
 // non-confirmed settings in one batch and returns, per critical-setting
@@ -440,10 +435,19 @@ func sendInputSteps(socketPath, steps string) error {
 // TTY dep in this module's allowed dependency set, "interactive" is
 // detected the same way many stdlib-only CLIs do: stat stdin and check it is
 // a char device, which a redirected/piped stdin never is).
+//
+// Exactly one stdin-reading goroutine is started here, for the lifetime of
+// the returned confirmFunc, feeding a single shared channel via
+// startLineReader. Every page's prompt reads from that same channel through
+// readLine, instead of each call spawning its own reader: a per-call reader
+// left the previous, timed-out goroutine still blocked on Scan(), so a later
+// page's reader raced it for the operator's next typed line (see the Task 7
+// review finding this fixes).
 func buildConfirmFunc(unattended bool, timeout time.Duration) confirmFunc {
 	if unattended || !stdinIsTerminal() {
 		return nil
 	}
+	lines := startLineReader(os.Stdin)
 	return func(page int, crops []string, critical []capmap.Setting) (map[int]string, error) {
 		fmt.Printf("\n--- settings page %d: %d critical setting(s) need confirmation ---\n", page, len(critical))
 		for _, shot := range crops {
@@ -454,40 +458,60 @@ func buildConfirmFunc(unattended bool, timeout time.Duration) confirmFunc {
 		}
 		fmt.Printf("\nenter one line per setting above, in order, separated by '|' (blank line = accept all as read), within %s:\n", timeout)
 
-		lineCh := make(chan string, 1)
-		errCh := make(chan error, 1)
-		go func() {
-			sc := bufio.NewScanner(os.Stdin)
-			if sc.Scan() {
-				lineCh <- sc.Text()
-				return
-			}
-			if err := sc.Err(); err != nil {
-				errCh <- err
-				return
-			}
-			errCh <- fmt.Errorf("stdin closed")
-		}()
-
-		select {
-		case line := <-lineCh:
-			out := map[int]string{}
-			fields := strings.Split(line, "|")
-			for i, s := range critical {
-				val := s.Current
-				if i < len(fields) {
-					if v := strings.TrimSpace(fields[i]); v != "" {
-						val = v
-					}
-				}
-				out[i] = val
-			}
-			return out, nil
-		case err := <-errCh:
+		line, err := readLine(lines, timeout)
+		if err != nil {
 			return nil, err
-		case <-time.After(timeout):
-			return nil, fmt.Errorf("confirm prompt timed out after %s", timeout)
 		}
+		out := map[int]string{}
+		fields := strings.Split(line, "|")
+		for i, s := range critical {
+			val := s.Current
+			if i < len(fields) {
+				if v := strings.TrimSpace(fields[i]); v != "" {
+					val = v
+				}
+			}
+			out[i] = val
+		}
+		return out, nil
+	}
+}
+
+// startLineReader starts ONE long-lived goroutine that scans lines from r
+// and sends each on the returned channel, closing it when r hits EOF or a
+// scan error. Callers that need timeout-bounded reads (readLine) must share
+// this single channel across every read rather than starting a new reader
+// per read — a timed-out read otherwise leaves a stale goroutine blocked on
+// r.Read/Scan that keeps consuming from r, racing any later reader for the
+// next input.
+func startLineReader(r io.Reader) <-chan string {
+	lines := make(chan string, 1)
+	go func() {
+		defer close(lines)
+		sc := bufio.NewScanner(r)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+	}()
+	return lines
+}
+
+// readLine waits for the next line on a channel produced by startLineReader,
+// or reports a timeout. It never starts its own reader, so calling it
+// repeatedly against the same channel (once per settings page, say) is safe:
+// there is only ever the one goroutine startLineReader started competing for
+// input, and each readLine call consumes the next line already queued or
+// still to arrive on that shared channel — never a duplicate, independently
+// raced read of the underlying source.
+func readLine(lines <-chan string, timeout time.Duration) (string, error) {
+	select {
+	case line, ok := <-lines:
+		if !ok {
+			return "", fmt.Errorf("stdin closed")
+		}
+		return line, nil
+	case <-time.After(timeout):
+		return "", fmt.Errorf("confirm prompt timed out after %s", timeout)
 	}
 }
 

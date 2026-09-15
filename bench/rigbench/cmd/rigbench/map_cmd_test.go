@@ -1,7 +1,10 @@
 package main
 
 import (
+	"fmt"
+	"io"
 	"testing"
+	"time"
 
 	"github.com/bunnystrike/rigbench/internal/capmap"
 	"github.com/bunnystrike/rigbench/internal/vision"
@@ -92,5 +95,71 @@ func TestRunMapSessionAttendedConfirmPromotes(t *testing.T) {
 	}
 	if !g.Trusted() {
 		t.Error("all critical human_confirmed → Trusted() must be true")
+	}
+}
+
+// TestReadLineSharedChannelSurvivesATimedOutPrior reproduces the review
+// finding directly: a first prompt times out waiting for input, then a
+// second prompt reads from the SAME channel (as buildConfirmFunc's single
+// startLineReader wires it) and must receive the operator's next line —
+// proving the timed-out read left no stray reader competing for that line.
+// Under the old per-call-goroutine design this scenario had two goroutines
+// racing pr's data; here readLine never starts a reader itself, so there is
+// only ever the one goroutine startLineReader started.
+func TestReadLineSharedChannelSurvivesATimedOutPrior(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	lines := startLineReader(pr)
+
+	// Page 1: nothing typed before its short deadline -> times out, and must
+	// NOT consume the line written afterward for page 2.
+	if _, err := readLine(lines, 20*time.Millisecond); err == nil {
+		t.Fatal("page 1: expected a timeout error, got nil")
+	}
+
+	// Operator now types a line, meant for page 2.
+	go func() { fmt.Fprintln(pw, "answer-for-page-2") }()
+
+	// Page 2 reads from the same shared channel and must get that line, not
+	// time out and not receive anything left over from page 1 (there was
+	// nothing to leave over: one reader, one line, one recipient).
+	line, err := readLine(lines, time.Second)
+	if err != nil {
+		t.Fatalf("page 2: unexpected error: %v", err)
+	}
+	if line != "answer-for-page-2" {
+		t.Fatalf("page 2: got %q, want %q", line, "answer-for-page-2")
+	}
+}
+
+// TestReadLineSharedChannelPreservesOrder feeds two answers in sequence
+// through one startLineReader and asserts each readLine call gets the
+// answer meant for it, in order — the shared channel is what guarantees a
+// later page's confirm reads the line typed for IT rather than one a
+// still-running earlier reader grabbed first.
+func TestReadLineSharedChannelPreservesOrder(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	lines := startLineReader(pr)
+
+	go func() {
+		fmt.Fprintln(pw, "first")
+		fmt.Fprintln(pw, "second")
+	}()
+
+	first, err := readLine(lines, time.Second)
+	if err != nil {
+		t.Fatalf("first read: %v", err)
+	}
+	if first != "first" {
+		t.Fatalf("first read = %q, want %q", first, "first")
+	}
+
+	second, err := readLine(lines, time.Second)
+	if err != nil {
+		t.Fatalf("second read: %v", err)
+	}
+	if second != "second" {
+		t.Fatalf("second read = %q, want %q", second, "second")
 	}
 }
