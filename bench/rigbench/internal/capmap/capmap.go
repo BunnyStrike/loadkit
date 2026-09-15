@@ -8,6 +8,7 @@ package capmap
 
 import (
 	"os"
+	"regexp"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -53,17 +54,24 @@ type GameCapabilities struct {
 var criticalKeywords = []string{
 	"frame generation", "frame gen", "framegen",
 	"upscal", "dlss", "fsr", "xess", "super resolution",
-	"resolution",
 	"vsync", "v-sync", "frame rate limit", "frame limit", "frame cap", "fps limit",
 }
+
+// resolutionMatcher matches "resolution" as a whole word (bounded by word boundaries).
+var resolutionMatcher = regexp.MustCompile(`\bresolution\b`)
 
 // IsCritical reports whether a setting name is honesty-critical.
 func IsCritical(name string) bool {
 	n := strings.ToLower(name)
+	// Check substring keywords
 	for _, k := range criticalKeywords {
 		if strings.Contains(n, k) {
 			return true
 		}
+	}
+	// Check "resolution" as a whole word only
+	if resolutionMatcher.MatchString(n) {
+		return true
 	}
 	return false
 }

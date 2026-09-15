@@ -20,6 +20,23 @@ func TestIsCriticalMatchesHonestySet(t *testing.T) {
 	}
 }
 
+func TestIsCriticalResolutionWholeWordMatch(t *testing.T) {
+	// "resolution" as a whole word should match
+	wholeCrit := []string{"Resolution", "Render Resolution", "FullScreen Resolution 30bpp", "Resolution Scale"}
+	for _, n := range wholeCrit {
+		if !IsCritical(n) {
+			t.Errorf("IsCritical(%q) = false, want true (should match 'resolution' as whole word)", n)
+		}
+	}
+	// "resolution" only as a substring in a longer word should NOT match
+	notCrit := []string{"Resolutionary Mode"}
+	for _, n := range notCrit {
+		if IsCritical(n) {
+			t.Errorf("IsCritical(%q) = true, want false ('resolution' is only a substring, not a whole word)", n)
+		}
+	}
+}
+
 func TestTrustedRequiresCriticalConfirmed(t *testing.T) {
 	g := GameCapabilities{Settings: []Setting{
 		{Name: "Texture Quality", Critical: false, Status: StatusUnverified},
