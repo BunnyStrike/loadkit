@@ -8,7 +8,7 @@ import (
 	"github.com/bunnystrike/rigbench/internal/route"
 )
 
-var noiseMarkers = []string{"recover", "stall", "bad action", "unexpected", "budget", "target reached"}
+var noiseMarkers = []string{"recover", "stall", "bad action", "unexpected", "budget", "target reached", "send error"}
 
 // isNoiseNote reports whether a turn's note marks it as a non-progress turn
 // (stall/recover/bad-action/budget/reached) that must not become a route step.

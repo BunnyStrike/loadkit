@@ -44,3 +44,29 @@ func TestDistillBuildsMinimalRoute(t *testing.T) {
 		}
 	}
 }
+
+func TestDistillDropsSendErrorTurns(t *testing.T) {
+	tr := navloop.Transcript{
+		Game: "demo",
+		Turns: []navloop.Turn{
+			{SubGoal: "G1", Action: "btn:a", Note: "first step"},
+			{SubGoal: "G1", Action: "btn:x", Note: "send error: connection failed"}, // send error -> dropped
+			{SubGoal: "G1", Action: "btn:b", Note: "recovery"},
+		},
+	}
+	rt := Distill(tr, []string{}, "demo-scene", 60)
+	got := []string{}
+	for _, s := range rt.Steps {
+		got = append(got, s.Token)
+	}
+	// btn:x should not appear in the route
+	for _, token := range got {
+		if token == "btn:x" {
+			t.Fatalf("distill included btn:x from send-error turn; got steps %v", got)
+		}
+	}
+	// The route should have btn:a and btn:b
+	if len(got) < 2 {
+		t.Fatalf("distill dropped too many turns; got steps %v", got)
+	}
+}

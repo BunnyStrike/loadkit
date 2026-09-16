@@ -37,10 +37,16 @@ func TestEmitCandidateWritesParseableRouteAndRecipe(t *testing.T) {
 	if _, _, err := route.SingleCapture(rt.Steps); err != nil {
 		t.Errorf("emitted route has no single capture: %v", err)
 	}
-	// The provenance header is present.
+	// The provenance header is present and comes before name:.
 	b, _ := os.ReadFile(filepath.Join(dir, "demo-fixed.route.yaml"))
-	if !strings.Contains(string(b), "AI-DISCOVERED CANDIDATE") {
+	body := string(b)
+	if !strings.Contains(body, "AI-DISCOVERED CANDIDATE") {
 		t.Error("route.yaml missing AI-DISCOVERED provenance header")
+	}
+	headerIdx := strings.Index(body, "AI-DISCOVERED CANDIDATE")
+	nameIdx := strings.Index(body, "name:")
+	if headerIdx == -1 || nameIdx == -1 || headerIdx >= nameIdx {
+		t.Error("route.yaml header must appear before name:")
 	}
 	// recipe parses as kind: fixed_route with the checkpoint wired.
 	recipes, err := gamerecipe.Load(dir)

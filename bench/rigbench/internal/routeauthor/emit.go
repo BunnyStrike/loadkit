@@ -101,10 +101,10 @@ func EmitCandidate(o EmitOptions) error {
 // route.Step.UnmarshalYAML parses ({expect, on_fail, retries}).
 func routeYAML(o EmitOptions) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "name: %s\n", o.Route.Name)
 	fmt.Fprintf(&b, "# AI-DISCOVERED CANDIDATE — NOT reviewed, NOT sealed. Model %s, %s.\n", o.Model, o.CapturedAt)
 	fmt.Fprintf(&b, "# Verdict: %s. Reproducibility: %s. Discovery confidence: %.2f.\n", o.Verdict, o.Reproducibility, o.Confidence)
 	b.WriteString("# Human MUST verify: scene is GPU-bound (not cap-bound), checkpoint is scene-unique, no RNG in view.\n")
+	fmt.Fprintf(&b, "name: %s\n", o.Route.Name)
 	b.WriteString("steps:\n")
 	for _, s := range o.Route.Steps {
 		if name, ok := route.IsExpect(s.Token); ok && (len(s.OnFail) > 0 || s.Retries > 0) {
