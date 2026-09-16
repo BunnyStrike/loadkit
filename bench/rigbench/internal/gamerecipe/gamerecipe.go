@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -262,6 +263,16 @@ func Load(dir string) (map[string]GameRecipe, error) {
 	}
 	out := map[string]GameRecipe{}
 	for _, p := range paths {
+		// A candidate dir (internal/routeauthor.EmitCandidate) colocates a
+		// *-fixed.route.yaml beside the recipe *.yaml it wires to, so the
+		// *.yaml glob above also matches route files there; skip them
+		// explicitly rather than misparsing them as a (non-)recipe. Real
+		// recipe files never use this suffix — route.LoadDir already reads
+		// *.route.yaml as the route package's own, disjoint naming
+		// convention.
+		if strings.HasSuffix(p, ".route.yaml") {
+			continue
+		}
 		b, err := os.ReadFile(p)
 		if err != nil {
 			return nil, err

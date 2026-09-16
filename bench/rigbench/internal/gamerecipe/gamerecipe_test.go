@@ -446,3 +446,61 @@ platforms:
 		t.Fatal("Load accepted normalize_to: contents (typo of 'content'); want error")
 	}
 }
+
+// TestLoadSkipsRouteYamlFiles proves Load skips *-fixed.route.yaml files
+// (AI-candidate routes colocated with recipes) and only loads *.yaml recipe files.
+func TestLoadSkipsRouteYamlFiles(t *testing.T) {
+	dir := t.TempDir()
+	// Write a valid recipe
+	writeRecipe(t, dir, "demo.yaml", `
+id: demo
+appid: "1"
+kind: fixed_route
+platforms:
+  linux:
+    route: demo-fixed
+`)
+	// Write a route file beside it (should be skipped, not parsed as a recipe)
+	routeContent := `
+name: demo-fixed
+steps:
+  - btn:a
+  - capture:60
+`
+	if err := os.WriteFile(filepath.Join(dir, "demo-fixed.route.yaml"), []byte(routeContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	// Should load "demo" and not error on the colocated route file
+	if _, ok := rs["demo"]; !ok {
+		t.Fatal("Load did not load demo recipe")
+	}
+	if len(rs) != 1 {
+		t.Fatalf("Load loaded %d recipes, want 1; got %v", len(rs), rs)
+	}
+}
+
+// TestLoadEmptyDirWithOnlyRouteFiles proves Load returns empty map (non-error)
+// when dir contains only .route.yaml files and no *.yaml recipe files.
+func TestLoadEmptyDirWithOnlyRouteFiles(t *testing.T) {
+	dir := t.TempDir()
+	// Write only a route file (should be skipped)
+	routeContent := `
+name: foo-fixed
+steps:
+  - btn:a
+`
+	if err := os.WriteFile(filepath.Join(dir, "foo-fixed.route.yaml"), []byte(routeContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rs, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(rs) != 0 {
+		t.Fatalf("Load returned %d recipes, want 0; got %v", len(rs), rs)
+	}
+}
