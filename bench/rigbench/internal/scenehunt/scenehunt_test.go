@@ -38,18 +38,18 @@ func (s *sceneScript) sample(windowMs int) (capbound.Sample, error) {
 
 func deps(s *sceneScript) Deps {
 	return Deps{
-		Capture:      func(l string) (string, error) { return l + ".png", nil },
-		ReadImage:    func(p string) ([]byte, error) { return []byte(p), nil },
-		ProposeScene: s.propose,
-		Send:         func(steps string) error { s.sent = append(s.sent, steps); return nil },
-		Sleep:        func(ms int) {},
-		Sample:       s.sample,
-		Budget:       vision.NewBudget(20000),
-		CapConfig:    capbound.DefaultConfig(60),
-		PerturbToken: "axis:rx:0.7:500",
+		Capture:        func(l string) (string, error) { return l + ".png", nil },
+		ReadImage:      func(p string) ([]byte, error) { return []byte(p), nil },
+		ProposeScene:   s.propose,
+		Send:           func(steps string) error { s.sent = append(s.sent, steps); return nil },
+		Sleep:          func(ms int) {},
+		Sample:         s.sample,
+		Budget:         vision.NewBudget(20000),
+		CapConfig:      capbound.DefaultConfig(60),
+		PerturbToken:   "axis:rx:0.7:500",
 		SampleWindowMs: 4000,
-		StepBudget:   20,
-		MaxCandidates: 5,
+		StepBudget:     20,
+		MaxCandidates:  5,
 	}
 }
 
@@ -120,4 +120,44 @@ func TestHuntStepBudgetAborts(t *testing.T) {
 	if out.Status != "aborted" || out.Reason != "step budget exhausted" {
 		t.Fatalf("out = %+v, want aborted/step budget exhausted", out)
 	}
+}
+
+func TestHuntUnexpectedKindStalls(t *testing.T) {
+	s := &sceneScript{
+		// Return an unexpected kind (from nav vocabulary, not scene vocabulary) that should stall.
+		actions: []vision.Action{{Kind: "press", Reasoning: "oops"}},
+		base:    []capbound.Sample{{FPSAvg: 60, GPULoadMean: 50}},
+		pert:    []capbound.Sample{{FPSAvg: 60, GPULoadMean: 50}},
+	}
+	d := deps(s)
+	d.StepBudget = 3
+	tr := &navloop.Transcript{}
+	_, out := Hunt(d, tr)
+	// The unexpected kind should stall (burn steps) until step budget is exhausted.
+	if out.Status != "aborted" || out.Reason != "step budget exhausted" {
+		t.Fatalf("out = %+v, want aborted/step budget exhausted", out)
+	}
+	// Verify at least one turn was recorded with the unexpected-kind note (before budget exhaustion).
+	if len(tr.Turns) == 0 {
+		t.Fatalf("expected at least one turn recorded, got %d", len(tr.Turns))
+	}
+	var foundUnexpectedKind bool
+	for _, turn := range tr.Turns {
+		if contains(turn.Note, "unexpected action kind") {
+			foundUnexpectedKind = true
+			break
+		}
+	}
+	if !foundUnexpectedKind {
+		t.Errorf("no turn with 'unexpected action kind' note found; turns: %+v", tr.Turns)
+	}
+}
+
+func contains(s, substr string) bool {
+	for i := 0; i < len(s)-len(substr)+1; i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
 }

@@ -132,6 +132,12 @@ func Hunt(d Deps, tr *navloop.Transcript) (*SceneCandidate, navloop.Outcome) {
 				return best, navloop.Outcome{Status: "aborted", SubGoal: "G4", Reason: "candidate budget exhausted without a GPU-bound vantage"}
 			}
 			steps++
+
+		default:
+			// Unexpected action kind is a stall: re-observe (bounded by StepBudget).
+			turn.Note = fmt.Sprintf("unexpected action kind %q; re-observing", act.Kind)
+			tr.Turns = append(tr.Turns, turn)
+			steps++
 		}
 	}
 }
