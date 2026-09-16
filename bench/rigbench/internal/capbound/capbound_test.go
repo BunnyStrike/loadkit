@@ -60,3 +60,30 @@ func TestClassifyInconclusiveNotDemanding(t *testing.T) {
 		t.Fatalf("got %s (%v), want inconclusive", v.Class, v.Reasons)
 	}
 }
+
+func TestClassifyGPUBoundCapPrecedenceWhenPerturbResponds(t *testing.T) {
+	// Critical precedence: a genuinely GPU-bound scene that sits at a cap value
+	// and has a cap signal, but responds to perturbation. The perturbation response
+	// must override the cap signal and return gpu_bound, not cap_bound.
+	// This locks in that !perturbResponds clause ordering in the cap_bound path.
+	base := Sample{FPSAvg: 60.0, FPS1PctLow: 59.8, GPULoadMean: 99, GPULoadMax: 100, FrameCapHz: hz(60), Frames: 600}
+	perturbed := &Sample{FPSAvg: 55.0, FPS1PctLow: 54.5, GPULoadMean: 99}
+	v := Classify(base, perturbed, DefaultConfig(60))
+	if v.Class != ClassGPUBound {
+		t.Fatalf("got %s (%v), want gpu_bound (perturbation overrides cap signal)", v.Class, v.Reasons)
+	}
+	if v.Confidence < 0.9 {
+		t.Errorf("confidence %.2f: perturbation response under demanding load should be >= 0.9", v.Confidence)
+	}
+}
+
+func TestClassifyNoFPSPanicDivByZero(t *testing.T) {
+	// Guard against div-by-zero: when base.FPSAvg is 0, perturbResponds short-circuits
+	// and no panic occurs. Classify should return a valid Verdict with a non-empty Class.
+	base := Sample{FPSAvg: 0, GPULoadMean: 50, FrameCapHz: nil, Frames: 0}
+	perturbed := &Sample{FPSAvg: 0, GPULoadMean: 50}
+	v := Classify(base, perturbed, DefaultConfig(60))
+	if v.Class == "" {
+		t.Fatalf("got empty Class, want a valid classification (no panic)")
+	}
+}
