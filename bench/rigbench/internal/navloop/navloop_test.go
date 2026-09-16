@@ -30,15 +30,15 @@ func (s *scripted) propose(img []byte, tr, goal string) (vision.Action, int, err
 
 func deps(s *scripted, budget int) Deps {
 	return Deps{
-		Capture:   func(label string) (string, error) { return label + ".png", nil },
-		ReadImage: func(p string) ([]byte, error) { return []byte(p), nil },
-		Classify:  s.classify,
-		Propose:   s.propose,
-		Send:      func(steps string) error { s.sent = append(s.sent, steps); return nil },
-		Sleep:     func(ms int) { s.slept += ms },
-		Budget:    vision.NewBudget(budget),
+		Capture:       func(label string) (string, error) { return label + ".png", nil },
+		ReadImage:     func(p string) ([]byte, error) { return []byte(p), nil },
+		Classify:      s.classify,
+		Propose:       s.propose,
+		Send:          func(steps string) error { s.sent = append(s.sent, steps); return nil },
+		Sleep:         func(ms int) { s.slept += ms },
+		Budget:        vision.NewBudget(budget),
 		DismissTokens: []string{"btn:b", "key:esc"},
-		MaxStalls: 2,
+		MaxStalls:     2,
 	}
 }
 

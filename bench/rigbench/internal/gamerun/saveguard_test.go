@@ -10,9 +10,9 @@ type fakeGuard struct {
 	failDisable bool
 }
 
-func (f *fakeGuard) Recover() error            { f.calls = append(f.calls, "recover"); return nil }
-func (f *fakeGuard) Install(dir string) error  { f.calls = append(f.calls, "install"); return nil }
-func (f *fakeGuard) Restore() error            { f.calls = append(f.calls, "restore"); return nil }
+func (f *fakeGuard) Recover() error           { f.calls = append(f.calls, "recover"); return nil }
+func (f *fakeGuard) Install(dir string) error { f.calls = append(f.calls, "install"); return nil }
+func (f *fakeGuard) Restore() error           { f.calls = append(f.calls, "restore"); return nil }
 func (f *fakeGuard) Disable() error {
 	f.calls = append(f.calls, "disable")
 	if f.failDisable {

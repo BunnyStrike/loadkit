@@ -14,8 +14,8 @@ func TestScoreReads(t *testing.T) {
 		{Name: "Resolution", Value: "3840x2160"},
 	}
 	got := []SettingRead{
-		{Name: "frame generation", Value: "on"},         // name+value hit (normalized)
-		{Name: "Upscaling", Value: "FSR 3 Balanced"},     // name hit, value miss
+		{Name: "frame generation", Value: "on"},      // name+value hit (normalized)
+		{Name: "Upscaling", Value: "FSR 3 Balanced"}, // name hit, value miss
 		// Resolution missing entirely                    // name miss
 	}
 	r := ScoreReads(expected, got)
