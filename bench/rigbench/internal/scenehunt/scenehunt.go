@@ -111,8 +111,13 @@ func Hunt(d Deps, tr *navloop.Transcript) (*SceneCandidate, navloop.Outcome) {
 				return best, navloop.Outcome{Status: "aborted", SubGoal: "G4", Reason: fmt.Sprintf("sample: %v", err)}
 			}
 			// Deterministic perturbation: pan to a heavier composition, re-sample.
+			// The accepted/rejected candidate's ReachTokens is snapshotted from
+			// `reach` BEFORE the perturbation is appended below: you re-reach a
+			// marked vantage by replaying reach up to (not including) the pan.
 			var perturbed *capbound.Sample
+			perturbSent := false
 			if err := d.Send(d.PerturbToken); err == nil {
+				perturbSent = true
 				d.Sleep(d.SampleWindowMs)
 				if p, err := d.Sample(d.SampleWindowMs); err == nil {
 					perturbed = &p
@@ -120,6 +125,12 @@ func Hunt(d Deps, tr *navloop.Transcript) (*SceneCandidate, navloop.Outcome) {
 			}
 			v := capbound.Classify(base, perturbed, d.CapConfig)
 			cand := &SceneCandidate{ReachTokens: append([]string{}, reach...), Base: base, Perturbed: perturbed, Verdict: v, Shot: shot}
+			// The pan physically moved the camera and does not auto-return, so
+			// sync `reach` with the actual camera state for later candidates —
+			// but only if it was actually sent (guard matches the sample path above).
+			if perturbSent {
+				reach = append(reach, d.PerturbToken)
+			}
 			turn.Action = "mark_scene_candidate"
 			turn.Note = fmt.Sprintf("verdict %s (%.2f): %v", v.Class, v.Confidence, v.Reasons)
 			tr.Turns = append(tr.Turns, turn)

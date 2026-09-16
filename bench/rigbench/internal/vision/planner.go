@@ -91,12 +91,15 @@ func (r *Reader) Propose(imagePNG []byte, transcript, goal string) (Action, int,
 
 const proposeSceneSchema = `{"type":"object","properties":{
 "kind":{"type":"string","enum":["move_camera","mark_scene_candidate","give_up"]},
-"stick":{"type":"string","enum":["lx","ly","rx","ry"]},
+"stick":{"type":"string","enum":["rx","ry"]},
 "deflection":{"type":"number"},"duration_ms":{"type":"integer"},
 "reasoning":{"type":"string"},"prediction":{"type":"string"},
 "confidence":{"type":"number"}},"required":["kind","confidence"]}`
 
-var validSticks = map[string]bool{"lx": true, "ly": true, "rx": true, "ry": true}
+// validSticks is rx/ry only: a scene-hunt vantage must be static-holdable, and
+// walking the character (lx/ly) changes position rather than just panning the
+// camera, breaking that "hold still" property.
+var validSticks = map[string]bool{"rx": true, "ry": true}
 
 // ProposeScene asks the planner for the next scene-exploration action toward a
 // demanding, static-holdable vantage. Distinct from Propose (menu nav) so each

@@ -138,7 +138,11 @@ func Classify(base Sample, perturbed *Sample, cfg Config) Verdict {
 		reasons = append(reasons, fmt.Sprintf("gpu_load %.0f%% below demanding floor %.0f%%", base.GPULoadMean, cfg.GPUBusyFloorPct))
 	}
 	if fpsNearCap && !(detectedCap || configCap) {
-		reasons = append(reasons, fmt.Sprintf("fps near %dHz but no cap signal to confirm; take a perturbation sample", capHz))
+		if perturbed == nil {
+			reasons = append(reasons, fmt.Sprintf("fps near %dHz but no cap signal and no perturbation sample; take a perturbation sample", capHz))
+		} else {
+			reasons = append(reasons, fmt.Sprintf("fps near %dHz but no cap signal and perturbation did not move fps; needs human review", capHz))
+		}
 	}
 	if len(reasons) == 0 {
 		reasons = append(reasons, "signals do not agree; needs human review")

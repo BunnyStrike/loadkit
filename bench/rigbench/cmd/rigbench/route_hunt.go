@@ -147,9 +147,18 @@ func truthy(cur string) bool {
 	}
 }
 
+// minPlausibleHz and maxPlausibleHz bound the refresh-rate range parseHz will
+// accept, so a stray large number in a Current string (e.g. a resolution or a
+// misparsed setting) can't become a bogus capbound.Config.ConfigCapHz.
+const (
+	minPlausibleHz = 20
+	maxPlausibleHz = 1000
+)
+
 // parseHz extracts a positive integer Hz value from a Current string such as
 // "60", "60hz", or "60 fps" — the shapes the settings mapper's Current field
-// takes for a numeric frame-cap setting (internal/capmap).
+// takes for a numeric frame-cap setting (internal/capmap). Values outside a
+// plausible refresh-rate range are rejected (not found) rather than trusted.
 func parseHz(cur string) (int, bool) {
 	digits := strings.Builder{}
 	for _, r := range cur {
@@ -163,7 +172,7 @@ func parseHz(cur string) (int, bool) {
 		return 0, false
 	}
 	n, err := strconv.Atoi(digits.String())
-	if err != nil || n <= 0 {
+	if err != nil || n < minPlausibleHz || n > maxPlausibleHz {
 		return 0, false
 	}
 	return n, true

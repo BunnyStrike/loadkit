@@ -108,6 +108,52 @@ func TestHuntRejectsCapBoundThenGivesUp(t *testing.T) {
 	}
 }
 
+// TestHuntReachTokensSyncAcrossRejectedMark covers the bug where the
+// deterministic perturbation pan sent at a mark was never folded back into
+// the running `reach` slice: after a REJECTED mark, the camera sits at the
+// perturbed orientation, but a later candidate's ReachTokens would omit that
+// pan and so would not actually re-reach it. Sequence: move_camera, mark
+// (cap_bound, rejected — perturbation sent), move_camera, mark (gpu_bound,
+// accepted). The accepted candidate's ReachTokens must include, in order,
+// the first move_camera token, the first mark's PerturbToken, and the second
+// move_camera token — the full path back to the accepted vantage.
+func TestHuntReachTokensSyncAcrossRejectedMark(t *testing.T) {
+	s := &sceneScript{
+		actions: []vision.Action{
+			{Kind: vision.ActionMoveCamera, Stick: "rx", Deflection: 0.5, DurationMs: 400, Prediction: "pan"},
+			{Kind: vision.ActionMarkScene, Reasoning: "looks busy"},
+			{Kind: vision.ActionMoveCamera, Stick: "ry", Deflection: 0.3, DurationMs: 300, Prediction: "pan more"},
+			{Kind: vision.ActionMarkScene, Reasoning: "dense city"},
+		},
+		base: []capbound.Sample{
+			{FPSAvg: 60, GPULoadMean: 70, FrameCapHz: hz(60)}, // 1st mark base: flat-at-cap
+			{FPSAvg: 47, FPS1PctLow: 41, GPULoadMean: 98},     // 2nd mark base: fps-drop setup
+		},
+		pert: []capbound.Sample{
+			{FPSAvg: 60, GPULoadMean: 71}, // 1st mark perturbed: flat -> cap_bound (rejected)
+			{FPSAvg: 41, GPULoadMean: 99}, // 2nd mark perturbed: fps drops -> gpu_bound (accepted)
+		},
+	}
+	tr := &navloop.Transcript{}
+	cand, out := Hunt(deps(s), tr)
+	if out.Status != "reached" {
+		t.Fatalf("out = %+v, want reached", out)
+	}
+	if cand == nil || cand.Verdict.Class != capbound.ClassGPUBound {
+		t.Fatalf("candidate = %+v, want gpu_bound", cand)
+	}
+	want := []string{"axis:rx:0.5:400", "axis:rx:0.7:500", "axis:ry:0.3:300"}
+	if len(cand.ReachTokens) != len(want) {
+		t.Fatalf("reach tokens = %v, want %v", cand.ReachTokens, want)
+	}
+	for i, tok := range want {
+		if cand.ReachTokens[i] != tok {
+			t.Errorf("reach tokens = %v, want %v", cand.ReachTokens, want)
+			break
+		}
+	}
+}
+
 func TestHuntStepBudgetAborts(t *testing.T) {
 	s := &sceneScript{
 		actions: []vision.Action{{Kind: vision.ActionMoveCamera, Stick: "rx", Deflection: 0.3, DurationMs: 200, Prediction: "pan"}},
