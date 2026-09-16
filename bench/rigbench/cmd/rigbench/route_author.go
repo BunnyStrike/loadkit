@@ -59,15 +59,30 @@ func parseRegionFlag(s string) ([4]float64, error) {
 	return r, nil
 }
 
-// nonCaptureSteps returns distilled's steps minus its trailing "capture:"
-// step. Distill always appends exactly one capture step last (see
-// internal/routeauthor.Distill); a re-run must relaunch, drive back to the
-// checkpoint, and judge it directly via screendetect.Match (for the Diff
-// score Calibrate needs) rather than sit through the measured capture
-// window, which exists only to feed MangoHud on the REAL discovery run.
-func nonCaptureSteps(distilled route.Route) []route.Step {
+// rerunSanityCeiling is a generous "clearly the same scene" bound on the raw
+// screendetect diff score, far looser than any calibrated (or provisional)
+// checkpoint threshold. It exists only to catch a wildly-wrong re-reach (the
+// route drove somewhere else entirely, score ~0.9) — anything at or below it
+// is treated as a legitimate re-render of the SAME scene, however noisy, and
+// its raw Diff is handed to Calibrate to decide the real threshold.
+const rerunSanityCeiling = 0.25
+
+// reachOnlySteps returns distilled's steps with BOTH the trailing
+// "expect:<checkpoint>" step and the "capture:<n>" step stripped, keeping only
+// the pre-capture input/wait/camera tokens that drive TO the vantage. Distill
+// always appends exactly one expect: step (gated at the checkpoint's
+// PROVISIONAL threshold, DefaultUnprovenThreshold — see
+// internal/routeauthor.Distill) followed by one capture: step. A calibration
+// re-run must not gate on that provisional threshold: rerunCheckpoint drives
+// these reach-only steps, then measures the RAW diff itself via
+// screendetect.Match so Calibrate sees an honest score instead of a hard
+// RunRoute failure whenever a genuine re-render lands above 0.05.
+func reachOnlySteps(distilled route.Route) []route.Step {
 	steps := make([]route.Step, 0, len(distilled.Steps))
 	for _, s := range distilled.Steps {
+		if _, isExpect := route.IsExpect(s.Token); isExpect {
+			continue
+		}
 		if _, isCapture, _ := route.IsCapture(s.Token); isCapture {
 			continue
 		}
@@ -76,18 +91,32 @@ func nonCaptureSteps(distilled route.Route) []route.Step {
 	return steps
 }
 
-// rerunCheckpoint replays the distilled route's pre-capture steps once —
-// quit, relaunch, drive the non-capture steps through the runner (which
-// itself asserts the trailing expect:<checkpoint> step with the route's own
-// recovery/retries, exactly as a real fixed_route pass would), then take one
-// final clean screenshot and score it directly against the checkpoint
-// signature with screendetect.Match — and reports the outcome as a
-// routeauthor.RerunResult. This is a THIN integration wrapper: it never
-// decides reproducibility itself (that is internal/routeauthor.Calibrate's
-// job over the []RerunResult this is called N times to build); a re-run that
-// fails to reach or judge the checkpoint for ANY reason (quit, relaunch,
-// drive, capture, or match error) is reported as {Present: false} — a failed
-// re-reach is a legitimate "not reproducible" signal, not a crash.
+// rerunVerdict turns one screendetect.Match outcome into a
+// routeauthor.RerunResult, decoupled from any calibrated or provisional
+// threshold: matchErr != nil (the drive/capture/match step itself failed)
+// reports {Present: false} — a failed re-reach is a legitimate
+// "not reproducible" signal, not a crash. Otherwise Present is decided solely
+// by rerunSanityCeiling, a bound far looser than any real checkpoint
+// threshold, and Diff always carries the raw score so
+// internal/routeauthor.Calibrate sees the true re-render noise rather than a
+// value pre-filtered by a threshold it hasn't computed yet.
+func rerunVerdict(score float64, matchErr error) routeauthor.RerunResult {
+	if matchErr != nil {
+		return routeauthor.RerunResult{Present: false}
+	}
+	return routeauthor.RerunResult{Present: score <= rerunSanityCeiling, Diff: score}
+}
+
+// rerunCheckpoint replays the distilled route's REACH-ONLY steps once — quit,
+// relaunch, drive to the vantage via reachOnlySteps (no expect: gate, so
+// render noise alone can never hard-fail the drive), then take one clean
+// screenshot and score it directly against the checkpoint signature with
+// screendetect.Match, and hand the raw score to rerunVerdict. This is a THIN
+// integration wrapper: it never decides reproducibility itself (that is
+// internal/routeauthor.Calibrate's job over the []RerunResult this is called N
+// times to build); a re-run that fails to reach or capture the checkpoint for
+// ANY reason (quit, relaunch, drive, or capture error) is reported as
+// {Present: false} before rerunVerdict is even consulted.
 func rerunCheckpoint(distilled route.Route, cp gamerecipe.Checkpoint, refDir, appid, process, socketPath, shotDir string) routeauthor.RerunResult {
 	if err := stopGame(appid, process); err != nil {
 		return routeauthor.RerunResult{Present: false}
@@ -98,9 +127,8 @@ func rerunCheckpoint(distilled route.Route, cp gamerecipe.Checkpoint, refDir, ap
 
 	driver := newDeviceDriver(socketPath)
 	sig := signatureFromCheckpoint(cp, refDir)
-	replay := route.Route{Name: distilled.Name, Steps: nonCaptureSteps(distilled)}
-	opts := gamerun.RunOptions{Checkpoints: map[string]screendetect.Signature{cp.Name: sig}}
-	if err := gamerun.RunRoute(driver, replay, opts); err != nil {
+	replay := route.Route{Name: distilled.Name, Steps: reachOnlySteps(distilled)}
+	if err := gamerun.RunRoute(driver, replay, gamerun.RunOptions{}); err != nil {
 		return routeauthor.RerunResult{Present: false}
 	}
 
@@ -108,9 +136,6 @@ func rerunCheckpoint(distilled route.Route, cp gamerecipe.Checkpoint, refDir, ap
 	if err != nil {
 		return routeauthor.RerunResult{Present: false}
 	}
-	present, score, err := screendetect.Match(shot, sig)
-	if err != nil {
-		return routeauthor.RerunResult{Present: false}
-	}
-	return routeauthor.RerunResult{Present: present, Diff: score}
+	_, score, err := screendetect.Match(shot, sig)
+	return rerunVerdict(score, err)
 }

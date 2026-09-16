@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"image"
 	"image/png"
 	"os"
@@ -63,5 +64,36 @@ func TestAuthorDistillEmitChain(t *testing.T) {
 	}
 	if cp.Aspect != "16:9" {
 		t.Errorf("aspect %q", cp.Aspect)
+	}
+}
+
+// TestRerunVerdict covers the pure decision rerunCheckpoint delegates to:
+// Present is decided solely by rerunSanityCeiling against the RAW score (never
+// a calibrated or provisional threshold), Diff always carries that raw score,
+// and any non-nil matchErr short-circuits to {Present: false} regardless of
+// score.
+func TestRerunVerdict(t *testing.T) {
+	cases := []struct {
+		name        string
+		score       float64
+		matchErr    error
+		wantPresent bool
+		wantDiff    float64
+	}{
+		{"small diff within sanity ceiling is present", 0.02, nil, true, 0.02},
+		{"zero diff is present", 0.0, nil, true, 0.0},
+		{"diff above sanity ceiling is not present", 0.9, nil, false, 0.9},
+		{"match error is not present regardless of score", 0.02, errors.New("match failed"), false, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := rerunVerdict(c.score, c.matchErr)
+			if got.Present != c.wantPresent {
+				t.Errorf("Present = %v, want %v", got.Present, c.wantPresent)
+			}
+			if got.Diff != c.wantDiff {
+				t.Errorf("Diff = %v, want %v", got.Diff, c.wantDiff)
+			}
+		})
 	}
 }
