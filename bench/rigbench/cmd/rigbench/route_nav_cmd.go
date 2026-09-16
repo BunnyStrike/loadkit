@@ -28,6 +28,7 @@ import (
 	"github.com/bunnystrike/rigbench/internal/capbound"
 	"github.com/bunnystrike/rigbench/internal/gamerun"
 	"github.com/bunnystrike/rigbench/internal/navloop"
+	"github.com/bunnystrike/rigbench/internal/routeauthor"
 	"github.com/bunnystrike/rigbench/internal/saveswap"
 	"github.com/bunnystrike/rigbench/internal/scenehunt"
 	"github.com/bunnystrike/rigbench/internal/steam"
@@ -52,6 +53,20 @@ type navDeps struct {
 	// the same Guard body as the G1->G3 loop, and only once the G1->G3
 	// session itself reached its last goal — never on a gave_up/aborted G3.
 	Hunt func(tr *navloop.Transcript) (*scenehunt.SceneCandidate, navloop.Outcome)
+	// PostHunt is the optional slice-4 continuation: author the checkpoint,
+	// distill the route, optionally prove reproducibility via re-runs, and
+	// emit the candidate. Left nil unless d.Hunt is also set (mirrors Hunt's
+	// own nil-by-default pattern, and every existing test's navDeps literal
+	// never sets it). runNavSession calls it INSIDE the same Guard body as
+	// Hunt, and only when Hunt returned an ACCEPTED candidate
+	// (out.Status=="reached" with cand non-nil) — NEVER on a gave-up hunt.
+	// This must run inside the guard because a re-run relaunches the game
+	// (see rerunCheckpoint), which is exactly the operation the save guard
+	// exists to protect. It reports results via its own closure (runNav
+	// wires it as a closure over local result variables) rather than a
+	// return value, so runNavSession's signature stays unchanged for every
+	// existing caller/test.
+	PostHunt func(tr *navloop.Transcript, cand *scenehunt.SceneCandidate)
 }
 
 // runNavSession is the device/network-free core: it runs the launch + nav loop
@@ -80,6 +95,9 @@ func runNavSession(game, planModel string, d navDeps, tr *navloop.Transcript) (n
 		out = navloop.RunSession(d.LoopDeps, d.Goals, d.Now, d.Wall, tr)
 		if out.Status == "reached" && d.Hunt != nil {
 			cand, out = d.Hunt(tr)
+		}
+		if out.Status == "reached" && cand != nil && d.PostHunt != nil {
+			d.PostHunt(tr, cand)
 		}
 		return nil
 	})
@@ -114,6 +132,11 @@ func runNav(args []string) int {
 	perturbToken := fs.String("perturb-token", "axis:rx:0.7:500", "G4 deterministic perturbation input token")
 	huntSteps := fs.Int("hunt-steps", 40, "G4 scene-hunt step budget")
 	maxCandidates := fs.Int("max-candidates", 6, "G4 max scene candidates before giving up")
+	captureSecs := fs.Int("capture-secs", 60, "slice-4: measured capture window (seconds) distilled into the candidate route")
+	checkpointRegion := fs.String("checkpoint-region", "0.2,0.2,0.8,0.8", "slice-4: determinism checkpoint region as x0,y0,x1,y1 fractions of the frame")
+	reruns := fs.Int("reruns", 0, "slice-4: number of times to relaunch and replay the distilled route to prove reproducibility (0 = skip; emits unproven)")
+	rerunMargin := fs.Float64("rerun-margin", 1.5, "slice-4: multiplier applied to the worst re-run diff when calibrating the checkpoint threshold")
+	candidatesDir := fs.String("candidates-dir", "routes/_candidates", "slice-4: directory candidate route/recipe/checkpoint artifacts are written under (per-appid subdir)")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `usage: rigbench route nav --appid ID --save-dir DIR [flags]
 
@@ -121,7 +144,11 @@ Runs the AI nav loop's observe→plan→act→verify engine for G1 (main menu)
 then G3 (gameplay), inside the save guard, so the game is never launched
 without the operator's real saves backed up first. When --mangohud-log-dir
 is set and G3 is reached, continues into G4 scene-hunting (find a demanding,
-GPU-bound vantage) and writes a scene-candidate report.
+GPU-bound vantage) and writes a scene-candidate report. When G4 ACCEPTS a
+candidate, continues further still: authors a determinism checkpoint,
+distills a fixed route, optionally proves reproducibility with --reruns
+re-runs (each one relaunches the game, inside the save guard), and emits a
+reviewable candidate under --candidates-dir/<appid> for the human review gate.
 
 flags:
 `)
@@ -133,6 +160,11 @@ flags:
 	if *appid == "" || *saveDir == "" {
 		fmt.Fprintln(os.Stderr, "rigbench route nav: --appid and --save-dir are required")
 		fs.Usage()
+		return 2
+	}
+	checkpointRegionVal, err := parseRegionFlag(*checkpointRegion)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rigbench route nav: --checkpoint-region:", err)
 		return 2
 	}
 
@@ -156,6 +188,16 @@ flags:
 
 	saves := saveswap.New(*saveDir)
 	cloud := cloudGuardFor(false, *steamOffline)
+
+	// Slice-4 continuation results (author checkpoint -> distill -> optional
+	// re-run proof -> emit candidate). Populated by d.PostHunt's closure
+	// below, which runs INSIDE the save guard (re-runs relaunch the game —
+	// see navDeps.PostHunt's own doc) — these locals carry the outcome back
+	// out to the print/exit-code tail after runNavSession returns, without
+	// changing runNavSession's own signature.
+	var candDir, candVerdict, candReproducibility string
+	var candNeurons int
+	var authorErr error
 
 	d := navDeps{
 		LoopDeps: navloop.Deps{
@@ -224,6 +266,64 @@ flags:
 		d.Hunt = func(tr *navloop.Transcript) (*scenehunt.SceneCandidate, navloop.Outcome) {
 			return scenehunt.Hunt(huntDeps, tr)
 		}
+
+		// Slice-4 continuation: only reachable when d.Hunt is wired (mirrors
+		// d.Hunt's own gating) and only ever invoked by runNavSession after an
+		// ACCEPTED candidate (see navDeps.PostHunt's own doc). Author the
+		// determinism checkpoint from the vantage shot, distill the nav
+		// session into a fixed route, optionally prove reproducibility with
+		// --reruns re-runs (each one relaunches the game — this whole closure
+		// runs inside the guard for exactly that reason), then emit the
+		// candidate. Any authoring/emit error is recorded in authorErr rather
+		// than returned (PostHunt has no return value — see its own doc) so
+		// the guard body still completes its cleanup normally.
+		d.PostHunt = func(tr *navloop.Transcript, cand *scenehunt.SceneCandidate) {
+			dir := filepath.Join(*candidatesDir, *appid)
+			checkpointName := *appid + "-scene"
+			cp, err := routeauthor.AuthorCheckpoint(cand.Shot, dir, checkpointName, checkpointRegionVal, routeauthor.DefaultUnprovenThreshold)
+			if err != nil {
+				authorErr = fmt.Errorf("authoring checkpoint: %w", err)
+				return
+			}
+			distilled := routeauthor.Distill(*tr, cand.ReachTokens, checkpointName, *captureSecs)
+
+			reproducibility := "unproven"
+			if *reruns > 0 {
+				results := make([]routeauthor.RerunResult, 0, *reruns)
+				for i := 0; i < *reruns; i++ {
+					results = append(results, rerunCheckpoint(distilled, cp, dir, *appid, *process, *socketPath, *shotDir))
+				}
+				threshold, proven, reason := routeauthor.Calibrate(results, *rerunMargin)
+				cp.Threshold = threshold
+				if proven {
+					reproducibility = "proven"
+				}
+				fmt.Printf("rigbench route nav: reproducibility calibration: %s\n", reason)
+			}
+
+			if err := routeauthor.EmitCandidate(routeauthor.EmitOptions{
+				Dir:             dir,
+				Game:            *appid,
+				AppID:           *appid,
+				Model:           *planModel,
+				ProcessName:     *process,
+				Route:           distilled,
+				Checkpoint:      cp,
+				Reproducibility: reproducibility,
+				Verdict:         cand.Verdict.Class,
+				Confidence:      cand.Verdict.Confidence,
+				NeuronsUsed:     budget.Used(),
+				CapturedAt:      time.Now().UTC().Format(time.RFC3339),
+			}); err != nil {
+				authorErr = fmt.Errorf("emitting candidate: %w", err)
+				return
+			}
+
+			candDir = dir
+			candVerdict = cand.Verdict.Class
+			candReproducibility = reproducibility
+			candNeurons = budget.Used()
+		}
 	} else {
 		fmt.Println("rigbench route nav: G4 scene-hunting skipped (no --mangohud-log-dir)")
 	}
@@ -268,6 +368,23 @@ flags:
 		if !accepted {
 			return 1
 		}
+
+		// Slice-4 continuation: cand is guaranteed non-nil here (accepted
+		// implies out.Status=="reached", and scenehunt.Hunt only returns
+		// "reached" with a non-nil candidate — see its own doc), and
+		// d.PostHunt (set alongside d.Hunt above) already ran the
+		// author->distill->(rerun)->emit chain INSIDE the guard. Exit 0 for
+		// any successfully emitted candidate, proven or unproven (an
+		// unproven candidate is still a valid handoff to the human review
+		// gate); non-zero only if authoring/emit itself failed.
+		if authorErr != nil {
+			fmt.Fprintln(os.Stderr, "rigbench route nav: authoring candidate:", authorErr)
+			return 1
+		}
+		fmt.Printf("rigbench route nav: candidate dir: %s\n", candDir)
+		fmt.Printf("rigbench route nav: verdict: %s (%.2f)\n", candVerdict, cand.Verdict.Confidence)
+		fmt.Printf("rigbench route nav: reproducibility: %s\n", candReproducibility)
+		fmt.Printf("rigbench route nav: neurons used: %d\n", candNeurons)
 		return 0
 	}
 
