@@ -25,9 +25,11 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/bunnystrike/rigbench/internal/capbound"
 	"github.com/bunnystrike/rigbench/internal/gamerun"
 	"github.com/bunnystrike/rigbench/internal/navloop"
 	"github.com/bunnystrike/rigbench/internal/saveswap"
+	"github.com/bunnystrike/rigbench/internal/scenehunt"
 	"github.com/bunnystrike/rigbench/internal/steam"
 	"github.com/bunnystrike/rigbench/internal/vision"
 )
@@ -43,16 +45,26 @@ type navDeps struct {
 	Now             func() time.Time
 	Wall            time.Duration
 	Goals           []navloop.SubGoal
-	Guard           func(body func() error) error // wraps launch+loop in the save guard
+	Guard           func(body func() error) error // wraps launch+loop (+ hunt, when set) in the save guard
+	// Hunt is the optional G4 scene-hunt continuation (slice 3). Left nil for
+	// the slice-2 G1->G3-only path (and by every existing test's navDeps
+	// literal, which never sets it). When set, runNavSession calls it INSIDE
+	// the same Guard body as the G1->G3 loop, and only once the G1->G3
+	// session itself reached its last goal — never on a gave_up/aborted G3.
+	Hunt func(tr *navloop.Transcript) (*scenehunt.SceneCandidate, navloop.Outcome)
 }
 
 // runNavSession is the device/network-free core: it runs the launch + nav loop
-// INSIDE the save guard so the game is never launched without the user's saves
-// backed up. Any guard/launch/verify failure is returned as an aborted Outcome.
-func runNavSession(game, planModel string, d navDeps, tr *navloop.Transcript) navloop.Outcome {
+// (and, when d.Hunt is set and G1->G3 reached, the G4 scene-hunt) INSIDE the
+// save guard so the game is never launched without the user's saves backed
+// up. Any guard/launch/verify failure is returned as an aborted Outcome. The
+// second return value is the scene candidate d.Hunt found, nil unless the
+// hunt ran.
+func runNavSession(game, planModel string, d navDeps, tr *navloop.Transcript) (navloop.Outcome, *scenehunt.SceneCandidate) {
 	tr.Game = game
 	tr.PlanModel = planModel
 	var out navloop.Outcome
+	var cand *scenehunt.SceneCandidate
 	gerr := d.Guard(func() error {
 		if err := d.Launch(); err != nil {
 			out = navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("launch: %v", err)}
@@ -66,12 +78,15 @@ func runNavSession(game, planModel string, d navDeps, tr *navloop.Transcript) na
 			}
 		}
 		out = navloop.RunSession(d.LoopDeps, d.Goals, d.Now, d.Wall, tr)
+		if out.Status == "reached" && d.Hunt != nil {
+			cand, out = d.Hunt(tr)
+		}
 		return nil
 	})
 	if gerr != nil {
-		return navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("save guard: %v", gerr)}
+		return navloop.Outcome{Status: "aborted", Reason: fmt.Sprintf("save guard: %v", gerr)}, nil
 	}
-	return out
+	return out, cand
 }
 
 // runNav parses `rigbench route nav` flags, wires the real navDeps (gamescopectl
@@ -92,12 +107,21 @@ func runNav(args []string) int {
 	shotDir := fs.String("shot-dir", "nav-shots", "directory to write capture screenshots into")
 	outDir := fs.String("out", "nav-sessions", "directory to write the session transcript into")
 	process := fs.String("process", "", "process name to wait/kill on stop (see stopGame)")
+	mangohudLogDir := fs.String("mangohud-log-dir", "", "MangoHud log directory; when set, continue past G3 into G4 scene-hunting")
+	capabilities := fs.String("capabilities", "", "path to the slice-1 capabilities artifact (for VSync/frame-cap config facts)")
+	refreshHz := fs.Int("refresh-hz", 60, "the display's refresh rate, for G4 cap-bound classification")
+	sampleWindow := fs.Duration("sample-window", 8*time.Second, "MangoHud sampling window per G4 scene mark")
+	perturbToken := fs.String("perturb-token", "axis:rx:0.7:500", "G4 deterministic perturbation input token")
+	huntSteps := fs.Int("hunt-steps", 40, "G4 scene-hunt step budget")
+	maxCandidates := fs.Int("max-candidates", 6, "G4 max scene candidates before giving up")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, `usage: rigbench route nav --appid ID --save-dir DIR [flags]
 
 Runs the AI nav loop's observe→plan→act→verify engine for G1 (main menu)
 then G3 (gameplay), inside the save guard, so the game is never launched
-without the operator's real saves backed up first.
+without the operator's real saves backed up first. When --mangohud-log-dir
+is set and G3 is reached, continues into G4 scene-hunting (find a demanding,
+GPU-bound vantage) and writes a scene-candidate report.
 
 flags:
 `)
@@ -177,8 +201,35 @@ flags:
 		},
 	}
 
+	// G4 scene-hunt continuation (slice 3): only wired when --mangohud-log-dir
+	// is set. d.Hunt stays nil otherwise, so runNavSession behaves exactly as
+	// slice 2 (stop at G3) — see navDeps.Hunt's own doc.
+	if *mangohudLogDir != "" {
+		huntDeps := scenehunt.Deps{
+			Capture:      func(label string) (string, error) { return captureShot(*shotDir, label) },
+			ReadImage:    os.ReadFile,
+			ProposeScene: reader.ProposeScene,
+			Send:         func(steps string) error { return sendInputSteps(*socketPath, steps) },
+			Sleep:        func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) },
+			Sample: func(w int) (capbound.Sample, error) {
+				return sampleMangoHud(*mangohudLogDir, w, time.Now)
+			},
+			Budget:         budget, // the SAME shared budget as G1->G3
+			CapConfig:      capConfigFromArtifact(*capabilities, *refreshHz),
+			PerturbToken:   *perturbToken,
+			SampleWindowMs: int(sampleWindow.Milliseconds()),
+			StepBudget:     *huntSteps,
+			MaxCandidates:  *maxCandidates,
+		}
+		d.Hunt = func(tr *navloop.Transcript) (*scenehunt.SceneCandidate, navloop.Outcome) {
+			return scenehunt.Hunt(huntDeps, tr)
+		}
+	} else {
+		fmt.Println("rigbench route nav: G4 scene-hunting skipped (no --mangohud-log-dir)")
+	}
+
 	tr := &navloop.Transcript{}
-	out := runNavSession(*appid, *planModel, d, tr)
+	out, cand := runNavSession(*appid, *planModel, d, tr)
 
 	// Print the outcome before attempting tr.Save so an operator keeps
 	// visibility into what the session did even if the transcript write fails.
@@ -194,6 +245,30 @@ flags:
 	if err := tr.Save(transcriptPath); err != nil {
 		fmt.Fprintln(os.Stderr, "rigbench route nav: writing transcript:", err)
 		return 1
+	}
+
+	// The G4 outcome, when the hunt ran, replaces out.SubGoal with "G4" (see
+	// runNavSession) — that is exactly how the tail below tells "the hunt ran"
+	// apart from "G1->G3 never reached G3" without a separate bool.
+	huntRan := *mangohudLogDir != "" && out.SubGoal == "G4"
+	accepted := huntRan && out.Status == "reached"
+	if huntRan {
+		rep := sceneReport{Game: *appid, Accepted: accepted, Candidate: cand, Outcome: out}
+		reportPath := filepath.Join(sessionDir, "scene-candidate.json")
+		if err := rep.Save(reportPath); err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench route nav: writing scene-candidate.json:", err)
+			return 1
+		}
+		if cand != nil {
+			fmt.Printf("rigbench route nav: G4 verdict: %s (%.2f): %v\n", cand.Verdict.Class, cand.Verdict.Confidence, cand.Verdict.Reasons)
+		} else {
+			fmt.Printf("rigbench route nav: G4: no scene candidate found (%s)\n", out.Reason)
+		}
+		fmt.Printf("rigbench route nav: scene-candidate report: %s\n", reportPath)
+		if !accepted {
+			return 1
+		}
+		return 0
 	}
 
 	if out.Status != "reached" {

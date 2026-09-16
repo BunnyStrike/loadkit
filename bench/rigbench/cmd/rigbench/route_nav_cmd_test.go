@@ -60,7 +60,10 @@ func TestRunNavSessionReachesGameplayInsideGuard(t *testing.T) {
 		Guard: func(body func() error) error { guardWrapped = true; return body() },
 	}
 	tr := &navloop.Transcript{}
-	out := runNavSession("demo", "gemma", d, tr)
+	out, cand := runNavSession("demo", "gemma", d, tr)
+	if cand != nil {
+		t.Errorf("cand = %+v, want nil (no Hunt configured)", cand)
+	}
 	if out.Status != "reached" || out.SubGoal != "G3" {
 		t.Fatalf("out = %+v, want reached/G3", out)
 	}
@@ -82,7 +85,7 @@ func TestRunNavSessionAbortsWhenGuardRefuses(t *testing.T) {
 		Goals:    []navloop.SubGoal{{Name: "G1", Target: vision.ClassMainMenu, StepBudget: 5, ConfidenceFloor: 0.8}},
 		Guard:    func(body func() error) error { return errFakeCloud }, // guard refuses; body never runs
 	}
-	out := runNavSession("demo", "gemma", d, &navloop.Transcript{})
+	out, _ := runNavSession("demo", "gemma", d, &navloop.Transcript{})
 	if out.Status != "aborted" {
 		t.Fatalf("out = %+v, want aborted", out)
 	}
