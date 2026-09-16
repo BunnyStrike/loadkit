@@ -8,10 +8,10 @@ import (
 
 func TestVerifyStatuses(t *testing.T) {
 	reads := []vision.SettingRead{
-		{Name: "Frame Generation", Value: "On", Confidence: 0.8},   // config disagrees -> conflict
-		{Name: "Resolution", Value: "3840x2160", Confidence: 0.9},  // config agrees -> confirmed
-		{Name: "Motion Blur", Value: "Off", Confidence: 0.7},       // no config key -> unverified
-		{Name: "Shadow Quality", Value: "", Confidence: 0.2},       // empty read -> unread
+		{Name: "Frame Generation", Value: "On", Confidence: 0.8},  // config disagrees -> conflict
+		{Name: "Resolution", Value: "3840x2160", Confidence: 0.9}, // config agrees -> confirmed
+		{Name: "Motion Blur", Value: "Off", Confidence: 0.7},      // no config key -> unverified
+		{Name: "Shadow Quality", Value: "", Confidence: 0.2},      // empty read -> unread
 	}
 	config := map[string]string{
 		"FrameGeneration": "Off",
