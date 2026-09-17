@@ -13,13 +13,13 @@ import (
 
 // Discovery holds the AI-discovered route evidence from discovery.json.
 type Discovery struct {
-	Model                string  `json:"model"`
-	Verdict              string  `json:"verdict"`
-	Confidence           float64 `json:"confidence"`
-	NeuronsUsed          int     `json:"neurons_used"`
-	Reproducibility      string  `json:"reproducibility"`
-	CheckpointThreshold  float64 `json:"checkpoint_threshold"`
-	CapturedAt           string  `json:"captured_at"`
+	Model               string  `json:"model"`
+	Verdict             string  `json:"verdict"`
+	Confidence          float64 `json:"confidence"`
+	NeuronsUsed         int     `json:"neurons_used"`
+	Reproducibility     string  `json:"reproducibility"`
+	CheckpointThreshold float64 `json:"checkpoint_threshold"`
+	CapturedAt          string  `json:"captured_at"`
 }
 
 // Candidate represents a loaded AI-discovered route candidate from a candidate dir.
@@ -99,8 +99,8 @@ type CheckItem struct {
 func Checklist() []CheckItem {
 	return []CheckItem{
 		{
-			Key:      "gpu_bound",
-			Question: "scene is GPU-bound, not cap-bound",
+			Key:       "gpu_bound",
+			Question:  "scene is GPU-bound, not cap-bound",
 			Confirmed: false,
 		},
 		{

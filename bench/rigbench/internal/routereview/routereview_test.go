@@ -50,6 +50,36 @@ func TestLoadAssemblesCandidate(t *testing.T) {
 	}
 }
 
+func TestLoadErrorsOnMalformedCandidate(t *testing.T) {
+	// Missing a required file: a candidate without discovery.json must not load.
+	missing := filepath.Join(t.TempDir(), "123")
+	writeCandidate(t, missing)
+	if err := os.Remove(filepath.Join(missing, "discovery.json")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(missing); err == nil {
+		t.Error("Load must error when discovery.json is missing")
+	}
+
+	// Wrong recipe count: a dir with no recipe at all must not load.
+	empty := t.TempDir()
+	if _, err := Load(empty); err == nil {
+		t.Error("Load must error when the dir holds no recipe")
+	}
+
+	// Two recipes: the gate loads exactly one candidate, never an ambiguous dir.
+	two := filepath.Join(t.TempDir(), "123")
+	writeCandidate(t, two)
+	second := "id: other\nappid: \"456\"\nkind: fixed_route\nnotes: |\n  second recipe\n" +
+		"platforms:\n  linux:\n    process_name: \"Other.exe\"\n    route: demo-fixed\n"
+	if err := os.WriteFile(filepath.Join(two, "other.yaml"), []byte(second), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(two); err == nil {
+		t.Error("Load must error when the dir holds more than one recipe")
+	}
+}
+
 func TestChecklistAndApprovable(t *testing.T) {
 	items := Checklist()
 	if len(items) != 5 {
