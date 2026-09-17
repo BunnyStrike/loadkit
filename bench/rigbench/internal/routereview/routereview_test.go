@@ -1,0 +1,82 @@
+package routereview
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// writeCandidate writes a minimal valid candidate dir (route + recipe + status + discovery).
+func writeCandidate(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	route := "# AI-DISCOVERED CANDIDATE — NOT reviewed, NOT sealed.\n" +
+		"name: demo-fixed\nsteps:\n  - btn:a\n  - expect: demo-scene\n    on_fail: [wait:5000]\n    retries: 3\n  - capture:60\n"
+	recipe := "id: demo\nappid: \"123\"\nkind: fixed_route\nnotes: |\n  AI-DISCOVERED — verify.\n" +
+		"platforms:\n  linux:\n    process_name: \"Demo.exe\"\n    route: demo-fixed\n    save_parent: \"\"\n    curated_save: \"\"\n" +
+		"    checkpoints:\n      - name: demo-scene\n        reference: demo-scene.png\n        region: [0.2, 0.2, 0.8, 0.8]\n        threshold: 0.045\n        aspect: \"16:9\"\n        normalize_to: frame\n"
+	must := func(name, body string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must("demo-fixed.route.yaml", route)
+	must("demo.yaml", recipe)
+	must("demo-scene.png", "PNGDATA")
+	must("candidate.status", "unreviewed\n")
+	must("discovery.json", `{"model":"gemma","verdict":"gpu_bound","confidence":0.9,"neurons_used":4200,"reproducibility":"proven","checkpoint_threshold":0.045,"captured_at":"2026-09-16T00:00:00Z"}`)
+}
+
+func TestLoadAssemblesCandidate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "123")
+	writeCandidate(t, dir)
+	c, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Game != "demo" || c.Status != "unreviewed" {
+		t.Errorf("c = game %q status %q", c.Game, c.Status)
+	}
+	if c.Route.Name != "demo-fixed" {
+		t.Errorf("route name %q", c.Route.Name)
+	}
+	if c.Recipe.Kind != "fixed_route" {
+		t.Errorf("recipe kind %q", c.Recipe.Kind)
+	}
+	if c.Discovery.Verdict != "gpu_bound" || c.Discovery.Reproducibility != "proven" {
+		t.Errorf("discovery = %+v", c.Discovery)
+	}
+}
+
+func TestChecklistAndApprovable(t *testing.T) {
+	items := Checklist()
+	if len(items) != 5 {
+		t.Fatalf("checklist has %d items, want 5", len(items))
+	}
+	if Approvable(items) {
+		t.Error("a fresh (all-unconfirmed) checklist must NOT be approvable")
+	}
+	for i := range items {
+		items[i].Confirmed = true
+	}
+	if !Approvable(items) {
+		t.Error("all-confirmed checklist must be approvable")
+	}
+	items[2].Confirmed = false
+	if Approvable(items) {
+		t.Error("a single unconfirmed item must block approval")
+	}
+}
+
+func TestWriteReviewRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	r := Review{Reviewer: "james", Decision: "approved", At: "2026-09-16T00:00:00Z", Items: Checklist()}
+	if err := WriteReview(dir, r); err != nil {
+		t.Fatalf("WriteReview: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "review.json")); err != nil {
+		t.Errorf("review.json not written: %v", err)
+	}
+}
