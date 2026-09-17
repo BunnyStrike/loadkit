@@ -7,6 +7,24 @@ import (
 	"strings"
 )
 
+// safeRel joins name onto base, rejecting absolute paths and any name that
+// escapes base via "..". Reference/Name/Game come from AI-authored candidate
+// data and must never resolve outside the intended target directory.
+func safeRel(base, name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("empty path element")
+	}
+	if filepath.IsAbs(name) {
+		return "", fmt.Errorf("path must be relative, got absolute: %q", name)
+	}
+	joined := filepath.Join(base, name)
+	rel, err := filepath.Rel(base, joined)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes target directory: %q", name)
+	}
+	return joined, nil
+}
+
 // rewriteProvenanceHeader replaces the leading provenance comment block
 // (all lines starting with '#' at the very top of the file) with a single
 // reviewed-marker comment line, leaving the name:/steps: body unchanged.
@@ -43,9 +61,12 @@ func copyFileBytes(src, dst string) error {
 // Promote copies a reviewed candidate into the real routes/ and recipes/games/
 // directories and flips its status to "approved".
 func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePath, recipePath string, err error) {
-	// Read the candidate's route file.
-	routeFilePath := filepath.Join(c.Dir, c.Game+"-fixed.route.yaml")
-	routeData, err := os.ReadFile(routeFilePath)
+	// Validate and read the candidate's route file.
+	routeFileName, err := safeRel(c.Dir, c.Game+"-fixed.route.yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate route filename: %w", err)
+	}
+	routeData, err := os.ReadFile(routeFileName)
 	if err != nil {
 		return "", "", fmt.Errorf("read route file: %w", err)
 	}
@@ -58,8 +79,12 @@ func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePat
 		return "", "", fmt.Errorf("mkdir routesDir: %w", err)
 	}
 
-	// Write the rewritten route.
-	routePath = filepath.Join(routesDir, c.Route.Name+".route.yaml")
+	// Validate and write the rewritten route.
+	routeNameFile, err := safeRel(routesDir, c.Route.Name+".route.yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate route destination: %w", err)
+	}
+	routePath = routeNameFile
 	if err := os.WriteFile(routePath, []byte(routeYAML), 0o644); err != nil {
 		return "", "", fmt.Errorf("write route: %w", err)
 	}
@@ -69,10 +94,17 @@ func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePat
 		return "", "", fmt.Errorf("mkdir recipesDir: %w", err)
 	}
 
-	// Copy the recipe file.
-	recipeFilePath := filepath.Join(c.Dir, c.Game+".yaml")
-	recipePath = filepath.Join(recipesDir, c.Game+".yaml")
-	if err := copyFileBytes(recipeFilePath, recipePath); err != nil {
+	// Validate and copy the recipe file.
+	recipeFileName, err := safeRel(c.Dir, c.Game+".yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate recipe source: %w", err)
+	}
+	recipeDstName, err := safeRel(recipesDir, c.Game+".yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate recipe destination: %w", err)
+	}
+	recipePath = recipeDstName
+	if err := copyFileBytes(recipeFileName, recipePath); err != nil {
 		return "", "", fmt.Errorf("copy recipe: %w", err)
 	}
 
@@ -83,12 +115,17 @@ func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePat
 			ref := checkpoint.Reference
 			if ref != "" && !referenced[ref] {
 				referenced[ref] = true
-				srcPath := filepath.Join(c.Dir, ref)
-				dstPath := filepath.Join(recipesDir, ref)
-				// Check if source file exists.
-				if _, err := os.Stat(srcPath); err != nil {
-					return "", "", fmt.Errorf("checkpoint reference file missing: %s", ref)
+				// Validate reference path for read from candidate dir.
+				srcPath, err := safeRel(c.Dir, ref)
+				if err != nil {
+					return "", "", fmt.Errorf("validate checkpoint reference read path: %w", err)
 				}
+				// Validate reference path for write to recipes dir.
+				dstPath, err := safeRel(recipesDir, ref)
+				if err != nil {
+					return "", "", fmt.Errorf("validate checkpoint reference write path: %w", err)
+				}
+				// Copy the reference file; wraps the error if file is missing.
 				if err := copyFileBytes(srcPath, dstPath); err != nil {
 					return "", "", fmt.Errorf("copy checkpoint reference %s: %w", ref, err)
 				}
