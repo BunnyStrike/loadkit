@@ -400,6 +400,10 @@ func runRoute(args []string) int {
 	if len(args) > 0 && args[0] == "nav" {
 		return runNav(args[1:])
 	}
+	if len(args) > 0 && args[0] == "review" {
+		return runRouteReview(args[1:])
+	}
 	fmt.Fprintln(os.Stderr, "usage: rigbench route nav --appid ID --save-dir DIR [flags]")
+	fmt.Fprintln(os.Stderr, "       rigbench route review --candidate DIR [flags]")
 	return 2
 }

@@ -339,7 +339,11 @@ commands:
   route nav drive the AI nav loop's observe→plan→act→verify engine to G1 (main
             menu) then G3 (gameplay), inside the save guard, so the game is
             never launched without the operator's real saves backed up first
-            (see 'rigbench route nav --help')
+            (see 'rigbench route nav --help'); 'route review' is the mandatory
+            human trust gate over an AI-discovered route candidate: presents
+            its evidence, walks a 5-item checklist, and on all-affirmed
+            promotes it into routes/ + recipes/games/, else records a
+            rejection (see 'rigbench route review --help')
   suite run --suite <file>
             run a whole matrix (titles x presets x variants x passes) through
             gamerun and emit ONE canonical run record per run - failures,
