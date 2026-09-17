@@ -14,7 +14,18 @@ func writeCandidate(t *testing.T, dir string) {
 	}
 	route := "# AI-DISCOVERED CANDIDATE — NOT reviewed, NOT sealed.\n" +
 		"name: demo-fixed\nsteps:\n  - btn:a\n  - expect: demo-scene\n    on_fail: [wait:5000]\n    retries: 3\n  - capture:60\n"
-	recipe := "id: demo\nappid: \"123\"\nkind: fixed_route\nnotes: |\n  AI-DISCOVERED — verify.\n" +
+	// Notes block mirrors the literal text internal/routeauthor/emit.go emits
+	// (recipeYAML), so tests exercise the real "NOT reviewed." provenance
+	// marker and the operator checklist that must survive promotion.
+	recipe := "id: demo\nappid: \"123\"\nkind: fixed_route\nnotes: |\n" +
+		"  AI-DISCOVERED CANDIDATE — model gemma, 2026-09-16T00:00:00Z. Verdict: gpu_bound. Reproducibility: proven.\n" +
+		"  NOT reviewed. Human MUST verify the scene is GPU-bound, the checkpoint is scene-unique,\n" +
+		"  and there is no RNG in view before this recipe is trusted.\n" +
+		"\n" +
+		"  OPERATOR SETUP (one-time, before the first run):\n" +
+		"  1. AI-DISCOVERED — verify: MangoHud launch options are armed for this game.\n" +
+		"  2. AI-DISCOVERED — verify: process_name, save_parent, and curated_save below\n" +
+		"     match the installed game; curate the benchmark save if curated_save is a stub.\n" +
 		"platforms:\n  linux:\n    process_name: \"Demo.exe\"\n    route: demo-fixed\n    save_parent: \"\"\n    curated_save: \"\"\n" +
 		"    checkpoints:\n      - name: demo-scene\n        reference: demo-scene.png\n        region: [0.2, 0.2, 0.8, 0.8]\n        threshold: 0.045\n        aspect: \"16:9\"\n        normalize_to: frame\n"
 	must := func(name, body string) {

@@ -241,11 +241,30 @@ flags:
 		fmt.Fprintln(os.Stderr, "rigbench route review: writing candidate.status:", err)
 		return 1
 	}
-	fmt.Println("rigbench route review: rejected. unconfirmed items:")
+	fmt.Print(rejectionMessage(items))
+	return 1
+}
+
+// rejectionMessage formats the operator-facing explanation for a rejected
+// review. When one or more checklist items were not confirmed, it lists
+// them. Otherwise the checklist was fully affirmed and the rejection came
+// from the operator declining (or timing out on) the final promote
+// confirmation — listing zero unconfirmed items would be confusing, so this
+// prints a message naming that case instead.
+func rejectionMessage(items []routereview.CheckItem) string {
+	var unconfirmed []string
 	for _, item := range items {
 		if !item.Confirmed {
-			fmt.Printf("  - %s\n", item.Key)
+			unconfirmed = append(unconfirmed, item.Key)
 		}
 	}
-	return 1
+	if len(unconfirmed) == 0 {
+		return "rigbench route review: promotion declined; candidate left unpromoted (status: rejected)\n"
+	}
+	var b strings.Builder
+	b.WriteString("rigbench route review: rejected. unconfirmed items:\n")
+	for _, key := range unconfirmed {
+		fmt.Fprintf(&b, "  - %s\n", key)
+	}
+	return b.String()
 }

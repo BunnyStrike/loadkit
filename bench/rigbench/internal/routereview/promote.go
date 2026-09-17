@@ -40,10 +40,23 @@ func rewriteProvenanceHeader(routeYAML, reviewer, now string) string {
 	// Build the new marker line.
 	marker := fmt.Sprintf("# AI-DISCOVERED route, REVIEWED + approved by %s on %s. Cleared to run; seals as capture_source=imported.", reviewer, now)
 
-	// Reconstruct: marker + remaining body lines (skip the i-th empty line if present).
+	// Reconstruct: marker + all remaining body lines starting at index i (the
+	// first line that is not part of the leading comment block).
 	result := []string{marker}
 	result = append(result, lines[i:]...)
 	return strings.Join(result, "\n")
+}
+
+// rewriteRecipeProvenance replaces the "NOT reviewed." marker that
+// internal/routeauthor/emit.go writes into the recipe YAML's notes: block
+// with a REVIEWED + approved-by marker, so a promoted recipe never claims to
+// be unreviewed. The rest of the notes — including the numbered
+// "AI-DISCOVERED — verify:" operator checklist — is left intact, since that
+// checklist stays useful after promotion. There is exactly one occurrence of
+// the literal substring in an emitted candidate recipe.
+func rewriteRecipeProvenance(recipeYAML, reviewer, now string) string {
+	marker := fmt.Sprintf("REVIEWED + approved by %s on %s.", reviewer, now)
+	return strings.Replace(recipeYAML, "NOT reviewed.", marker, 1)
 }
 
 // copyFileBytes copies a file from src to dst, creating dst if needed.
@@ -74,16 +87,48 @@ func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePat
 	// Rewrite the provenance header.
 	routeYAML := rewriteProvenanceHeader(string(routeData), reviewer, now)
 
+	// Validate and read the candidate's recipe file.
+	recipeFileName, err := safeRel(c.Dir, c.Game+".yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate recipe source: %w", err)
+	}
+	recipeData, err := os.ReadFile(recipeFileName)
+	if err != nil {
+		return "", "", fmt.Errorf("read recipe file: %w", err)
+	}
+
+	// Rewrite the recipe's provenance notes so a promoted recipe never claims
+	// to be unreviewed.
+	recipeYAML := rewriteRecipeProvenance(string(recipeData), reviewer, now)
+
+	// Resolve destination paths. safeRel does no filesystem access, so this
+	// is safe to do before either destination directory exists.
+	routeNameFile, err := safeRel(routesDir, c.Route.Name+".route.yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate route destination: %w", err)
+	}
+	recipeDstName, err := safeRel(recipesDir, c.Game+".yaml")
+	if err != nil {
+		return "", "", fmt.Errorf("validate recipe destination: %w", err)
+	}
+
+	// Overwrite guard: never clobber a pre-existing artifact — e.g. a
+	// hand-authored TRUSTED route/recipe that happens to share this
+	// candidate's name/id — with no warning. Check both destinations before
+	// writing anything, so a collision leaves the whole promote a no-op.
+	if _, statErr := os.Stat(routeNameFile); statErr == nil {
+		return "", "", fmt.Errorf("promote: destination route already exists: %s (remove/rename it, or choose a different --routes-dir)", routeNameFile)
+	}
+	if _, statErr := os.Stat(recipeDstName); statErr == nil {
+		return "", "", fmt.Errorf("promote: destination recipe already exists: %s (remove/rename it, or choose a different --recipes-dir)", recipeDstName)
+	}
+
 	// Create routes directory.
 	if err := os.MkdirAll(routesDir, 0o755); err != nil {
 		return "", "", fmt.Errorf("mkdir routesDir: %w", err)
 	}
 
-	// Validate and write the rewritten route.
-	routeNameFile, err := safeRel(routesDir, c.Route.Name+".route.yaml")
-	if err != nil {
-		return "", "", fmt.Errorf("validate route destination: %w", err)
-	}
+	// Write the rewritten route.
 	routePath = routeNameFile
 	if err := os.WriteFile(routePath, []byte(routeYAML), 0o644); err != nil {
 		return "", "", fmt.Errorf("write route: %w", err)
@@ -94,18 +139,10 @@ func Promote(c Candidate, routesDir, recipesDir, reviewer, now string) (routePat
 		return "", "", fmt.Errorf("mkdir recipesDir: %w", err)
 	}
 
-	// Validate and copy the recipe file.
-	recipeFileName, err := safeRel(c.Dir, c.Game+".yaml")
-	if err != nil {
-		return "", "", fmt.Errorf("validate recipe source: %w", err)
-	}
-	recipeDstName, err := safeRel(recipesDir, c.Game+".yaml")
-	if err != nil {
-		return "", "", fmt.Errorf("validate recipe destination: %w", err)
-	}
+	// Write the rewritten recipe.
 	recipePath = recipeDstName
-	if err := copyFileBytes(recipeFileName, recipePath); err != nil {
-		return "", "", fmt.Errorf("copy recipe: %w", err)
+	if err := os.WriteFile(recipePath, []byte(recipeYAML), 0o644); err != nil {
+		return "", "", fmt.Errorf("write recipe: %w", err)
 	}
 
 	// Collect all unique checkpoint references and copy them.

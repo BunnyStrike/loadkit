@@ -50,7 +50,18 @@ func TestPromoteCopiesAndFlipsStatus(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(recipesDir, "demo-scene.png")); err != nil {
 		t.Errorf("checkpoint reference png not copied to recipesDir: %v", err)
 	}
-	_ = recipePath
+	// Recipe provenance rewritten: no longer claims to be unreviewed, and
+	// the still-useful operator checklist survives.
+	recipeBody, _ := os.ReadFile(recipePath)
+	if strings.Contains(string(recipeBody), "NOT reviewed") {
+		t.Error("promoted recipe still carries the NOT-reviewed provenance line")
+	}
+	if !strings.Contains(string(recipeBody), "REVIEWED + approved by james") {
+		t.Error("promoted recipe missing the reviewed/approved marker")
+	}
+	if !strings.Contains(string(recipeBody), "AI-DISCOVERED — verify: MangoHud") {
+		t.Error("promoted recipe lost its operator checklist")
+	}
 	// candidate.status flipped.
 	st, _ := os.ReadFile(filepath.Join(candDir, "candidate.status"))
 	if strings.TrimSpace(string(st)) != "approved" {
@@ -144,6 +155,135 @@ func TestPromoteErrorsOnMissingReference(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "nonexistent.png") {
 		t.Errorf("error should mention missing reference, got: %v", err)
+	}
+}
+
+func TestRewriteRecipeProvenanceKeepsChecklist(t *testing.T) {
+	in := "id: demo\nnotes: |\n  AI-DISCOVERED CANDIDATE — model gemma, now. Verdict: gpu_bound. Reproducibility: proven.\n" +
+		"  NOT reviewed. Human MUST verify the scene is GPU-bound, the checkpoint is scene-unique,\n" +
+		"  and there is no RNG in view before this recipe is trusted.\n\n" +
+		"  OPERATOR SETUP (one-time, before the first run):\n" +
+		"  1. AI-DISCOVERED — verify: MangoHud launch options are armed for this game.\n" +
+		"  2. AI-DISCOVERED — verify: process_name, save_parent, and curated_save below\n" +
+		"     match the installed game; curate the benchmark save if curated_save is a stub.\n" +
+		"platforms:\n  linux: {}\n"
+	out := rewriteRecipeProvenance(in, "james", "2026-09-16")
+	if strings.Contains(out, "NOT reviewed") {
+		t.Error("NOT-reviewed marker not removed")
+	}
+	if !strings.Contains(out, "REVIEWED + approved by james on 2026-09-16.") {
+		t.Error("reviewed marker missing")
+	}
+	if !strings.Contains(out, "1. AI-DISCOVERED — verify: MangoHud launch options are armed for this game.") {
+		t.Error("operator checklist item 1 was altered or removed")
+	}
+	if !strings.Contains(out, "2. AI-DISCOVERED — verify: process_name") {
+		t.Error("operator checklist item 2 was altered or removed")
+	}
+}
+
+func TestRewriteRecipeProvenanceNoOpWhenMarkerAbsent(t *testing.T) {
+	in := "id: demo\nnotes: |\n  hand-authored, already trusted.\nplatforms:\n  linux: {}\n"
+	out := rewriteRecipeProvenance(in, "james", "2026-09-16")
+	if out != in {
+		t.Errorf("recipe without the NOT-reviewed marker should be left unchanged, got %q", out)
+	}
+}
+
+// TestPromoteGuardsAgainstDestRouteOverwrite asserts Promote refuses to run
+// when a file already sits at the destination route path — e.g. a
+// hand-authored TRUSTED route sharing this candidate's route name — leaving
+// that file untouched and the candidate NOT flipped to approved.
+func TestPromoteGuardsAgainstDestRouteOverwrite(t *testing.T) {
+	root := t.TempDir()
+	candDir := filepath.Join(root, "_candidates", "123")
+	writeCandidate(t, candDir)
+	c, err := Load(candDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routesDir := filepath.Join(root, "routes")
+	recipesDir := filepath.Join(root, "recipes", "games")
+
+	if err := os.MkdirAll(routesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	collidePath := filepath.Join(routesDir, c.Route.Name+".route.yaml")
+	sentinel := "# hand-authored TRUSTED route — must not be clobbered\n"
+	if err := os.WriteFile(collidePath, []byte(sentinel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = Promote(c, routesDir, recipesDir, "james", "2026-09-16T00:00:00Z")
+	if err == nil {
+		t.Fatal("Promote should have errored on a destination route collision, but got nil")
+	}
+	if !strings.Contains(err.Error(), collidePath) {
+		t.Errorf("error should name the colliding path %s, got: %v", collidePath, err)
+	}
+
+	body, readErr := os.ReadFile(collidePath)
+	if readErr != nil {
+		t.Fatalf("colliding route file vanished: %v", readErr)
+	}
+	if string(body) != sentinel {
+		t.Errorf("colliding route file was clobbered: got %q, want %q", body, sentinel)
+	}
+
+	st, _ := os.ReadFile(filepath.Join(candDir, "candidate.status"))
+	if strings.TrimSpace(string(st)) == "approved" {
+		t.Error("candidate.status was flipped to approved despite the overwrite guard tripping")
+	}
+	if _, statErr := os.Stat(filepath.Join(recipesDir, "demo.yaml")); statErr == nil {
+		t.Error("recipe should not have been written when the route destination collided")
+	}
+}
+
+// TestPromoteGuardsAgainstDestRecipeOverwrite is the recipe-side counterpart:
+// a pre-existing file at the destination recipe path must also block Promote
+// and leave the pre-existing content untouched.
+func TestPromoteGuardsAgainstDestRecipeOverwrite(t *testing.T) {
+	root := t.TempDir()
+	candDir := filepath.Join(root, "_candidates", "123")
+	writeCandidate(t, candDir)
+	c, err := Load(candDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routesDir := filepath.Join(root, "routes")
+	recipesDir := filepath.Join(root, "recipes", "games")
+
+	if err := os.MkdirAll(recipesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	collidePath := filepath.Join(recipesDir, c.Game+".yaml")
+	sentinel := "id: demo\nnotes: |\n  hand-authored, already trusted.\nplatforms:\n  linux: {}\n"
+	if err := os.WriteFile(collidePath, []byte(sentinel), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err = Promote(c, routesDir, recipesDir, "james", "2026-09-16T00:00:00Z")
+	if err == nil {
+		t.Fatal("Promote should have errored on a destination recipe collision, but got nil")
+	}
+	if !strings.Contains(err.Error(), collidePath) {
+		t.Errorf("error should name the colliding path %s, got: %v", collidePath, err)
+	}
+
+	body, readErr := os.ReadFile(collidePath)
+	if readErr != nil {
+		t.Fatalf("colliding recipe file vanished: %v", readErr)
+	}
+	if string(body) != sentinel {
+		t.Errorf("colliding recipe file was clobbered: got %q, want %q", body, sentinel)
+	}
+
+	st, _ := os.ReadFile(filepath.Join(candDir, "candidate.status"))
+	if strings.TrimSpace(string(st)) == "approved" {
+		t.Error("candidate.status was flipped to approved despite the overwrite guard tripping")
+	}
+	if _, statErr := os.Stat(filepath.Join(routesDir, c.Route.Name+".route.yaml")); statErr == nil {
+		t.Error("route should not have been written when the recipe destination collided")
 	}
 }
 
