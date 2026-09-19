@@ -263,11 +263,11 @@ describe('RecipeView', () => {
       (window as any).loadkit.applyRecipe = vi.fn(async () => ({ ok: true, appliedCount: 1, manualCount: 1 }));
 
       render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
-      await waitFor(() => expect(window.loadkit.planRecipeApply).toHaveBeenCalledWith({ recipe, installDir }));
+      await waitFor(() => expect(window.loadkit.planRecipeApply).toHaveBeenCalledWith({ recipe, installDir, gameKey }));
       vi.mocked(window.loadkit.planRecipeApply).mockClear();
 
       fireEvent.click(screen.getByTestId('recipe-apply-button'));
-      await waitFor(() => expect(window.loadkit.planRecipeApply).toHaveBeenCalledWith({ recipe, installDir }));
+      await waitFor(() => expect(window.loadkit.planRecipeApply).toHaveBeenCalledWith({ recipe, installDir, gameKey }));
       expect(await screen.findByText(/Will set VSync to 0/)).toBeTruthy();
       expect(screen.getByText(/can't be set automatically on this store/)).toBeTruthy();
       expect(window.loadkit.applyRecipe).not.toHaveBeenCalled();

@@ -174,7 +174,7 @@ export interface LoadkitApi {
   // by main/apply/index.ts (planRecipe/applyRecipe/revertRecipe/recipeApplyStatus). `installDir`
   // comes from the caller's LibraryGame.installed.installDir — the apply engine itself never
   // scans disk to find it.
-  planRecipeApply(input: { recipe: RecipeEntry; installDir: string }): Promise<PlanRecipeApplyResult>;
+  planRecipeApply(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<PlanRecipeApplyResult>;
   applyRecipe(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<ApplyRecipeResult>;
   revertRecipe(recipeId: string, gameKey: string): Promise<{ ok: boolean }>;
   recipeApplyStatus(recipe: RecipeEntry, gameKey: string): Promise<{ applied: boolean; updatedUpstream: boolean }>;
@@ -367,6 +367,7 @@ export interface StepEntry {
 }
 
 export interface RecipeEntry {
+  qualification?: unknown;
   id: string;
   title: string;
   /** fix | patch | mod. Wire data — a literal union here would assert a guarantee the network

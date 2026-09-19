@@ -1,0 +1,40 @@
+import { expect, it, vi } from 'vitest';
+import { createQualifiedRecipeService, type QualifiedServiceDeps } from './qualified-service';
+import type { RecipeEntry } from '../../shared/types';
+const p = { store: 'steam', appId: '123', os: 'windows', arch: 'x64', launcher: 'steam', runner: 'independent', executable: 'game.exe', sha256: 'a'.repeat(64), checkedOn: '2026-09-13', evidence: 'https://example.com/test', observed: 'Tested' };
+const recipe: RecipeEntry = { id: 'fix', title: 'Fix', category: 'patch', provenance: [], verifiedOn: [], riskClass: 'standard', appliesTo: ['generic-desktop'], qualification: { version: 1, profiles: [p] }, steps: [{ kind: 'archive' }] };
+function setup() {
+ const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+ const deps = { alreadyApplied: (() => false) as () => boolean, installed: () => [{ store: 'steam' as const, appId: '123', name: 'Game', installDir: '/games/a' }], games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [recipe] }], environment: () => ({ os: 'windows', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint: vi.fn(async () => 'a'.repeat(64)), plan: vi.fn(() => ({ planned: [], refused: [], manual: [] })), apply } satisfies QualifiedServiceDeps;
+ return { deps, apply, service: createQualifiedRecipeService(deps) };
+}
+const request = { recipe, gameKey: 'steam:123', installDir: '/games/a' };
+it('resolves the catalog recipe and rescans the copy at apply time', async () => {
+ const { deps, apply, service } = setup();
+ expect((await service.plan(request)).refused).toEqual([]);
+ deps.fingerprint.mockResolvedValue('b'.repeat(64));
+ expect((await service.apply(request)).ok).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+});
+it('refuses renderer-selected paths, forged recipes, missing installs and mismatched platforms before writes', async () => {
+ const { deps, apply, service } = setup();
+ expect((await service.apply({ ...request, installDir: '/other' })).ok).toBe(false);
+ expect((await service.apply({ ...request, recipe: { ...recipe, steps: [{ kind: 'artifact', artifactDest: 'other' }] } })).ok).toBe(false);
+ deps.environment = () => ({ os: 'linux', arch: 'x64', deviceClass: 'generic-desktop' });
+ expect((await service.apply(request)).ok).toBe(false);
+ deps.installed = () => [];
+ expect((await service.apply(request)).ok).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+});
+it('allows a qualified common fix for each explicitly listed store without transferring qualification', async () => {
+ const { service, apply } = setup();
+ expect((await service.apply(request)).ok).toBe(true);
+ expect(apply).toHaveBeenCalledTimes(1);
+ expect((await service.apply({ ...request, gameKey: 'epic:123' })).ok).toBe(false);
+});
+it('does not replace an existing backup on repeat application', async () => {
+ const { deps, service, apply } = setup();
+ deps.alreadyApplied = () => true;
+ expect((await service.apply(request)).ok).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+});

@@ -457,7 +457,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
     window.loadkit.recipeApplyStatus(recipe, gameKey).then(setStatus).catch(() => setStatus({ applied: false, updatedUpstream: false }));
   };
   const refreshPlan = () => {
-    window.loadkit.planRecipeApply({ recipe, installDir })
+    window.loadkit.planRecipeApply({ recipe, installDir, gameKey })
       .then(setPlan)
       // A failed plan degrades to "nothing automatable" rather than crashing the screen — the
       // read-only checklist below still works regardless.
@@ -468,7 +468,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   const handleApplyPress = () => {
     setApplyResult(null);
     setPlanning(true);
-    window.loadkit.planRecipeApply({ recipe, installDir })
+    window.loadkit.planRecipeApply({ recipe, installDir, gameKey })
       .then((p) => { setPlan(p); setPreviewOpen(true); })
       .catch(() => { setPlan({ planned: [], manual: [], refused: [] }); setPreviewOpen(true); })
       .finally(() => setPlanning(false));

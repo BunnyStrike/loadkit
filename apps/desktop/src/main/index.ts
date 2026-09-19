@@ -1,3 +1,5 @@
+import { createQualifiedRecipeService } from './apply/qualified-service';
+import { fingerprintExecutable } from './apply/fingerprint';
 import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } from './battlenet';
 import { createGameMetadata } from './game-metadata';
 import { registerGameStorageIpc } from './game-storage/ipc';
@@ -1135,18 +1137,14 @@ else {
       isFile: path => { try { return statSync(path).isFile(); } catch { return false; } },
       size: path => statSync(path).size,
     });
-    const guardBattleNet = (event: Electron.IpcMainInvokeEvent) => {
-      if (!loadkitWindows.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted Battle.net request.');
+    const guardGameRequest = (event: Electron.IpcMainInvokeEvent) => {
+      if (!loadkitWindows.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted game request.');
     };
-    ipcMain.handle('loadkit:battleNetStatus', event => { guardBattleNet(event); return ({ supported: ['darwin', 'win32'].includes(process.platform), installed: !!battleNetLauncher(battleNetDeps()) }); });
-    ipcMain.handle('loadkit:openBattleNet', event => { guardBattleNet(event); return openBattleNet(battleNetDeps(), shell.openPath); });
-    ipcMain.handle('loadkit:getBattleNet', event => { guardBattleNet(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
+    ipcMain.handle('loadkit:battleNetStatus', event => { guardGameRequest(event); return ({ supported: ['darwin', 'win32'].includes(process.platform), installed: !!battleNetLauncher(battleNetDeps()) }); });
+    ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
+    ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
-    ipcMain.handle('loadkit:getGameLibrary', async () => {
-      const accountToken = auth.getToken();
-      const accountRevision = steamAccount.getEpoch();
-      const gogRevision = gogAccount.getEpoch();
-      const epicRevision = epicAccount.getEpoch();
+    const scanRecipeInstalls = () => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
         ? scanInstalledGames(root, {
@@ -1168,7 +1166,14 @@ else {
       // — the seam loadkit:launchGame's store==='manual' branch resolves back by id. No
       // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
-      const installed = [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...manual];
+      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...manual] };
+    };
+    ipcMain.handle('loadkit:getGameLibrary', async () => {
+      const accountToken = auth.getToken();
+      const accountRevision = steamAccount.getEpoch();
+      const gogRevision = gogAccount.getEpoch();
+      const epicRevision = epicAccount.getEpoch();
+      const { root, installed } = scanRecipeInstalls();
       const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
       const [owned, gogOwned, epicOwned] = await Promise.all([steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary()]);
@@ -1255,14 +1260,18 @@ else {
     // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
     // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
     const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
-    ipcMain.handle('loadkit:planRecipeApply', (_e, input: { recipe: RecipeEntry; installDir: string }) =>
-      planRecipe(input.recipe, machineFacts(input.installDir), applyPlanDeps())
-    );
-    ipcMain.handle(
-      'loadkit:applyRecipe',
-      (_e, input: { recipe: RecipeEntry; installDir: string; gameKey: string }) =>
-        applyRecipe(input.recipe, machineFacts(input.installDir), applyEngineDeps(input.gameKey))
-    );
+    const qualifiedRecipes = createQualifiedRecipeService({
+      installed: () => scanRecipeInstalls().installed,
+      alreadyApplied: (recipe, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey)).applied,
+      games: loadGames,
+      environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
+        deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),
+      fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
+      plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
+      apply: (recipe, install, gameKey) => applyRecipe(recipe, machineFacts(install.installDir), applyEngineDeps(gameKey)),
+    });
+    ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });
+    ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
     ipcMain.handle('loadkit:revertRecipe', (_e, recipeId: string, gameKey: string) => revertRecipe(recipeId, applyRevertDeps(gameKey)));
     ipcMain.handle('loadkit:recipeApplyStatus', (_e, recipe: RecipeEntry, gameKey: string) =>
       recipeApplyStatus(recipe, applyStatusDeps(gameKey))
@@ -1668,7 +1677,7 @@ else {
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', (_e, installed) => {
       if (installed?.store === 'battlenet') {
-        guardBattleNet(_e);
+        guardGameRequest(_e);
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
         return openBattleNet(battleNetDeps(), shell.openPath);
       }

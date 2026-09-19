@@ -129,6 +129,8 @@ app.on('browser-window-created', (_event, win) => {
       throw new Error('UI timed out');
     };
     try {
+      const rejectedPlan = await win.webContents.executeJavaScript(`window.loadkit.planRecipeApply({ recipe: { id: 'untrusted-fixture', steps: [] }, gameKey: 'epic:not-installed-fixture', installDir: '/tmp/not-an-installed-game' })`);
+      if (rejectedPlan.planned.length !== 0 || rejectedPlan.refused.length !== 1) throw new Error('Unqualified recipe was not refused');
       await waitFor(async () => {
         await click('Turn off');
         return click('Account');
@@ -244,6 +246,7 @@ app.on('browser-window-created', (_event, win) => {
       );
       clearTimeout(timeout);
       finish(deletes === 1, {
+        recipeQualificationRefusal: true,
         gameStorageDefault: true,
         gamesSearchStoreFilterRefresh: true,
         gamesScreenshot,
