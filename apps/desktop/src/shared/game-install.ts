@@ -42,6 +42,25 @@ export interface GameInstallPlan {
   compatibility: 'untested' | 'needs-recheck' | 'tested' | 'reported' | 'known-issues' | 'blocked';
 }
 
+export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'verifying'
+  | 'configuring' | 'ready' | 'interrupted' | 'failed' | 'canceled';
+export interface ManagedGameInstall {
+  id: string;
+  store: 'gog';
+  gameId: string;
+  name: string;
+  state: ManagedGameInstallState;
+  installDir: string;
+  progress: { writtenBytes: number; totalBytes: number; percent: number } | null;
+  message?: string;
+}
+export interface ManagedGameInstallApi {
+  get(gameId: string): Promise<ManagedGameInstall | null>;
+  start(gameId: string): Promise<ManagedGameInstall>;
+  retry(jobId: string): Promise<ManagedGameInstall>;
+  cancel(jobId: string): Promise<void>;
+}
+
 function evidenceMatches(r: GameInstallRequest): boolean {
   const e = r.evidence;
   return !!e && e.game.store === r.game.store && e.game.id === r.game.id

@@ -21,9 +21,9 @@ async function fixture() {
   const launchInfo = { gameId: '123', playTasks: [{ isPrimary: true, path: 'Contents/MacOS/Game', arguments: [] }] };
   const manifest = { baseProductId: '123', buildId: 'build-a', installDirectory: 'Game.app', HGLInstallLanguage: 'en-US', HGLdlcs: [] };
   await writeFile(infoPath, JSON.stringify(launchInfo)); await writeFile(manifestPath, JSON.stringify(manifest));
-  const job: InstallJob = { id, state: 'verifying', attempt: 1, updatedAt: new Date().toISOString(), identity: { loadkitUserId: 'owner', store: 'gog', storeAccountId: '42', gameId: '123', buildId: 'build-a', contentPlatform: 'osx', language: 'en-US', installDir,
+  const job: InstallJob = { id, state: 'verifying', attempt: 1, updatedAt: new Date().toISOString(), identity: { loadkitUserId: 'owner', store: 'gog', storeAccountId: '42', gameId: '123', name: 'Fixture Game', buildId: 'build-a', contentPlatform: 'osx', language: 'en-US', installDir,
     storage: { path: root, anchor: root, device: 1 }, backendRevision: GOGDL_REVISION, runtimeProfile: 'native-arm64' } };
-  const downloader = { verify: vi.fn(async () => {}), info: vi.fn(async () => undefined), download: vi.fn(async () => {}), recover: vi.fn(async () => {}) };
+  const downloader = { verify: vi.fn(async () => {}), discover: vi.fn(async () => undefined), info: vi.fn(async () => undefined), download: vi.fn(async () => {}), recover: vi.fn(async () => {}) };
   const options = { jobId: id, request: {}, credentials: { accessToken: 'fixture', refreshToken: 'fixture', userId: '42', expiresAt: Date.now()+3600000 }, signal: new AbortController().signal, saveCredentials: async () => {} };
   return { root, job, stateRoot, downloader, options, executable, infoPath, manifestPath, manifest, launchInfo };
 }

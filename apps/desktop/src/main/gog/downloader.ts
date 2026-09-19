@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, lstat, rm, writeFile } from '
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { credentialSchema, type GogCredentials } from './provider';
-import { GOGDL_REVISION, gogDownloadArgs, gogInfoArgs } from './preflight';
+import { GOGDL_REVISION, gogDiscoveryArgs, gogDownloadArgs, gogInfoArgs } from './preflight';
 
 export class GogDownloadError extends Error {
   constructor(public code: 'backend' | 'failed' | 'cancelled' | 'timeout' | 'output' | 'credentials' | 'storage') {
@@ -108,7 +108,7 @@ async function verifyArtifact(artifact: GogBackendArtifact) {
  */
 export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: string) {
   async function invoke(options: { jobId: string; request: unknown; credentials: GogCredentials; signal: AbortSignal;
-    saveCredentials: (credentials: GogCredentials) => Promise<void>; progress?: (value: GogProgress) => void }, command: 'info' | 'download' | 'repair', installDir?: string) {
+    saveCredentials: (credentials: GogCredentials) => Promise<void>; progress?: (value: GogProgress) => void }, command: 'discover' | 'info' | 'download' | 'repair', installDir?: string) {
     if (!z.string().uuid().safeParse(options.jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
     await verifyArtifact(artifact);
     const credentials = credentialSchema.parse(options.credentials);
@@ -128,7 +128,8 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
       const loginTime = Date.now() / 1000;
       await writeFile(authPath, JSON.stringify({ [galaxyClient]: { access_token: credentials.accessToken, refresh_token: credentials.refreshToken,
         user_id: credentials.userId, loginTime, expires_in: Math.max(1, credentials.expiresAt / 1000 - loginTime) } }), { mode: 0o600, flag: 'wx' });
-      const args = command === 'info' ? gogInfoArgs(options.request, authPath) : gogDownloadArgs(options.request, authPath);
+      const args = command === 'discover' ? gogDiscoveryArgs(options.request, authPath)
+        : command === 'info' ? gogInfoArgs(options.request, authPath) : gogDownloadArgs(options.request, authPath);
       if (command === 'repair') {
         if (!installDir || !isAbsolute(installDir)) throw new GogDownloadError('storage');
         args[2] = 'repair';
@@ -143,7 +144,8 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
         output = await runGogCommand({ executable: artifact.executable, args: [...(artifact.prefixArgs ?? []), ...args], env,
           verified: () => { verified = true; },
           started: pid => writeFileSync(lock, JSON.stringify({ pid }), { mode: 0o600 }),
-          signal: options.signal, timeoutMs: command === 'info' ? 120_000 : 24 * 60 * 60_000, capture: command === 'info', progress: options.progress });
+          signal: options.signal, timeoutMs: command === 'info' || command === 'discover' ? 120_000 : 24 * 60 * 60_000,
+          capture: command === 'info' || command === 'discover', progress: options.progress });
       } finally {
         // gogdl can rotate credentials even when the download later fails or is canceled.
         // Never overwrite a different account. The owner also checks its session/generation.
@@ -195,6 +197,7 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
       }
       await rm(lock);
     },
+    discover: (options: Parameters<typeof invoke>[0]) => invoke(options, 'discover'),
     info: (options: Parameters<typeof invoke>[0]) => invoke(options, 'info'),
     verify: async (options: Parameters<typeof invoke>[0], installDir: string) => { await invoke(options, 'repair', installDir); },
     download: async (options: Parameters<typeof invoke>[0]) => { await invoke(options, 'download'); },

@@ -5,7 +5,7 @@ import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
-import { openInstallJournal, type InstallJob } from './journal';
+import { openInstallJournal, type InstallJob, type ManagedLaunch } from './journal';
 
 const sizeSchema = z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
 /** Reserve download + installed bytes, plus 1 GiB staging overhead. Unknown language fails closed. */
@@ -59,8 +59,9 @@ interface Dependencies {
   /** Recheck live ownership and obtain current device-local credentials for this exact identity. */
   authorize(job: InstallJob, signal: AbortSignal): Promise<GogInstallLease>;
   /** Verify actual manifest/build/content and configure the launch route. Exit zero is insufficient. */
-  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0]): Promise<void>;
+  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0]): Promise<ManagedLaunch>;
   progress?(jobId: string, value: GogProgress): void;
+  changed?(job: InstallJob): void;
 }
 /** Main-only execution. Cancellation holds the active slot until all backend workers stop. */
 export function createGogInstallExecutor(d: Dependencies) {
@@ -69,6 +70,7 @@ export function createGogInstallExecutor(d: Dependencies) {
     let job = d.journal.list().find(value => value.id === id && value.identity.loadkitUserId === owner);
     if (!job) throw new Error('Installation not found for this account.');
     job = await d.journal.transition(job.id, job.attempt, 'preflight');
+    d.changed?.(job);
     let lease: GogInstallLease | undefined;
     let sessionTimer: ReturnType<typeof setInterval> | undefined;
     let driveTimer: ReturnType<typeof setInterval> | undefined;
@@ -106,17 +108,23 @@ export function createGogInstallExecutor(d: Dependencies) {
           .finally(() => { checkingDrive = false; });
       }, 500);
       job = await d.journal.transition(id, job.attempt, 'downloading');
+      d.changed?.(job);
       await d.downloader.download(command());
       check();
       job = await d.journal.transition(id, job.attempt, 'verifying');
-      await d.verifyAndConfigure(job, command());
+      d.changed?.(job);
+      const launch = await d.verifyAndConfigure(job, command());
       check();
       job = await d.journal.transition(id, job.attempt, 'configuring');
+      d.changed?.(job);
       check();
-      return await d.journal.transition(id, job.attempt, 'ready');
+      job = await d.journal.complete(id, job.attempt, launch);
+      d.changed?.(job);
+      return job;
     } catch (error) {
       const state = signal.aborted ? 'canceled' : guard.signal.aborted ? 'interrupted' : 'failed';
-      await d.journal.transition(id, job.attempt, state);
+      job = await d.journal.transition(id, job.attempt, state);
+      d.changed?.(job);
       if (combined.aborted) throw new GogDownloadError('cancelled');
       // Keep internal/backend exception text out of renderer-facing errors.
       if (error instanceof GogDownloadError) throw error;

@@ -80,6 +80,9 @@ export interface LibraryData {
 
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
+  gameInstall: import('./game-install').ManagedGameInstallApi & {
+    onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
+  };
   accountSync: import('./account-sync').AccountSyncApi;
   steam: import('./steam').SteamAccountApi;
   gog: import('./gog').GogAccountApi;

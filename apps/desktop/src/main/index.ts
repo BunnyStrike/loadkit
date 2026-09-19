@@ -5,6 +5,16 @@ import { readArchiveManifestCache, writeArchiveManifestCache } from './apply/arc
 import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } from './battlenet';
 import { createGameMetadata } from './game-metadata';
 import { registerGameStorageIpc } from './game-storage/ipc';
+import { inspectGameFolder } from './game-storage';
+import { openInstallJournal } from './game-install/journal';
+import { createManagedGogInstallService, createUnavailableManagedGogInstallService,
+  type ManagedGogInstallService } from './game-install/service';
+import { registerManagedGameInstallIpc } from './game-install/ipc';
+import { launchManagedGogGame } from './game-install/launch';
+import { ensureGogBackend } from './gog/backend-provision';
+import { GOG_MAC_ARM_ARTIFACT } from './gog/backend-artifact';
+import { createGogDownloader } from './gog/downloader';
+import { verifyNativeMacGogInstall } from './gog/verify-install';
 import { createEpicAccountStore, createEpicLocalService, createEpicSyncService } from './epic/account';
 import { createEpicProvider } from './epic/provider';
 import { createEpicCloudClient } from './epic/cloud';
@@ -767,7 +777,7 @@ function buildAuthAndLibrary() {
   const epicCachePath = join(dir, 'epic-cloud-cache.json');
   const epicCache = createJsonFileStore<GogCloudCache>({ path: epicCachePath, fs });
   const epicAccount = createEpicSyncService({ getToken: auth.getToken, getSession: auth.getSession, local: epicLocal, store: epicStore, cloud: createEpicCloudClient(), syncEnabled: () => accountSync.enabled('epic'), readCache: epicCache.read, writeCache: epicCache.write, clearCache: () => { rmSync(epicCachePath, { force: true }); } });
-  return { auth, library, steamAccount, gogAccount, epicAccount, accountSync };
+  return { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync };
 }
 
 /** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
@@ -1049,7 +1059,7 @@ registerArtProtocolScheme();
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
     // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
     // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
@@ -1128,8 +1138,37 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
-    const { auth, library, steamAccount, gogAccount, epicAccount, accountSync } = buildAuthAndLibrary();
-    registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
+    const { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync } = buildAuthAndLibrary();
+    const gameStorage = registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
+    const installStateRoot = join(app.getPath('userData'), 'loadkit', 'game-installs');
+    let managedGog: ManagedGogInstallService;
+    try {
+      const installJournal = await openInstallJournal(join(installStateRoot, 'jobs.json'));
+      managedGog = createManagedGogInstallService({
+        platform: process.platform, arch: process.arch, locale: app.getLocale(), journal: installJournal, local: gogLocal,
+        getSession: auth.getSession, getStorage: gameStorage.get,
+        inspectStorage: path => inspectGameFolder(path),
+        ensureBackend: () => ensureGogBackend(join(app.getPath('userData'), 'loadkit', 'backends'), GOG_MAC_ARM_ARTIFACT,
+          async url => {
+            const response = await fetchHttpsOnly(url, 600_000);
+            return { ok: response.ok, arrayBuffer: () => response.arrayBuffer() };
+          }),
+        createDownloader: artifact => createGogDownloader(artifact, installStateRoot),
+        stateRoot: installStateRoot,
+        verifyInstall: (job, downloader, options) => verifyNativeMacGogInstall(job, installStateRoot, downloader, options),
+        onChanged: job => {
+          for (const window of BrowserWindow.getAllWindows())
+            if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
+        },
+      });
+    } catch (error) {
+      // A damaged journal must not make the rest of Loadkit unusable. Leave it untouched so it
+      // can be inspected or recovered, hide its unverified launch routes, and fail install
+      // mutations with a stable user-facing explanation.
+      console.error('[loadkit] managed install history unavailable', error);
+      managedGog = createUnavailableManagedGogInstallService();
+    }
+    registerManagedGameInstallIpc(ipcMain, managedGog, sender => loadkitWindows.has(sender.id));
     registerGogIpc(ipcMain, gogAccount, sender => loadkitWindows.has(sender.id));
     registerGogIpc(ipcMain, epicAccount, sender => loadkitWindows.has(sender.id), 'epic');
     const battleNetDeps = (): BattleNetDeps => ({
@@ -1146,7 +1185,7 @@ else {
     ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
     ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
-    const scanRecipeInstalls = () => {
+    const scanRecipeInstalls = (managedUserId?: string) => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
         ? scanInstalledGames(root, {
@@ -1168,17 +1207,18 @@ else {
       // — the seam loadkit:launchGame's store==='manual' branch resolves back by id. No
       // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
-      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...manual] };
+      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...manual] };
     };
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
       const accountRevision = steamAccount.getEpoch();
       const gogRevision = gogAccount.getEpoch();
       const epicRevision = epicAccount.getEpoch();
-      const { root, installed } = scanRecipeInstalls();
-      const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      const [owned, gogOwned, epicOwned] = await Promise.all([steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary()]);
+      const [games, session, owned, gogOwned, epicOwned] = await Promise.all([
+        loadGames(), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
+      ]);
+      const { root, installed } = scanRecipeInstalls(session?.userId);
       const joined = joinLibrary(installed, games, deviceClass, owned.games, gogOwned.games, epicOwned.games).map(entry => {
         if (!entry.owned) return entry;
         if (entry.owned.store === 'epic') return { ...entry, owned: { ...entry.owned, source: epicOwned.source, lastSyncedAt: epicOwned.connection?.lastSyncedAt ?? null, status: epicOwned.connection?.status } };
@@ -1194,7 +1234,7 @@ else {
       const enriched = await gameMetadata.enrich(result);
       // Scanning and artwork can finish after disconnect/account switching too.
       return accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
-        ? enriched : joinLibrary(installed, games, deviceClass);
+        ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
     });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
@@ -1292,7 +1332,7 @@ else {
       },
     });
     const qualifiedRecipes = createQualifiedRecipeService({
-      installed: () => scanRecipeInstalls().installed,
+      installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
@@ -1705,9 +1745,13 @@ else {
     // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.
-    ipcMain.handle('loadkit:launchGame', (_e, installed) => {
+    ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
+      guardGameRequest(_e);
+      if (installed?.store === 'gog') {
+        const session = await auth.getSession();
+        return launchManagedGogGame(managedGog.readyJob(installed.appId, session?.userId), { spawn });
+      }
       if (installed?.store === 'battlenet') {
-        guardGameRequest(_e);
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
         return openBattleNet(battleNetDeps(), shell.openPath);
       }

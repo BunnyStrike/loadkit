@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { createStore, Provider } from 'jotai';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
+import { platformAtom } from '../input/inputMode';
 
 // Real focus system, same as every other screen test in this suite — useFocusable() throws if
 // init() hasn't run.
@@ -33,6 +35,7 @@ beforeEach(() => {
   window.localStorage.clear();
   (window as any).loadkit = {
     recipeApplyStatus: vi.fn(async () => ({ applied: false, installState: 'not-installed', removedSinceApplied: false, updatedUpstream: false })),
+    gameInstall: { get: vi.fn(async () => null), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) },
   };
 });
 
@@ -399,6 +402,46 @@ it('keeps owned GOG details and guides available without offering Steam installa
   expect(screen.getByRole('tab', { name: 'Guides' })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toHaveClass('is-focused'));
   expect(install).not.toHaveBeenCalled();
+});
+
+it('does not offer the native Mac installer on another operating system', () => {
+  render(<GameDetails entry={{ ...game([]), installed: null,
+    owned: { store: 'gog', appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['macos'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'Install with Loadkit' })).not.toBeInTheDocument();
+  expect(screen.getByText(/currently starts with native Apple Silicon Mac builds/i)).toBeInTheDocument();
+});
+
+it('installs a native Mac GOG game in Loadkit, reports progress, and becomes Play', async () => {
+  let changed: ((job: any) => void) | undefined;
+  const ready = { id: crypto.randomUUID(), store: 'gog' as const, gameId: '123', name: 'GOG Fixture', state: 'ready' as const,
+    installDir: '/Users/player/Games/Loadkit/Fixture.app', progress: { writtenBytes: 10, totalBytes: 10, percent: 100 } };
+  let finishStart!: (job: typeof ready) => void;
+  const active = { ...ready, state: 'downloading' as const, progress: { writtenBytes: 5, totalBytes: 10, percent: 50 } };
+  window.loadkit.gameInstall = {
+    get: vi.fn(async () => null),
+    start: vi.fn(() => new Promise<typeof ready>(resolve => { finishStart = resolve; })), retry: vi.fn(async () => ready), cancel: vi.fn(async () => {}),
+    onChanged: vi.fn((cb) => { changed = cb; return () => {}; }),
+  };
+  const onLaunch = vi.fn();
+  const entry = { ...game([]), installed: null, owned: { store: 'gog' as const, appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['macos' as const] } };
+  const store = createStore();
+  store.set(platformAtom, { os: 'macos', nodePlatform: 'darwin', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1440, height: 900 } });
+  render(<Provider store={store}><GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} /></Provider>);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Install with Loadkit' })).toHaveClass('is-focused'));
+  fireEvent.click(screen.getByRole('button', { name: 'Install with Loadkit' }));
+  expect(window.loadkit.gameInstall.start).toHaveBeenCalledWith('123');
+  act(() => changed!(active));
+  expect(await screen.findByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+  expect(screen.getByRole('button', { name: 'Cancel installation' })).toBeInTheDocument();
+  expect(nodelessFocusableKeys()).toEqual([]);
+  await act(async () => { changed!(ready); finishStart(ready); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Play' }));
+  expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    installed: { appId: '123', name: 'GOG Fixture', installDir: ready.installDir, store: 'gog' },
+  }));
 });
 
 it('shows owned Epic games without offering a Steam install', () => {

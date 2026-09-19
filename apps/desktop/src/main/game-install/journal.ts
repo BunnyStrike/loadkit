@@ -7,7 +7,7 @@ const label = z.string().min(1).max(200);
 /** Main-process facts only. Never put tokens, auth files or backend output in this record. */
 export const installIdentitySchema = z.object({
   loadkitUserId: label, store: z.literal('gog'), storeAccountId: z.string().regex(/^\d+$/),
-  gameId: z.string().regex(/^\d+$/), buildId: label,
+  gameId: z.string().regex(/^\d+$/), name: label, buildId: label,
   contentPlatform: z.enum(['osx', 'windows', 'linux']), language: label,
   installDir: z.string().min(1).max(4096),
   storage: z.object({ path: z.string().min(1).max(4096), anchor: z.string().min(1).max(4096), device: z.number().int().nonnegative() }).strict(),
@@ -16,10 +16,17 @@ export const installIdentitySchema = z.object({
 export type InstallIdentity = z.infer<typeof installIdentitySchema>;
 const stateSchema = z.enum(['queued', 'preflight', 'downloading', 'verifying', 'configuring', 'ready', 'interrupted', 'failed', 'canceled']);
 export type InstallJobState = z.infer<typeof stateSchema>;
+export const managedLaunchSchema = z.object({
+  executable: z.string().min(1).max(4096), args: z.array(z.string().max(4096)).max(128),
+  workingDir: z.string().min(1).max(4096), confidence: z.enum(['not-launched', 'launched']),
+}).strict();
+export type ManagedLaunch = z.infer<typeof managedLaunchSchema>;
 const jobSchema = z.object({
   id: z.string().uuid(), identity: installIdentitySchema, state: stateSchema,
-  attempt: z.number().int().nonnegative(), updatedAt: z.string().datetime(),
-}).strict();
+  attempt: z.number().int().nonnegative(), updatedAt: z.string().datetime(), launch: managedLaunchSchema.optional(),
+}).strict().superRefine((job, context) => {
+  if ((job.state === 'ready') !== !!job.launch) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Only ready jobs have a launch route.' });
+});
 export type InstallJob = z.infer<typeof jobSchema>;
 const journalSchema = z.object({ version: z.literal(1), jobs: z.array(jobSchema).max(1000) }).strict();
 const active = new Set<InstallJobState>(['preflight', 'downloading', 'verifying', 'configuring']);
@@ -27,7 +34,7 @@ const nextStates: Record<InstallJobState, InstallJobState[]> = {
   queued: ['preflight', 'canceled'], preflight: ['downloading', 'failed', 'canceled', 'interrupted'],
   downloading: ['verifying', 'failed', 'canceled', 'interrupted'],
   verifying: ['configuring', 'failed', 'canceled', 'interrupted'],
-  configuring: ['ready', 'failed', 'canceled', 'interrupted'],
+  configuring: ['failed', 'canceled', 'interrupted'],
   ready: [], interrupted: ['preflight', 'canceled'], failed: ['preflight', 'canceled'], canceled: ['preflight'],
 };
 
@@ -86,6 +93,15 @@ export async function openInstallJournal(file: string) {
       if (state === 'preflight' && jobs.some(value => value.id !== id && active.has(value.state)))
         throw new Error('Another game installation is already running.');
       const updated: InstallJob = { ...job, state, attempt: state === 'preflight' ? attempt + 1 : attempt, updatedAt: new Date().toISOString() };
+      await save(jobs.map(value => value.id === id ? updated : value));
+      return structuredClone(updated);
+    }),
+    complete: (id: string, attempt: number, input: ManagedLaunch) => serialize(async () => {
+      const job = jobs.find(value => value.id === id);
+      if (!job || job.attempt !== attempt || job.state !== 'configuring')
+        throw new Error('Install job changed. Reload its current state.');
+      const launch = managedLaunchSchema.parse(input);
+      const updated: InstallJob = { ...job, state: 'ready', launch, updatedAt: new Date().toISOString() };
       await save(jobs.map(value => value.id === id ? updated : value));
       return structuredClone(updated);
     }),

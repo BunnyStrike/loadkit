@@ -5,7 +5,7 @@ import { qualifyRecipe } from './qualification';
 import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
 export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string }
 export interface QualifiedServiceDeps {
-  installed(): InstalledGame[];
+  installed(): InstalledGame[] | Promise<InstalledGame[]>;
   alreadyApplied?(recipe: RecipeEntry, install: InstalledGame, gameKey: string): boolean | Promise<boolean>;
   games(): Promise<GameEntry[]>;
   environment(): { os: string; arch: string; deviceClass: string };
@@ -21,7 +21,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
   async function prepare(input: QualifiedRequest) {
     if (!input || typeof input.gameKey !== 'string' || typeof input.installDir !== 'string' || typeof input.recipe?.id !== 'string')
       throw new Error('Choose an installed game before applying a recipe.');
-    const install = deps.installed().find(g => `${g.store}:${g.appId}` === input.gameKey);
+    const install = (await deps.installed()).find(g => `${g.store}:${g.appId}` === input.gameKey);
     if (!install || install.store === 'manual' || resolve(install.installDir) !== resolve(input.installDir))
       throw new Error('This installation could not be confirmed. Refresh Games and open its details again.');
     const field = storeField[install.store];

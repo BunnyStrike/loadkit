@@ -17,6 +17,7 @@ import { CoverArt } from '../components/CoverArt';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
+import type { ManagedGameInstall } from '@shared/game-install';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -392,10 +393,81 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 export { sectionFor, KNOWN_RECIPE_CATEGORIES };
 
 
-/** Owned titles have their own read-only surface: no install context can reach recipe or bench APIs. */
-function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: () => void }) {
+function SteamInstallButton({ busy, install }: { busy: boolean; install: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
+  return <button ref={ref} data-focusable="true" onClick={install} aria-busy={busy}
+    className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>Install in Steam</button>;
+}
+
+function CancelInstallButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::cancel-install', onEnterPress: onPress });
+  return <button ref={ref} data-focusable="true" onClick={onPress}
+    className={`focus-ring rounded-sm2 border border-line px-4 py-2 text-muted ${focused ? 'is-focused' : ''}`}>Cancel installation</button>;
+}
+
+function GogInstallControls({ entry, onLaunch, onHint }: {
+  entry: OwnedLibraryGame; onLaunch?: (entry: LibraryGame) => void; onHint: (value: string | null) => void;
+}) {
+  const [job, setJob] = useState<ManagedGameInstall | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const active = !!job && ['queued', 'preflight', 'downloading', 'verifying', 'configuring'].includes(job.state);
+  const press = useCallback(async () => {
+    if (preparing || active) return;
+    if (job?.state === 'ready') {
+      onLaunch?.({ ...entry, installed: { appId: entry.owned.appId, name: entry.owned.name,
+        installDir: job.installDir, store: 'gog' } });
+      return;
+    }
+    setPreparing(true); onHint(null);
+    try {
+      const next = job ? await window.loadkit.gameInstall.retry(job.id)
+        : await window.loadkit.gameInstall.start(entry.owned.appId);
+      setJob(next);
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : '';
+      const message = raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+      onHint(message || 'The installation could not start. Check your GOG connection and game folder.');
+    } finally { setPreparing(false); }
+  }, [active, entry, job, onHint, onLaunch, preparing]);
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: press });
+  const cancel = useCallback(async () => {
+    if (!job || !active) return;
+    try { await window.loadkit.gameInstall.cancel(job.id); }
+    catch { onHint('The installation could not be stopped. It may already have finished.'); }
+  }, [active, job, onHint]);
+  useEffect(() => {
+    let live = true;
+    void window.loadkit.gameInstall.get(entry.owned.appId).then(value => { if (live) setJob(value); }).catch(() => {});
+    const unsubscribe = window.loadkit.gameInstall.onChanged(value => {
+      if (value.gameId === entry.owned.appId) setJob(value);
+    });
+    return () => { live = false; unsubscribe(); };
+  }, [entry.owned.appId]);
+  const label = job?.state === 'ready' ? 'Play'
+    : job && ['failed', 'interrupted', 'canceled'].includes(job.state) ? 'Retry installation'
+      : preparing ? 'Preparing installer…' : active ? `Installing${job?.progress ? ` ${job.progress.percent}%` : '…'}` : 'Install with Loadkit';
+  return <div className="mt-3">
+    <div className="flex flex-wrap gap-2">
+      <button ref={ref} data-focusable="true" onClick={press} aria-busy={preparing || active} aria-disabled={preparing || active || undefined}
+        className={`focus-ring rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>{label}</button>
+      {active && <CancelInstallButton onPress={cancel} />}
+    </div>
+    {job?.progress && active && <div role="progressbar" aria-label={`Installing ${entry.owned.name}`} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
+      <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
+    </div>}
+    {job && <p role="status" className="mt-2 text-muted">{{ queued: 'Preparing the installation.', preflight: 'Checking your account, build and game folder.',
+      downloading: job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.', verifying: 'Verifying the downloaded files.',
+      configuring: 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
+      failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}
+  </div>;
+}
+
+/** Owned titles keep recipe and benchmark actions inert until an installation is verified. */
+function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame; onBack: () => void; onLaunch?: (entry: LibraryGame) => void }) {
   const store = entry.owned.store ?? 'steam';
   const storeName = store === 'gog' ? 'GOG' : store === 'epic' ? 'Epic' : 'Steam';
+  const platform = useAtomValue(platformAtom);
   const [tab, setTab] = useState('fixes');
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -412,8 +484,8 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
-  const { ref: installRef, focused: installFocused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
-  useEffect(() => { setFocus(store === 'steam' ? 'game-details::install' : 'game-details::back'); }, [store]);
+  const canInstallGog = store === 'gog' && platform.os === 'macos' && entry.storeMetadata?.platforms?.includes('macos');
+  useEffect(() => { setFocus(store === 'steam' || canInstallGog ? 'game-details::install' : 'game-details::back'); }, [canInstallGog, store]);
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="mx-auto w-full max-w-[52rem] p-5">
@@ -430,8 +502,11 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
               {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
               {` Refresh your ${storeName} connection in Account to check again.`}
             </p>}
-            {store === 'steam' ? <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
-              className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button> : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.' : 'GOG installation through Loadkit is coming next.'} Compatibility for this copy has not been checked on your machine.</p>}
+            {store === 'steam' ? <SteamInstallButton busy={busy} install={install} />
+              : canInstallGog ? <GogInstallControls entry={entry} onLaunch={onLaunch} onHint={setHint} />
+                : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.'
+                  : platform.os !== 'macos' ? 'Managed GOG installation currently starts with native Apple Silicon Mac builds.'
+                    : 'This GOG copy has no native Mac build listed, so Loadkit cannot install it on this Mac yet.'} Compatibility for this copy has not been checked on your machine.</p>}
             {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
           </div>
         </header>
@@ -461,5 +536,5 @@ export function GameDetails(props: {
 }) {
   return isInstalledLibraryGame(props.entry)
     ? <InstalledGameDetails {...props} entry={props.entry} />
-    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} />;
+    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

@@ -11,7 +11,7 @@ async function fixture() {
   return { file, journal: await openInstallJournal(file) };
 }
 const identity: InstallIdentity = {
-  loadkitUserId: 'fixture-user', store: 'gog', storeAccountId: '42', gameId: '123', buildId: 'build-a',
+  loadkitUserId: 'fixture-user', store: 'gog', storeAccountId: '42', gameId: '123', name: 'Fixture Game', buildId: 'build-a',
   contentPlatform: 'osx', language: 'en-US', installDir: '/games/Test',
   storage: { path: '/games', anchor: '/games', device: 1 }, backendRevision: 'pinned', runtimeProfile: 'native-arm64',
 };
@@ -44,6 +44,19 @@ it('does not mark download exit as ready and cancellation preserves folder owner
   await expect(journal.create({ ...identity, storeAccountId: '99' })).rejects.toThrow('already belongs');
   const reopened = await openInstallJournal(file);
   expect(reopened.list()[0].state).toBe('canceled');
+});
+it('records the verified launch route in the same write that marks an install ready', async () => {
+  const { journal } = await fixture();
+  let job = await journal.create(identity);
+  job = await journal.transition(job.id, 0, 'preflight');
+  job = await journal.transition(job.id, 1, 'downloading');
+  job = await journal.transition(job.id, 1, 'verifying');
+  job = await journal.transition(job.id, 1, 'configuring');
+  await expect(journal.transition(job.id, 1, 'ready')).rejects.toThrow('changed');
+  const ready = await journal.complete(job.id, 1, {
+    executable: '/games/Test/Contents/MacOS/game', args: [], workingDir: '/games/Test', confidence: 'not-launched',
+  });
+  expect(ready).toMatchObject({ state: 'ready', launch: { executable: '/games/Test/Contents/MacOS/game' } });
 });
 it('fails closed on corrupt history without overwriting it', async () => {
   const { file } = await fixture();

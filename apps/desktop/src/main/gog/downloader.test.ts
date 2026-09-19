@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it } from 'vitest';
 import { createGogDownloader, gogProgress, runGogCommand } from './downloader';
-import { GOGDL_REVISION } from './preflight';
+import { GOGDL_REVISION, gogDiscoveryArgs } from './preflight';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 async function fixture() { const dir = await mkdtemp(join(tmpdir(), 'gog-runner-test-')); dirs.push(dir); return dir; }
@@ -15,6 +15,12 @@ const request = {
   host: { os: 'macos', arch: 'arm64' }, ownership: 'current', backend: { revision: GOGDL_REVISION, available: true },
   runtime: { kind: 'native', available: true, provisionable: false }, libraryRoot: '/tmp/My Games', language: 'en-US',
 };
+it('discovers the current build without allowing gogdl to choose a fallback during download', () => {
+  const args = gogDiscoveryArgs({ gameId: '123', host: { os: 'macos' }, libraryRoot: '/tmp/My Games' }, '/tmp/auth.json');
+  expect(args).toEqual(['--auth-config-path', '/tmp/auth.json', 'info', '123', '--platform', 'osx', '--skip-dlcs']);
+  expect(args).not.toContain('--build');
+  expect(() => gogDiscoveryArgs({ gameId: '../123', host: { os: 'macos' }, libraryRoot: '/tmp/My Games' }, '/tmp/auth.json')).toThrow();
+});
 it('extracts numeric progress only and rejects invalid counters', () => {
   expect(gogProgress('[PROGRESS] INFO: = Progress: 50.00 10/20, Running for: 00:01:00')).toEqual({ writtenBytes: 10, totalBytes: 20 });
   for (const value of ['Bearer PRIVATE_ACCESS', '[PROGRESS] = Progress: 100 21/20,', '[PROGRESS] = Progress: 0 0/0,']) expect(gogProgress(value)).toBeNull();
