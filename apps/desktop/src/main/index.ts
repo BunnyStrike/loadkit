@@ -1,5 +1,7 @@
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
+import { readArchiveManifest } from './apply/archive';
+import { readArchiveManifestCache, writeArchiveManifestCache } from './apply/archive-manifest-cache';
 import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } from './battlenet';
 import { createGameMetadata } from './game-metadata';
 import { registerGameStorageIpc } from './game-storage/ipc';
@@ -108,7 +110,7 @@ import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
-import type { InstallProgress, LibraryData, Presentation, RecipeEntry } from '../shared/types';
+import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -1237,7 +1239,7 @@ else {
       // actually happened can't throw.
       deleteFile: (p) => rmSync(p, { force: true }),
       writeFile: (p, s) => writeFileSync(p, s),
-      fetch: (url) => fetch(url),
+      fetch: (url) => recipeFetch(url),
       sha256: (b) => createHash('sha256').update(b).digest('hex'),
       mkdirSync: (p, o) => mkdirSync(p, o),
       rename: (from, to) => renameSync(from, to),
@@ -1255,27 +1257,55 @@ else {
       removeDirIfEmpty: (p) => { try { rmdirSync(p); } catch { /* not empty, or already gone */ } },
       journal: applyJournalDeps(),
     });
-    const applyStatusDeps = (gameKey: string): StatusDeps => ({ gameKey, journal: applyJournalDeps() });
-
     // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
     // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
     const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
+    // Status may need to inspect a verified archive once to learn its file footprint. Reuse the
+    // bytes when Apply follows immediately, while the manifest itself persists by artifact SHA.
+    const recipeArtifactBytes = new Map<string, { url: string; status: number; bytes: Buffer }>();
+    const recipeFetch = async (url: string) => {
+      const cached = recipeArtifactBytes.get(url);
+      if (cached) return { ok: true, status: cached.status, url: cached.url,
+        arrayBuffer: async () => cached.bytes.buffer.slice(cached.bytes.byteOffset, cached.bytes.byteOffset + cached.bytes.byteLength) as ArrayBuffer };
+      const response = await fetch(url);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (response.ok) recipeArtifactBytes.set(url, { url: response.url, status: response.status, bytes });
+      return { ok: response.ok, status: response.status, url: response.url,
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer };
+    };
+    const manifestCacheDeps = () => ({ userDataDir: app.getPath('userData'), fs: { existsSync, readFileSync, writeFileSync, mkdirSync } });
+    const applyStatusDeps = (gameKey: string, installDir: string): StatusDeps => ({
+      ...applyPlanDeps(), gameKey, journal: applyJournalDeps(), facts: machineFacts(installDir),
+      readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
+      sha256: (b) => createHash('sha256').update(b).digest('hex'),
+      archiveManifest: async (change) => {
+        const cached = readArchiveManifestCache(change.artifact.sha256, change.targetPath, manifestCacheDeps());
+        if (cached) return cached;
+        try {
+          const manifest = await readArchiveManifest(change, {
+            fetch: recipeFetch,
+            sha256: (b) => createHash('sha256').update(b).digest('hex'),
+          });
+          writeArchiveManifestCache(change.artifact.sha256, change.targetPath, manifest, manifestCacheDeps());
+          return manifest;
+        } catch { return null; }
+      },
+    });
     const qualifiedRecipes = createQualifiedRecipeService({
       installed: () => scanRecipeInstalls().installed,
-      alreadyApplied: (recipe, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey)).applied,
+      alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
         deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
       plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
+      status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
       apply: (recipe, install, gameKey) => applyRecipe(recipe, machineFacts(install.installDir), applyEngineDeps(gameKey)),
     });
     ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });
     ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
     ipcMain.handle('loadkit:revertRecipe', (_e, recipeId: string, gameKey: string) => revertRecipe(recipeId, applyRevertDeps(gameKey)));
-    ipcMain.handle('loadkit:recipeApplyStatus', (_e, recipe: RecipeEntry, gameKey: string) =>
-      recipeApplyStatus(recipe, applyStatusDeps(gameKey))
-    );
+    ipcMain.handle('loadkit:recipeApplyStatus', (event, input) => { guardGameRequest(event); return qualifiedRecipes.status(input); });
 
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));

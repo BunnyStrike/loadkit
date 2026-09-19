@@ -2,7 +2,7 @@ import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeEntry } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -16,6 +16,7 @@ import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
+import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -68,7 +69,7 @@ function RecipeRow({
 }: {
   recipe: RecipeEntry; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  applied?: { applied: boolean; updatedUpstream: boolean };
+  applied?: RecipeApplyStatus;
 }) {
   const centerOnFocus = useFocusScroll();
   // An earlier version passed `autoRestoreFocus: autoFocus` here believing it meant "focus me
@@ -97,7 +98,10 @@ function RecipeRow({
               around a copy-protection mechanism, and that should be legible before they open
               it, not after. */}
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
-          {applied?.applied ? <Badge tone="ok">Applied</Badge> : null}
+          {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
+          {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
+          {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
+          {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
         {recipe.problem ? (
@@ -116,7 +120,7 @@ function Section({
 }: {
   title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  status: Record<string, { applied: boolean; updatedUpstream: boolean }>;
+  status: Record<string, RecipeApplyStatus>;
 }) {
   if (recipes.length === 0) return null;
   return (
@@ -164,6 +168,17 @@ function PlayButton({ onPress }: { onPress: () => void }) {
   );
 }
 
+function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::automatic-fixes', onEnterPress: () => onChange(!enabled) });
+  return (
+    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true"
+      aria-pressed={enabled} onClick={() => onChange(!enabled)}
+      className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}>
+      Automatic fixes: {enabled ? 'On' : 'Off'}
+    </button>
+  );
+}
+
 function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
@@ -202,7 +217,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
   // badge off rather than blanking the screen — the list of what's available is useful even
   // when we cannot say what has been applied.
-  const [status, setStatus] = useState<Record<string, { applied: boolean; updatedUpstream: boolean }>>({});
+  const [status, setStatus] = useState<Record<string, RecipeApplyStatus>>({});
+  const [automaticFixes, setAutomaticFixesState] = useState(() => readAutoApply(ctx.gameKey));
+  const changeAutomaticFixes = (enabled: boolean) => {
+    setAutoApply(ctx.gameKey, enabled);
+    setAutomaticFixesState(enabled);
+  };
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -213,10 +233,10 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     if (!api) return;
     let cancelled = false;
     Promise.all(recipes.map((r) =>
-      api(r, ctx.gameKey).then((s) => [r.id, s] as const).catch(() => null)))
+      api({ recipe: r, ...ctx }).then((s) => [r.id, s] as const).catch(() => null)))
       .then((pairs) => {
         if (cancelled || !alive.current) return;
-        const next: Record<string, { applied: boolean; updatedUpstream: boolean }> = {};
+        const next: Record<string, RecipeApplyStatus> = {};
         for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
         setStatus(next);
       })
@@ -293,6 +313,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
             <div className="mt-2.5 flex gap-2">
               {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
+              {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
               {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
               <button
                 ref={tipRef as React.RefObject<HTMLButtonElement>}

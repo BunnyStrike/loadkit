@@ -33,7 +33,7 @@ import { RecipeView } from './screens/RecipeView';
 import { GameDetails } from './screens/GameDetails';
 import { PreLaunch } from './screens/PreLaunch';
 import { UsageReport } from './screens/UsageReport';
-import { resolvePendingForLaunch } from './lib/prelaunch';
+import { runLaunchPolicy } from './lib/prelaunch';
 import { MinecraftRoute } from './screens/Minecraft';
 import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
@@ -109,7 +109,7 @@ type Route =
   // and send Back to a stale screen.
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
   | { name: 'game-details'; entry: GameLibraryEntry }
-  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[] }
+  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string }
   | { name: 'guides' }
   | { name: 'minecraft' };
 
@@ -155,7 +155,7 @@ export function App() {
 
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
-  const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+  const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
     if (!isInstalledLibraryGame(entry)) return { ok: false };
     if (!window.loadkit?.launchGame) return { ok: false };
     try {
@@ -167,21 +167,25 @@ export function App() {
 
   /** THE PRE-LAUNCH POLICY, deliberately in one place rather than duplicated at each call site.
    *
-   *  Shows the interstitial only when Loadkit knows about applicable fixes the user has neither
-   *  applied nor dismissed. EVERY failure path launches: a missing IPC, a throwing journal read,
-   *  a rejected status call. The interstitial is a courtesy and must never be able to stop
-   *  someone playing a game they own.
+   *  Applies qualified standard-risk file fixes first, then shows the interstitial only for work
+   *  that needs a person or could not be verified safely. Apply failures are notices and the game
+   *  still launches. The interstitial is a courtesy with Play Anyway focused, never a gate.
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
    *  not show its "Couldn't launch" hint. */
-  const requestLaunch = useCallback(async (entry: GameLibraryEntry): Promise<{ ok: boolean }> => {
+  const requestLaunch = useCallback(async (entry: GameLibraryEntry): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
     if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry }); return { ok: false }; }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
-    const pending = await resolvePendingForLaunch(
-      entry.applicableRecipes ?? [], gameKey, window.loadkit?.recipeApplyStatus,
-    );
-    if (pending.length === 0) return doLaunch(entry);
-    setRoute({ name: 'pre-launch', entry, pending });
+    const decision = await runLaunchPolicy(entry.applicableRecipes ?? [], {
+      gameKey, installDir: entry.installed.installDir,
+      status: window.loadkit.recipeApplyStatus,
+      apply: window.loadkit.applyRecipe,
+    }, () => doLaunch(entry)).catch(async () => ({ kind: 'launched' as const, launch: await doLaunch(entry), failures: [] }));
+    if (decision.kind === 'launched') return decision.failures.length > 0 && decision.launch.ok
+      ? { ...decision.launch, notice: 'A fix could not be applied - the game launched anyway.' }
+      : decision.launch;
+    setRoute({ name: 'pre-launch', entry, pending: decision.pending,
+      notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
     return { ok: true };
   }, [doLaunch]);
 
@@ -502,15 +506,12 @@ export function App() {
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry }); }}
-                // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
-                // might not know these fixes exist", and on this screen the user is looking straight
-                // at them. Prompting here would be nagging, not helping.
-                onLaunch={(entry) => { void doLaunch(entry); }}
+                onLaunch={(entry) => { void requestLaunch(entry); }}
                 onBack={() => setRoute({ name: 'games' })} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
-              <PreLaunch entry={route.entry} pending={route.pending}
+              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice}
                 onPlay={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
                 onDismissed={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
                 onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry })} />

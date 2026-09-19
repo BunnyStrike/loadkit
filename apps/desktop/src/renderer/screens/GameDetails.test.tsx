@@ -30,8 +30,9 @@ const game = (recipes: RecipeEntry[]): LibraryGame => ({
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
   (window as any).loadkit = {
-    recipeApplyStatus: vi.fn(async () => ({ applied: false, updatedUpstream: false })),
+    recipeApplyStatus: vi.fn(async () => ({ applied: false, installState: 'not-installed', removedSinceApplied: false, updatedUpstream: false })),
   };
 });
 
@@ -158,15 +159,15 @@ describe('GameDetails', () => {
   describe('applied state', () => {
     it('badges a recipe the journal reports as applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
-        vi.fn(async () => ({ applied: true, updatedUpstream: false }));
+        vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: false }));
       render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-      expect(await screen.findByText('Applied')).toBeTruthy();
+      expect(await screen.findByText('Installed')).toBeTruthy();
     });
 
     it('warns when the recipe changed upstream after it was applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
-        vi.fn(async () => ({ applied: true, updatedUpstream: true }));
+        vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: true }));
       render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(await screen.findByText(/Updated since you applied it/i)).toBeTruthy();
@@ -188,6 +189,27 @@ describe('GameDetails', () => {
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(screen.getByText('Still here')).toBeTruthy();
     });
+
+    it.each([
+      ['not-installed', false, 'Not installed'],
+      ['partial', false, 'Partly installed'],
+      ['not-installed', true, 'Removed since applied'],
+    ] as const)('shows %s disk state as %s', async (installState, removedSinceApplied, label) => {
+      (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({
+        applied: false, installState, removedSinceApplied, updatedUpstream: false,
+      }));
+      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(await screen.findByText(label)).toBeTruthy();
+    });
+  });
+
+  it('shows per-game automatic fixes on by default and persists turning it off', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    const toggle = screen.getByRole('button', { name: /automatic fixes: on/i });
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: /automatic fixes: off/i })).toBeTruthy();
+    expect(window.localStorage.getItem('loadkit:auto-apply:steam:47780')).toBe('off');
   });
 
   it('calls onLaunch with the entry when Play is pressed', () => {

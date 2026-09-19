@@ -5,7 +5,8 @@ const p = { store: 'steam', appId: '123', os: 'windows', arch: 'x64', launcher: 
 const recipe: RecipeEntry = { id: 'fix', title: 'Fix', category: 'patch', provenance: [], verifiedOn: [], riskClass: 'standard', appliesTo: ['generic-desktop'], qualification: { version: 1, profiles: [p] }, steps: [{ kind: 'archive' }] };
 function setup() {
  const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
- const deps = { alreadyApplied: (() => false) as () => boolean, installed: () => [{ store: 'steam' as const, appId: '123', name: 'Game', installDir: '/games/a' }], games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [recipe] }], environment: () => ({ os: 'windows', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint: vi.fn(async () => 'a'.repeat(64)), plan: vi.fn(() => ({ planned: [], refused: [], manual: [] })), apply } satisfies QualifiedServiceDeps;
+ const status = vi.fn(async () => ({ applied: false, canRevert: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false }));
+ const deps = { alreadyApplied: (() => false) as () => boolean, installed: () => [{ store: 'steam' as const, appId: '123', name: 'Game', installDir: '/games/a' }], games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [recipe] }], environment: () => ({ os: 'windows', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint: vi.fn(async () => 'a'.repeat(64)), plan: vi.fn(() => ({ planned: [], refused: [], manual: [] })), status, apply } satisfies QualifiedServiceDeps;
  return { deps, apply, service: createQualifiedRecipeService(deps) };
 }
 const request = { recipe, gameKey: 'steam:123', installDir: '/games/a' };
@@ -37,4 +38,12 @@ it('does not replace an existing backup on repeat application', async () => {
  deps.alreadyApplied = () => true;
  expect((await service.apply(request)).ok).toBe(false);
  expect(apply).not.toHaveBeenCalled();
+});
+
+it('resolves status through the same canonical install and qualification boundary as apply', async () => {
+ const { deps, service } = setup();
+ await expect(service.status(request)).resolves.toMatchObject({ installState: 'not-installed' });
+ expect(deps.status).toHaveBeenCalledWith(recipe, expect.objectContaining({ installDir: '/games/a' }), 'steam:123');
+ await expect(service.status({ ...request, installDir: '/forged' })).resolves.toMatchObject({ installState: 'unknown' });
+ expect(deps.status).toHaveBeenCalledTimes(1);
 });

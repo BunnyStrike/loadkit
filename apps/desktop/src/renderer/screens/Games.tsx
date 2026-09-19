@@ -47,7 +47,7 @@ const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', ep
 function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
-  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
@@ -75,7 +75,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
     if (!isInstalledLibraryGame(entry)) { onOpenGameDetails(entry); return; }
     setLaunchHint(null);
     onLaunch(entry)
-      .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); })
+      .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); else if (result.notice) setLaunchHint(result.notice); })
       .catch(() => setLaunchHint("Couldn't launch"));
   };
 
@@ -169,7 +169,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
 function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   games: GameLibraryEntry[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
-  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
   const { ref, focusKey } = useFocusable({

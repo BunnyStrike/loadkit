@@ -3,7 +3,7 @@ import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './conf
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
 import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
-import type { FileBackup, MachineFacts, PlannedChange, RecipeEntry } from './types';
+import type { AppliedOutput, FileBackup, MachineFacts, PlannedChange, RecipeEntry } from './types';
 
 /** Deps `planRecipe` needs — just the config-edit planner's read surface. `planArtifact` takes
  *  no deps at all (see artifact.ts), so this is the full plan-time surface for both kinds. */
@@ -57,9 +57,23 @@ export interface RevertDeps {
   journal: JournalDeps;
 }
 
-export interface StatusDeps {
+export interface StatusDeps extends PlanRecipeDeps {
   gameKey: string;
   journal: JournalDeps;
+  facts: MachineFacts;
+  readFileBytes: (p: string) => Buffer | null;
+  sha256: (b: Buffer) => string;
+  /** A verified, cached archive manifest. Null means it could not be read safely. */
+  archiveManifest: (change: Extract<PlannedChange, { kind: 'archive' }>) => Promise<AppliedOutput[] | null>;
+}
+
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export interface RecipeApplyStatus {
+  applied: boolean;
+  canRevert: boolean;
+  installState: RecipeInstallState;
+  removedSinceApplied: boolean;
+  updatedUpstream: boolean;
 }
 
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
@@ -152,16 +166,18 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     recordBackup({ path, base64: bytes ? bytes.toString('base64') : null });
   }
 
+  const outputPaths: string[] = [];
   try {
     for (const change of planned) {
       if (change.kind === 'config-edit') {
         writeConfigEdit(change, { writeFile: deps.writeFile });
+        outputPaths.push(change.targetPath);
       } else if (change.kind === 'archive') {
         // Backups arrive through `recordBackup` as the extraction discovers them, each one
         // BEFORE the file it protects is written — so a failure here, or in any LATER step,
         // still restores everything this extraction touched. That is what preserves the
         // all-or-nothing guarantee across a step whose footprint is not known in advance.
-        await writeArchive(change, {
+        outputPaths.push(...await writeArchive(change, {
           fetch: deps.fetch,
           sha256: deps.sha256,
           writeFile: deps.writeFileBytes,
@@ -169,7 +185,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
           exists: deps.exists,
           mkdirSync: deps.mkdirSync,
           rename: deps.rename,
-        }, recordBackup);
+        }, recordBackup));
       } else {
         await writeArtifact(change, {
           fetch: deps.fetch,
@@ -178,6 +194,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
           mkdirSync: deps.mkdirSync,
           rename: deps.rename,
         });
+        outputPaths.push(change.targetPath);
       }
     }
   } catch (err) {
@@ -185,13 +202,24 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 
+  const outputs: AppliedOutput[] = [...new Set(outputPaths)].flatMap((path) => {
+    const bytes = deps.readFileBytes(path);
+    return bytes ? [{ path, size: bytes.length, sha256: deps.sha256(bytes) }] : [];
+  });
+  const previous = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
+  const originalBackups = previous
+    ? [...previous.backups, ...backups.filter((backup) => !previous.backups.some((old) => old.path === backup.path))]
+    : backups;
   upsertJournal(deps.journal, {
     recipeId: recipe.id,
     gameKey: deps.gameKey,
     stepsHash: hashSteps(recipe.steps),
     appliedAt: deps.now(),
     changes: planned,
-    backups,
+    // Re-applying after Steam Verify must not replace the original undo point with the already
+    // restored/partly-restored state. The first successful apply owns the reversible backup.
+    backups: originalBackups,
+    outputs,
   });
 
   return { ok: true, appliedCount: planned.length, manualCount: manual.length };
@@ -254,8 +282,43 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
 /** `updatedUpstream` compares ONLY `stepsHash` (see hashSteps — steps are the sole source of
  *  truth), so a recipe's prose (introText/caveatsText/problem/...) can change freely without ever
  *  flipping this flag; only a step's own action fields do. */
-export function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): { applied: boolean; updatedUpstream: boolean } {
+export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): Promise<RecipeApplyStatus> {
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
-  if (!record) return { applied: false, updatedUpstream: false };
-  return { applied: true, updatedUpstream: record.stepsHash !== hashSteps(recipe.steps) };
+  const updatedUpstream = !!record && record.stepsHash !== hashSteps(recipe.steps);
+  const { planned, refused } = planRecipe(recipe, deps.facts, deps);
+  if (refused.length > 0 || planned.length === 0) {
+    return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream };
+  }
+
+  const checks: boolean[] = [];
+  let unknown = false;
+  for (const change of planned) {
+    if (change.kind === 'config-edit') {
+      checks.push(deps.readFile(change.targetPath) === change.after);
+    } else if (change.kind === 'artifact') {
+      const bytes = deps.readFileBytes(change.targetPath);
+      checks.push(!!bytes && deps.sha256(bytes).toLowerCase() === change.artifact.sha256.toLowerCase());
+    } else {
+      const target = resolve(change.targetPath);
+      const recorded = !updatedUpstream ? record?.outputs?.filter((output) => {
+        const path = resolve(output.path);
+        return path === target || path.startsWith(target + sep);
+      }) : undefined;
+      const manifest = recorded?.length ? recorded : await deps.archiveManifest(change);
+      if (!manifest || manifest.length === 0) { unknown = true; continue; }
+      for (const output of manifest) {
+        const bytes = deps.readFileBytes(output.path);
+        checks.push(!!bytes && bytes.length === output.size &&
+          deps.sha256(bytes).toLowerCase() === output.sha256.toLowerCase());
+      }
+    }
+  }
+
+  let installState: RecipeInstallState;
+  if (checks.length === 0) installState = 'unknown';
+  else if (!unknown && checks.every(Boolean)) installState = 'installed';
+  else if (!unknown && checks.every((v) => !v)) installState = 'not-installed';
+  else installState = 'partial';
+  const removedSinceApplied = !!record && (installState === 'not-installed' || installState === 'partial');
+  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream };
 }

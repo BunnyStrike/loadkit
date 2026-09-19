@@ -2,15 +2,16 @@ import { resolve } from 'node:path';
 import type { GameEntry, InstalledGame, RecipeEntry } from '../../shared/types';
 import { hashSteps } from './journal';
 import { qualifyRecipe } from './qualification';
-import type { ApplyResult, PlanRecipeResult } from './index';
+import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
 export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string }
 export interface QualifiedServiceDeps {
   installed(): InstalledGame[];
-  alreadyApplied?(recipe: RecipeEntry, gameKey: string): boolean;
+  alreadyApplied?(recipe: RecipeEntry, install: InstalledGame, gameKey: string): boolean | Promise<boolean>;
   games(): Promise<GameEntry[]>;
   environment(): { os: string; arch: string; deviceClass: string };
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
+  status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
   apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<ApplyResult>;
 }
 const storeField = { steam: 'steamAppId', epic: 'epicId', gog: 'gogId', battlenet: 'battleNetId' } as const;
@@ -46,11 +47,19 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       applying = true;
       try {
         const { recipe, install } = await prepare(input);
-        if (deps.alreadyApplied?.(recipe, input.gameKey)) return { ok: false, reason: 'This recipe is already recorded as applied. Revert it before applying again to preserve its original backup.' };
+        if (await deps.alreadyApplied?.(recipe, install, input.gameKey)) return { ok: false, reason: 'This recipe is already installed.' };
         return await deps.apply(recipe, install, input.gameKey);
       }
       catch (error) { return { ok: false, reason: reason(error) }; }
       finally { applying = false; }
+    },
+    async status(input: QualifiedRequest): Promise<RecipeApplyStatus> {
+      try {
+        const { recipe, install } = await prepare(input);
+        return await deps.status(recipe, install, input.gameKey);
+      } catch {
+        return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
+      }
     },
   };
 }

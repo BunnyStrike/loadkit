@@ -16,6 +16,7 @@ init({ debug: false, visualDebug: false });
 const installDir = '/games/Dead Space';
 const gameKey = 'steam:1420440';
 beforeEach(() => {
+  window.localStorage.clear();
   (window as any).loadkit = {
     recipeApplyStatus: vi.fn(async () => ({ applied: false, updatedUpstream: false })),
     planRecipeApply: vi.fn(async () => ({ planned: [], manual: [], refused: [] })),
@@ -232,14 +233,14 @@ describe('RecipeView', () => {
   describe('apply / revert (Task 6)', () => {
     it('fetches status on mount and shows the not-applied header', async () => {
       render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
-      expect(window.loadkit.recipeApplyStatus).toHaveBeenCalledWith(recipe, gameKey);
-      await waitFor(() => expect(screen.getByTestId('recipe-apply-status').textContent).toMatch(/not applied/i));
+      expect(window.loadkit.recipeApplyStatus).toHaveBeenCalledWith({ recipe, gameKey, installDir });
+      await waitFor(() => expect(screen.getByTestId('recipe-apply-status').textContent).toMatch(/not installed/i));
     });
 
-    it('shows "Applied" in the header when the recipe is already applied', async () => {
+    it('shows "Installed" in the header when the recipe is already applied', async () => {
       (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({ applied: true, updatedUpstream: false }));
       render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
-      await waitFor(() => expect(screen.getByTestId('recipe-apply-status').textContent).toMatch(/^Applied$/));
+      await waitFor(() => expect(screen.getByTestId('recipe-apply-status').textContent).toMatch(/^Installed$/));
     });
 
     it('shows the re-apply header when the recipe has drifted from what was applied', async () => {
@@ -304,7 +305,8 @@ describe('RecipeView', () => {
       vi.mocked(window.loadkit.recipeApplyStatus).mockClear();
       fireEvent.click(revertButton);
       expect(window.loadkit.revertRecipe).toHaveBeenCalledWith(recipe.id, gameKey);
-      await waitFor(() => expect(window.loadkit.recipeApplyStatus).toHaveBeenCalledWith(recipe, gameKey));
+      await waitFor(() => expect(JSON.parse(window.localStorage.getItem(`loadkit:auto-apply-suppressed:${gameKey}`)!)).toContain(recipe.id));
+      await waitFor(() => expect(window.loadkit.recipeApplyStatus).toHaveBeenCalledWith({ recipe, gameKey, installDir }));
     });
 
     it('does not offer Revert before the recipe has ever been applied', async () => {

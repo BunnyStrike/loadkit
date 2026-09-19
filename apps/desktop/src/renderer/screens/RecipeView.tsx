@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { ApplyRecipeResult, PlanRecipeApplyResult, RecipeEntry, StepEntry } from '@shared/types';
+import type { ApplyRecipeResult, PlanRecipeApplyResult, RecipeApplyStatus, RecipeEntry, StepEntry } from '@shared/types';
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { suppressAutoApply } from '../lib/prelaunch';
 import { Screen } from '../components/Screen';
 
 // Same "no themed token for this" idiom Login.tsx already uses for its error text
@@ -291,7 +292,7 @@ const REVERT_FOCUS_KEY = 'recipe-revert';
 /** Header line reflecting `recipeApplyStatus` — not-applied / applied / updated-upstream. Text,
  *  not just a color chip: this is read by a screen reader too, and the three states need to be
  *  distinguishable in a bug report screenshot without relying on hue alone. */
-function ApplyStatusLine({ status }: { status: { applied: boolean; updatedUpstream: boolean } | null }) {
+function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   if (!status) {
     return <p className="mt-3 text-[0.8em] text-muted-2" data-testid="recipe-apply-status">Checking whether this is already applied…</p>;
   }
@@ -303,9 +304,12 @@ function ApplyStatusLine({ status }: { status: { applied: boolean; updatedUpstre
     );
   }
   if (status.applied) {
-    return <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">Applied</p>;
+    return <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">Installed</p>;
   }
-  return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Not applied yet</p>;
+  if (status.removedSinceApplied) return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Removed since applied</p>;
+  if (status.installState === 'partial') return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Partly installed</p>;
+  if (status.installState === 'unknown') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Install state unknown</p>;
+  return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Not installed</p>;
 }
 
 function ApplyButton({ label, onPress }: { label: string; onPress: () => void }) {
@@ -445,7 +449,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   // already knows whether to offer Apply at all: a `refused` plan must never present a button
   // that's guaranteed to fail, and re-running planRecipeApply is free (it's a pure planner, no
   // disk writes — see main/apply/index.ts's planRecipe doc comment).
-  const [status, setStatus] = useState<{ applied: boolean; updatedUpstream: boolean } | null>(null);
+  const [status, setStatus] = useState<RecipeApplyStatus | null>(null);
   const [plan, setPlan] = useState<PlanRecipeApplyResult | null>(null);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [planning, setPlanning] = useState(false);
@@ -454,7 +458,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   const [applyResult, setApplyResult] = useState<ApplyRecipeResult | null>(null);
 
   const refreshStatus = () => {
-    window.loadkit.recipeApplyStatus(recipe, gameKey).then(setStatus).catch(() => setStatus({ applied: false, updatedUpstream: false }));
+    window.loadkit.recipeApplyStatus({ recipe, gameKey, installDir }).then(setStatus).catch(() => setStatus({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false }));
   };
   const refreshPlan = () => {
     window.loadkit.planRecipeApply({ recipe, installDir, gameKey })
@@ -499,7 +503,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   const handleRevert = () => {
     setReverting(true);
     window.loadkit.revertRecipe(recipe.id, gameKey)
-      .then(() => { refreshStatus(); refreshPlan(); })
+      .then((result) => { if (result.ok) suppressAutoApply(gameKey, recipe.id); refreshStatus(); refreshPlan(); })
       .catch(() => {})
       .finally(() => setReverting(false));
   };
@@ -543,7 +547,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
                 onPress={handleApplyPress}
               />
             )}
-            {status?.applied && !previewOpen && <RevertButton onPress={handleRevert} />}
+            {(status?.canRevert ?? status?.applied) && !previewOpen && <RevertButton onPress={handleRevert} />}
           </div>
         )}
         {planning && <p className="mt-2 text-[0.78em] text-muted-2">Checking what this fix needs…</p>}

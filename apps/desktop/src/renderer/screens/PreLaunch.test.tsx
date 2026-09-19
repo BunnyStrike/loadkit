@@ -55,6 +55,11 @@ describe('PreLaunch', () => {
     expect(screen.getByText('• Stop the stutter')).toBeTruthy();
   });
 
+  it('shows a non-blocking notice when an automatic fix failed before this prompt', () => {
+    renderIt([recipe('a')], { notice: 'A fix could not be applied - the game can still launch.' });
+    expect(screen.getByRole('status')).toHaveTextContent('the game can still launch');
+  });
+
   // Never claim a count the list does not show.
   it('summarises the overflow rather than listing everything', () => {
     renderIt(['a', 'b', 'c', 'd', 'e'].map((id) => recipe(id)));

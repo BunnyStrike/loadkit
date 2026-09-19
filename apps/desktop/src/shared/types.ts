@@ -177,7 +177,7 @@ export interface LoadkitApi {
   planRecipeApply(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<PlanRecipeApplyResult>;
   applyRecipe(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<ApplyRecipeResult>;
   revertRecipe(recipeId: string, gameKey: string): Promise<{ ok: boolean }>;
-  recipeApplyStatus(recipe: RecipeEntry, gameKey: string): Promise<{ applied: boolean; updatedUpstream: boolean }>;
+  recipeApplyStatus(input: RecipeApplyRequest): Promise<RecipeApplyStatus>;
 }
 
 // Wire-shape mirrors of main/apply/types.ts's PlannedChange/PlanRecipeResult/ApplyResult.
@@ -193,7 +193,24 @@ export type AppliedChange =
       targetPath: string;
       artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
       summary: string;
+    }
+  | {
+      kind: 'archive';
+      stepIndex: number;
+      targetPath: string;
+      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      summary: string;
     };
+
+export interface RecipeApplyRequest { recipe: RecipeEntry; installDir: string; gameKey: string }
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export interface RecipeApplyStatus {
+  applied: boolean;
+  canRevert?: boolean;
+  installState: RecipeInstallState;
+  removedSinceApplied: boolean;
+  updatedUpstream: boolean;
+}
 
 export interface PlanRecipeApplyResult {
   planned: AppliedChange[];
