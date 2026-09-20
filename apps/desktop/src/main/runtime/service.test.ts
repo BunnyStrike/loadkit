@@ -60,3 +60,11 @@ it('uses installation-specific stable slots independent of final instance id', a
   expect(f.service.paths({ ...f.job, identity: { ...f.job.identity, runtimeProfile: UMU_RUNNER_RELEASE.releaseId }, id: b.installationId, selection: b }).dataRoot).not.toBe(path.dataRoot);
   expect(path.componentRoot).toContain(manifestDigest(UMU_RUNNER_RELEASE));
 });
+it('filters credentials from native launch environment while preserving normal host variables', async () => {
+  const f = await fixture();
+  const service = createRunnerService({ root: f.runtimeRoot, host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43',
+    env: { HOME: '/home/user', PATH: '/usr/bin', XAUTHORITY: '/display', LOADKIT_SESSION_TOKEN: 'secret', STEAM_API_KEY: 'secret', AWS_ACCESS_KEY_ID: 'secret' }, spawn: f.spawn, fetch: f.fetch });
+  const plan = await service.planLaunch(f.job);
+  expect(plan.env).toMatchObject({ HOME: '/home/user', PATH: '/usr/bin', XAUTHORITY: '/display' });
+  expect(JSON.stringify(plan.env)).not.toContain('secret');
+});

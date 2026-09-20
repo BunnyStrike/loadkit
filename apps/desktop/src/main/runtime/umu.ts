@@ -1,3 +1,4 @@
+import { credentialVariable } from './environment';
 import { makeDirectory } from './filesystem';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as spawnChild } from 'node:child_process';
@@ -236,8 +237,8 @@ export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string;
 }, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const key of policy.variables) if (!/(token|secret|password|credential|api.?key|cookie)/i.test(key) && base[key] !== undefined) env[key] = base[key];
-  for (const key of Object.keys(base).sort()) if (policy.prefixes.some(prefix => key.startsWith(prefix)) && !/(token|secret|password|credential|api.?key|auth|cookie)/i.test(key) && base[key] !== undefined) env[key] = base[key];
+  for (const key of policy.variables) if (!credentialVariable(key) && base[key] !== undefined) env[key] = base[key];
+  for (const key of Object.keys(base).sort()) if (policy.prefixes.some(prefix => key.startsWith(prefix)) && !credentialVariable(key) && base[key] !== undefined) env[key] = base[key];
   return { ...env,
     XDG_DATA_HOME: input.dataRoot, XDG_CACHE_HOME: input.cacheRoot,
     WINEPREFIX: input.prefixPath, PROTONPATH: input.protonPath,

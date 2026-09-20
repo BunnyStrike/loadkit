@@ -1,3 +1,4 @@
+import { nativeEnvironment } from './environment';
 import { makeDirectory } from './filesystem';
 import { createLifetimeStore } from './lifetime';
 import { randomUUID } from 'node:crypto';
@@ -134,7 +135,7 @@ export function createRunnerService(d: RunnerServiceDependencies) {
   async function planLaunch(job: InstallJob): Promise<LaunchPlan> {
     const { release, selection } = resolve(job); await inspectHost(selection); await verifyContent(job, release);
     const route = job.launch!;
-    if (release.adapterId === 'native') return { command: route.executable, args: [...route.args], cwd: route.workingDir };
+    if (release.adapterId === 'native') return { command: route.executable, args: [...route.args], cwd: route.workingDir, env: nativeEnvironment(d.env) };
     const p = await checkComponents(job); await checkPrefix(job);
     const protonPath = p.protonRoot;
     if (route.kind !== 'umu' || route.runnerPath !== p.componentPaths.launcher || route.protonPath !== protonPath
