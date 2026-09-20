@@ -1,7 +1,22 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+const publicationFault = vi.hoisted(() => ({ rename: false, link: false }));
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  const overridden = { ...fs,
+    rename: async (...args: Parameters<typeof fs.rename>) => {
+      if (publicationFault.rename) { publicationFault.rename = false; throw new Error('Injected journal publication failure'); }
+      return fs.rename(...args);
+    },
+    link: async (...args: Parameters<typeof fs.link>) => {
+      if (publicationFault.link) { publicationFault.link = false; throw new Error('Injected backup publication failure'); }
+      return fs.link(...args);
+    },
+  };
+  return { ...overridden, default: overridden };
+});
 import { openInstallJournal, type InstallIdentity } from './journal';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -79,4 +94,148 @@ it('rejects credential fields and returns detached snapshots', async () => {
   job.identity.buildId = 'modified';
   journal.list()[0].identity.buildId = 'modified-again';
   expect(journal.list()[0].identity.buildId).toBe('build-a');
+});
+
+const selection = (id: string) => ({
+  schemaVersion: 1 as const, installationId: id, generation: 1,
+  releaseId: 'loadkit:native-macos-arm64-v1', manifestDigest: 'a'.repeat(64), instanceId: 'b'.repeat(64),
+  configurationRevision: 1, configurationDigest: 'c'.repeat(64), layout: 'managed' as const,
+});
+it('persists the UUID-bound selection before exposing a new job and never downgrades v2', async () => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity, id => selection(id));
+  expect(job.selection?.installationId).toBe(job.id);
+  expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(2);
+  await journal.transition(job.id, 0, 'canceled');
+  const reopened = await openInstallJournal(file);
+  expect(reopened.list()[0].selection).toEqual(selection(job.id));
+  await reopened.transition(job.id, 0, 'preflight');
+  expect(JSON.parse(await readFile(file, 'utf8')).version).toBe(2);
+});
+it('rejects a factory selection for a different UUID without publishing the job', async () => {
+  const { journal } = await fixture();
+  await expect(journal.create(identity, () => selection(crypto.randomUUID()))).rejects.toThrow('installation');
+  expect(journal.list()).toEqual([]);
+});
+it('backs up the complete original v1 bytes once before adoption and keeps retry selections pinned', async () => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity);
+  await journal.transition(job.id, 0, 'canceled');
+  const original = `  ${await readFile(file, 'utf8')}\n`;
+  await writeFile(file, original);
+  const reopened = await openInstallJournal(file);
+  await reopened.adoptSelection(job.id, 0, selection(job.id));
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe(original);
+  await reopened.transition(job.id, 0, 'preflight');
+  const interrupted = await openInstallJournal(file);
+  expect(interrupted.list()[0]).toMatchObject({ id: job.id, identity, attempt: 1, state: 'interrupted', selection: selection(job.id) });
+  await expect(interrupted.adoptSelection(job.id, 1, { ...selection(job.id), configurationDigest: 'd'.repeat(64) })).rejects.toThrow('selection');
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe(original);
+});
+it('finalizes only the instance identity once and preserves release/configuration/prefix', async () => {
+  const { journal, file } = await fixture();
+  const job = await journal.create(identity, id => ({ ...selection(id), prefixId: id }));
+  const finalized = await journal.finalizeSelection(job.id, 0, 'd'.repeat(64));
+  expect(finalized.selection).toEqual({ ...selection(job.id), prefixId: job.id, instanceId: 'd'.repeat(64) });
+  expect(finalized.selectionFinalized).toBe(true);
+  const reopened = await openInstallJournal(file);
+  await expect(reopened.finalizeSelection(job.id, 0, 'e'.repeat(64))).rejects.toThrow('finalized');
+  await expect(reopened.adoptSelection(job.id, 0, { ...finalized.selection!, prefixId: crypto.randomUUID() })).rejects.toThrow('selection');
+  await expect(reopened.adoptSelection(job.id, 0, { ...finalized.selection!, releaseId: 'loadkit:different' })).rejects.toThrow('selection');
+});
+it('preserves damaged rows without fabricating runnable identities or exposing raw values', async () => {
+  const { file } = await fixture();
+  const id = crypto.randomUUID();
+  const damaged = { id, identity: { ...identity, gameId: null, token: 'never-expose' }, state: 'ready', attempt: 9 };
+  const original = JSON.stringify({ version: 1, jobs: [damaged] }, null, 2);
+  await writeFile(file, original);
+  const journal = await openInstallJournal(file);
+  expect(journal.list()).toEqual([]);
+  expect(journal.listRecoveries()).toEqual([{ index: 0, id, code: 'damaged-record', message: expect.any(String) }]);
+  expect(JSON.stringify(journal.listRecoveries())).not.toContain('never-expose');
+  await expect(journal.create(identity)).rejects.toThrow('damaged');
+  await expect(journal.transition(id, 9, 'preflight')).rejects.toThrow('changed');
+  expect(await readFile(file, 'utf8')).toBe(original);
+});
+it('retains damaged rows and their original bytes while valid rows migrate', async () => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity);
+  const damaged = { id: crypto.randomUUID(), identity: null };
+  const raw = JSON.stringify({ version: 1, jobs: [job, damaged] });
+  await writeFile(file, raw);
+  const reopened = await openInstallJournal(file);
+  await reopened.adoptSelection(job.id, 0, selection(job.id));
+  expect(JSON.parse(await readFile(file, 'utf8')).jobs[1]).toEqual(damaged);
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe(raw);
+  expect((await openInstallJournal(file)).listRecoveries()).toHaveLength(1);
+});
+it('blocks execution for recovery jobs until an exact selection is adopted', async () => {
+  const { journal } = await fixture();
+  const job = await journal.create(identity);
+  await journal.markRecovery(job.id, 0, { code: 'unknown-legacy-profile', message: 'Choose a supported explicit recovery path.' });
+  await expect(journal.transition(job.id, 0, 'preflight')).rejects.toThrow('recovery');
+  const adopted = await journal.adoptSelection(job.id, 0, selection(job.id));
+  expect(adopted.recovery).toBeUndefined();
+  expect((await journal.transition(job.id, 0, 'preflight')).state).toBe('preflight');
+});
+it('backs up pre-interruption v1 state before startup changes it', async () => {
+  const { file } = await fixture();
+  const original = JSON.stringify({ version: 1, jobs: [{ id: crypto.randomUUID(), identity, state: 'downloading', attempt: 4, updatedAt: new Date().toISOString() }] }, null, 2);
+  await writeFile(file, original);
+  const journal = await openInstallJournal(file);
+  const job = journal.list()[0];
+  expect(job.state).toBe('interrupted');
+  await journal.adoptSelection(job.id, job.attempt, selection(job.id));
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe(original);
+});
+
+it.each(['link', 'rename'] as const)('recovers from an interrupted %s publication with complete original v1 backup', async stage => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity);
+  const original = await readFile(file, 'utf8');
+  publicationFault[stage] = true;
+  await expect(journal.adoptSelection(job.id, 0, selection(job.id))).rejects.toThrow('publication failure');
+  expect(await readFile(file, 'utf8')).toBe(original);
+  expect(journal.list()[0].selection).toBeUndefined();
+  const restarted = await openInstallJournal(file);
+  await restarted.adoptSelection(job.id, 0, selection(job.id));
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe(original);
+  expect((await openInstallJournal(file)).list()[0].selection).toEqual(selection(job.id));
+});
+it('fails closed if an existing backup is incomplete without replacing either file', async () => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity), original = await readFile(file, 'utf8');
+  await writeFile(`${file}.v1.bak`, '{incomplete');
+  await expect(journal.adoptSelection(job.id, 0, selection(job.id))).rejects.toThrow();
+  expect(await readFile(file, 'utf8')).toBe(original);
+  expect(await readFile(`${file}.v1.bak`, 'utf8')).toBe('{incomplete');
+});
+it.each([{ version: 3, jobs: [] }, { version: 1, jobs: null }, { version: 2, jobs: [], token: 'wrong-envelope' }])('rejects malformed journal envelopes without confusing them with absent history', async envelope => {
+  const { file } = await fixture(), raw = JSON.stringify(envelope);
+  await writeFile(file, raw);
+  await expect(openInstallJournal(file)).rejects.toThrow('Could not read');
+  expect(await readFile(file, 'utf8')).toBe(raw);
+});
+it('quarantines damaged selections with safe game association and never retries them', async () => {
+  const { file, journal } = await fixture();
+  const job = await journal.create(identity);
+  await writeFile(file, JSON.stringify({ version: 2, jobs: [{ ...job, selection: { ...selection(job.id), installationId: crypto.randomUUID() } }] }));
+  const reopened = await openInstallJournal(file);
+  expect(reopened.list()).toEqual([]);
+  expect(reopened.listRecoveries()[0]).toMatchObject({ code: 'damaged-record', id: job.id,
+    loadkitUserId: identity.loadkitUserId, storeAccountId: identity.storeAccountId, gameId: identity.gameId, name: identity.name });
+  await expect(reopened.transition(job.id, 0, 'preflight')).rejects.toThrow('changed');
+});
+it('rejects release, configuration and instance switches for already-ready installs', async () => {
+  const { file, journal } = await fixture();
+  const created = await journal.create(identity, id => selection(id));
+  for (const state of ['preflight', 'downloading', 'verifying', 'configuring'] as const)
+    await journal.transition(created.id, state === 'preflight' ? 0 : 1, state);
+  await journal.finalizeSelection(created.id, 1, 'd'.repeat(64));
+  await journal.complete(created.id, 1, { kind: 'native', executable: '/games/Test/game', args: [], workingDir: '/games/Test', confidence: 'not-launched' });
+  const reopened = await openInstallJournal(file), ready = reopened.list()[0];
+  await expect(reopened.adoptSelection(created.id, 1, { ...ready.selection!, releaseId: 'other:native' })).rejects.toThrow('selection');
+  await expect(reopened.adoptSelection(created.id, 1, { ...ready.selection!, configurationRevision: 2 })).rejects.toThrow('selection');
+  await expect(reopened.finalizeSelection(created.id, 1, 'e'.repeat(64))).rejects.toThrow('finalized');
+  expect(reopened.list()[0]).toEqual(ready);
 });
