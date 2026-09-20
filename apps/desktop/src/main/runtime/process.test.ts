@@ -44,3 +44,29 @@ it('revalidates after asynchronous authorization and calls its final guard immed
   expect(plans).toBe(2); expect(f.spawn).not.toHaveBeenCalled();
   await f.service.withMutation('id', async () => {});
 });
+
+it.each(['exit-first', 'persistence-first'] as const)('settles failed PID persistence with %s and holds lease through cleanup', async order => {
+  const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
+  let failStarted!: (error: Error) => void, finishRelease!: () => void;
+  const persistence = new Promise<void>((_resolve, reject) => { failStarted = reject; });
+  const cleanup = new Promise<void>(resolve => { finishRelease = resolve; });
+  const release = vi.fn(() => cleanup), started = vi.fn(() => persistence);
+  const spawn = vi.fn(() => child);
+  const service = createProcessService({ spawn, lifetime: { acquire: async () => ({ started, release }) } });
+  let outcome = 'pending';
+  const launching = service.launch('id', async () => ({ command: '/game', args: [], cwd: '/games' }));
+  const settled = launching.then(() => { outcome = 'fulfilled'; }, error => { outcome = error.message; });
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalled()); child.emit('spawn');
+  if (order === 'exit-first') child.emit('exit', 0);
+  else { failStarted(new Error('private filesystem path')); await vi.waitFor(() => expect(child.kill).toHaveBeenCalled()); }
+  await expect(service.withMutation('id', async () => {})).rejects.toThrow('in use');
+  expect(release).not.toHaveBeenCalled(); expect(outcome).toBe('pending');
+  if (order === 'exit-first') failStarted(new Error('private filesystem path'));
+  else child.emit('exit', 0);
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+  await expect(service.withMutation('id', async () => {})).rejects.toThrow('in use');
+  expect(outcome).toBe('pending'); finishRelease();
+  await vi.waitFor(() => expect(outcome).toBe('The game could not start.'));
+  await settled;
+  await service.withMutation('id', async () => {});
+});

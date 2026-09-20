@@ -50,16 +50,21 @@ export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: Lifeti
           const abort = () => { try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch { /* exit remains authoritative */ } };
           const done = (code?: unknown) => {
             if (settled) return;
-            settled = true; signal?.removeEventListener('abort', abort); void persisted.catch(() => {}).then(() => lease.release()).then(finish, finish);
+            settled = true; signal?.removeEventListener('abort', abort);
+            // Persistence may fail after exit. Decide the launch outcome only after
+            // both facts are known and durable lease cleanup has completed.
+            void persisted.catch(() => { startFailed = true; }).then(() => lease.release()).then(() => {
+              finish();
+              if (!started || startFailed) reject(new Error('The game could not start.'));
+            }, () => { finish(); reject(new Error('The game could not start.')); });
             emit({ event: 'exit', code: signal?.aborted ? 'canceled' : 'finished',
               ...(typeof code === 'number' && Number.isSafeInteger(code) ? { exitCode: code } : {}) });
-            if (!started || startFailed) reject(new Error('The game could not start.'));
           };
-          child.once('spawn', () => { started = true; persisted = lease.started(child.pid); void persisted.then(() => { emit({ event: 'spawn', code: 'started' }); resolve(); }, () => { startFailed = true; abort(); }); });
+          child.once('spawn', () => { started = true; persisted = lease.started(child.pid); void persisted.then(() => { emit({ event: 'spawn', code: 'started' }); resolve(); }, () => { startFailed = true; if (!settled) abort(); }); });
           child.once('error', () => {
             emit({ event: 'failure', code: started ? 'process-error' : 'spawn-failed' });
             // After spawn, error can mean kill failed; only exit/close releases the lease.
-            if (!started) { done(); reject(new Error('The game could not start.')); }
+            if (!started) done();
           });
           child.once('exit', done); child.once('close', done);
           signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
