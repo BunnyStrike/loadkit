@@ -1,3 +1,4 @@
+import { makeDirectory } from './filesystem';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as spawnChild } from 'node:child_process';
 import { createReadStream } from 'node:fs';
@@ -45,17 +46,20 @@ interface Child {
   once(event: 'error' | 'exit', cb: (value: unknown) => void): unknown;
   kill(signal?: NodeJS.Signals): boolean;
 }
-interface Dependencies {
+export interface UmuDependencies {
   root: string;
   env: NodeJS.ProcessEnv;
-  fetch(url: string): Promise<FetchResult>;
+  fetch(url: string, signal: AbortSignal): Promise<FetchResult>;
   spawn(command: string, args: string[], options: {
     cwd: string; env: NodeJS.ProcessEnv; detached: true; shell: false; stdio: 'ignore';
   }): Child;
   extractProton?(archive: string, destination: string, signal: AbortSignal): Promise<void>;
+  dataRoots?: { dataRoot: string; cacheRoot: string };
+  environmentPolicy?: { variables: string[]; prefixes: string[] };
+  profile?: string;
   artifacts?: {
-    launcher: { version: string; url: string; size: number; archiveSha256: string; executableSha256: string };
-    proton: { version: string; directory: string; url: string; size: number; archiveSha256: string; executableSha256: string };
+    launcher: { archiveRoot?: string; root?: string; entrypoint?: string; version: string; url: string; size: number; archiveSha256: string; executableSha256: string };
+    proton: { entrypoint?: string; version: string; directory: string; url: string; size: number; archiveSha256: string; executableSha256: string };
   };
 }
 
@@ -80,7 +84,7 @@ function contained(root: string, path: string) {
 async function hashFile(path: string, maxBytes: number): Promise<string | null> {
   try {
     const file = await lstat(path);
-    if (!file.isFile() || file.isSymbolicLink() || file.size <= 0 || file.size > maxBytes) return null;
+    if (await realpath(path) !== path || !file.isFile() || file.isSymbolicLink() || file.size <= 0 || file.size > maxBytes) return null;
     const hash = createHash('sha256');
     for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
     return hash.digest('hex');
@@ -89,14 +93,15 @@ async function hashFile(path: string, maxBytes: number): Promise<string | null> 
 
 async function downloadArtifact(input: {
   url: string; size: number; sha256: string; destination: string; stage: RuntimeProgress['stage']; signal: AbortSignal;
-}, d: Dependencies, progress?: (value: RuntimeProgress) => void) {
+}, d: UmuDependencies, progress?: (value: RuntimeProgress) => void) {
   if (await hashFile(input.destination, input.size) === input.sha256) return;
-  const response = await d.fetch(input.url);
+  const response = await d.fetch(input.url, input.signal);
   if (!response.ok || !response.body || new URL(response.url).protocol !== 'https:')
     throw new Error(`The managed ${input.stage} download failed.`);
   if (response.contentLength !== null && response.contentLength !== input.size)
     throw new Error(`The managed ${input.stage} download has an unexpected size.`);
-  await mkdir(dirname(input.destination), { recursive: true, mode: 0o700 });
+  await makeDirectory(dirname(input.destination));
+  if (await realpath(dirname(input.destination)) !== dirname(input.destination)) throw new Error('The runtime download folder has changed.');
   const temp = `${input.destination}.${randomUUID()}.tmp`;
   try {
     const handle = await open(temp, 'wx', 0o600);
@@ -123,7 +128,7 @@ async function downloadArtifact(input: {
 }
 
 /** Extract one fixed regular file from the pinned ustar archive without trusting archive paths. */
-export function extractLauncherFromTar(archive: Buffer, executableSha256: string = UMU_LAUNCHER.executableSha256): Buffer {
+export function extractLauncherFromTar(archive: Buffer, executableSha256: string = UMU_LAUNCHER.executableSha256, member = 'umu/umu-run'): Buffer {
   let offset = 0;
   let found: Buffer | undefined;
   while (offset + 512 <= archive.length) {
@@ -135,7 +140,7 @@ export function extractLauncherFromTar(archive: Buffer, executableSha256: string
     const type = header[156];
     if (!Number.isSafeInteger(size) || size < 0 || offset + 512 + size > archive.length)
       throw new Error('The managed launcher archive is invalid.');
-    if (name === 'umu/umu-run') {
+    if (name === member) {
       if (found || (type !== 0 && type !== 48) || size > 2 * 1024 * 1024)
         throw new Error('The managed launcher archive is invalid.');
       found = Buffer.from(archive.subarray(offset + 512, offset + 512 + size));
@@ -147,13 +152,14 @@ export function extractLauncherFromTar(archive: Buffer, executableSha256: string
   return found;
 }
 
-async function ensureLauncher(d: Dependencies, archivePath: string, artifact: NonNullable<Dependencies['artifacts']>['launcher']) {
-  const destination = join(d.root, `umu-${artifact.version}`, 'umu-run');
+async function ensureLauncher(d: UmuDependencies, archivePath: string, artifact: NonNullable<UmuDependencies['artifacts']>['launcher']) {
+  const destination = join(d.root, artifact.root ?? `umu-${artifact.version}`, artifact.entrypoint ?? 'umu-run');
   if (await hashFile(destination, 2 * 1024 * 1024) === artifact.executableSha256) {
     await chmod(destination, 0o700); return destination;
   }
-  const bytes = extractLauncherFromTar(await readFile(archivePath), artifact.executableSha256);
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+  const bytes = extractLauncherFromTar(await readFile(archivePath), artifact.executableSha256, `${artifact.archiveRoot ?? artifact.root ?? 'umu'}/${artifact.entrypoint ?? 'umu-run'}`);
+  await makeDirectory(dirname(destination));
+  if (await realpath(dirname(destination)) !== dirname(destination)) throw new Error('The launcher folder has changed.');
   const temp = `${destination}.${randomUUID()}.tmp`;
   try {
     await writeFile(temp, bytes, { flag: 'wx', mode: 0o700 });
@@ -162,10 +168,10 @@ async function ensureLauncher(d: Dependencies, archivePath: string, artifact: No
   return destination;
 }
 
-async function ensureProton(d: Dependencies, archivePath: string, signal: AbortSignal,
-  artifact: NonNullable<Dependencies['artifacts']>['proton']) {
+async function ensureProton(d: UmuDependencies, archivePath: string, signal: AbortSignal,
+  artifact: NonNullable<UmuDependencies['artifacts']>['proton']) {
   const destination = join(d.root, artifact.directory);
-  const proton = join(destination, 'proton');
+  const proton = join(destination, artifact.entrypoint ?? 'proton');
   const executableMatches = await hashFile(proton, 2 * 1024 * 1024) === artifact.executableSha256;
   const existing = await lstat(destination).catch(error => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -180,15 +186,16 @@ async function ensureProton(d: Dependencies, archivePath: string, signal: AbortS
       throw new Error('The managed Proton folder is damaged or belongs to another application.');
     }
     if (executableMatches) return destination;
-    await rm(destination, { recursive: true, force: true });
+    throw new Error('The managed Proton folder is damaged. Restore the selected runtime before retrying.');
   }
   const temp = join(d.root, `.extract-${randomUUID()}`);
   await mkdir(temp, { recursive: false, mode: 0o700 });
   try {
+    signal.throwIfAborted();
     await (d.extractProton ?? extractProtonArchive)(archivePath, temp, signal);
     const extracted = join(temp, artifact.directory);
     if (await realpath(extracted) !== extracted || !(await lstat(extracted)).isDirectory()
-      || await hashFile(join(extracted, 'proton'), 2 * 1024 * 1024) !== artifact.executableSha256)
+      || await hashFile(join(extracted, artifact.entrypoint ?? 'proton'), 2 * 1024 * 1024) !== artifact.executableSha256)
       throw new Error('The managed Proton archive is invalid.');
     await writeFile(join(extracted, '.loadkit-runtime.json'), JSON.stringify({
       product: 'loadkit-managed-umu-proton', archiveSha256: artifact.archiveSha256,
@@ -202,6 +209,7 @@ async function ensureProton(d: Dependencies, archivePath: string, signal: AbortS
  * stays in a fresh private directory and publishes the checked root with one rename.
  */
 export async function extractProtonArchive(archive: string, destination: string, signal: AbortSignal) {
+  signal.throwIfAborted();
   if (process.platform !== 'linux') throw new Error('Managed Proton extraction requires Linux.');
   await new Promise<void>((resolve, reject) => {
     const child = spawnChild('/usr/bin/tar', ['-xzf', archive, '-C', destination, '--no-same-owner'],
@@ -210,11 +218,12 @@ export async function extractProtonArchive(archive: string, destination: string,
     const done = (fn: () => void) => { if (!settled) { settled = true; signal.removeEventListener('abort', abort); fn(); } };
     const abort = () => {
       try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch { /* already gone */ }
-      done(() => reject(new Error('Managed Proton extraction canceled.')));
+
     };
     signal.addEventListener('abort', abort, { once: true });
-    child.once('error', error => done(() => reject(error)));
-    child.once('exit', code => done(() => code === 0 ? resolve() : reject(new Error('Managed Proton extraction failed.'))));
+    if (signal.aborted) abort();
+    child.once('error', () => { if (!child.pid) done(() => reject(new Error('Managed runtime process failed.'))); });
+    child.once('exit', code => done(() => code === 0 && !signal.aborted ? resolve() : reject(new Error('Managed Proton extraction failed.'))));
   });
 }
 
@@ -225,10 +234,10 @@ const PASSTHROUGH = [
 const PREFIXES = ['STEAM', 'Steam', 'SDL_', 'GAMESCOPE', 'MANGOHUD', 'VK_', '__GL_'];
 export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string;
-}): NodeJS.ProcessEnv {
+}, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
-  for (const key of PASSTHROUGH) if (base[key] !== undefined) env[key] = base[key];
-  for (const key of Object.keys(base).sort()) if (PREFIXES.some(prefix => key.startsWith(prefix)) && base[key] !== undefined) env[key] = base[key];
+  for (const key of policy.variables) if (!/(token|secret|password|credential|api.?key|cookie)/i.test(key) && base[key] !== undefined) env[key] = base[key];
+  for (const key of Object.keys(base).sort()) if (policy.prefixes.some(prefix => key.startsWith(prefix)) && !/(token|secret|password|credential|api.?key|auth|cookie)/i.test(key) && base[key] !== undefined) env[key] = base[key];
   return { ...env,
     XDG_DATA_HOME: input.dataRoot, XDG_CACHE_HOME: input.cacheRoot,
     WINEPREFIX: input.prefixPath, PROTONPATH: input.protonPath,
@@ -244,22 +253,24 @@ async function waitForChild(child: Child, signal: AbortSignal) {
     const done = (fn: () => void) => { if (!settled) { settled = true; signal.removeEventListener('abort', abort); fn(); } };
     const abort = () => {
       try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch { /* process may already be gone */ }
-      done(() => reject(new Error('Managed runtime setup canceled.')));
+
     };
     signal.addEventListener('abort', abort, { once: true });
-    child.once('error', error => done(() => reject(error)));
-    child.once('exit', value => done(() => value === 0 ? resolve() : reject(new Error('Managed runtime setup failed.'))));
+    if (signal.aborted) abort();
+    child.once('error', () => { if (!child.pid) done(() => reject(new Error('Managed runtime process failed.'))); });
+    child.once('exit', value => done(() => value === 0 && !signal.aborted ? resolve() : reject(new Error('Managed runtime setup failed.'))));
   });
 }
 
 /** Provision a fixed umu + Proton pair. The Steam runtime is installed by this pinned umu build
  * with updates disabled, while Loadkit owns the launcher, Proton archive and per-game prefix.
  */
-export async function ensureManagedUmuRuntime(d: Dependencies, signal: AbortSignal,
+async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSignal,
   progress?: (value: RuntimeProgress) => void): Promise<ManagedUmuRuntime> {
+  signal.throwIfAborted();
   if (!isAbsolute(d.root)) throw new Error('Invalid managed runtime folder.');
   const artifacts = d.artifacts ?? { launcher: UMU_LAUNCHER, proton: UMU_PROTON };
-  await mkdir(d.root, { recursive: true, mode: 0o700 });
+  await makeDirectory(d.root);
   if (await realpath(d.root) !== d.root) throw new Error('The managed runtime folder has changed.');
   const downloads = join(d.root, 'downloads');
   const launcherArchive = join(downloads, `umu-launcher-${artifacts.launcher.version}.tar`);
@@ -270,12 +281,14 @@ export async function ensureManagedUmuRuntime(d: Dependencies, signal: AbortSign
   await downloadArtifact({ ...artifacts.proton, sha256: artifacts.proton.archiveSha256,
     destination: protonArchive, stage: 'proton', signal }, d, progress);
   const protonPath = await ensureProton(d, protonArchive, signal, artifacts.proton);
-  const dataRoot = join(d.root, 'umu-data'), cacheRoot = join(d.root, 'umu-cache');
-  await Promise.all([mkdir(dataRoot, { recursive: true, mode: 0o700 }), mkdir(cacheRoot, { recursive: true, mode: 0o700 })]);
+  const dataRoot = d.dataRoots?.dataRoot ?? join(d.root, 'umu-data'), cacheRoot = d.dataRoots?.cacheRoot ?? join(d.root, 'umu-cache');
+  await Promise.all([makeDirectory(dataRoot), makeDirectory(cacheRoot)]);
+  for (const path of [dataRoot, cacheRoot]) if (await realpath(path) !== path) throw new Error('The runtime data folder has changed.');
   return {
-    profile: UMU_RUNTIME_PROFILE, launcherPath, launcherSha256: artifacts.launcher.executableSha256,
+    profile: d.profile ?? UMU_RUNTIME_PROFILE, launcherPath, launcherSha256: artifacts.launcher.executableSha256,
     protonPath, protonSha256: artifacts.proton.executableSha256, dataRoot, cacheRoot,
     async preparePrefix(input) {
+      input.signal.throwIfAborted();
       if (!isAbsolute(input.installDir) || !isAbsolute(input.storageRoot) || !isAbsolute(input.prefixPath)
         || (!contained(input.storageRoot, input.installDir)) || input.prefixPath !== `${input.installDir}.loadkit-prefix`)
         throw new Error('Invalid managed prefix location.');
@@ -287,22 +300,34 @@ export async function ensureManagedUmuRuntime(d: Dependencies, signal: AbortSign
         throw error;
       });
       try {
+        if (await realpath(marker) !== marker || !(await lstat(marker)).isFile()) throw new Error();
         const saved = JSON.parse(await readFile(marker, 'utf8')) as Record<string, unknown>;
         if (saved.jobId !== input.jobId || saved.gameId !== input.gameId || saved.installDir !== input.installDir
-          || saved.profile !== UMU_RUNTIME_PROFILE) throw new Error();
+          || saved.profile !== (d.profile ?? UMU_RUNTIME_PROFILE)) throw new Error();
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('The managed prefix belongs to another installation.');
         if (existing) throw new Error('The managed prefix belongs to another installation.');
         await writeFile(marker, JSON.stringify({ jobId: input.jobId, gameId: input.gameId,
-          installDir: input.installDir, profile: UMU_RUNTIME_PROFILE }), { flag: 'wx', mode: 0o600 });
+          installDir: input.installDir, profile: d.profile ?? UMU_RUNTIME_PROFILE }), { flag: 'wx', mode: 0o600 });
       }
       if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('The managed prefix location is invalid.');
       const env = managedUmuEnvironment(d.env, { dataRoot, cacheRoot, protonPath,
-        prefixPath: input.prefixPath, storageRoot: input.storageRoot, gameId: input.gameId });
+        prefixPath: input.prefixPath, storageRoot: input.storageRoot, gameId: input.gameId }, d.environmentPolicy);
+      input.signal.throwIfAborted();
       const child = d.spawn(launcherPath, [''], { cwd: input.installDir, env, detached: true, shell: false, stdio: 'ignore' });
       await waitForChild(child, input.signal);
       if (!(await stat(input.prefixPath)).isDirectory() || await realpath(input.prefixPath) !== input.prefixPath)
         throw new Error('The managed Proton prefix could not be verified.');
     },
   };
+}
+
+const provisioning = new Map<string, Promise<unknown>>();
+/** Serializes immutable publication for the configured selected component slot. */
+export async function ensureManagedUmuRuntime(d: UmuDependencies, signal: AbortSignal,
+  progress?: (value: RuntimeProgress) => void): Promise<ManagedUmuRuntime> {
+  const prior = provisioning.get(d.root) ?? Promise.resolve();
+  const result = prior.catch(() => {}).then(() => provisionManagedUmuRuntime(d, signal, progress));
+  provisioning.set(d.root, result);
+  try { return await result; } finally { if (provisioning.get(d.root) === result) provisioning.delete(d.root); }
 }

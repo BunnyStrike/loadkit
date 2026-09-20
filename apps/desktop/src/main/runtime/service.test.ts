@@ -1,0 +1,62 @@
+// @vitest-environment node
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, realpath, rm, writeFile, chmod, stat, symlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createRunnerService } from './service';
+import { NATIVE_RUNNER_RELEASE, RunnerRegistry, UMU_RUNNER_RELEASE } from './registry';
+import { manifestDigest } from './manifest';
+import type { InstallJob } from '../game-install/journal';
+const dirs: string[] = [];
+afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+async function fixture() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-service-'))); dirs.push(root);
+  const installDir = join(root, 'Game'), runtimeRoot = join(root, 'runtime');
+  await mkdir(installDir); await mkdir(runtimeRoot);
+  const executable = join(installDir, 'game'), bytes = Buffer.alloc(32);
+  bytes.writeUInt32LE(0xfeedfacf, 0); bytes.writeUInt32LE(0x0100000c, 4);
+  await writeFile(executable, bytes); await chmod(executable, 0o700);
+  const job = { id: randomUUID(), state: 'ready', attempt: 1, updatedAt: new Date().toISOString(),
+    identity: { loadkitUserId: 'owner', store: 'gog', storeAccountId: '42', gameId: '123', name: 'Fixture', buildId: 'b',
+      contentPlatform: 'osx', language: 'en-US', installDir, storage: { path: root, anchor: root, device: (await stat(root)).dev },
+      backendRevision: 'r', runtimeProfile: NATIVE_RUNNER_RELEASE.releaseId },
+    launch: { kind: 'native', executable, args: [], workingDir: installDir, confidence: 'not-launched' } } as InstallJob;
+  await writeFile(join(installDir, '.loadkit-install.json'), JSON.stringify({ id: job.id, identity: job.identity }));
+  const spawn = vi.fn(), fetch = vi.fn();
+  const service = createRunnerService({ root: runtimeRoot, host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43', env: {}, spawn, fetch });
+  job.selection = service.selectionFor(job.id, NATIVE_RUNNER_RELEASE);
+  return { root, runtimeRoot, job, service, spawn, fetch, executable };
+}
+it('plans exact native selection without spawning and checks ownership and ARM content', async () => {
+  const f = await fixture();
+  expect((await f.service.planLaunch(f.job)).command).toBe(f.executable); expect(f.spawn).not.toHaveBeenCalled();
+  await writeFile(f.executable, 'not arm'); await expect(f.service.planLaunch(f.job)).rejects.toThrow();
+});
+it('refuses changed digest, configuration, owner, storage and symlinked paths', async () => {
+  const f = await fixture();
+  for (const patch of [{ manifestDigest: 'a'.repeat(64) }, { configurationDigest: 'b'.repeat(64) }, { installationId: randomUUID() }]) {
+    await expect(f.service.planLaunch({ ...f.job, selection: { ...f.job.selection!, ...patch } })).rejects.toThrow();
+  }
+  await expect(f.service.planLaunch({ ...f.job, identity: { ...f.job.identity, storage: { ...f.job.identity.storage, device: -1 } } })).rejects.toThrow();
+  const replacement = join(f.root, 'other'); await writeFile(replacement, 'game'); await rm(f.executable); await symlink(replacement, f.executable);
+  await expect(f.service.planLaunch(f.job)).rejects.toThrow();
+});
+it('enforces current host and client before downloads, and never consults defaults for saved selections', async () => {
+  const f = await fixture();
+  const registry = new RunnerRegistry([NATIVE_RUNNER_RELEASE], []);
+  const make = (clientVersion: string, host = { os: 'macos' as const, arch: 'arm64' as const }) => createRunnerService({ root: f.runtimeRoot, host, clientVersion, registry, env: {}, spawn: f.spawn, fetch: f.fetch });
+  expect((await make('0.1.43').planLaunch(f.job)).command).toBe(f.executable);
+  await expect(make('0.1.42').ensureInstance(f.job, new AbortController().signal)).rejects.toThrow();
+  await expect(createRunnerService({ root: f.runtimeRoot, host: { os: 'linux', arch: 'x64' }, clientVersion: '0.1.43', env: {}, spawn: f.spawn, fetch: f.fetch }).ensureInstance(f.job, new AbortController().signal)).rejects.toThrow();
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+it('uses installation-specific stable slots independent of final instance id', async () => {
+  const f = await fixture();
+  const a = f.service.selectionFor(f.job.id, UMU_RUNNER_RELEASE), b = f.service.selectionFor(randomUUID(), UMU_RUNNER_RELEASE);
+  expect(a.instanceId).not.toBe(b.instanceId);
+  const path = f.service.paths({ ...f.job, identity: { ...f.job.identity, runtimeProfile: UMU_RUNNER_RELEASE.releaseId }, selection: a });
+  expect(f.service.paths({ ...f.job, identity: { ...f.job.identity, runtimeProfile: UMU_RUNNER_RELEASE.releaseId }, selection: { ...a, instanceId: createHash('sha256').update('observed').digest('hex') } })).toEqual(path);
+  expect(f.service.paths({ ...f.job, identity: { ...f.job.identity, runtimeProfile: UMU_RUNNER_RELEASE.releaseId }, id: b.installationId, selection: b }).dataRoot).not.toBe(path.dataRoot);
+  expect(path.componentRoot).toContain(manifestDigest(UMU_RUNNER_RELEASE));
+});

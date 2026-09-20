@@ -113,3 +113,24 @@ it('never publishes an artifact whose streamed bytes fail the pinned hash', asyn
   }, new AbortController().signal)).rejects.toThrow('could not be verified');
   await expect(stat(join(root, 'downloads', 'umu-launcher-bad.tar'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
+
+it('filters credential-shaped Steam variables while retaining session paths', () => {
+  const env = managedUmuEnvironment({ STEAM_API_KEY: 'secret', STEAM_WEB_API_KEY: 'secret', STEAM_ACCESS_TOKEN: 'secret',
+    SteamPassword: 'secret', STEAM_COMPAT_CLIENT_INSTALL_PATH: '/steam', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/bus' },
+  { dataRoot: '/data', cacheRoot: '/cache', protonPath: '/proton', prefixPath: '/prefix', storageRoot: '/games', gameId: '1' });
+  expect(JSON.stringify(env)).not.toContain('secret');
+  expect(env.STEAM_COMPAT_CLIENT_INSTALL_PATH).toBe('/steam');
+  expect(env.DBUS_SESSION_BUS_ADDRESS).toBe('unix:path=/bus');
+});
+
+it('passes cancellation into pending fetch and does not fetch for a pre-aborted request', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-umu-cancel-'))); dirs.push(root);
+  const fetch = vi.fn((_url: string, signal: AbortSignal) => new Promise<never>((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(new Error('canceled')), { once: true });
+  }));
+  const controller = new AbortController(), d = { root, env: {}, fetch, spawn: vi.fn() as never };
+  const result = ensureManagedUmuRuntime(d, controller.signal); const rejection = expect(result).rejects.toThrow('canceled');
+  await vi.waitFor(() => expect(fetch).toHaveBeenCalled()); controller.abort(); await rejection;
+  const before = fetch.mock.calls.length;
+  await expect(ensureManagedUmuRuntime(d, controller.signal)).rejects.toThrow(); expect(fetch).toHaveBeenCalledTimes(before);
+});

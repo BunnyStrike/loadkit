@@ -1,0 +1,72 @@
+import type { LifetimeStore } from './lifetime';
+export interface RuntimeChild {
+  pid?: number;
+  once(event: 'spawn' | 'error' | 'exit' | 'close', callback: (...values: unknown[]) => void): unknown;
+  kill(signal?: NodeJS.Signals): boolean;
+  unref?(): void;
+}
+export type BeforeSpawn = () => void | (() => void) | Promise<void | (() => void)>;
+export interface LaunchPlan { command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }
+export type RuntimeSpawn = (command: string, args: string[], options: {
+  cwd: string; env?: NodeJS.ProcessEnv; shell: false; detached: true; stdio: 'ignore';
+}) => RuntimeChild;
+export type RuntimeDiagnostic = { event: 'spawn' | 'exit' | 'failure'; code: 'started' | 'finished' | 'canceled' | 'spawn-failed' | 'process-error'; exitCode?: number };
+
+/** One shared service per application. Leases cover validation, execution and all mutations. */
+export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: LifetimeStore; diagnostic?(event: RuntimeDiagnostic): void }) {
+  const active = new Set<string>();
+  const acquire = async (id: string) => {
+    if (active.has(id)) throw new Error('This installation is in use.');
+    active.add(id);
+    try {
+      const durable = await d.lifetime?.acquire(id); let releasePromise: Promise<void> | undefined;
+      return { started: (pid: number | undefined) => durable?.started(pid) ?? Promise.resolve(),
+        release: () => releasePromise ??= (async () => { try { await durable?.release(); } finally { active.delete(id); } })() };
+    } catch (error) { active.delete(id); throw error; }
+  };
+  const emit = (event: RuntimeDiagnostic) => { try { d.diagnostic?.(event); } catch { /* diagnostics cannot own lifetime */ } };
+  return {
+    async withMutation<T>(id: string, operation: () => Promise<T>): Promise<T> {
+      const lease = await acquire(id); try { return await operation(); } finally { await lease.release(); }
+    },
+    async launch(id: string, plan: () => Promise<LaunchPlan>, signal?: AbortSignal, beforeSpawn?: BeforeSpawn) {
+      const lease = await acquire(id);
+      try {
+        signal?.throwIfAborted();
+        let planned = await plan();
+        signal?.throwIfAborted();
+        let finalGuard: void | (() => void) = undefined;
+        if (beforeSpawn) { finalGuard = await beforeSpawn(); planned = await plan(); }
+        signal?.throwIfAborted();
+        if (typeof finalGuard === 'function') finalGuard();
+        const child = d.spawn(planned.command, planned.args, {
+          cwd: planned.cwd, ...(planned.env ? { env: planned.env } : {}), shell: false, detached: true, stdio: 'ignore',
+        });
+        let finish!: () => void;
+        const exited = new Promise<void>(resolve => { finish = resolve; });
+        await new Promise<void>((resolve, reject) => {
+          let started = false, settled = false, startFailed = false;
+          let persisted = Promise.resolve();
+          const abort = () => { try { if (child.pid) process.kill(-child.pid, 'SIGTERM'); else child.kill('SIGTERM'); } catch { /* exit remains authoritative */ } };
+          const done = (code?: unknown) => {
+            if (settled) return;
+            settled = true; signal?.removeEventListener('abort', abort); void persisted.catch(() => {}).then(() => lease.release()).then(finish, finish);
+            emit({ event: 'exit', code: signal?.aborted ? 'canceled' : 'finished',
+              ...(typeof code === 'number' && Number.isSafeInteger(code) ? { exitCode: code } : {}) });
+            if (!started || startFailed) reject(new Error('The game could not start.'));
+          };
+          child.once('spawn', () => { started = true; persisted = lease.started(child.pid); void persisted.then(() => { emit({ event: 'spawn', code: 'started' }); resolve(); }, () => { startFailed = true; abort(); }); });
+          child.once('error', () => {
+            emit({ event: 'failure', code: started ? 'process-error' : 'spawn-failed' });
+            // After spawn, error can mean kill failed; only exit/close releases the lease.
+            if (!started) { done(); reject(new Error('The game could not start.')); }
+          });
+          child.once('exit', done); child.once('close', done);
+          signal?.addEventListener('abort', abort, { once: true }); if (signal?.aborted) abort();
+        });
+        return { exited };
+      } catch { await lease.release(); throw new Error('The game could not start.'); }
+    },
+  };
+}
+export type ProcessService = ReturnType<typeof createProcessService>;
