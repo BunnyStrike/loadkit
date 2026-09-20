@@ -5,6 +5,7 @@ import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
+import type { ManagedUmuRuntime } from '../runtime/umu';
 import { openInstallJournal, type InstallJob, type ManagedLaunch } from './journal';
 
 const sizeSchema = z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
@@ -48,6 +49,7 @@ export interface GogInstallLease {
   request: unknown;
   runtimeProfile: string;
   credentials: GogCredentials;
+  runtime?: ManagedUmuRuntime;
   /** Must reject when the Loadkit session, provider account or authorization epoch changes. */
   assertCurrent(): void;
   saveCredentials(credentials: GogCredentials): Promise<void>;
@@ -59,7 +61,7 @@ interface Dependencies {
   /** Recheck live ownership and obtain current device-local credentials for this exact identity. */
   authorize(job: InstallJob, signal: AbortSignal): Promise<GogInstallLease>;
   /** Verify actual manifest/build/content and configure the launch route. Exit zero is insufficient. */
-  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0]): Promise<ManagedLaunch>;
+  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0], lease: GogInstallLease): Promise<ManagedLaunch>;
   progress?(jobId: string, value: GogProgress): void;
   changed?(job: InstallJob): void;
 }
@@ -113,7 +115,7 @@ export function createGogInstallExecutor(d: Dependencies) {
       check();
       job = await d.journal.transition(id, job.attempt, 'verifying');
       d.changed?.(job);
-      const launch = await d.verifyAndConfigure(job, command());
+      const launch = await d.verifyAndConfigure(job, command(), acquired);
       check();
       job = await d.journal.transition(id, job.attempt, 'configuring');
       d.changed?.(job);

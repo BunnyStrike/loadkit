@@ -13,6 +13,7 @@ type GogRequest = z.infer<typeof requestSchema>;
 const discoveryRequestSchema = z.object({
   gameId: z.string().regex(/^\d+$/),
   host: z.object({ os: z.enum(['macos', 'windows', 'linux']) }).strict(),
+  contentOs: z.enum(['macos', 'windows', 'linux']),
   libraryRoot: z.string().min(1).max(4096),
 }).strict();
 const platform = { macos: 'osx', windows: 'windows', linux: 'linux' } as const;
@@ -112,5 +113,5 @@ export function gogDiscoveryArgs(input: unknown, authConfigPath: string): string
     || pathApi.normalize(request.libraryRoot) === pathApi.parse(pathApi.normalize(request.libraryRoot)).root)
     throw new Error('Invalid GOG discovery request');
   return ['--auth-config-path', authConfigPath, 'info', request.gameId,
-    '--platform', platform[request.host.os], '--skip-dlcs'];
+    '--platform', platform[request.contentOs], '--skip-dlcs'];
 }

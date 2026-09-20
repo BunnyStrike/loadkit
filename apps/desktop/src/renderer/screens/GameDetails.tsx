@@ -456,9 +456,9 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
       aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
       <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
     </div>}
-    {job && <p role="status" className="mt-2 text-muted">{{ queued: 'Preparing the installation.', preflight: 'Checking your account, build and game folder.',
-      downloading: job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.', verifying: 'Verifying the downloaded files.',
-      configuring: 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
+    {job && <p role="status" className="mt-2 text-muted">{{ queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
+      downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
+      configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
       failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}
   </div>;
 }
@@ -484,7 +484,9 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
-  const canInstallGog = store === 'gog' && platform.os === 'macos' && entry.storeMetadata?.platforms?.includes('macos');
+  const platforms = entry.storeMetadata?.platforms ?? [];
+  const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
+    || (platform.os === 'linux' && platforms.includes('windows')));
   useEffect(() => { setFocus(store === 'steam' || canInstallGog ? 'game-details::install' : 'game-details::back'); }, [canInstallGog, store]);
   return (
     <FocusProvider value={focusKey}>
@@ -505,8 +507,9 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
             {store === 'steam' ? <SteamInstallButton busy={busy} install={install} />
               : canInstallGog ? <GogInstallControls entry={entry} onLaunch={onLaunch} onHint={setHint} />
                 : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.'
-                  : platform.os !== 'macos' ? 'Managed GOG installation currently starts with native Apple Silicon Mac builds.'
-                    : 'This GOG copy has no native Mac build listed, so Loadkit cannot install it on this Mac yet.'} Compatibility for this copy has not been checked on your machine.</p>}
+                  : platform.os === 'macos' ? 'This GOG copy has no native Mac build listed, so Loadkit cannot install it on this Mac yet.'
+                    : platform.os === 'linux' ? 'This GOG copy has no Windows build listed, so Loadkit cannot install it with the managed Proton runner.'
+                      : 'Managed GOG installation currently supports Apple Silicon Mac and x64 Linux.'} Compatibility for this copy has not been checked on your machine.</p>}
             {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
           </div>
         </header>

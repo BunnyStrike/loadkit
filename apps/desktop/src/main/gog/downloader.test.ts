@@ -16,10 +16,12 @@ const request = {
   runtime: { kind: 'native', available: true, provisionable: false }, libraryRoot: '/tmp/My Games', language: 'en-US',
 };
 it('discovers the current build without allowing gogdl to choose a fallback during download', () => {
-  const args = gogDiscoveryArgs({ gameId: '123', host: { os: 'macos' }, libraryRoot: '/tmp/My Games' }, '/tmp/auth.json');
+  const args = gogDiscoveryArgs({ gameId: '123', host: { os: 'macos' }, contentOs: 'macos', libraryRoot: '/tmp/My Games' }, '/tmp/auth.json');
   expect(args).toEqual(['--auth-config-path', '/tmp/auth.json', 'info', '123', '--platform', 'osx', '--skip-dlcs']);
   expect(args).not.toContain('--build');
-  expect(() => gogDiscoveryArgs({ gameId: '../123', host: { os: 'macos' }, libraryRoot: '/tmp/My Games' }, '/tmp/auth.json')).toThrow();
+  expect(gogDiscoveryArgs({ gameId: '123', host: { os: 'linux' }, contentOs: 'windows', libraryRoot: '/tmp/Games' }, '/tmp/auth.json'))
+    .toContain('windows');
+  expect(() => gogDiscoveryArgs({ gameId: '../123', host: { os: 'macos' }, contentOs: 'macos', libraryRoot: '/tmp/My Games' }, '/tmp/auth.json')).toThrow();
 });
 it('extracts numeric progress only and rejects invalid counters', () => {
   expect(gogProgress('[PROGRESS] INFO: = Progress: 50.00 10/20, Running for: 00:01:00')).toEqual({ writtenBytes: 10, totalBytes: 20 });

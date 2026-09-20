@@ -16,10 +16,18 @@ export const installIdentitySchema = z.object({
 export type InstallIdentity = z.infer<typeof installIdentitySchema>;
 const stateSchema = z.enum(['queued', 'preflight', 'downloading', 'verifying', 'configuring', 'ready', 'interrupted', 'failed', 'canceled']);
 export type InstallJobState = z.infer<typeof stateSchema>;
-export const managedLaunchSchema = z.object({
+const launchBase = z.object({
   executable: z.string().min(1).max(4096), args: z.array(z.string().max(4096)).max(128),
   workingDir: z.string().min(1).max(4096), confidence: z.enum(['not-launched', 'launched']),
+});
+const nativeLaunchSchema = launchBase.extend({ kind: z.literal('native').default('native') }).strict();
+const umuLaunchSchema = launchBase.extend({
+  kind: z.literal('umu'), runnerPath: z.string().min(1).max(4096), runnerSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  protonPath: z.string().min(1).max(4096), protonSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  prefixPath: z.string().min(1).max(4096), dataRoot: z.string().min(1).max(4096), cacheRoot: z.string().min(1).max(4096),
+  configurationHash: z.string().regex(/^[a-f0-9]{64}$/),
 }).strict();
+export const managedLaunchSchema = z.union([umuLaunchSchema, nativeLaunchSchema]);
 export type ManagedLaunch = z.infer<typeof managedLaunchSchema>;
 const jobSchema = z.object({
   id: z.string().uuid(), identity: installIdentitySchema, state: stateSchema,

@@ -9,8 +9,10 @@ import type { createGogAccountService } from '../gog/account';
 import type { GogBackendArtifact, GogProgress, createGogDownloader } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogLibraryState } from '../../shared/gog';
+import { UMU_CONFIGURATION_HASH, type ManagedUmuRuntime, type RuntimeProgress } from '../runtime/umu';
 import { createGogInstallExecutor } from './executor';
 import type { openInstallJournal, InstallIdentity, InstallJob, ManagedLaunch } from './journal';
+import { managedGogRoute } from './route';
 
 const discoverySchema = z.object({
   buildId: z.string().min(1).max(200), folder_name: z.string().min(1).max(255),
@@ -32,9 +34,10 @@ export interface ManagedGogInstallDependencies {
   getStorage(): Promise<GameStorageState>;
   inspectStorage(path: string): Promise<{ location: GameStorageState['selected']; identity?: StorageIdentity }>;
   ensureBackend(): Promise<GogBackendArtifact>;
+  ensureRuntime?(signal: AbortSignal, progress: (value: RuntimeProgress) => void): Promise<ManagedUmuRuntime>;
   createDownloader(artifact: GogBackendArtifact): Downloader;
   stateRoot: string;
-  verifyInstall(job: InstallJob, downloader: Downloader, options: Parameters<Downloader['verify']>[0]): Promise<ManagedLaunch>;
+  verifyInstall(job: InstallJob, downloader: Downloader, options: Parameters<Downloader['verify']>[0], runtime?: ManagedUmuRuntime): Promise<ManagedLaunch>;
   onChanged?(job: ManagedGameInstall): void;
 }
 
@@ -46,12 +49,16 @@ function language(languages: string[], locale: string) {
     ?? languages.find(value => value.toLowerCase() === 'en-us') ?? languages[0];
 }
 
-function request(i: InstallIdentity) {
+function request(i: InstallIdentity, available: boolean) {
+  const native = i.runtimeProfile === 'native-arm64';
   return {
-    game: { store: 'gog' as const, id: i.gameId, buildId: i.buildId, os: 'macos' as const, arch: 'arm64' as const },
-    host: { os: 'macos' as const, arch: 'arm64' as const }, ownership: 'current' as const,
+    game: { store: 'gog' as const, id: i.gameId, buildId: i.buildId,
+      os: native ? 'macos' as const : 'windows' as const, arch: native ? 'arm64' as const : 'x64' as const },
+    host: { os: native ? 'macos' as const : 'linux' as const, arch: native ? 'arm64' as const : 'x64' as const }, ownership: 'current' as const,
     backend: { revision: GOGDL_REVISION, available: true },
-    runtime: { kind: 'native' as const, available: true, provisionable: false },
+    runtime: native ? { kind: 'native' as const, available: true, provisionable: false }
+      : { kind: 'proton' as const, version: i.runtimeProfile.split('/')[1], configurationHash: UMU_CONFIGURATION_HASH,
+          available, provisionable: true },
     libraryRoot: i.storage.path, language: i.language,
   };
 }
@@ -77,6 +84,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
   let enginePromise: Promise<{ executor: ReturnType<typeof createGogInstallExecutor>; downloader: Downloader }> | undefined;
   let planningTail: Promise<unknown> = Promise.resolve();
   const runs = new Map<string, Promise<ManagedGameInstall>>();
+  const route = managedGogRoute(d.platform, d.arch);
   const view = (job: InstallJob): ManagedGameInstall => {
     const p = progress.get(job.id);
     return { id: job.id, store: 'gog', gameId: job.identity.gameId, name: job.identity.name,
@@ -89,8 +97,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
   // Renderer lifetime and event delivery must never decide whether a disk mutation succeeds.
   const emit = (job: InstallJob) => { try { d.onChanged?.(view(job)); } catch { /* observer only */ } };
   async function context() {
-    if (d.platform !== 'darwin' || d.arch !== 'arm64')
-      throw new Error('Managed GOG installation currently supports Apple Silicon Macs.');
+    if (!route) throw new Error('Managed GOG installation currently supports Apple Silicon Macs and x64 Linux systems.');
     const session = await d.getSession();
     if (!session) throw new Error('Sign in to your Loadkit account before installing a game.');
     const library = await d.local.getLibrary() as GogLibraryState;
@@ -108,11 +115,21 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
         authorize: async (job, signal) => {
           const { session } = await context();
           if (session.userId !== job.identity.loadkitUserId) throw new Error('Installation belongs to another Loadkit account.');
+          let runtime: ManagedUmuRuntime | undefined;
+          if (route!.runtime.kind === 'proton') {
+            if (!d.ensureRuntime) throw new Error('The managed Proton runtime is unavailable.');
+            messages.set(job.id, 'Preparing the managed Proton runner. The first setup is a large download.'); emit(job);
+            runtime = await d.ensureRuntime(signal, value => {
+              progress.set(job.id, value); emit(job);
+            });
+            if (runtime.profile !== job.identity.runtimeProfile) throw new Error('Managed runtime version changed.');
+          }
           const lease = await d.local.acquireInstallLease(session.userId, job.identity.storeAccountId, job.identity.gameId, signal,
             save => initializedDownloader.recover(job.id, job.identity.storeAccountId, save));
-          return { ...lease, request: request(job.identity), runtimeProfile: 'native-arm64' };
+          messages.delete(job.id);
+          return { ...lease, runtime, request: request(job.identity, true), runtimeProfile: route!.runtime.profile };
         },
-        verifyAndConfigure: (job, options) => d.verifyInstall(job, initializedDownloader, options),
+        verifyAndConfigure: (job, options, lease) => d.verifyInstall(job, initializedDownloader, options, lease.runtime),
         changed: emit,
         progress: (id, value) => {
           progress.set(id, value);
@@ -174,7 +191,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     let raw: unknown;
     try {
       raw = await current.downloader.discover({ jobId: operationId,
-        request: { gameId, host: { os: 'macos' }, libraryRoot: inspected.identity.path }, credentials: lease.credentials,
+        request: { gameId, host: { os: route!.hostOs }, contentOs: route!.contentOs, libraryRoot: inspected.identity.path }, credentials: lease.credentials,
         signal: stop.signal, saveCredentials: lease.saveCredentials });
     } finally {
       lease.release();
@@ -182,24 +199,29 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     }
     const info = discoverySchema.parse(raw);
     const selectedLanguage = language(info.languages, d.locale);
+    const native = route!.runtime.kind === 'native';
     const installRequest = {
-      game: { store: 'gog' as const, id: gameId, buildId: info.buildId, os: 'macos' as const, arch: 'arm64' as const },
-      host: { os: 'macos' as const, arch: 'arm64' as const }, ownership: 'current' as const,
+      game: { store: 'gog' as const, id: gameId, buildId: info.buildId, os: route!.contentOs, arch: route!.gameArch },
+      host: { os: route!.hostOs, arch: d.arch as 'x64' | 'arm64' }, ownership: 'current' as const,
       backend: { revision: GOGDL_REVISION, available: true },
-      runtime: { kind: 'native' as const, available: true, provisionable: false },
+      runtime: native ? { kind: 'native' as const, available: true, provisionable: false }
+        : { kind: 'proton' as const, version: route!.runtime.version, configurationHash: route!.runtime.configurationHash,
+          available: false, provisionable: true },
       libraryRoot: inspected.identity.path, language: selectedLanguage,
     };
     const installPlan = preflightGogInstall(installRequest, info);
-    if (installPlan.status !== 'ready' || !installPlan.target)
+    const provisionableRuntime = installPlan.status === 'setup-required'
+      && installPlan.requirements.length === 1 && installPlan.requirements[0] === 'install-runtime';
+    if ((installPlan.status !== 'ready' && !provisionableRuntime) || !installPlan.target)
       throw new Error(installPlan.requirements.includes('install-dependencies')
         ? 'This game needs extra components that Loadkit cannot install yet.'
-        : 'This GOG build is not ready for managed installation on this Mac.');
+        : `This GOG build is not ready for managed installation on this ${route!.hostOs === 'linux' ? 'Linux system' : 'Mac'}.`);
     return d.journal.create({
       loadkitUserId: session.userId, store: 'gog', storeAccountId: library.connection!.userId,
       gameId, name: owned.name, buildId: installPlan.target.buildId,
       contentPlatform: installPlan.target.contentPlatform, language: installPlan.target.language,
       installDir: installPlan.target.installDir, storage: inspected.identity,
-      backendRevision: GOGDL_REVISION, runtimeProfile: 'native-arm64',
+      backendRevision: GOGDL_REVISION, runtimeProfile: route!.runtime.profile,
     });
   }
   const service: ManagedGogInstallService = {

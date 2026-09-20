@@ -409,7 +409,15 @@ it('does not offer the native Mac installer on another operating system', () => 
     owned: { store: 'gog', appId: '123', name: 'GOG Fixture' },
     storeMetadata: { platforms: ['macos'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
   expect(screen.queryByRole('button', { name: 'Install with Loadkit' })).not.toBeInTheDocument();
-  expect(screen.getByText(/currently starts with native Apple Silicon Mac builds/i)).toBeInTheDocument();
+  expect(screen.getByText(/no Windows build listed/i)).toBeInTheDocument();
+});
+
+it('offers the managed Proton installer for a Windows GOG build on Linux', async () => {
+  render(<GameDetails entry={{ ...game([]), installed: null,
+    owned: { store: 'gog', appId: '123', name: 'GOG Windows Fixture' },
+    storeMetadata: { platforms: ['windows'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Install with Loadkit' })).toHaveClass('is-focused'));
+  expect(screen.getByText(/Native versions: Windows/i)).toBeInTheDocument();
 });
 
 it('installs a native Mac GOG game in Loadkit, reports progress, and becomes Play', async () => {

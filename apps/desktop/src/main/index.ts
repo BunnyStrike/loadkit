@@ -12,9 +12,10 @@ import { createManagedGogInstallService, createUnavailableManagedGogInstallServi
 import { registerManagedGameInstallIpc } from './game-install/ipc';
 import { launchManagedGogGame } from './game-install/launch';
 import { ensureGogBackend } from './gog/backend-provision';
-import { GOG_MAC_ARM_ARTIFACT } from './gog/backend-artifact';
+import { gogBackendArtifact } from './gog/backend-artifact';
 import { createGogDownloader } from './gog/downloader';
-import { verifyNativeMacGogInstall } from './gog/verify-install';
+import { verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './gog/verify-install';
+import { ensureManagedUmuRuntime } from './runtime/umu';
 import { createEpicAccountStore, createEpicLocalService, createEpicSyncService } from './epic/account';
 import { createEpicProvider } from './epic/provider';
 import { createEpicCloudClient } from './epic/cloud';
@@ -1148,14 +1149,30 @@ else {
         platform: process.platform, arch: process.arch, locale: app.getLocale(), journal: installJournal, local: gogLocal,
         getSession: auth.getSession, getStorage: gameStorage.get,
         inspectStorage: path => inspectGameFolder(path),
-        ensureBackend: () => ensureGogBackend(join(app.getPath('userData'), 'loadkit', 'backends'), GOG_MAC_ARM_ARTIFACT,
-          async url => {
+        ensureBackend: async () => {
+          const artifact = gogBackendArtifact(process.platform, process.arch);
+          if (!artifact) throw new Error('No managed GOG download backend is available for this system.');
+          return ensureGogBackend(join(app.getPath('userData'), 'loadkit', 'backends'), artifact, async url => {
             const response = await fetchHttpsOnly(url, 600_000);
             return { ok: response.ok, arrayBuffer: () => response.arrayBuffer() };
-          }),
+          });
+        },
+        ensureRuntime: (signal, progress) => ensureManagedUmuRuntime({
+          root: join(app.getPath('userData'), 'loadkit', 'runtimes'), env: process.env,
+          fetch: async url => {
+            // Proton is about 500 MB. Keep the request bounded, but allow slower couch-machine links.
+            const response = await fetchHttpsOnly(url, 3_600_000);
+            return { ok: response.ok, status: response.status,
+              contentLength: Number(response.headers.get('content-length')) || null,
+              body: response.body as unknown as AsyncIterable<Uint8Array> | null, url: response.url };
+          },
+          spawn: (command, args, options) => spawn(command, args, options),
+        }, signal, progress),
         createDownloader: artifact => createGogDownloader(artifact, installStateRoot),
         stateRoot: installStateRoot,
-        verifyInstall: (job, downloader, options) => verifyNativeMacGogInstall(job, installStateRoot, downloader, options),
+        verifyInstall: (job, downloader, options, runtime) => job.identity.runtimeProfile === 'native-arm64'
+          ? verifyNativeMacGogInstall(job, installStateRoot, downloader, options)
+          : verifyLinuxProtonGogInstall(job, installStateRoot, downloader, options, runtime),
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
@@ -1749,7 +1766,7 @@ else {
       guardGameRequest(_e);
       if (installed?.store === 'gog') {
         const session = await auth.getSession();
-        return launchManagedGogGame(managedGog.readyJob(installed.appId, session?.userId), { spawn });
+        return launchManagedGogGame(managedGog.readyJob(installed.appId, session?.userId), { spawn, env: process.env });
       }
       if (installed?.store === 'battlenet') {
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };

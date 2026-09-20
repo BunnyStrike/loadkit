@@ -7,6 +7,7 @@ import { inspectGameFolder } from '../game-storage';
 import { GOGDL_REVISION } from '../gog/preflight';
 import { openInstallJournal } from './journal';
 import { createManagedGogInstallService, createUnavailableManagedGogInstallService } from './service';
+import { UMU_RUNTIME_PROFILE } from '../runtime/umu';
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -37,7 +38,7 @@ async function fixture() {
     getStorage: async () => ({ selected: storage.location, remembered: false, choices: [storage.location] }),
     inspectStorage: path => inspectGameFolder(path), ensureBackend: async () => ({ executable: process.execPath, sha256: 'a'.repeat(64), revision: GOGDL_REVISION }),
     createDownloader: () => downloader as never, stateRoot: join(dir, 'state'), onChanged: changed,
-    verifyInstall: async job => ({ executable: join(job.identity.installDir, 'Contents', 'MacOS', 'game'), args: [],
+    verifyInstall: async job => ({ kind: 'native' as const, executable: join(job.identity.installDir, 'Contents', 'MacOS', 'game'), args: [],
       workingDir: job.identity.installDir, confidence: 'not-launched' as const }),
   } satisfies Parameters<typeof createManagedGogInstallService>[0];
   const service = createManagedGogInstallService(dependencies);
@@ -87,11 +88,44 @@ it('resumes the existing exact job instead of rediscovering or taking over anoth
   expect(downloader.discover).not.toHaveBeenCalled();
 });
 
-it('fails closed outside the first qualified Apple Silicon route', async () => {
+it('fails closed outside the explicitly qualified host routes', async () => {
   const f = await fixture();
-  const service = createManagedGogInstallService({ ...f.dependencies, platform: 'linux', arch: 'x64' });
-  await expect(service.start('123')).rejects.toThrow('Apple Silicon');
+  const service = createManagedGogInstallService({ ...f.dependencies, platform: 'linux', arch: 'arm64' });
+  await expect(service.start('123')).rejects.toThrow('x64 Linux');
   expect(f.journal.list()).toEqual([]);
+});
+
+it('downloads Windows content and provisions the exact managed Proton route on x64 Linux', async () => {
+  const f = await fixture();
+  type ServiceDependencies = Parameters<typeof createManagedGogInstallService>[0];
+  const runtime = { profile: UMU_RUNTIME_PROFILE, launcherPath: '/runtime/umu-run', launcherSha256: 'a'.repeat(64),
+    protonPath: '/runtime/proton', protonSha256: 'b'.repeat(64), dataRoot: '/runtime/data', cacheRoot: '/runtime/cache', preparePrefix: vi.fn() };
+  const ensureRuntime = vi.fn<NonNullable<ServiceDependencies['ensureRuntime']>>(async (...args) => {
+    const progress = args[1];
+    progress({ stage: 'proton', writtenBytes: 75, totalBytes: 100 }); return runtime;
+  });
+  const verifyInstall = vi.fn<ServiceDependencies['verifyInstall']>(async (...args) => {
+    const [job, , , selectedRuntime] = args;
+    expect(selectedRuntime).toBe(runtime);
+    return { kind: 'umu' as const, executable: join(job.identity.installDir, 'Game.exe'), args: [], workingDir: job.identity.installDir,
+      confidence: 'not-launched' as const, runnerPath: runtime.launcherPath, runnerSha256: runtime.launcherSha256,
+      protonPath: runtime.protonPath, protonSha256: runtime.protonSha256,
+      prefixPath: `${job.identity.installDir}.loadkit-prefix`, dataRoot: runtime.dataRoot, cacheRoot: runtime.cacheRoot, configurationHash: 'c'.repeat(64) };
+  });
+  const service = createManagedGogInstallService({ ...f.dependencies, platform: 'linux', arch: 'x64', ensureRuntime,
+    verifyInstall: verifyInstall as never });
+  const ready = await service.start('123');
+  expect(ready.state).toBe('ready');
+  expect(f.journal.list()[0].identity).toMatchObject({ contentPlatform: 'windows', runtimeProfile: UMU_RUNTIME_PROFILE });
+  expect(f.downloader.discover).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
+    host: { os: 'linux' }, contentOs: 'windows',
+  }) }));
+  expect(f.downloader.info).toHaveBeenCalledWith(expect.objectContaining({ request: expect.objectContaining({
+    game: expect.objectContaining({ os: 'windows', arch: 'x64' }), host: { os: 'linux', arch: 'x64' },
+    runtime: expect.objectContaining({ kind: 'proton', available: true }),
+  }) }));
+  expect(ensureRuntime).toHaveBeenCalledOnce();
+  expect(verifyInstall).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), runtime);
 });
 
 it('coalesces two rapid starts for the same game into one plan and one installation', async () => {

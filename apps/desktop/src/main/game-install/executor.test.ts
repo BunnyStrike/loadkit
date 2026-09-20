@@ -22,7 +22,7 @@ async function fixture() {
   const info = { buildId: 'build-1', folder_name: 'Fixture.app', dependencies: [], size: { '*': { download_size: 1, disk_size: 1 } } };
   const authorize = vi.fn(async () => ({ request, runtimeProfile: 'native-arm64', credentials: { accessToken: 'fixture', refreshToken: 'fixture', userId: '42', expiresAt: Date.now()+3600000 }, assertCurrent: () => {}, release: () => {}, saveCredentials: async () => {} }));
   const downloader = { verify: vi.fn(async () => {}), recover: vi.fn(async () => {}), discover: vi.fn(async () => info), info: vi.fn(async () => info), download: vi.fn(async () => {}) };
-  const verifyAndConfigure = vi.fn(async () => ({ executable: join(root, 'Fixture.app', 'Contents', 'MacOS', 'game'), args: [],
+  const verifyAndConfigure = vi.fn(async () => ({ kind: 'native' as const, executable: join(root, 'Fixture.app', 'Contents', 'MacOS', 'game'), args: [],
     workingDir: join(root, 'Fixture.app'), confidence: 'not-launched' as const }));
   const d = { journal, authorize, downloader, verifyAndConfigure };
   return { dir, root, job, info, d, executor: createGogInstallExecutor(d) };
@@ -31,7 +31,7 @@ it('binds storage and sequences download then independent verification before re
   const f = await fixture();
   f.d.verifyAndConfigure.mockImplementation(async () => {
     expect(f.d.journal.list()[0].state).toBe('verifying');
-    return { executable: join(f.job.identity.installDir, 'Contents', 'MacOS', 'game'), args: [],
+    return { kind: 'native' as const, executable: join(f.job.identity.installDir, 'Contents', 'MacOS', 'game'), args: [],
       workingDir: f.job.identity.installDir, confidence: 'not-launched' as const };
   });
   expect((await f.executor.start(f.job.id, 'owner')).state).toBe('ready');
@@ -90,7 +90,7 @@ it('runs the executor through real subprocesses, auth files and file verificatio
   const downloader = createGogDownloader({ executable: process.execPath, sha256: createHash('sha256').update(await readFile(process.execPath)).digest('hex'), revision: GOGDL_REVISION, prefixArgs: [script] }, join(f.dir, 'backend'));
   const verifyAndConfigure = async () => {
     expect(await readFile(join(f.job.identity.installDir, 'game.bin'), 'utf8')).toBe('fixture-game-content');
-    return { executable: join(f.job.identity.installDir, 'game.bin'), args: [], workingDir: f.job.identity.installDir, confidence: 'not-launched' as const };
+    return { kind: 'native' as const, executable: join(f.job.identity.installDir, 'game.bin'), args: [], workingDir: f.job.identity.installDir, confidence: 'not-launched' as const };
   };
   const executor = createGogInstallExecutor({ ...f.d, downloader, verifyAndConfigure });
   expect((await executor.start(f.job.id, 'owner')).state).toBe('ready');

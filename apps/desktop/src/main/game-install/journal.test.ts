@@ -54,7 +54,7 @@ it('records the verified launch route in the same write that marks an install re
   job = await journal.transition(job.id, 1, 'configuring');
   await expect(journal.transition(job.id, 1, 'ready')).rejects.toThrow('changed');
   const ready = await journal.complete(job.id, 1, {
-    executable: '/games/Test/Contents/MacOS/game', args: [], workingDir: '/games/Test', confidence: 'not-launched',
+    kind: 'native', executable: '/games/Test/Contents/MacOS/game', args: [], workingDir: '/games/Test', confidence: 'not-launched',
   });
   expect(ready).toMatchObject({ state: 'ready', launch: { executable: '/games/Test/Contents/MacOS/game' } });
 });
@@ -63,6 +63,14 @@ it('fails closed on corrupt history without overwriting it', async () => {
   await writeFile(file, '{broken');
   await expect(openInstallJournal(file)).rejects.toThrow('Could not read');
   expect(await readFile(file, 'utf8')).toBe('{broken');
+});
+it('upgrades an existing native launch record that predates the route kind', async () => {
+  const { file } = await fixture();
+  await writeFile(file, JSON.stringify({ version: 1, jobs: [{ id: crypto.randomUUID(), identity, state: 'ready', attempt: 1,
+    updatedAt: new Date().toISOString(), launch: { executable: '/games/Test/Contents/MacOS/game', args: [],
+      workingDir: '/games/Test', confidence: 'not-launched' } }] }));
+  const journal = await openInstallJournal(file);
+  expect(journal.list()[0].launch?.kind).toBe('native');
 });
 it('rejects credential fields and returns detached snapshots', async () => {
   const { journal } = await fixture();
