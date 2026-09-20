@@ -45,6 +45,6 @@ export function dependencyIdentity(release: RunnerRelease, input: readonly Depen
   const unresolvedDependencyIds = validated.dependencies.filter(dependency =>
     !observations.some(observation => observation.id === dependency.id && observation.status === 'known')).map(dependency => dependency.id);
   if (unresolvedDependencyIds.length) return { status: 'unresolved', unresolvedDependencyIds };
-  const identity = { manifestDigest: manifestDigest(validated), dependencies: [...observations].sort((a, b) => a.id.localeCompare(b.id)) };
+  const identity = { manifestDigest: manifestDigest(validated), dependencies: [...observations].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) };
   return { status: 'resolved', instanceId: createHash('sha256').update(canonicalJson(identity), 'utf8').digest('hex') };
 }
