@@ -1342,10 +1342,11 @@ else {
       status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
       apply: (recipe, install, gameKey, context) => {
         const deps = applyEngineDeps(gameKey);
-        return applyRecipe(recipe, machineFacts(install.installDir), { ...deps,
-          fetch: async url => {
-            context?.assertCurrent(); const response = await deps.fetch(url); context?.assertCurrent();
-            return { ...response, arrayBuffer: async () => { const bytes = await response.arrayBuffer(); context?.assertCurrent(); return bytes; } };
+        return applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context,
+          removeDirIfEmpty: p => {
+            try { rmdirSync(p); } catch (error) {
+              if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+            }
           },
         });
       },

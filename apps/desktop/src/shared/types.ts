@@ -223,7 +223,7 @@ export interface PlanRecipeApplyResult {
 
 export type ApplyRecipeResult =
   | { ok: true; appliedCount: number; manualCount: number }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 /** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can
  *  import it without reaching into a main-only module. */

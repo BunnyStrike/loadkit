@@ -69,6 +69,8 @@ export interface JournalRecord {
   backups: FileBackup[];
   /** Optional for journals written before disk-state tracking shipped. */
   outputs?: AppliedOutput[];
+  /** Managed write-ahead record. Never automatically apply/revert while this is present. */
+  recovery?: { temporaryPaths: string[]; directoryPaths: string[]; attemptBackups: FileBackup[] };
 }
 
 /** Facts about the local install the planners need, resolved by the CALLER from the

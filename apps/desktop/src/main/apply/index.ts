@@ -1,3 +1,5 @@
+import { applyManagedRecipe } from './managed-apply';
+import type { RecipeMutationContext } from './qualified-service';
 import { dirname, resolve, sep } from 'node:path';
 import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
@@ -22,6 +24,8 @@ export interface PlanRecipeResult {
  *  artifact's bytes always are binary) — kept distinct on purpose, mirroring config-edit.ts's own
  *  string writeFile vs. artifact.ts's Buffer writeFile. */
 export interface ApplyDeps extends PlanRecipeDeps {
+  authority?: RecipeMutationContext;
+  removeDirIfEmpty?: (p: string) => void;
   readFileBytes: (p: string) => Buffer | null;
   writeFileBytes: (p: string, b: Buffer) => void;
   /** MUST be idempotent on a missing file (a no-op, not a throw) — restore-after-failure can call
@@ -43,7 +47,7 @@ export interface ApplyDeps extends PlanRecipeDeps {
 
 export type ApplyResult =
   | { ok: true; appliedCount: number; manualCount: number }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 export interface RevertDeps {
   gameKey: string;
@@ -138,6 +142,7 @@ function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes
  *  at all, never half-applied. A `refused` step aborts before any backup/write happens at all
  *  (we can't safely proceed when even one target is unresolvable). */
 export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: ApplyDeps): Promise<ApplyResult> {
+  if (deps.authority) return applyManagedRecipe(recipe, deps, () => planRecipe(recipe, facts, deps));
   const { planned, manual, refused } = planRecipe(recipe, facts, deps);
 
   if (refused.length > 0) {
@@ -266,7 +271,7 @@ export function pruneEmptyDirs(
  *  out from under it). */
 export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<{ ok: boolean }> {
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipeId && r.gameKey === deps.gameKey);
-  if (!record) return { ok: false };
+  if (!record || record.recovery) return { ok: false };
 
   for (const backup of record.backups) restoreBackup(backup, deps);
   // Then the directories those files lived in, innermost first, bounded by the archive's target.
@@ -284,6 +289,7 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
  *  flipping this flag; only a step's own action fields do. */
 export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): Promise<RecipeApplyStatus> {
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
+  if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
   const updatedUpstream = !!record && record.stepsHash !== hashSteps(recipe.steps);
   const { planned, refused } = planRecipe(recipe, deps.facts, deps);
   if (refused.length > 0 || planned.length === 0) {

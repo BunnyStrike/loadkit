@@ -1,0 +1,127 @@
+import { randomUUID } from 'node:crypto';
+import { dirname } from 'node:path';
+import { prepareArtifact } from './artifact';
+import { verifiedArchiveFiles } from './archive';
+import { hashSteps, readJournal, removeJournal, upsertJournal } from './journal';
+import type { ApplyDeps, ApplyResult, PlanRecipeResult } from './index';
+import type { FileBackup, JournalRecord, RecipeEntry } from './types';
+
+const recoveryResult = (): ApplyResult => ({ ok: false, recoveryNeeded: true,
+  reason: 'This recipe needs manual recovery. Its saved backups have been retained; inspect the installation before making further changes.' });
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** Prepare every byte before a fresh snapshot and synchronous managed commit. This excludes
+ * network/account event-loop gaps, not external filesystem writers. The recovery record is
+ * conservative saved evidence, not an automatic crash recovery engine. */
+export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, plan: () => PlanRecipeResult): Promise<ApplyResult> {
+  const authority = deps.authority!;
+  const lookup = () => readJournal(deps.journal).find(r => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
+  const previous = lookup();
+  if (previous?.recovery) return recoveryResult();
+  const persist = (record: JournalRecord) => {
+    upsertJournal(deps.journal, record);
+    if (JSON.stringify(lookup()) !== JSON.stringify(record)) throw new Error('Recipe backups could not be saved and verified.');
+  };
+  let snapshot: PlanRecipeResult;
+  const prepared = new Map<number, { path: string; data: Buffer }[]>();
+  try {
+    snapshot = plan();
+    if (snapshot.refused.length) throw new Error(snapshot.refused.map(r => r.reason).join('; '));
+    for (const change of snapshot.planned) {
+      if (change.kind === 'artifact') prepared.set(change.stepIndex, [{ path: change.targetPath, data: await prepareArtifact(change, deps) }]);
+      else if (change.kind === 'archive') prepared.set(change.stepIndex, await verifiedArchiveFiles(change, deps));
+    }
+    await authority.beforeWrite(); // Also after archive extraction and verification.
+    authority.assertCurrent();
+    snapshot = plan(); // Include user config edits made during network preparation.
+    if (snapshot.refused.length) throw new Error(snapshot.refused.map(r => r.reason).join('; '));
+  } catch (error) { return { ok: false, reason: message(error) }; }
+
+  const writes = snapshot.planned.flatMap(change => change.kind === 'config-edit'
+    ? [{ path: change.targetPath, data: Buffer.from(change.after), config: true }]
+    : (prepared.get(change.stepIndex) ?? []).map(file => ({ ...file, config: false })));
+  const attemptBackups: FileBackup[] = [];
+  const temporaryPaths = new Map<string, string>();
+  const directoryPaths = new Set<string>();
+  let pending: JournalRecord;
+  try {
+    for (const write of writes) {
+      if (!attemptBackups.some(b => b.path === write.path)) {
+        const bytes = deps.readFileBytes(write.path);
+        if (bytes === null && deps.exists(write.path)) throw new Error('The original recipe target could not be backed up.');
+        attemptBackups.push({ path: write.path, base64: bytes?.toString('base64') ?? null });
+      }
+      if (!write.config) {
+        const temp = `${write.path}.loadkit-${randomUUID()}.tmp`;
+        if (deps.exists(temp)) throw new Error('Recipe temporary path already exists.');
+        temporaryPaths.set(write.path, temp);
+        for (let dir = dirname(write.path); dirname(dir) !== dir && !deps.exists(dir); dir = dirname(dir)) directoryPaths.add(dir);
+      }
+    }
+    const backups = previous ? [...previous.backups, ...attemptBackups.filter(b => !previous.backups.some(old => old.path === b.path))] : attemptBackups;
+    pending = { recipeId: recipe.id, gameKey: deps.gameKey, stepsHash: hashSteps(recipe.steps), appliedAt: deps.now(),
+      changes: snapshot.planned, backups, recovery: { temporaryPaths: [...temporaryPaths.values()], directoryPaths: [...directoryPaths], attemptBackups } };
+    authority.assertCurrent();
+    persist(pending); // Verify saved originals before any target/directory/temp mutation.
+  } catch (error) { return { ok: false, reason: message(error) }; }
+
+  const attempted = new Set<string>();
+  const attemptedDirectories = new Set<string>();
+  let mutated = false;
+  const mutate = (operation: () => void, path?: string) => {
+    authority.assertCurrent(); mutated = true;
+    if (path) attempted.add(path);
+    operation();
+  };
+  try {
+    for (const write of writes) {
+      if (write.config) mutate(() => deps.writeFile(write.path, write.data.toString()), write.path);
+      else {
+        const temp = temporaryPaths.get(write.path)!;
+        mutate(() => {
+          for (let dir = dirname(write.path); directoryPaths.has(dir); dir = dirname(dir)) attemptedDirectories.add(dir);
+          deps.mkdirSync(dirname(write.path), { recursive: true });
+        });
+        mutate(() => deps.writeFileBytes(temp, write.data), temp);
+        mutate(() => deps.rename(temp, write.path), write.path);
+      }
+    }
+    const outputs = [...new Set(writes.map(w => w.path))].map(path => {
+      const bytes = deps.readFileBytes(path);
+      if (!bytes) throw new Error('Recipe output could not be verified.');
+      return { path, size: bytes.length, sha256: deps.sha256(bytes) };
+    });
+    authority.assertCurrent();
+    const completed = { ...pending, outputs }; delete completed.recovery;
+    persist(completed);
+    return { ok: true, appliedCount: snapshot.planned.length, manualCount: snapshot.manual.length };
+  } catch (error) {
+    try {
+      if (mutated) {
+        await (authority.beforeRecovery ?? authority.beforeWrite)();
+        authority.assertCurrent();
+        for (const backup of attemptBackups.filter(b => attempted.has(b.path))) {
+          authority.assertCurrent();
+          if (backup.base64 === null) deps.deleteFile(backup.path);
+          else deps.writeFileBytes(backup.path, Buffer.from(backup.base64, 'base64'));
+        }
+        for (const temp of temporaryPaths.values()) if (attempted.has(temp) && deps.exists(temp)) {
+          authority.assertCurrent(); deps.deleteFile(temp);
+        }
+        if (deps.removeDirIfEmpty) for (const dir of [...attemptedDirectories].sort((a, b) => b.length - a.length)) {
+          authority.assertCurrent(); deps.removeDirIfEmpty(dir);
+        }
+      }
+      if (previous) persist(previous);
+      else {
+        removeJournal(deps.journal, recipe.id, deps.gameKey);
+        if (lookup()) throw new Error('Recipe recovery state could not be cleared.');
+      }
+      return { ok: false, reason: message(error) };
+    } catch {
+      // Stop game writes when authority or cleanup fails; retain original and attempt backups.
+      try { persist(pending); } catch { /* Write-ahead originals were verified before mutation. */ }
+      return recoveryResult();
+    }
+  }
+}

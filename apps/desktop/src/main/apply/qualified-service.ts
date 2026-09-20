@@ -8,6 +8,7 @@ export interface RecipeMutationContext {
   journalKey: string;
   beforeWrite(): Promise<void>;
   assertCurrent(): void;
+  beforeRecovery?(): Promise<void>;
 }
 export interface QualifiedServiceDeps {
   installed(): InstalledGame[] | Promise<InstalledGame[]>;
@@ -54,7 +55,9 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     // It cannot authorize a newly applicable profile whose executable was never inspected.
     const refreshQualification = () => qualify(async file => fingerprints.get(file) ?? null);
     const journalKey = await deps.journalKey?.(input.gameKey, install) ?? input.gameKey;
-    return { install, recipe, journalKey, refreshQualification };
+    return { install, recipe, journalKey, refreshQualification, refreshFingerprints: async () => {
+      for (const file of fingerprints.keys()) fingerprints.set(file, await deps.fingerprint(install, file));
+    } };
   }
   function reason(error: unknown) { return error instanceof Error ? error.message : 'The recipe could not be checked. Try refreshing Games.'; }
   return {
@@ -71,13 +74,22 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       applying = true;
       try {
         const operation = async (context?: RecipeMutationContext) => {
-          const { recipe, install, journalKey, refreshQualification } = await prepare(input);
+          const { recipe, install, journalKey, refreshQualification, refreshFingerprints } = await prepare(input);
           if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');
           if (await deps.alreadyApplied?.(recipe, install, journalKey)) return { ok: false as const, reason: 'This recipe is already installed.' };
           await context?.beforeWrite();
           await refreshQualification();
           context?.assertCurrent();
-          return deps.apply(recipe, install, journalKey, context);
+          return deps.apply(recipe, install, journalKey, context && { ...context,
+            // The real engine calls this after all download/extraction work, before any writes.
+            beforeWrite: async () => {
+              await refreshFingerprints();
+              await context.beforeWrite();
+              await refreshQualification();
+              context.assertCurrent();
+            },
+            beforeRecovery: () => context.beforeWrite(),
+          });
         };
         return await (deps.withMutation ? deps.withMutation(input?.gameKey, operation) : operation());
       }

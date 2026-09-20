@@ -92,7 +92,7 @@ function assertHttps(url: string, context: string): void {
  *
  *  Files that did NOT exist are reported as `{base64: null}` backups, which revert deletes — that
  *  is how the engine already represents "this file was created by the apply". */
-async function verifiedArchiveFiles(change: ArchiveChange, deps: ArchiveReadDeps): Promise<{ path: string; data: Buffer }[]> {
+export async function verifiedArchiveFiles(change: ArchiveChange, deps: ArchiveReadDeps): Promise<{ path: string; data: Buffer }[]> {
   const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
   assertHttps(url, 'archive download URL');
 
