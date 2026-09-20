@@ -39,17 +39,31 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     if (hashSteps(recipe.steps) !== hashSteps(input.recipe.steps)) throw new Error('The recipe changed. Reopen it to review the current steps.');
     const environment = deps.environment();
     if (!recipe.appliesTo.includes(environment.deviceClass)) throw new Error('This recipe has not been qualified for your device.');
-    const runtime = await deps.runtimeFacts?.(install) ?? { runner: 'unknown' };
-    const result = await qualifyRecipe(recipe, { ...environment, store: install.store, appId: install.appId,
-      launcher: launchers[install.store], runner: runtime.runner, runnerVersion: runtime.runnerVersion }, file => deps.fingerprint(install, file));
-    if (!result.ok) throw new Error(result.reason);
+    const fingerprints = new Map<string, Awaited<ReturnType<QualifiedServiceDeps['fingerprint']>>>();
+    const facts = { ...environment, store: install.store, appId: install.appId, launcher: launchers[install.store] };
+    const qualify = async (fingerprint: (file: string) => Promise<Awaited<ReturnType<QualifiedServiceDeps['fingerprint']>>>) => {
+      const runtime = await deps.runtimeFacts?.(install) ?? { runner: 'unknown' };
+      const result = await qualifyRecipe(recipe, { ...facts, runner: runtime.runner, runnerVersion: runtime.runnerVersion }, fingerprint);
+      if (!result.ok) throw new Error(result.reason);
+    };
+    await qualify(async file => {
+      if (!fingerprints.has(file)) fingerprints.set(file, await deps.fingerprint(install, file));
+      return fingerprints.get(file)!;
+    });
+    // A finite fresh runtime check after async work reuses only inspected executable facts.
+    // It cannot authorize a newly applicable profile whose executable was never inspected.
+    const refreshQualification = () => qualify(async file => fingerprints.get(file) ?? null);
     const journalKey = await deps.journalKey?.(input.gameKey, install) ?? input.gameKey;
-    return { install, recipe, journalKey };
+    return { install, recipe, journalKey, refreshQualification };
   }
   function reason(error: unknown) { return error instanceof Error ? error.message : 'The recipe could not be checked. Try refreshing Games.'; }
   return {
     async plan(input: QualifiedRequest): Promise<PlanRecipeResult> {
-      try { const { recipe, install } = await prepare(input); return deps.plan(recipe, install); }
+      try {
+        const { recipe, install, refreshQualification } = await prepare(input);
+        await refreshQualification();
+        return deps.plan(recipe, install);
+      }
       catch (error) { return { planned: [], manual: [], refused: [{ stepIndex: -1, reason: reason(error) }] }; }
     },
     async apply(input: QualifiedRequest): Promise<ApplyResult> {
@@ -57,10 +71,11 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       applying = true;
       try {
         const operation = async (context?: RecipeMutationContext) => {
-          const { recipe, install, journalKey } = await prepare(input);
+          const { recipe, install, journalKey, refreshQualification } = await prepare(input);
           if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');
           if (await deps.alreadyApplied?.(recipe, install, journalKey)) return { ok: false as const, reason: 'This recipe is already installed.' };
           await context?.beforeWrite();
+          await refreshQualification();
           context?.assertCurrent();
           return deps.apply(recipe, install, journalKey, context);
         };
@@ -71,8 +86,10 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     },
     async status(input: QualifiedRequest): Promise<RecipeApplyStatus> {
       try {
-        const { recipe, install, journalKey } = await prepare(input);
-        return await deps.status(recipe, install, journalKey);
+        const { recipe, install, journalKey, refreshQualification } = await prepare(input);
+        const status = await deps.status(recipe, install, journalKey);
+        await refreshQualification();
+        return status;
       } catch {
         return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
       }
