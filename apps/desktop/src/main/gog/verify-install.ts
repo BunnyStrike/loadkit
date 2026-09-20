@@ -4,7 +4,7 @@ import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
 import type { InstallJob } from '../game-install/journal';
 import type { createGogDownloader } from './downloader';
-import { UMU_CONFIGURATION_HASH, UMU_RUNTIME_PROFILE, type ManagedUmuRuntime } from '../runtime/umu';
+
 
 const manifestSchema = z.object({ baseProductId: z.string(), buildId: z.string(), installDirectory: z.string(), HGLInstallLanguage: z.string(), HGLdlcs: z.array(z.unknown()).max(0), dependencies: z.array(z.unknown()).max(0).optional() });
 const launchInfoSchema = z.object({ gameId: z.string(), playTasks: z.array(z.object({ isPrimary: z.boolean().optional(), path: z.string().min(1), arguments: z.union([z.string(), z.array(z.string())]).optional(), workingDir: z.string().optional(), compatibilityFlags: z.array(z.unknown()).max(0).optional() })).min(1).max(50) });
@@ -59,7 +59,7 @@ async function verifiedRelative(root: string, value: string) {
 export async function verifyNativeMacGogInstall(job: InstallJob, stateRoot: string,
   downloader: ReturnType<typeof createGogDownloader>, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0]) {
   const i = job.identity;
-  if (i.contentPlatform !== 'osx' || i.runtimeProfile !== 'native-arm64' || options.jobId !== job.id) throw new Error('Unqualified launch route.');
+  if (i.contentPlatform !== 'osx' || options.jobId !== job.id) throw new Error('Unqualified launch route.');
   if (await realpath(i.installDir) !== i.installDir) throw new Error('Install location changed.');
   const manifestPath = join(stateRoot, job.id, 'heroic_gogdl', 'manifests', i.gameId);
   const manifest = manifestSchema.parse(await boundedJson(manifestPath));
@@ -89,15 +89,13 @@ export async function verifyNativeMacGogInstall(job: InstallJob, stateRoot: stri
   return { kind: 'native' as const, executable, args: Array.isArray(task.arguments) ? task.arguments : [], workingDir, confidence: 'not-launched' as const };
 }
 
-/** Verify Windows GOG content, then create a per-game prefix with the exact managed umu/Proton pair.
+/** Verify Windows GOG content independently of runner provisioning and prefix setup.
  * This proves a launch route exists; observed game compatibility still requires a hardware run.
  */
 export async function verifyLinuxProtonGogInstall(job: InstallJob, stateRoot: string,
-  downloader: ReturnType<typeof createGogDownloader>, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0],
-  runtime: ManagedUmuRuntime | undefined) {
+  downloader: ReturnType<typeof createGogDownloader>, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0]) {
   const i = job.identity;
-  if (i.contentPlatform !== 'windows' || i.runtimeProfile !== UMU_RUNTIME_PROFILE || options.jobId !== job.id
-    || !runtime || runtime.profile !== i.runtimeProfile) throw new Error('Unqualified launch route.');
+  if (i.contentPlatform !== 'windows' || options.jobId !== job.id) throw new Error('Unqualified launch route.');
   if (await realpath(i.installDir) !== i.installDir) throw new Error('Install location changed.');
   const manifestPath = join(stateRoot, job.id, 'heroic_gogdl', 'manifests', i.gameId);
   const manifest = manifestSchema.parse(await boundedJson(manifestPath));
@@ -121,11 +119,6 @@ export async function verifyLinuxProtonGogInstall(job: InstallJob, stateRoot: st
   const [file, directory] = await Promise.all([stat(executable), stat(workingDir)]);
   if (!file.isFile() || !directory.isDirectory() || !hasWindowsExecutable(await readHeader(executable)))
     throw new Error('The Windows launch target could not be verified.');
-  const prefixPath = `${i.installDir}.loadkit-prefix`;
-  await runtime.preparePrefix({ jobId: job.id, gameId: i.gameId, installDir: i.installDir,
-    storageRoot: i.storage.path, prefixPath, signal: options.signal });
   return { kind: 'umu' as const, executable, args: Array.isArray(task.arguments) ? task.arguments : [], workingDir,
-    confidence: 'not-launched' as const, runnerPath: runtime.launcherPath, runnerSha256: runtime.launcherSha256,
-    protonPath: runtime.protonPath, protonSha256: runtime.protonSha256, prefixPath, dataRoot: runtime.dataRoot, cacheRoot: runtime.cacheRoot,
-    configurationHash: UMU_CONFIGURATION_HASH };
+    confidence: 'not-launched' as const };
 }

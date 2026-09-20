@@ -412,7 +412,7 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
   const [preparing, setPreparing] = useState(false);
   const active = !!job && ['queued', 'preflight', 'downloading', 'verifying', 'configuring'].includes(job.state);
   const press = useCallback(async () => {
-    if (preparing || active) return;
+    if (preparing || active || job?.state === 'recovery-needed') return;
     if (job?.state === 'ready') {
       onLaunch?.({ ...entry, installed: { appId: entry.owned.appId, name: entry.owned.name,
         installDir: job.installDir, store: 'gog' } });
@@ -443,12 +443,12 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
     });
     return () => { live = false; unsubscribe(); };
   }, [entry.owned.appId]);
-  const label = job?.state === 'ready' ? 'Play'
+  const label = job?.state === 'recovery-needed' ? 'Recovery required' : job?.state === 'ready' ? 'Play'
     : job && ['failed', 'interrupted', 'canceled'].includes(job.state) ? 'Retry installation'
       : preparing ? 'Preparing installer…' : active ? `Installing${job?.progress ? ` ${job.progress.percent}%` : '…'}` : 'Install with Loadkit';
   return <div className="mt-3">
     <div className="flex flex-wrap gap-2">
-      <button ref={ref} data-focusable="true" onClick={press} aria-busy={preparing || active} aria-disabled={preparing || active || undefined}
+      <button ref={ref} data-focusable="true" onClick={press} aria-busy={preparing || active} aria-disabled={preparing || active || job?.state === 'recovery-needed' || undefined}
         className={`focus-ring rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>{label}</button>
       {active && <CancelInstallButton onPress={cancel} />}
     </div>
@@ -456,7 +456,7 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
       aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
       <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
     </div>}
-    {job && <p role="status" className="mt-2 text-muted">{{ queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
+    {job && <p role="status" className="mt-2 text-muted">{{ 'recovery-needed': job.message ?? 'Restore this installation before using it.', queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
       downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
       configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
       failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}

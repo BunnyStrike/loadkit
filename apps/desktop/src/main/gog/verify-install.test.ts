@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { hasMacArm64, hasWindowsExecutable, verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './verify-install';
 import type { InstallJob } from '../game-install/journal';
 import { GOGDL_REVISION } from './preflight';
-import { UMU_CONFIGURATION_HASH, UMU_RUNTIME_PROFILE } from '../runtime/umu';
+import { UMU_RUNTIME_PROFILE } from '../runtime/umu';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 async function fixture() {
@@ -81,26 +81,21 @@ async function linuxFixture() {
   return { root, job, stateRoot, downloader, options, runtime, executable, infoPath, launchInfo };
 }
 
-it('verifies Windows GOG content and prepares a per-game managed Proton prefix', async () => {
+it('verifies Windows content independently of runtime provisioning', async () => {
   const f = await linuxFixture();
-  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options, f.runtime)).resolves.toEqual({
+  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options)).resolves.toEqual({
     kind: 'umu', executable: f.executable, args: [], workingDir: join(f.job.identity.installDir, 'bin'), confidence: 'not-launched',
-    runnerPath: f.runtime.launcherPath, runnerSha256: f.runtime.launcherSha256,
-    protonPath: f.runtime.protonPath, protonSha256: f.runtime.protonSha256,
-    prefixPath: `${f.job.identity.installDir}.loadkit-prefix`, dataRoot: f.runtime.dataRoot, cacheRoot: f.runtime.cacheRoot,
-    configurationHash: UMU_CONFIGURATION_HASH,
   });
-  expect(f.runtime.preparePrefix).toHaveBeenCalledWith(expect.objectContaining({ gameId: '123', storageRoot: f.root,
-    prefixPath: `${f.job.identity.installDir}.loadkit-prefix` }));
+  expect(f.runtime.preparePrefix).not.toHaveBeenCalled();
 });
 
 it('refuses unparsed Windows command strings and non-PE launch targets', async () => {
   const f = await linuxFixture();
   await writeFile(f.infoPath, JSON.stringify({ ...f.launchInfo,
     playTasks: [{ isPrimary: true, path: 'bin\\Game.exe', arguments: '-unsafe "string"' }] }));
-  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options, f.runtime)).rejects.toThrow('argument configuration');
+  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options)).rejects.toThrow('argument configuration');
   await writeFile(f.infoPath, JSON.stringify(f.launchInfo)); await writeFile(f.executable, 'not a PE');
-  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options, f.runtime)).rejects.toThrow('could not be verified');
+  await expect(verifyLinuxProtonGogInstall(f.job, f.stateRoot, f.downloader as never, f.options)).rejects.toThrow('could not be verified');
 });
 
 it('recognizes x86 and x64 PE headers only', () => {
@@ -109,4 +104,9 @@ it('recognizes x86 and x64 PE headers only', () => {
   expect(hasWindowsExecutable(pe(0x8664))).toBe(true);
   expect(hasWindowsExecutable(pe(0xaa64))).toBe(false);
   expect(hasWindowsExecutable(Buffer.from('MZ'))).toBe(false);
+});
+
+it('accepts verified native content for a registry release identity', async () => {
+  const f = await fixture(); f.job.identity.runtimeProfile = 'loadkit:native-macos-arm64-v1';
+  await expect(verifyNativeMacGogInstall(f.job, f.stateRoot, f.downloader, f.options)).resolves.toMatchObject({ kind: 'native', confidence: 'not-launched' });
 });

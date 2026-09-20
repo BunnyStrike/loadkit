@@ -4,15 +4,23 @@ import { hashSteps } from './journal';
 import { qualifyRecipe } from './qualification';
 import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
 export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string }
+export interface RecipeMutationContext {
+  journalKey: string;
+  beforeWrite(): Promise<void>;
+  assertCurrent(): void;
+}
 export interface QualifiedServiceDeps {
   installed(): InstalledGame[] | Promise<InstalledGame[]>;
   alreadyApplied?(recipe: RecipeEntry, install: InstalledGame, gameKey: string): boolean | Promise<boolean>;
   games(): Promise<GameEntry[]>;
   environment(): { os: string; arch: string; deviceClass: string };
+  runtimeFacts?(install: InstalledGame): Promise<{ runner: string; runnerVersion?: string }>;
+  withMutation?<T>(gameKey: string, operation: (context?: RecipeMutationContext) => Promise<T>): Promise<T>;
+  journalKey?(gameKey: string, install: InstalledGame): Promise<string>;
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
-  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<ApplyResult>;
+  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context?: RecipeMutationContext): Promise<ApplyResult>;
 }
 const storeField = { steam: 'steamAppId', epic: 'epicId', gog: 'gogId', battlenet: 'battleNetId' } as const;
 const launchers = { steam: 'steam', epic: 'heroic', gog: 'loadkit', battlenet: 'battlenet' } as const;
@@ -31,10 +39,12 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     if (hashSteps(recipe.steps) !== hashSteps(input.recipe.steps)) throw new Error('The recipe changed. Reopen it to review the current steps.');
     const environment = deps.environment();
     if (!recipe.appliesTo.includes(environment.deviceClass)) throw new Error('This recipe has not been qualified for your device.');
+    const runtime = await deps.runtimeFacts?.(install) ?? { runner: 'unknown' };
     const result = await qualifyRecipe(recipe, { ...environment, store: install.store, appId: install.appId,
-      launcher: launchers[install.store], runner: 'unknown' }, file => deps.fingerprint(install, file));
+      launcher: launchers[install.store], runner: runtime.runner, runnerVersion: runtime.runnerVersion }, file => deps.fingerprint(install, file));
     if (!result.ok) throw new Error(result.reason);
-    return { install, recipe };
+    const journalKey = await deps.journalKey?.(input.gameKey, install) ?? input.gameKey;
+    return { install, recipe, journalKey };
   }
   function reason(error: unknown) { return error instanceof Error ? error.message : 'The recipe could not be checked. Try refreshing Games.'; }
   return {
@@ -46,17 +56,23 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       if (applying) return { ok: false, reason: 'Another recipe is being applied. Wait for it to finish.' };
       applying = true;
       try {
-        const { recipe, install } = await prepare(input);
-        if (await deps.alreadyApplied?.(recipe, install, input.gameKey)) return { ok: false, reason: 'This recipe is already installed.' };
-        return await deps.apply(recipe, install, input.gameKey);
+        const operation = async (context?: RecipeMutationContext) => {
+          const { recipe, install, journalKey } = await prepare(input);
+          if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');
+          if (await deps.alreadyApplied?.(recipe, install, journalKey)) return { ok: false as const, reason: 'This recipe is already installed.' };
+          await context?.beforeWrite();
+          context?.assertCurrent();
+          return deps.apply(recipe, install, journalKey, context);
+        };
+        return await (deps.withMutation ? deps.withMutation(input?.gameKey, operation) : operation());
       }
       catch (error) { return { ok: false, reason: reason(error) }; }
       finally { applying = false; }
     },
     async status(input: QualifiedRequest): Promise<RecipeApplyStatus> {
       try {
-        const { recipe, install } = await prepare(input);
-        return await deps.status(recipe, install, input.gameKey);
+        const { recipe, install, journalKey } = await prepare(input);
+        return await deps.status(recipe, install, journalKey);
       } catch {
         return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
       }

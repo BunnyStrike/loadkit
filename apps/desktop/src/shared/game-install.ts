@@ -43,7 +43,7 @@ export interface GameInstallPlan {
 }
 
 export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'verifying'
-  | 'configuring' | 'ready' | 'interrupted' | 'failed' | 'canceled';
+  | 'configuring' | 'ready' | 'interrupted' | 'failed' | 'canceled' | 'recovery-needed';
 export interface ManagedGameInstall {
   id: string;
   store: 'gog';

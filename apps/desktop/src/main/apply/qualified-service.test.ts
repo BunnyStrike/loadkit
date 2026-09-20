@@ -47,3 +47,24 @@ it('resolves status through the same canonical install and qualification boundar
  await expect(service.status({ ...request, installDir: '/forged' })).resolves.toMatchObject({ installState: 'unknown' });
  expect(deps.status).toHaveBeenCalledTimes(1);
 });
+
+it('uses trusted runner facts for exact Proton qualification and refuses unknown observations', async () => {
+ const { deps, apply } = setup();
+ const exact = { ...recipe, qualification: { version: 1, profiles: [{ ...p, runner: 'proton', runnerVersion: '10.0-4' }] } };
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [exact] }];
+ let runner = 'proton';
+ const service = createQualifiedRecipeService({ ...deps, runtimeFacts: async () => ({ runner, runnerVersion: runner === 'proton' ? '10.0-4' : undefined }) });
+ expect((await service.apply({ ...request, recipe: exact })).ok).toBe(true);
+ runner = 'unknown'; expect((await service.apply({ ...request, recipe: exact })).ok).toBe(false);
+ expect(apply).toHaveBeenCalledTimes(1);
+});
+
+it('rechecks the locked account after asynchronous qualification before applying', async () => {
+ const { deps, apply } = setup(); let authorized = true;
+ deps.fingerprint.mockImplementation(async () => { authorized = false; return 'a'.repeat(64); });
+ const service = createQualifiedRecipeService({ ...deps, withMutation: async (_key, operation) => operation({
+   journalKey: request.gameKey, beforeWrite: async () => { if (!authorized) throw new Error('account changed'); }, assertCurrent: () => {},
+ }) });
+ expect(await service.apply(request)).toMatchObject({ ok: false, reason: 'account changed' });
+ expect(apply).not.toHaveBeenCalled();
+});

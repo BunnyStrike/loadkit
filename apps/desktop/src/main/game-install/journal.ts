@@ -191,7 +191,8 @@ export async function openInstallJournal(file: string) {
       const job = current(id, attempt), selection = installationSelectionSchema.parse(input);
       if (selection.installationId !== id) throw new Error('Selection belongs to another installation.');
       if (job.selection && canonicalJson(job.selection) !== canonicalJson(selection)) throw new Error('An installation selection cannot be changed.');
-      const { recovery: _recovery, ...retained } = job;
+      const retained = { ...job };
+      delete retained.recovery;
       return replace({ ...retained, selection, selectionFinalized: job.selectionFinalized === true || options.finalized === true, updatedAt: new Date().toISOString() });
     }),
     /** Only the pending observation identity may change. Resolved identities stay pinned. */

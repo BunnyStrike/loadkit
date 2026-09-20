@@ -5,7 +5,6 @@ import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
-import type { ManagedUmuRuntime } from '../runtime/umu';
 import { openInstallJournal, type InstallJob, type ManagedLaunch } from './journal';
 
 const sizeSchema = z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
@@ -49,13 +48,13 @@ export interface GogInstallLease {
   request: unknown;
   runtimeProfile: string;
   credentials: GogCredentials;
-  runtime?: ManagedUmuRuntime;
   /** Must reject when the Loadkit session, provider account or authorization epoch changes. */
   assertCurrent(): void;
   saveCredentials(credentials: GogCredentials): Promise<void>;
   release(): void;
 }
 interface Dependencies {
+  withMutation?(id: string, operation: () => Promise<InstallJob>): Promise<InstallJob>;
   journal: Awaited<ReturnType<typeof openInstallJournal>>;
   downloader: ReturnType<typeof createGogDownloader>;
   /** Recheck live ownership and obtain current device-local credentials for this exact identity. */
@@ -80,6 +79,7 @@ export function createGogInstallExecutor(d: Dependencies) {
     const guard = new AbortController();
     const combined = AbortSignal.any([signal, guard.signal]);
     try {
+      combined.throwIfAborted();
       const acquired = await d.authorize(job, combined);
       lease = acquired;
       const check = () => { combined.throwIfAborted(); acquired.assertCurrent(); };
@@ -137,7 +137,8 @@ export function createGogInstallExecutor(d: Dependencies) {
     start(id: string, owner: string) {
       if (running) return Promise.reject(new Error('Another game installation is already running.'));
       const stop = new AbortController();
-      const done = execute(id, owner, stop.signal).finally(() => { running = undefined; });
+      const operation = () => execute(id, owner, stop.signal);
+      const done = (d.withMutation ? d.withMutation(id, operation) : operation()).finally(() => { running = undefined; });
       running = { id, stop, done };
       return done;
     },

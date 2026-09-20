@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createGogInstallExecutor, gogRequiredBytes } from './executor';
-import { openInstallJournal } from './journal';
+import { openInstallJournal, type InstallJob } from './journal';
 import { inspectGameFolder } from '../game-storage';
 import { GOGDL_REVISION } from '../gog/preflight';
 const dirs: string[] = [];
@@ -95,4 +95,23 @@ it('runs the executor through real subprocesses, auth files and file verificatio
   const executor = createGogInstallExecutor({ ...f.d, downloader, verifyAndConfigure });
   expect((await executor.start(f.job.id, 'owner')).state).toBe('ready');
   expect(await readdir(join(f.dir, 'backend', f.job.id))).toEqual([]);
+});
+
+it('accepts cancellation while acquiring the shared mutation lease and retains it until cleanup', async () => {
+  const f = await fixture();
+  let unlock!: () => void;
+  const waiting = new Promise<void>(resolve => { unlock = resolve; });
+  let held = false;
+  const withMutation = vi.fn(async (_id: string, operation: () => Promise<InstallJob>) => {
+    held = true;
+    try { await waiting; return await operation(); } finally { held = false; }
+  });
+  const executor = createGogInstallExecutor({ ...f.d, withMutation });
+  const result = executor.start(f.job.id, 'owner');
+  const outcome = result.catch(error => error);
+  const called = withMutation.mock.calls.length;
+  const canceled = executor.cancel(f.job.id);
+  const wasHeld = held; unlock(); await canceled; const error = await outcome;
+  expect(called).toBe(1); expect(wasHeld).toBe(true); expect(error).toMatchObject({ code: 'cancelled' });
+  expect(held).toBe(false); expect(f.d.downloader.download).not.toHaveBeenCalled();
 });

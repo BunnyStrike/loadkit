@@ -458,3 +458,17 @@ it('shows owned Epic games without offering a Steam install', () => {
   expect(screen.getByText(/Install this game with Heroic/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Install in Steam' })).not.toBeInTheDocument();
 });
+
+it('shows recovery history with no Play or retry action', async () => {
+  const recovery = { id: '', store: 'gog' as const, gameId: '123', name: 'GOG Fixture', state: 'recovery-needed' as const,
+    installDir: '', progress: null, message: 'Restore the original runner before using this game.' };
+  window.loadkit.gameInstall = { get: vi.fn(async () => recovery), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) };
+  const onLaunch = vi.fn();
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'gog', appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['windows'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
+  expect(await screen.findByText(recovery.message)).toBeInTheDocument();
+  const button = screen.getByRole('button', { name: 'Recovery required' });
+  expect(button).toHaveAttribute('aria-disabled', 'true'); fireEvent.click(button);
+  expect(onLaunch).not.toHaveBeenCalled(); expect(window.loadkit.gameInstall.retry).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+});
