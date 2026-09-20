@@ -45,3 +45,50 @@ it('serializes stale recovery across stores before a delayed removal can erase a
     for (const result of results) if (result.status === 'fulfilled') await result.value.release();
   } finally { continueRemoval?.(); interception.beforeRemove = undefined; await rm(root, { recursive: true, force: true }); }
 });
+it('does not let an exited owner release erase a recovered owner or admit a third owner', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-lifetime-release-race-')));
+  let continueRemoval!: () => void;
+  try {
+    const old = await createLifetimeStore(root, () => true).acquire('same'); await old.started(42);
+    let removalReached!: () => void;
+    const reached = new Promise<void>(resolve => { removalReached = resolve; });
+    const paused = new Promise<void>(resolve => { continueRemoval = resolve; });
+    let removals = 0;
+    interception.beforeRemove = async path => {
+      if (String(path).endsWith('.json') && ++removals === 1) { removalReached(); await paused; }
+    };
+    const releasing = old.release(); await reached;
+    const contender = createLifetimeStore(root, () => false);
+    const [attempt] = await Promise.allSettled([contender.acquire('same')]);
+    continueRemoval(); await releasing;
+    // Busy acquisition may retry after release. Either way, once the new owner
+    // holds its lease, a third store must not be admitted by the old unlink.
+    const replacement = attempt.status === 'fulfilled' ? attempt.value : await contender.acquire('same');
+    await expect(createLifetimeStore(root, () => false).acquire('same')).rejects.toThrow('in use');
+    await replacement.release();
+  } finally { continueRemoval?.(); interception.beforeRemove = undefined; await rm(root, { recursive: true, force: true }); }
+});
+it('rejects stale started writes after recovery and does not resurrect a released lease', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-lifetime-stale-start-')));
+  try {
+    const old = await createLifetimeStore(root, () => true).acquire('same'); await old.started(42);
+    const replacement = await createLifetimeStore(root, () => false).acquire('same');
+    await expect(old.started(43)).rejects.toThrow('ownership');
+    await old.release();
+    await expect(createLifetimeStore(root, () => false).acquire('same')).rejects.toThrow('in use');
+    await replacement.release();
+    await expect(replacement.started(44)).rejects.toThrow('ownership');
+    await (await createLifetimeStore(root, () => false).acquire('same')).release();
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+it('propagates failed cleanup while retaining its marker and allows a safe cleanup retry', async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-lifetime-release-failure-')));
+  try {
+    const owner = await createLifetimeStore(root).acquire('same');
+    interception.beforeRemove = async path => { if (String(path).endsWith('.json')) throw new Error('unlink failed'); };
+    await expect(owner.release()).rejects.toThrow('unlink failed');
+    await expect(createLifetimeStore(root).acquire('same')).rejects.toThrow('in use');
+    interception.beforeRemove = undefined; await owner.release();
+    await (await createLifetimeStore(root).acquire('same')).release();
+  } finally { interception.beforeRemove = undefined; await rm(root, { recursive: true, force: true }); }
+});
