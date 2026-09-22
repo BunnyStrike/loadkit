@@ -2,10 +2,15 @@ import { useState } from 'react';
 import type { AssetKind, ResolvedAsset } from '@shared/types';
 
 /**
- * Cover image with a deterministic gradient + initials fallback, so a catalog
- * entry whose cover asset is missing (all seed entries today) still renders as an
- * intentional tile rather than a blank box. The real image layers on top when it
- * loads; onError reveals the fallback.
+ * Cover image with a generated fallback, so a catalog entry whose cover asset is missing (all
+ * seed entries today) still renders as an intentional tile rather than a blank box. The real
+ * image layers on top when it loads; onError reveals the fallback.
+ *
+ * The generated cover follows the Night face of the Rig design language: a solid deep field
+ * whose hue is hashed from the title (so a title always gets the same colour), with an
+ * oversized monogram cropped off the top-right corner. It sits top-right because every tile
+ * darkens its bottom edge and sets the title there; a monogram at the bottom would be buried
+ * under that scrim. No gradient wash and no sheen: chrome stays quiet so art carries colour.
  *
  * `art` carries the unified asset map (kind -> ResolvedAsset); `kind` picks which slot this
  * instance renders. A `ref`-only asset (no `url` yet) has nothing displayable until a later
@@ -28,16 +33,18 @@ export function CoverArt({ name, art, kind, className }: {
   return (
     <div
       className={`relative overflow-hidden ${className ?? ''}`}
-      style={{
-        background: `radial-gradient(120% 100% at 25% 15%, hsl(${hue} 62% 30%), hsl(${(hue + 44) % 360} 60% 12%) 70%)`,
-      }}
+      // `containerType: size` lets the monogram size itself off this box (cqi/cqb) rather than
+      // the inherited font-size, so it reads the same on a 7rem thumbnail, a TV tile and a
+      // 16:9 featured tile. Every caller gives this box a definite size (aspect-ratio + width,
+      // or absolute insets), which size containment requires.
+      style={{ background: `hsl(${hue} 46% 21%)`, containerType: 'size' }}
     >
-      {/* diagonal sheen for depth — aria-hidden individually (not on the wrapper) so a real
-          <img role="presentation"> inside is still reachable by role queries. */}
-      <div aria-hidden className="absolute inset-0 opacity-40"
-        style={{ background: 'linear-gradient(125deg, rgba(255,255,255,0.14), transparent 42%)' }} />
-      <span aria-hidden className="absolute inset-0 grid place-items-center font-display font-bold text-white/80"
-        style={{ fontSize: 'clamp(1.6rem, 26%, 3.4rem)', letterSpacing: '0.04em', textShadow: '0 2px 14px rgba(0,0,0,0.4)' }}>
+      <span aria-hidden className="pointer-events-none absolute font-display font-bold leading-[0.8] text-white/[0.13]"
+        style={{
+          right: '-0.06em', top: '-0.1em', letterSpacing: '-0.04em',
+          // A lone letter can run larger than a pair and still stay mostly inside the tile.
+          fontSize: initials.length === 1 ? 'min(118cqi, 86cqb)' : 'min(74cqi, 86cqb)',
+        }}>
         {initials}
       </span>
       {src && failedSrc !== src && (
