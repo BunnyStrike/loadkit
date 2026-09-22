@@ -70,15 +70,25 @@
   --color-bg: var(--bg);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-s1: var(--s1);
+  --color-s2: var(--s2);
+  --color-s3: var(--s3);
+  --color-s4: var(--s4);
   --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
   --color-muted: var(--muted);
   --color-muted-2: var(--muted-2);
+  --color-faint: var(--faint);
   --color-line: var(--line);
   --color-line-strong: var(--line-strong);
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
   --color-info: var(--info);
+  --color-info-soft: var(--info-soft);
+  --color-great: var(--great);
+  --color-playable: var(--playable);
+  --color-rough: var(--rough);
   --color-primary: var(--primary);
 
   --font-display: var(--font-display);
@@ -97,15 +107,28 @@
 
 /* ---------- Color palette ---------- */
 
-/* Midnight Lime: the only palette. */
+/* Night: the Rig design language's face for LoadKit and the rigbench console (Lamplight is
+   CouchRig's). The ramp uses the design-system names; the older LoadKit names below alias
+   into it so existing components pick Night up unchanged. */
 :root {
-  --ink: #08090c; --bg: #0b0d11; --surface: #14171e; --surface-2: #1b1f28;
-  --line: rgba(233,240,250,0.08); --line-strong: rgba(233,240,250,0.14);
-  --fg: #eef2f7; --muted: #8b95a7; --muted-2: #5c6576;
-  --accent: #c6ff3a; --accent-ink: #0a0c05;
-  --accent-glow: rgba(198,255,58,0.45); --accent-soft: rgba(198,255,58,0.16);
-  --info: #63b3ff;
+  /* neutrals, darkest to lightest */
+  --ink: #060709; --bg: #0a0c0f;
+  --s1: #111419; --s2: #171b22; --s3: #1f242d; --s4: #2a303b;
+  --faint: #5a6270; --muted: #8a93a3; --fg-2: #b8c0cc; --fg: #eef1f5;
+  --line: rgba(238,241,245,0.07); --line-strong: rgba(238,241,245,0.14);
+
+  /* accent: focus, the primary action and live state only */
+  --accent: #c6ff3a; --accent-ink: #0b0f02;
+  --accent-glow: rgba(198,255,58,0.32); --accent-soft: rgba(198,255,58,0.12);
+  --info: #5cc8ff; --info-soft: rgba(92,200,255,0.12);
+
+  /* perf verdicts, shared with CouchRig so "Great" means the same thing in both apps */
+  --great: #3ddc97; --playable: #f2c14e; --rough: #ff6b5e;
+
   --glow-1: rgba(198,255,58,0.10); --glow-2: rgba(70,110,190,0.12);
+
+  /* older LoadKit names */
+  --surface: var(--s2); --surface-2: var(--s3); --muted-2: var(--faint);
 }
 
 /* keep --primary as an alias so any older refs still resolve */
