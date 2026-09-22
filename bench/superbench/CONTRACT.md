@@ -5,6 +5,9 @@ result file's meta line. Any change to the fields, exit codes, or file layout de
 bumps `schema_version` and is a breaking change for every reader (rigbench, `tools/check_result.py`,
 and any future engine's scene).
 
+Section references of the form §N.N point to the design spec,
+docs/superpowers/specs/2026-09-22-superbench-design.md.
+
 ## Input
 
 - **`superbench.cfg`** in the install directory, key=value, one per line:
@@ -23,7 +26,7 @@ On success exactly **one** file is written to the install directory: **`superben
 
 Line 1 is the meta line:
 ```
-# superbench-meta: {<single-line JSON, Meta>}
+# superbench-meta: {<single-line JSON, §6.3>}
 ```
 Line 2 is the header, then one row per measured frame:
 ```
@@ -33,8 +36,8 @@ frame,t_ms,frametime_ms,gpu_ms,zone
 ```
 - `frame` — integer, 0-based within the measured lap.
 - `t_ms` — ms since measured-lap start at the end of this frame.
-- `frametime_ms` — per Timing.
-- `gpu_ms` — per Timing; empty field when unavailable.
+- `frametime_ms` — per §5.6.
+- `gpu_ms` — per §5.6; empty field when unavailable.
 - `zone` — a zone `id`, or `transition`.
 
 Additional rules:
@@ -65,7 +68,7 @@ Additional rules:
 | `warmup_ms` | number | warm-up lap wall time |
 | `measured_ms` | number | measured lap wall time |
 | `frame_count` | int | rows written |
-| `zone_summary` | array | `[{id, frames, avg_fps}]` computed by superbench (for reconciliation) |
+| `zone_summary` | array | `[{id, frames, avg_fps}]` computed by superbench (for reconciliation, §7.2) |
 
 Additional rules:
 
