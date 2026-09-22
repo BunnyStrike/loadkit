@@ -1,0 +1,81 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import { RigReadoutCard, formatFps, shortHash, verdictFor, type ReadoutMeasurement } from "./readout";
+
+const M: ReadoutMeasurement = {
+  fpsAvg: 74.2, fps1Low: 58.4, frametimeP50Ms: 13.46, frameCapHz: null, passes: 3,
+  settings: "High · 2560×1440 · FSR Quality", date: "Sep 18, 2026", provenance: "Sealed rigbench run",
+  hash: "a3f9e1b2c4d5e6f7a8b9c21",
+};
+const html = (m: Partial<ReadoutMeasurement> = {}) =>
+  renderToStaticMarkup(<RigReadoutCard title="On this rig" state={{ kind: "measured", measurement: { ...M, ...m } }} />);
+/** Visible text only: tags stripped, aria-hidden spans (the bar's axis ticks) removed first. */
+const text = (h: string) => h.replace(/<div aria-hidden="true"[^>]*>(<span>[^<]*<\/span>)+<\/div>/g, "").replace(/<[^>]+>/g, "|");
+
+describe("verdictFor", () => {
+  it("uses the shared bands: 60+ great, 30 to 60 playable, under 30 rough", () => {
+    expect(verdictFor(60).label).toBe("Great");
+    expect(verdictFor(59.9).label).toBe("Playable");
+    expect(verdictFor(30).label).toBe("Playable");
+    expect(verdictFor(29.9).label).toBe("Rough");
+  });
+});
+
+describe("formatting", () => {
+  it("rounds fps sensibly and shortens hashes", () => {
+    expect(formatFps(118.4)).toBe("118");
+    expect(formatFps(74.6)).toBe("75");
+    expect(formatFps(8.25)).toBe("8.3");
+    expect(shortHash("a3f9e1b2c4d5e6f7a8b9c21")).toBe("a3f9…c21");
+    expect(shortHash("short")).toBe("short");
+  });
+});
+
+describe("RigReadoutCard", () => {
+  it("shows the stats, verdict and provenance", () => {
+    const out = text(html());
+    for (const part of ["74", "58", "13.5", "Great", "High · 2560×1440 · FSR Quality", "Sealed rigbench run · Sep 18, 2026 · ", "a3f9…c21"]) {
+      expect(out).toContain(part);
+    }
+    expect(out).not.toContain("counts as verified");
+  });
+
+  it("leaves out a stat the source never records, rather than showing it empty", () => {
+    const out = text(html({ frametimeP50Ms: undefined }));
+    expect(out).not.toContain("frametime");
+    expect(html({ frametimeP50Ms: undefined })).toContain("grid-cols-2");
+  });
+
+  it("shows n/a, never 0, for figures it has but can't use", () => {
+    const out = text(html({ fps1Low: null, frametimeP50Ms: null }));
+    expect(out.match(/\|n\/a\|/g)).toHaveLength(2);
+    expect(out).not.toMatch(/\|0\|/);
+  });
+
+  it("puts caveats next to the numbers", () => {
+    const out = text(html({ frameCapHz: 60, passes: 1, rejected: 2 }));
+    expect(out).toContain("Capped at 60 Hz, so this measures the cap, not the rig.");
+    expect(out).toContain("1 pass. It takes 3 before a result counts as verified.");
+    expect(out).toContain("2 runs failed an integrity check and were left out.");
+  });
+
+  it("links to the source when given one", () => {
+    const out = html({ provenanceLink: { href: "https://cdn/bundle.tar", label: "View bundle" } });
+    expect(out).toContain('href="https://cdn/bundle.tar"');
+    expect(out).toContain("View bundle");
+  });
+
+  it("says so when untested, with the caller's action", () => {
+    const out = renderToStaticMarkup(
+      <RigReadoutCard title="On this rig" state={{ kind: "untested", message: "Not benchmarked on this machine yet." }}
+        action={<button type="button">Run a benchmark</button>} />,
+    );
+    expect(out).toContain("Untested");
+    expect(out).toContain("Not benchmarked on this machine yet.");
+    expect(out).toContain("Run a benchmark");
+  });
+
+  it("uses the requested heading level", () => {
+    expect(renderToStaticMarkup(<RigReadoutCard title="On Steam Deck" headingLevel={3} state={{ kind: "loading" }} />)).toContain("<h3");
+  });
+});

@@ -1,40 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { RigReadoutCard, type ReadoutState } from '@novalite/rig-ui';
 import type { RigResult, RigResultsResponse } from '@shared/bench-types';
 
-/** The bar's full scale. 144 covers the common high-refresh panels without flattening a 60 fps
- *  result into a sliver. */
-const SCALE_FPS = 144;
-/** Below this many sealed passes a result is indicative, not verified: couchrig's provenance
- *  gate and Benchmark.tsx's AUTHORITATIVE_PASS_COUNT use the same number. */
-const AUTHORITATIVE_PASSES = 3;
+// The card itself (verdict bands, stats, caveats, provenance line) is the design system's shared
+// RigReadoutCard from @novalite/rig-ui, the same one CouchRig renders. What stays here is what's
+// LoadKit-only: fetching this machine's results over IPC, turning rigbench's settings map into a
+// line, and the controller-focusable "Run a benchmark" button.
 
-type Verdict = { label: string; tone: 'great' | 'playable' | 'rough' | 'untested' };
-
-/** The verdict bands the design system shares with CouchRig, so "Great" means the same thing
- *  in both apps: 60+ fps average, 30 to 60, under 30. */
-export function verdictFor(fpsAvg: number): Verdict {
-  if (fpsAvg >= 60) return { label: 'Great', tone: 'great' };
-  if (fpsAvg >= 30) return { label: 'Playable', tone: 'playable' };
-  return { label: 'Rough', tone: 'rough' };
-}
-
-const TONE: Record<Verdict['tone'], { chip: string; dot: string; bar: string }> = {
-  great: { chip: 'bg-great/12 text-great', dot: 'bg-great', bar: 'bg-great' },
-  playable: { chip: 'bg-playable/12 text-playable', dot: 'bg-playable', bar: 'bg-playable' },
-  rough: { chip: 'bg-rough/12 text-rough', dot: 'bg-rough', bar: 'bg-rough' },
-  untested: { chip: 'border border-dashed border-line-strong text-muted', dot: 'border border-muted', bar: '' },
-};
-
-function VerdictChip({ verdict }: { verdict: Verdict }) {
-  const t = TONE[verdict.tone];
-  return (
-    <span data-testid="rig-verdict" className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[0.72em] ${t.chip}`}>
-      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${t.dot}`} />
-      {verdict.label}
-    </span>
-  );
-}
+export { verdictFor } from '@novalite/rig-ui';
 
 /** "High · 2560×1440 · FSR Quality" from whatever keys the recipe wrote into the manifest. */
 export function settingsSummary(settings: Record<string, string>): string {
@@ -44,83 +18,26 @@ export function settingsSummary(settings: Record<string, string>): string {
     .join(' · ');
 }
 
-const shortHash = (h: string) => (h.length > 12 ? `${h.slice(0, 4)}…${h.slice(-3)}` : h);
-const fmt = (n: number) => (n >= 100 ? Math.round(n).toString() : n.toFixed(n >= 10 ? 0 : 1));
-
-function Stat({ value, label }: { value: string; label: string }) {
-  return (
-    <div>
-      <div className="font-mono text-[1.9em] font-medium leading-none text-fg">{value}</div>
-      <div className="mt-1.5 text-[0.72em] text-muted">{label}</div>
-    </div>
-  );
-}
-
-function Measured({ result }: { result: RigResult }) {
-  const verdict = verdictFor(result.fpsAvg);
-  const date = new Date(result.measuredAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-  const settings = settingsSummary(result.settings);
-  return (
-    <>
-      <Header verdict={verdict} />
-      <div className="grid grid-cols-3 gap-3">
-        <Stat value={fmt(result.fpsAvg)} label="avg fps" />
-        <Stat value={result.fps1Low === null ? 'n/a' : fmt(result.fps1Low)} label="1% low" />
-        <Stat value={result.frametimeP50Ms === null ? 'n/a' : result.frametimeP50Ms.toFixed(1)} label="ms frametime" />
-      </div>
-      <div>
-        <div className="relative h-2 rounded-full bg-s3" role="img"
-          aria-label={`${fmt(result.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
-          <div className={`absolute inset-y-0 left-0 rounded-full ${TONE[verdict.tone].bar}`}
-            style={{ width: `${Math.min(result.fpsAvg / SCALE_FPS, 1) * 100}%` }} />
-          {result.fps1Low !== null ? (
-            <div aria-hidden className="absolute -top-1 h-4 w-0.5 rounded-full bg-fg"
-              style={{ left: `${Math.min(result.fps1Low / SCALE_FPS, 1) * 100}%` }} />
-          ) : null}
-        </div>
-        <div aria-hidden className="mt-1.5 flex justify-between font-mono text-[0.62em] text-faint">
-          <span>0</span><span>30</span><span>60</span><span>90</span><span>120</span><span>{SCALE_FPS}</span>
-        </div>
-      </div>
-      {/* Caveats sit next to the numbers they qualify, never behind a tooltip. */}
-      {result.frameCapHz !== null ? (
-        <p className="text-[0.76em] text-playable">Capped at {Math.round(result.frameCapHz)} Hz, so this measures the cap, not the rig.</p>
-      ) : null}
-      {result.passes < AUTHORITATIVE_PASSES ? (
-        <p className="text-[0.76em] text-muted">
-          {result.passes} {result.passes === 1 ? 'pass' : 'passes'}. It takes {AUTHORITATIVE_PASSES} before a result counts as verified.
-        </p>
-      ) : null}
-      <Rejected count={result.rejected} />
-      {/* Settings get their own line: in the side rail one combined line truncated away the date
-          and hash, which are the parts that make the number checkable. */}
-      <div className="flex flex-col gap-1 border-t border-line pt-3 font-mono text-[0.68em] text-muted">
-        {settings ? <div className="text-fg-2">{settings}</div> : null}
-        <div className="flex items-center gap-2">
-          <ShieldIcon />
-          <span>Sealed rigbench run · {date} · {shortHash(result.bundleHash)}</span>
-        </div>
-      </div>
-    </>
-  );
-}
-
-function Rejected({ count }: { count: number }) {
-  if (count === 0) return null;
-  return (
-    <p className="text-[0.76em] text-rough">
-      {count} {count === 1 ? 'run' : 'runs'} failed an integrity check and {count === 1 ? 'was' : 'were'} left out.
-    </p>
-  );
-}
-
-function Header({ verdict }: { verdict: Verdict }) {
-  return (
-    <div className="flex items-center justify-between">
-      <h2 id="rig-readout-title" className="font-mono text-[0.68em] font-medium uppercase tracking-[0.14em] text-muted">On this rig</h2>
-      <VerdictChip verdict={verdict} />
-    </div>
-  );
+function toState(res: RigResultsResponse | null): ReadoutState {
+  if (res === null) return { kind: 'loading' };
+  if (res.status === 'no-target') return { kind: 'untested', message: 'LoadKit can’t benchmark this game yet.' };
+  if (res.status === 'none') return { kind: 'untested', message: 'Not benchmarked on this machine yet.', rejected: res.rejected };
+  const r: RigResult = res.result;
+  return {
+    kind: 'measured',
+    measurement: {
+      fpsAvg: r.fpsAvg,
+      fps1Low: r.fps1Low,
+      frametimeP50Ms: r.frametimeP50Ms,
+      frameCapHz: r.frameCapHz,
+      passes: r.passes,
+      settings: settingsSummary(r.settings),
+      date: new Date(r.measuredAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }),
+      provenance: 'Sealed rigbench run',
+      hash: r.bundleHash,
+      rejected: r.rejected,
+    },
+  };
 }
 
 /** Its own component so the focusable exists only while the button does (the node-less
@@ -135,25 +52,12 @@ function RunButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-function ShieldIcon() {
-  return (
-    <svg aria-hidden width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
-      strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-    </svg>
-  );
-}
-
 /**
  * "On this rig": how this game runs on this machine, from its own sealed rigbench bundles
- * (main/bench/results.ts). This is the Rig design language's readout: its verdict bands and
- * provenance line are the ones CouchRig's numbers should use too, so a result reads the same
- * in both apps.
+ * (main/bench/results.ts, window.loadkit.benchmark.results).
  *
- * Every state says what it knows. Measured shows medians of the newest settings group with the
- * caveats that qualify them (frame cap, pass count, integrity rejections) and where they came
- * from. Unmeasured says so rather than implying a result. A game with no published benchmark
- * says LoadKit can't measure it yet.
+ * `onRunBenchmark` is offered only when the caller can actually start one (GameDetails passes
+ * none on macOS, which has no rigbench build). A dead button is a worse lie than none.
  */
 export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onRunBenchmark?: () => void }) {
   const [fetched, setFetched] = useState<RigResultsResponse | null>(null);
@@ -171,32 +75,9 @@ export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onR
     return () => { live = false; };
   }, [gameSlug]);
 
-  const untested: Verdict = { label: 'Untested', tone: 'untested' };
+  const canRun = res?.status === 'none' && onRunBenchmark;
   return (
-    <aside aria-labelledby="rig-readout-title" data-testid="rig-readout"
-      className="flex flex-col gap-4 rounded-tile border border-line bg-s1 p-5">
-      {res === null ? (
-        <>
-          <Header verdict={untested} />
-          <div className="skeleton h-16 rounded-sm2" />
-        </>
-      ) : res.status === 'ok' ? (
-        <Measured result={res.result} />
-      ) : res.status === 'none' ? (
-        <>
-          <Header verdict={untested} />
-          <p className="text-[0.85em] text-fg-2">Not benchmarked on this machine yet.</p>
-          {/* Offered only when the caller can actually start one (see GameDetails: never on
-              macOS, which has no rigbench build). A dead button is a worse lie than none. */}
-          <Rejected count={res.rejected} />
-          {onRunBenchmark ? <RunButton onPress={onRunBenchmark} /> : null}
-        </>
-      ) : (
-        <>
-          <Header verdict={untested} />
-          <p className="text-[0.85em] text-fg-2">LoadKit can&rsquo;t benchmark this game yet.</p>
-        </>
-      )}
-    </aside>
+    <RigReadoutCard title="On this rig" state={toState(res)}
+      action={canRun ? <RunButton onPress={onRunBenchmark} /> : undefined} />
   );
 }

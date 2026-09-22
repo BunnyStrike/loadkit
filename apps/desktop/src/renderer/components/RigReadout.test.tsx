@@ -49,7 +49,9 @@ describe('RigReadout', () => {
     expect(screen.getByText('13.5')).toBeInTheDocument();
     expect(screen.getByTestId('rig-verdict')).toHaveTextContent('Great');
     expect(screen.getByText('High · 2560×1440 · FSR Quality')).toBeInTheDocument();
-    expect(screen.getByText(/Sealed rigbench run · .* · a3f9…c21/)).toBeInTheDocument();
+    expect(screen.getByText(/Sealed rigbench run · /)).toBeInTheDocument();
+    // Shortened on screen, full hash in the tooltip.
+    expect(screen.getByText('a3f9…c21')).toHaveAttribute('title', RESULT.bundleHash);
     // Three passes is authoritative, so no "not yet verified" caveat.
     expect(screen.queryByText(/before a result counts as verified/)).toBeNull();
   });

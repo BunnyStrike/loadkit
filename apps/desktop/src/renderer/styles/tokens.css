@@ -124,8 +124,13 @@
   --accent-glow: rgba(198,255,58,0.32); --accent-soft: rgba(198,255,58,0.12);
   --info: #5cc8ff; --info-soft: rgba(92,200,255,0.12);
 
-  /* perf verdicts, shared with CouchRig so "Great" means the same thing in both apps */
-  --great: #3ddc97; --playable: #f2c14e; --rough: #ff6b5e;
+  /* perf verdicts: defined once in @novalite/rig-ui/theme.css, shared with CouchRig so "Great"
+     means the same thing in both apps */
+  --great: var(--rig-great); --playable: var(--rig-playable); --rough: var(--rig-rough);
+
+  /* the surfaces @novalite/rig-ui components (the benchmark readout) are drawn with */
+  --rig-panel: var(--s1); --rig-track: var(--s3); --rig-line: var(--line);
+  --rig-fg: var(--fg); --rig-fg-2: var(--fg-2); --rig-muted: var(--muted); --rig-faint: var(--faint);
 
   /* older LoadKit names */
   --surface: var(--s2); --surface-2: var(--s3); --muted-2: var(--faint);
