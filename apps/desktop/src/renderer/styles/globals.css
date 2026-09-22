@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=Sora:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&family=Geist:wght@300..700&family=Geist+Mono:wght@400..600&display=swap');
 @import "tailwindcss";
 @import "./tokens.css";
 
@@ -50,6 +50,10 @@ body { background: var(--bg); }
 
 /* display type helper */
 .font-display { font-family: var(--font-display); letter-spacing: 0.01em; }
+/* Page titles use Archivo's expanded width (the Rig design language's hero/display style).
+   Everything else set in the display face stays at normal width: most of it is small
+   uppercase labels, buttons and nav, where the expanded cut would overflow. */
+h1.font-display { font-stretch: 125%; letter-spacing: -0.01em; }
 
 /* subtle scrollbar to match the dark theme (visibility is gated below — this only styles one
    once shown) */

@@ -8,8 +8,9 @@
    ===================================================================== */
 
 :root {
-  --font-display: 'Chakra Petch', 'Rajdhani', ui-sans-serif, system-ui, sans-serif;
-  --font-body: 'Sora', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Archivo', ui-sans-serif, system-ui, sans-serif;
+  --font-body: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* density-driven (overridden per data-mode) */
   --tile: 176px;
@@ -93,6 +94,7 @@
 
   --font-display: var(--font-display);
   --font-body: var(--font-body);
+  --font-mono: var(--font-mono);
 
   --spacing-overscan: var(--overscan);
   --spacing-shell: var(--pad-shell);
