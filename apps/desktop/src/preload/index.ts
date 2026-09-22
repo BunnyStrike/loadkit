@@ -21,6 +21,7 @@ const benchmarkApi: BenchmarkApi = {
   start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
   reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
   dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
+  results: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:results', gameSlug),
 };
 
 // window.loadkit.submission.{context, send} (Task 10, LOAD user-submissions). Kept as a SEPARATE

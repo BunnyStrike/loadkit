@@ -99,7 +99,8 @@ import {
   type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
 } from './bench/run';
 import { readStatusFile } from './bench/status';
-import { buildRunArgv } from './bench/rigbench-argv';
+import { buildRunArgv, evidencePaths } from './bench/rigbench-argv';
+import { readRigResults } from './bench/results';
 import {
   buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
   type DisplayMode, type SteamSession,
@@ -1330,6 +1331,19 @@ else {
     // one — nothing in the app had ever cleared the mailbox, which is exactly why a served result
     // was permanent.
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
+    // The "On this rig" readout: this machine's own sealed bundles for the game's recipe, read
+    // from the measured-evidence directory rigbench was pointed at (never the warm-up one, whose
+    // passes are thrown away by design). Never rejects: any failure reads as "no result".
+    ipcMain.handle('loadkit:benchmark:results', async (_e, gameSlug: string) => {
+      try {
+        const target = await benchmark.getTarget(gameSlug);
+        if (!target) return { status: 'no-target' };
+        return await readRigResults(evidencePaths(benchRootDir(), 'measured').bundlesDir, target.rigbenchRecipeId);
+      } catch (err) {
+        console.warn('[loadkit] reading benchmark results failed:', err);
+        return { status: 'none', rejected: 0 };
+      }
+    });
     createWindow();
     // Diagnostics. Inert unless a device token is present, so a non-operator install
     // never constructs a request. Wrapped, matching the updater block below: "nothing here

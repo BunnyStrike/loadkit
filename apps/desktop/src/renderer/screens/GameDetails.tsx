@@ -14,6 +14,7 @@ import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { GameHero } from '../components/GameHero';
+import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 
@@ -273,7 +274,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   return (
     <FocusProvider value={rootKey}>
       <div ref={rootRef} className="w-full">
-        <GameHero name={installed.name}
+        <GameHero name={installed.name} wide={Boolean(game)}
           art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...game?.art }}
           top={(
             <button
@@ -307,7 +308,20 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           </div>
         </GameHero>
 
-        <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
+        <div className={game
+          ? 'mx-auto grid w-full max-w-[72rem] gap-6 px-5 pb-5 lg:grid-cols-[minmax(0,1fr)_21em] lg:gap-10'
+          : 'mx-auto w-full max-w-[52rem] px-5 pb-5'}>
+        {/* The readout comes first in the DOM so a stacked (handheld-width) layout shows "how does
+            it run here" straight under the hero; at lg it moves to the right-hand rail. */}
+        {game ? (
+          <div className="lg:col-start-2 lg:row-start-1 lg:pt-5">
+            <RigReadout gameSlug={game.id} onRunBenchmark={os === 'macos' ? undefined : () => {
+              setTab('bench');
+              setFocus('game-details::tab::bench');
+            }} />
+          </div>
+        ) : null}
+        <div className={game ? 'min-w-0 lg:col-start-1 lg:row-start-1' : undefined}>
         <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} />
 
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
@@ -364,6 +378,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             </div>
           )
         ) : null}
+        </div>
         </div>
       </div>
     </FocusProvider>

@@ -180,6 +180,40 @@ export type BenchmarkStartResult =
   | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
   | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };
 
+// What the "On this rig" readout shows: this machine's own sealed rigbench evidence for one game,
+// read straight from the bundles on disk (main/bench/results.ts), never from the network.
+//
+// The summary covers the NEWEST settings group only: every bundle for the game's recipe whose
+// device, settings hash and Steam build match the newest bundle's. Mixing settings would average
+// numbers that aren't comparable. Figures are medians across that group's passes, and `passes`
+// is carried so the UI can say when there are too few to be authoritative ("one pass is not
+// three", Benchmark.tsx's AUTHORITATIVE_PASS_COUNT).
+export interface RigResult {
+  passes: number;
+  fpsAvg: number;
+  /** null when any pass is an aggregate-only capture (metrics.json `aggregate: true`), whose
+   *  lows and frametimes are zero-filled rather than measured. Never show those as 0. */
+  fps1Low: number | null;
+  frametimeP50Ms: number | null;
+  /** Hz of a hard frame cap detected in any pass. When set, the fps measures the cap, not the rig. */
+  frameCapHz: number | null;
+  /** The newest bundle's `settings` map (resolution, preset, upscaler … as the recipe wrote them). */
+  settings: Record<string, string>;
+  /** The newest bundle's `started_at` (RFC 3339). rigbench stamps this at seal time. */
+  measuredAt: string;
+  /** The newest bundle's run id and bundle hash, for the provenance line. */
+  runId: string;
+  bundleHash: string;
+  /** Bundles for this game that failed their integrity check (a file or the manifest no longer
+   *  matches its seal) and were left out. Surfaced so a dropped result is never silent. */
+  rejected: number;
+}
+
+export type RigResultsResponse =
+  | { status: 'no-target' }
+  | { status: 'none'; rejected: number }
+  | { status: 'ok'; result: RigResult };
+
 // The one true shape of window.loadkit.benchmark (fix round 1, Minor). Previously hand-typed
 // identically in BOTH preload/index.ts (the runtime implementation) and renderer/window.d.ts (the
 // ambient declaration the renderer typechecks against), with nothing checking the two against each
@@ -225,4 +259,8 @@ export interface BenchmarkApi {
    *  DIFFERENT game's waiting evidence. A no-op when the slot is empty or holds another game's
    *  result. Never rejects. */
   dismissResult(gameSlug: string): Promise<void>;
+  /** This machine's sealed results for the game's benchmark recipe, summarised for the "On this
+   *  rig" readout. 'no-target' when no benchmark is published for the game. Never rejects: any
+   *  failure reads as 'none'. */
+  results(gameSlug: string): Promise<RigResultsResponse>;
 }

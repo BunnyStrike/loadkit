@@ -27,10 +27,11 @@ export function heroArtKind(art: Art): AssetKind | undefined {
  * by role queries (see its own note). The scrims are hidden individually instead.
  *
  * `top` is the slot above the title (the Back control); `children` go under the title (meta
- * lines and the action row).
+ * lines and the action row). `wide` matches the content column below when the page has a side
+ * rail (the "On this rig" readout), so the title lines up with the column under it.
  */
-export function GameHero({ name, art, top, children }: {
-  name: string; art: Art; top?: ReactNode; children?: ReactNode;
+export function GameHero({ name, art, top, children, wide: wideColumn = false }: {
+  name: string; art: Art; top?: ReactNode; children?: ReactNode; wide?: boolean;
 }) {
   const wide = heroArtKind(art);
   const coverUrl = art['cover-2:3']?.url;
@@ -44,7 +45,7 @@ export function GameHero({ name, art, top, children }: {
         <div aria-hidden className="absolute inset-0 bg-gradient-to-r from-[rgba(10,12,15,0.88)] via-[rgba(10,12,15,0.45)] to-transparent" />
         <div aria-hidden className="absolute inset-x-0 bottom-0 h-3/5 bg-gradient-to-t from-bg to-transparent" />
       </div>
-      <div className="mx-auto flex w-full max-w-[52rem] flex-col px-5 pb-6 pt-5"
+      <div className={`mx-auto flex w-full ${wideColumn ? 'max-w-[72rem]' : 'max-w-[52rem]'} flex-col px-5 pb-6 pt-5`}
         style={{ minHeight: 'clamp(15em, 40vh, 28em)' }}>
         {top ? <div className="flex">{top}</div> : null}
         <div className="mt-auto flex items-end gap-5 pt-12">
