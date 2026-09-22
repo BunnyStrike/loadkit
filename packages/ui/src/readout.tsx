@@ -76,7 +76,9 @@ const UNTESTED: Verdict = { label: "Untested", tone: "untested" };
 export const formatFps = (n: number) => (n >= 100 ? Math.round(n).toString() : n.toFixed(n >= 10 ? 0 : 1));
 export const shortHash = (h: string) => (h.length > 12 ? `${h.slice(0, 4)}…${h.slice(-3)}` : h);
 
-function VerdictChip({ verdict }: { verdict: Verdict }) {
+/** The verdict as a small chip: a coloured dot and "Great" / "Playable" / "Rough" / "Untested".
+ *  Only put one next to a measured number (see isMeasuredSource in sources.tsx). */
+export function VerdictChip({ verdict }: { verdict: Verdict }) {
   const t = TONE[verdict.tone];
   return (
     <span data-testid="rig-verdict"

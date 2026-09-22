@@ -129,7 +129,8 @@
   --great: var(--rig-great); --playable: var(--rig-playable); --rough: var(--rig-rough);
 
   /* the surfaces @novalite/rig-ui components (the benchmark readout) are drawn with */
-  --rig-panel: var(--s1); --rig-track: var(--s3); --rig-line: var(--line);
+  --rig-panel: var(--s1); --rig-track: var(--s3); --rig-chip: var(--s2); --rig-line: var(--line);
+  --rig-accent: var(--accent); --rig-accent-ink: var(--accent-ink);
   --rig-fg: var(--fg); --rig-fg-2: var(--fg-2); --rig-muted: var(--muted); --rig-faint: var(--faint);
 
   /* older LoadKit names */
