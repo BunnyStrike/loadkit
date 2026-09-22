@@ -22,3 +22,5 @@ export {
   type CaptureSource,
 } from "./sources";
 export { isSafeHttpUrl } from "./url";
+export { CoverArt, coverHue, coverInitials } from "./cover";
+export { GameTileFace } from "./tile";

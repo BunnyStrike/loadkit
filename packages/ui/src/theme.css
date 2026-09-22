@@ -8,9 +8,9 @@
      same in every app. The defaults below are for dark faces (Night, Lamplight); a light face
      (CouchRig's Hearth) overrides them with darker values that hold contrast on a light card.
    - Surface tokens (--rig-panel, --rig-track, --rig-chip, --rig-line, --rig-fg, --rig-fg-2,
-     --rig-muted, --rig-faint, --rig-accent, --rig-accent-ink) have NO default here. Each app
-     maps them onto its own face, e.g. LoadKit's --s1 or CouchRig's --card, so the components
-     wear whichever face they're rendered in. */
+     --rig-muted, --rig-faint, --rig-accent, --rig-accent-ink, --rig-ink, --rig-font-display)
+     have NO default here. Each app maps them onto its own face, e.g. LoadKit's --s1 or
+     CouchRig's --card, so the components wear whichever face they're rendered in. */
 
 /* Tailwind only generates classes it can see. The components live outside each app's own
    source tree, so point the scanner at them. */
@@ -30,6 +30,9 @@
   --color-rig-fg-2: var(--rig-fg-2);
   --color-rig-muted: var(--rig-muted);
   --color-rig-faint: var(--rig-faint);
+  /* The dark the tile scrim fades to, under light title text on art. */
+  --color-rig-ink: var(--rig-ink);
+  --font-rig-display: var(--rig-font-display);
 }
 
 :root {
