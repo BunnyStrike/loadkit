@@ -13,7 +13,7 @@ import { TabStrip, type TabDef } from '../components/TabStrip';
 import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
-import { CoverArt } from '../components/CoverArt';
+import { GameHero } from '../components/GameHero';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 
@@ -157,8 +157,11 @@ function PlayButton({ onPress }: { onPress: () => void }) {
       type="button"
       data-focusable="true"
       onClick={onPress}
-      className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
+      className={`focus-ring flex items-center gap-2 rounded-sm2 bg-accent px-5 py-2 text-[0.95em] font-semibold text-accent-ink ${focused ? 'is-focused' : ''}`}
     >
+      <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+        <path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" />
+      </svg>
       Play
     </button>
   );
@@ -269,44 +272,42 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
   return (
     <FocusProvider value={rootKey}>
-      <div ref={rootRef} className="mx-auto w-full max-w-[52rem] p-5">
-        <button
-          ref={backRef as React.RefObject<HTMLButtonElement>}
-          type="button"
-          data-focusable="true"
-          onClick={onBack}
-          className={`focus-ring rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg is-focused' : 'border-line text-muted'}`}
-        >
-          Back
-        </button>
-
-        <header className="mt-4 flex gap-4">
-          {game ? (
-            <CoverArt name={installed.name} art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...game.art }} kind="cover-2:3" className="aspect-[2/3] w-[7rem] shrink-0 self-start" />
-          ) : null}
-          <div className="min-w-0">
-            <h1 className="font-display text-[1.4em] font-semibold leading-tight text-fg">{installed.name}</h1>
-            <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}</div>
-            {/* The install path is shown because every fix on this screen applies THERE, and a
-                user with two copies (or a game on an SD card) has no other way to tell which
-                one they are about to change. */}
-            <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
-            <div className="mt-2.5 flex gap-2">
-              {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
-              {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
-              <button
-                ref={tipRef as React.RefObject<HTMLButtonElement>}
-                type="button"
-                data-focusable="true"
-                data-testid="game-details-tip"
-                onClick={() => setTipOpen(true)}
-                className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] ${tipFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line text-muted'}`}
-              >
-                {TIP_PANEL_TITLE}
-              </button>
-            </div>
+      <div ref={rootRef} className="w-full">
+        <GameHero name={installed.name}
+          art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...game?.art }}
+          top={(
+            <button
+              ref={backRef as React.RefObject<HTMLButtonElement>}
+              type="button"
+              data-focusable="true"
+              onClick={onBack}
+              className={`focus-ring rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg is-focused' : 'border-line text-muted'}`}
+            >
+              Back
+            </button>
+          )}>
+          <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}</div>
+          {/* The install path is shown because every fix on this screen applies THERE, and a
+              user with two copies (or a game on an SD card) has no other way to tell which
+              one they are about to change. */}
+          <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
+          <div className="mt-4 flex items-center gap-2">
+            {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
+            {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
+            <button
+              ref={tipRef as React.RefObject<HTMLButtonElement>}
+              type="button"
+              data-focusable="true"
+              data-testid="game-details-tip"
+              onClick={() => setTipOpen(true)}
+              className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${tipFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}
+            >
+              {TIP_PANEL_TITLE}
+            </button>
           </div>
-        </header>
+        </GameHero>
+
+        <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
         <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} />
 
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
@@ -363,6 +364,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             </div>
           )
         ) : null}
+        </div>
       </div>
     </FocusProvider>
   );
@@ -395,25 +397,24 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
   useEffect(() => { setFocus(store === 'steam' ? 'game-details::install' : 'game-details::back'); }, [store]);
   return (
     <FocusProvider value={focusKey}>
-      <div ref={ref} className="mx-auto w-full max-w-[52rem] p-5">
-        <button ref={backRef} data-focusable="true" onClick={onBack}
-          className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>
-        <header className="mt-4 flex gap-4">
-          <CoverArt name={entry.owned.name} art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...entry.game?.art }} kind="cover-2:3" className="aspect-[2/3] w-[7rem] shrink-0 self-start" />
-          <div>
-            <h1 className="font-display text-[1.4em] font-semibold text-fg">{entry.owned.name}</h1>
-            <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
-            <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
-            {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
-              Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
-              {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
-              {` Refresh your ${storeName} connection in Account to check again.`}
-            </p>}
-            {store === 'steam' ? <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
-              className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button> : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.' : 'GOG installation through Loadkit is coming next.'} Compatibility for this copy has not been checked on your machine.</p>}
-            {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
-          </div>
-        </header>
+      <div ref={ref} className="w-full">
+        <GameHero name={entry.owned.name}
+          art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...entry.game?.art }}
+          top={<button ref={backRef} data-focusable="true" onClick={onBack}
+            className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>}>
+          <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
+          <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
+          {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
+            Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
+            {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
+            {` Refresh your ${storeName} connection in Account to check again.`}
+          </p>}
+          {store === 'steam' ? <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
+            className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button> : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.' : 'GOG installation through Loadkit is coming next.'} Compatibility for this copy has not been checked on your machine.</p>}
+          {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
+        </GameHero>
+
+        <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
         <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} />
         <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & Mods' }]}
           active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
@@ -429,6 +430,7 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
             </li>)}</ul>
           </section>
         )}
+        </div>
       </div>
     </FocusProvider>
   );
