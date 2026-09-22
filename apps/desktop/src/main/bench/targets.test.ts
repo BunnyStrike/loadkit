@@ -146,3 +146,18 @@ describe('findTargetForAppId', () => {
     expect(findTargetForAppId(noSteam, '1693980')).toBeUndefined();
   });
 });
+
+describe('loadBenchmarkTargetsStatus', () => {
+  // "Nothing published" and "couldn't ask" both look like [] through loadBenchmarkTargets; the
+  // results readout must be able to tell them apart.
+  it('says whether the feed was actually reached', async () => {
+    const { loadBenchmarkTargetsStatus } = await import('./targets');
+    __resetTargetsCache();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await expect(loadBenchmarkTargetsStatus({ fetchImpl: () => Promise.reject(new Error('offline')) })).resolves.toEqual({ ok: false });
+    warn.mockRestore();
+    __resetTargetsCache();
+    const fetchImpl = async () => new Response(JSON.stringify({ targets: [] }), { status: 200 });
+    await expect(loadBenchmarkTargetsStatus({ fetchImpl, url: 'https://x', now: () => 0 })).resolves.toEqual({ ok: true, targets: [] });
+  });
+});

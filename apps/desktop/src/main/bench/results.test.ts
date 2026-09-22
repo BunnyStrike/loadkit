@@ -3,12 +3,13 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readRigResults } from './results';
+import { __resetResultsCache, nodeResultsDeps, readResultsForGame, readRigResults, type ResultsDeps } from './results';
+import type { BenchmarkTarget } from '../../shared/bench-types';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 
 let root: string;
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'rig-results-')); });
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'rig-results-')); __resetResultsCache(); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 /** Writes a bundle the way rigbench seals one: payload files, a manifest listing their hashes,
@@ -94,6 +95,29 @@ describe('readRigResults', () => {
     expect(res.status === 'ok' && res.result).toMatchObject({ fpsAvg: 90, fps1Low: null, frametimeP50Ms: null });
   });
 
+  // A non-aggregate pass that simply lacks a low (older rigbench, or a null in the JSON) must
+  // read as unknown for the group, never be averaged in as 0.
+  it('reads a missing low or frametime as unknown, never 0', async () => {
+    bundle('a', { startedAt: '2026-09-18T10:00:00Z', metrics: { fps_avg: 70, fps_1pct_low: 55, frametime_p50_ms: 14 } });
+    bundle('b', { startedAt: '2026-09-18T10:05:00Z', metrics: { fps_avg: 74, frametime_p50_ms: null } });
+    const res = await readRigResults(root, 'elden-ring');
+    expect(res.status === 'ok' && res.result).toMatchObject({ passes: 2, fpsAvg: 72, fps1Low: null, frametimeP50Ms: null });
+  });
+
+  it('does not re-hash an unchanged bundle, and re-checks one that changed', async () => {
+    const dir = bundle('p1', { startedAt: '2026-09-18T10:00:00Z' });
+    let reads = 0;
+    const counting: ResultsDeps = { ...nodeResultsDeps, readFile: (p) => { reads += 1; return nodeResultsDeps.readFile(p); } };
+    await readRigResults(root, 'elden-ring', counting);
+    const first = reads;
+    reads = 0;
+    await readRigResults(root, 'elden-ring', counting);
+    // Second pass: manifest + metrics only; payload hashing and seal read are cached.
+    expect(reads).toBeLessThan(first);
+    writeFileSync(join(dir, 'frames.csv'), 'frame,ms\n1,99.9\n2,1\n');
+    expect(await readRigResults(root, 'elden-ring', counting)).toEqual({ status: 'none', rejected: 1 });
+  });
+
   it('carries a detected frame cap through', async () => {
     bundle('cap', { startedAt: '2026-09-18T10:00:00Z', metrics: { fps_avg: 59.9, fps_1pct_low: 58, frametime_p50_ms: 16.7, frame_cap_hz: 60 } });
     const res = await readRigResults(root, 'elden-ring');
@@ -103,5 +127,51 @@ describe('readRigResults', () => {
   it('drops a paired-presents pass, whose fps_avg is roughly doubled', async () => {
     bundle('paired', { startedAt: '2026-09-18T10:00:00Z', metrics: { fps_avg: 140, fps_1pct_low: 60, paired_presents: true } });
     expect(await readRigResults(root, 'elden-ring')).toEqual({ status: 'none', rejected: 0 });
+  });
+});
+
+describe('readResultsForGame', () => {
+  const target = (slug: string, recipe: string) => ({ gameSlug: slug, rigbenchRecipeId: recipe } as unknown as BenchmarkTarget);
+  const deps = (over: Partial<Parameters<typeof readResultsForGame>[1]> = {}) => {
+    const remembered: Record<string, string> = {};
+    return {
+      remembered,
+      d: {
+        loadTargets: async () => ({ ok: true as const, targets: [target('elden-ring', 'elden-ring')] }),
+        knownRecipe: (slug: string) => remembered[slug],
+        remember: (slug: string, recipe: string) => { remembered[slug] = recipe; },
+        bundlesDir: root,
+        ...over,
+      },
+    };
+  };
+
+  it('reads results through the live target and remembers its recipe', async () => {
+    bundle('p1', { startedAt: '2026-09-18T10:00:00Z' });
+    const { d, remembered } = deps();
+    expect((await readResultsForGame('elden-ring', d)).status).toBe('ok');
+    expect(remembered['elden-ring']).toBe('elden-ring');
+  });
+
+  // The review finding: offline, the feed returns nothing, which used to read as "LoadKit can't
+  // benchmark this game" while its sealed results sat on disk.
+  it('still reads results offline through the remembered recipe', async () => {
+    bundle('p1', { startedAt: '2026-09-18T10:00:00Z' });
+    const res = await readResultsForGame('elden-ring', deps({ loadTargets: async () => ({ ok: false }), knownRecipe: () => 'elden-ring' }).d);
+    expect(res.status).toBe('ok');
+  });
+
+  it('is unavailable, not no-target, offline with nothing remembered', async () => {
+    expect(await readResultsForGame('elden-ring', deps({ loadTargets: async () => ({ ok: false }) }).d)).toEqual({ status: 'unavailable' });
+  });
+
+  it('is no-target only when the feed was reached and has none', async () => {
+    expect(await readResultsForGame('balatro', deps().d)).toEqual({ status: 'no-target' });
+  });
+
+  it('marks an empty result runnable only when a live target exists', async () => {
+    expect(await readResultsForGame('elden-ring', deps().d)).toEqual({ status: 'none', rejected: 0, runnable: true });
+    expect(await readResultsForGame('elden-ring', deps({ loadTargets: async () => ({ ok: false }), knownRecipe: () => 'elden-ring' }).d))
+      .toEqual({ status: 'none', rejected: 0, runnable: false });
   });
 });

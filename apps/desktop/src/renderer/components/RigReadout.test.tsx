@@ -75,7 +75,7 @@ describe('RigReadout', () => {
   });
 
   it('says so when this machine has no result, and offers a run when one can start', async () => {
-    mockResults({ status: 'none', rejected: 0 });
+    mockResults({ status: 'none', rejected: 0, runnable: true });
     const onRun = vi.fn();
     render(<RigReadout gameSlug="hades-ii" onRunBenchmark={onRun} />);
     expect(await screen.findByText('Not benchmarked on this machine yet.')).toBeInTheDocument();
@@ -85,10 +85,44 @@ describe('RigReadout', () => {
   });
 
   it('offers no run button when the caller cannot start one', async () => {
-    mockResults({ status: 'none', rejected: 0 });
+    mockResults({ status: 'none', rejected: 0, runnable: true });
     render(<RigReadout gameSlug="hades-ii" />);
     await screen.findByText('Not benchmarked on this machine yet.');
     expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  // Offline with a remembered recipe: results can be read, but there's no live target to run,
+  // so the Benchmark tab would have nothing to start. A dead button is worse than none.
+  it('offers no run button when no live target exists', async () => {
+    mockResults({ status: 'none', rejected: 0, runnable: false });
+    render(<RigReadout gameSlug="hades-ii" onRunBenchmark={vi.fn()} />);
+    await screen.findByText('Not benchmarked on this machine yet.');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  // Offline and nothing remembered: it must not claim the game can't be benchmarked, nor that
+  // it's untested.
+  it('says it could not check, rather than guessing, when results are unavailable', async () => {
+    mockResults({ status: 'unavailable' });
+    render(<RigReadout gameSlug="elden-ring" onRunBenchmark={vi.fn()} />);
+    expect(await screen.findByText('Couldn’t check for benchmark results right now.')).toBeInTheDocument();
+    expect(screen.getByTestId('rig-verdict')).toHaveTextContent('Unknown');
+    expect(screen.queryByText(/can.t benchmark/)).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
+  it('never shows the previous game’s numbers while the next game’s answer loads', async () => {
+    let resolveSecond: (r: RigResultsResponse) => void = () => {};
+    const results = vi.fn()
+      .mockResolvedValueOnce({ status: 'ok', result: RESULT })
+      .mockImplementationOnce(() => new Promise<RigResultsResponse>((r) => { resolveSecond = r; }));
+    win.loadkit = { benchmark: { results } };
+    const { rerender } = render(<RigReadout gameSlug="elden-ring" />);
+    expect(await screen.findByText('74')).toBeInTheDocument();
+    rerender(<RigReadout gameSlug="hades-ii" />);
+    expect(screen.queryByText('74')).toBeNull();
+    resolveSecond({ status: 'none', rejected: 0, runnable: false });
+    expect(await screen.findByText('Not benchmarked on this machine yet.')).toBeInTheDocument();
   });
 
   it('says LoadKit cannot measure a game with no published benchmark', async () => {

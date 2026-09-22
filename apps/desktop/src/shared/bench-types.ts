@@ -210,8 +210,14 @@ export interface RigResult {
 }
 
 export type RigResultsResponse =
+  /** The feed was reached and publishes no benchmark for this game. */
   | { status: 'no-target' }
-  | { status: 'none'; rejected: number }
+  /** Couldn't tell: the feed was unreachable and this machine has never recorded which recipe
+   *  the game uses, or reading failed. Never presented as "can't benchmark". */
+  | { status: 'unavailable' }
+  /** No usable result on this machine. `runnable` is true only when a live target exists right
+   *  now, so the UI offers "Run a benchmark" only when pressing it can actually start one. */
+  | { status: 'none'; rejected: number; runnable: boolean }
   | { status: 'ok'; result: RigResult };
 
 // The one true shape of window.loadkit.benchmark (fix round 1, Minor). Previously hand-typed

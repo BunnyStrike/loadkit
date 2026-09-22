@@ -62,7 +62,10 @@ export interface ReadoutMeasurement {
 export type ReadoutState =
   | { kind: "loading" }
   | { kind: "measured"; measurement: ReadoutMeasurement }
-  | { kind: "untested"; message: string; rejected?: number };
+  | { kind: "untested"; message: string; rejected?: number }
+  /** Couldn't find out (e.g. offline with nothing remembered). Distinct from untested: saying
+   *  "Untested" here could be false. */
+  | { kind: "unavailable"; message: string };
 
 const TONE: Record<VerdictTone, { chip: string; dot: string; bar: string }> = {
   great: { chip: "bg-rig-great/12 text-rig-great", dot: "bg-rig-great", bar: "bg-rig-great" },
@@ -72,6 +75,7 @@ const TONE: Record<VerdictTone, { chip: string; dot: string; bar: string }> = {
 };
 
 const UNTESTED: Verdict = { label: "Untested", tone: "untested" };
+const UNKNOWN: Verdict = { label: "Unknown", tone: "untested" };
 
 export const formatFps = (n: number) => (n >= 100 ? Math.round(n).toString() : n.toFixed(n >= 10 ? 0 : 1));
 export const shortHash = (h: string) => (h.length > 12 ? `${h.slice(0, 4)}…${h.slice(-3)}` : h);
@@ -101,6 +105,8 @@ function Header({ title, verdict, level }: { title: string; verdict: Verdict; le
   );
 }
 
+type Fmt = (n: number) => string;
+
 function Stat({ value, label }: { value: string; label: string }) {
   return (
     <div>
@@ -128,22 +134,22 @@ function ShieldIcon() {
   );
 }
 
-function Measured({ m, title, level }: { m: ReadoutMeasurement; title: string; level: 2 | 3 }) {
+function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: string; level: 2 | 3; fmt: Fmt }) {
   const verdict = verdictFor(m.fpsAvg);
   const hasFrametime = m.frametimeP50Ms !== undefined;
   return (
     <>
       <Header title={title} verdict={verdict} level={level} />
       <div className={`grid gap-3 ${hasFrametime ? "grid-cols-3" : "grid-cols-2"}`}>
-        <Stat value={formatFps(m.fpsAvg)} label="avg fps" />
-        <Stat value={m.fps1Low === null ? "n/a" : formatFps(m.fps1Low)} label="1% low" />
+        <Stat value={fmt(m.fpsAvg)} label="avg fps" />
+        <Stat value={m.fps1Low === null ? "n/a" : fmt(m.fps1Low)} label="1% low" />
         {hasFrametime ? (
           <Stat value={m.frametimeP50Ms == null ? "n/a" : m.frametimeP50Ms.toFixed(1)} label="ms frametime" />
         ) : null}
       </div>
       <div>
         <div className="relative h-2 rounded-full bg-rig-track" role="img"
-          aria-label={`${formatFps(m.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
+          aria-label={`${fmt(m.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
           <div className={`absolute inset-y-0 left-0 rounded-full ${TONE[verdict.tone].bar}`}
             style={{ width: `${Math.min(m.fpsAvg / SCALE_FPS, 1) * 100}%` }} />
           {m.fps1Low !== null ? (
@@ -187,10 +193,13 @@ function Measured({ m, title, level }: { m: ReadoutMeasurement; title: string; l
   );
 }
 
-export function RigReadoutCard({ title, state, action, headingLevel = 2, className = "" }: {
+export function RigReadoutCard({ title, state, action, headingLevel = 2, className = "", formatFps: fmt = formatFps }: {
   /** "On this rig", "On Steam Deck OLED" … */
   title: string;
   state: ReadoutState;
+  /** How the app formats fps elsewhere, so the card and the tables beside it show the same
+   *  number for the same measurement. Defaults to whole numbers at 10 fps and up. */
+  formatFps?: Fmt;
   /** An app-specific control shown in the untested state (e.g. start a benchmark). */
   action?: ReactNode;
   headingLevel?: 2 | 3;
@@ -205,7 +214,12 @@ export function RigReadoutCard({ title, state, action, headingLevel = 2, classNa
           <div className="h-16 animate-pulse rounded-md bg-rig-track" />
         </>
       ) : state.kind === "measured" ? (
-        <Measured m={state.measurement} title={title} level={headingLevel} />
+        <Measured m={state.measurement} title={title} level={headingLevel} fmt={fmt} />
+      ) : state.kind === "unavailable" ? (
+        <>
+          <Header title={title} verdict={UNKNOWN} level={headingLevel} />
+          <p className="text-[0.85em] text-rig-fg-2">{state.message}</p>
+        </>
       ) : (
         <>
           <Header title={title} verdict={UNTESTED} level={headingLevel} />

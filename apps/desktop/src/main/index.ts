@@ -90,7 +90,7 @@ import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
-import { loadBenchmarkTargets } from './bench/targets';
+import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
@@ -100,7 +100,8 @@ import {
 } from './bench/run';
 import { readStatusFile } from './bench/status';
 import { buildRunArgv, evidencePaths } from './bench/rigbench-argv';
-import { readRigResults } from './bench/results';
+import { readResultsForGame } from './bench/results';
+import { readRecipeIndex, rememberRecipe } from './bench/recipe-index';
 import {
   buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
   type DisplayMode, type SteamSession,
@@ -248,6 +249,11 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
 // plus bench/service.ts's orchestration into window.loadkit.benchmark. Everything Electron/
 // fs/process-coupled lives here, exactly like buildSteamService/buildInstaller above; the
 // decision logic itself lives in the already-tested bench/*.ts modules and bench/service.ts.
+
+/** gameSlug -> recipe id, for reading results offline (bench/recipe-index.ts). */
+function recipeIndexPath(): string {
+  return join(benchRootDir(), 'recipe-index.json');
+}
 
 function benchRootDir(): string {
   return join(app.getPath('userData'), 'loadkit', 'bench');
@@ -1324,7 +1330,13 @@ else {
     void library.flushQueue();
     const benchmark = buildBenchmarkService();
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
-    ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string) => benchmark.start(gameSlug));
+    ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string) => {
+      // Remember which recipe this game's bundles will be filed under, so its results stay
+      // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
+      const target = await benchmark.getTarget(gameSlug).catch(() => null);
+      if (target) rememberRecipe(recipeIndexPath(), gameSlug, target.rigbenchRecipeId);
+      return benchmark.start(gameSlug);
+    });
     ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
     // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally
     // makes writeLastResultFile's `result === null` branch (above) live code rather than a dead
@@ -1333,15 +1345,19 @@ else {
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
     // The "On this rig" readout: this machine's own sealed bundles for the game's recipe, read
     // from the measured-evidence directory rigbench was pointed at (never the warm-up one, whose
-    // passes are thrown away by design). Never rejects: any failure reads as "no result".
+    // passes are thrown away by design). Never rejects: a failure reads as 'unavailable', which
+    // the UI shows as "couldn't check", never as "no result" or "can't benchmark".
     ipcMain.handle('loadkit:benchmark:results', async (_e, gameSlug: string) => {
       try {
-        const target = await benchmark.getTarget(gameSlug);
-        if (!target) return { status: 'no-target' };
-        return await readRigResults(evidencePaths(benchRootDir(), 'measured').bundlesDir, target.rigbenchRecipeId);
+        return await readResultsForGame(gameSlug, {
+          loadTargets: () => loadBenchmarkTargetsStatus(),
+          knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
+          remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
+          bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
+        });
       } catch (err) {
         console.warn('[loadkit] reading benchmark results failed:', err);
-        return { status: 'none', rejected: 0 };
+        return { status: 'unavailable' };
       }
     });
     createWindow();

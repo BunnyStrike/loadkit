@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { RigResult, RigResultsResponse } from '../../shared/bench-types';
+import type { BenchmarkTarget, RigResult, RigResultsResponse } from '../../shared/bench-types';
+import { findTargetForSlug } from './targets';
 
 // Reads this machine's own sealed rigbench bundles for one game and summarises them for the
 // "On this rig" readout on the game detail page.
@@ -21,12 +22,17 @@ const METRICS = 'metrics.json';
 export interface ResultsDeps {
   listDir: (path: string) => Promise<Array<{ name: string; isDir: boolean }>>;
   readFile: (path: string) => Promise<Buffer>;
+  stat: (path: string) => Promise<{ size: number; mtimeMs: number }>;
 }
 
 export const nodeResultsDeps: ResultsDeps = {
   listDir: async (path) =>
     (await readdir(path, { withFileTypes: true })).map((e) => ({ name: e.name, isDir: e.isDirectory() })),
   readFile: (path) => readFile(path),
+  stat: async (path) => {
+    const s = await stat(path);
+    return { size: s.size, mtimeMs: s.mtimeMs };
+  },
 };
 
 interface Manifest {
@@ -44,8 +50,9 @@ interface Manifest {
 
 interface Metrics {
   fpsAvg: number;
-  fps1Low: number;
-  frametimeP50Ms: number;
+  /** null when absent or not a finite number: unknown, never a measured 0. */
+  fps1Low: number | null;
+  frametimeP50Ms: number | null;
   aggregate: boolean;
   frameCapHz: number | null;
   pairedPresents: boolean;
@@ -96,25 +103,44 @@ export function parseMetrics(raw: Buffer): Metrics | null {
   if (fpsAvg === null || fpsAvg <= 0) return null;
   return {
     fpsAvg,
-    fps1Low: finite(m.fps_1pct_low) ?? 0,
-    frametimeP50Ms: finite(m.frametime_p50_ms) ?? 0,
+    fps1Low: finite(m.fps_1pct_low),
+    frametimeP50Ms: finite(m.frametime_p50_ms),
     aggregate: m.aggregate === true,
     frameCapHz: finite(m.frame_cap_hz),
     pairedPresents: m.paired_presents === true,
   };
 }
 
+/** Verification outcomes by bundle dir, reused while nothing in the bundle has changed.
+ *  Hashing every payload file (frames.csv runs to megabytes) on each open of a game's page would
+ *  redo identical work in the main process. The key is the manifest's own hash plus every file's
+ *  name, size and mtime, seal.json included, so any write to the bundle forces a fresh check. */
+const verifyCache = new Map<string, { key: string; ok: boolean }>();
+
+/** Test-only: forget cached verification outcomes. */
+export function __resetResultsCache(): void {
+  verifyCache.clear();
+}
+
 /** rigbench's bundle.Verify, minus the signature check (local bundles are unsigned). */
 async function verifyBundle(dir: string, manifest: Manifest, manifestRaw: Buffer, deps: ResultsDeps): Promise<boolean> {
   try {
-    const payload = (await deps.listDir(dir)).filter((e) => !e.isDir && e.name !== MANIFEST && e.name !== SEAL);
-    if (payload.length !== Object.keys(manifest.files).length) return false;
-    for (const { name } of payload) {
-      const want = manifest.files[name];
-      if (!want || sha256(await deps.readFile(join(dir, name))) !== want) return false;
-    }
-    const seal = JSON.parse((await deps.readFile(join(dir, SEAL))).toString('utf-8')) as Record<string, unknown>;
-    return str(seal.manifest_sha256) === sha256(manifestRaw);
+    const files = (await deps.listDir(dir)).filter((e) => !e.isDir);
+    const stats = await Promise.all(files.map((f) => deps.stat(join(dir, f.name))));
+    const key = [sha256(manifestRaw), ...files.map((f, i) => `${f.name}:${stats[i].size}:${stats[i].mtimeMs}`).sort()].join('|');
+    const cached = verifyCache.get(dir);
+    if (cached?.key === key) return cached.ok;
+
+    const ok = await (async () => {
+      const payload = files.filter((e) => e.name !== MANIFEST && e.name !== SEAL);
+      if (payload.length !== Object.keys(manifest.files).length) return false;
+      const hashes = await Promise.all(payload.map(async ({ name }) => sha256(await deps.readFile(join(dir, name)))));
+      if (payload.some(({ name }, i) => manifest.files[name] !== hashes[i])) return false;
+      const seal = JSON.parse((await deps.readFile(join(dir, SEAL))).toString('utf-8')) as Record<string, unknown>;
+      return str(seal.manifest_sha256) === sha256(manifestRaw);
+    })();
+    verifyCache.set(dir, { key, ok });
+    return ok;
   } catch {
     return false;
   }
@@ -124,6 +150,12 @@ function median(xs: number[]): number {
   const s = [...xs].sort((a, b) => a - b);
   const mid = Math.floor(s.length / 2);
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+/** Median of the passes' values, or null if any pass lacks one: a figure some passes never
+ *  measured isn't known for the group. */
+function medianOrNull(xs: Array<number | null>): number | null {
+  return xs.some((x) => x === null) ? null : median(xs as number[]);
 }
 
 const sameGroup = (a: Manifest, b: Manifest) =>
@@ -140,19 +172,21 @@ const sameGroup = (a: Manifest, b: Manifest) =>
  */
 export async function readRigResults(
   bundlesDir: string, recipeId: string, deps: ResultsDeps = nodeResultsDeps,
-): Promise<Exclude<RigResultsResponse, { status: 'no-target' }>> {
+): Promise<{ status: 'none'; rejected: number } | { status: 'ok'; result: RigResult }> {
   let entries: Array<{ name: string; isDir: boolean }>;
   try { entries = await deps.listDir(bundlesDir); } catch { return { status: 'none', rejected: 0 }; }
 
-  const candidates: Array<{ dir: string; manifest: Manifest; raw: Buffer }> = [];
-  for (const e of entries) {
-    if (!e.isDir) continue;
+  const read = await Promise.all(entries.filter((e) => e.isDir).map(async (e) => {
     const dir = join(bundlesDir, e.name);
-    let raw: Buffer;
-    try { raw = await deps.readFile(join(dir, MANIFEST)); } catch { continue; }
-    const manifest = parseManifest(raw);
-    if (manifest && manifest.workload === recipeId) candidates.push({ dir, manifest, raw });
-  }
+    try {
+      const raw = await deps.readFile(join(dir, MANIFEST));
+      const manifest = parseManifest(raw);
+      return manifest && manifest.workload === recipeId ? { dir, manifest, raw } : null;
+    } catch {
+      return null;
+    }
+  }));
+  const candidates = read.filter((c): c is { dir: string; manifest: Manifest; raw: Buffer } => c !== null);
   candidates.sort((a, b) => b.manifest.startedMs - a.manifest.startedMs);
 
   let rejected = 0;
@@ -174,8 +208,8 @@ export async function readRigResults(
   const result: RigResult = {
     passes: group.length,
     fpsAvg: median(group.map((m) => m.fpsAvg)),
-    fps1Low: anyAggregate ? null : median(group.map((m) => m.fps1Low)),
-    frametimeP50Ms: anyAggregate ? null : median(group.map((m) => m.frametimeP50Ms)),
+    fps1Low: anyAggregate ? null : medianOrNull(group.map((m) => m.fps1Low)),
+    frametimeP50Ms: anyAggregate ? null : medianOrNull(group.map((m) => m.frametimeP50Ms)),
     frameCapHz: caps.length ? Math.max(...caps) : null,
     settings: lead.settings,
     measuredAt: lead.startedAt,
@@ -184,4 +218,33 @@ export async function readRigResults(
     rejected,
   };
   return { status: 'ok', result };
+}
+
+export interface GameResultsDeps {
+  /** loadBenchmarkTargetsStatus: the live feed, and whether it was actually reached. */
+  loadTargets: () => Promise<{ ok: true; targets: BenchmarkTarget[] } | { ok: false }>;
+  /** The recipe this machine last saw the game use (recipe-index.ts), for offline reads. */
+  knownRecipe: (gameSlug: string) => string | undefined;
+  remember: (gameSlug: string, recipeId: string) => void;
+  bundlesDir: string;
+  fs?: ResultsDeps;
+}
+
+/**
+ * The "On this rig" answer for one game.
+ *
+ * Reading results only needs the game's recipe id (bundles are filed by it), and that mapping
+ * is safe to remember: unlike RUNNING a benchmark, where a stale recipe would measure the wrong
+ * thing (targets.ts), a remembered id just finds the bundles already on disk. So a live target
+ * is remembered whenever one is seen, and used from memory when the feed can't be reached.
+ * Only a feed that was reached and has no target for the game reads as 'no-target'.
+ */
+export async function readResultsForGame(gameSlug: string, deps: GameResultsDeps): Promise<RigResultsResponse> {
+  const loaded = await deps.loadTargets();
+  const target = loaded.ok ? findTargetForSlug(loaded.targets, gameSlug) : undefined;
+  if (target) deps.remember(gameSlug, target.rigbenchRecipeId);
+  const recipeId = target?.rigbenchRecipeId ?? deps.knownRecipe(gameSlug);
+  if (!recipeId) return loaded.ok ? { status: 'no-target' } : { status: 'unavailable' };
+  const res = await readRigResults(deps.bundlesDir, recipeId, deps.fs);
+  return res.status === 'none' ? { ...res, runnable: Boolean(target) } : res;
 }

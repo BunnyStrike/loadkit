@@ -79,3 +79,21 @@ describe("RigReadoutCard", () => {
     expect(renderToStaticMarkup(<RigReadoutCard title="On Steam Deck" headingLevel={3} state={{ kind: "loading" }} />)).toContain("<h3");
   });
 });
+
+describe("RigReadoutCard options", () => {
+  // CouchRig shows two decimals everywhere; its card must match its tables.
+  it("formats fps with the app's own formatter when given one", () => {
+    const out = renderToStaticMarkup(
+      <RigReadoutCard title="On Steam Deck" state={{ kind: "measured", measurement: M }} formatFps={(n) => String(Math.round(n * 100) / 100)} />,
+    );
+    expect(out).toContain(">74.2<");
+    expect(out).toContain(">58.4<");
+  });
+
+  it("says Unknown, not Untested, when it couldn't check", () => {
+    const out = renderToStaticMarkup(<RigReadoutCard title="On this rig" state={{ kind: "unavailable", message: "Couldn't check right now." }} />);
+    expect(out).toContain("Unknown");
+    expect(out).not.toContain("Untested");
+    expect(out).toContain("Couldn&#x27;t check right now.");
+  });
+});

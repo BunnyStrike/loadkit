@@ -21,6 +21,7 @@ export function settingsSummary(settings: Record<string, string>): string {
 function toState(res: RigResultsResponse | null): ReadoutState {
   if (res === null) return { kind: 'loading' };
   if (res.status === 'no-target') return { kind: 'untested', message: 'LoadKit can’t benchmark this game yet.' };
+  if (res.status === 'unavailable') return { kind: 'unavailable', message: 'Couldn’t check for benchmark results right now.' };
   if (res.status === 'none') return { kind: 'untested', message: 'Not benchmarked on this machine yet.', rejected: res.rejected };
   const r: RigResult = res.result;
   return {
@@ -60,22 +61,28 @@ function RunButton({ onPress }: { onPress: () => void }) {
  * none on macOS, which has no rigbench build). A dead button is a worse lie than none.
  */
 export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onRunBenchmark?: () => void }) {
-  const [fetched, setFetched] = useState<RigResultsResponse | null>(null);
-  // No bridge (an older preload, or a test without one) reads as "no result", decided at render
-  // time rather than by a setState inside the effect.
+  // Stored WITH the slug it answers, so a component reused for another game never shows the
+  // previous game's numbers while the new answer loads: misattributing measured evidence to the
+  // wrong game is worse than showing nothing.
+  const [fetched, setFetched] = useState<{ slug: string; res: RigResultsResponse } | null>(null);
+  // No bridge (an older preload, or a test without one) reads as "couldn't check", decided at
+  // render time rather than by a setState inside the effect.
   const hasApi = Boolean(window.loadkit?.benchmark?.results);
-  const res: RigResultsResponse | null = hasApi ? fetched : { status: 'none', rejected: 0 };
+  const res: RigResultsResponse | null = !hasApi
+    ? { status: 'unavailable' }
+    : fetched?.slug === gameSlug ? fetched.res : null;
   useEffect(() => {
     let live = true;
     const api = window.loadkit?.benchmark?.results;
     if (!api) return;
     api(gameSlug)
-      .then((r) => { if (live) setFetched(r); })
-      .catch(() => { if (live) setFetched({ status: 'none', rejected: 0 }); });
+      .then((r) => { if (live) setFetched({ slug: gameSlug, res: r }); })
+      .catch(() => { if (live) setFetched({ slug: gameSlug, res: { status: 'unavailable' } }); });
     return () => { live = false; };
   }, [gameSlug]);
 
-  const canRun = res?.status === 'none' && onRunBenchmark;
+  // Only when a live target exists right now: otherwise the Benchmark tab has nothing to start.
+  const canRun = res?.status === 'none' && res.runnable && onRunBenchmark;
   return (
     <RigReadoutCard title="On this rig" state={toState(res)}
       action={canRun ? <RunButton onPress={onRunBenchmark} /> : undefined} />
