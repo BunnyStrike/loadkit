@@ -12,10 +12,8 @@ html, body, #root {
 }
 
 body {
-  /* --glow-1 / --glow-2 are defined per theme in tokens.css. They used to be DEAD: five themes
-     declared an ambient wash and nothing consumed it, because this rule hardcoded the lime
-     pair. So Ember, Cobalt, Revealed and Crate all painted a lime-green corner regardless of
-     the theme the user picked. */
+  /* --glow-1 / --glow-2 come from the palette in tokens.css rather than being hardcoded here,
+     so a palette change carries the ambient wash with it. */
   background:
     radial-gradient(1100px 640px at 12% -8%, var(--glow-1), transparent 58%),
     radial-gradient(1000px 560px at 108% -6%, var(--glow-2), transparent 55%),

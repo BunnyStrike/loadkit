@@ -1,9 +1,10 @@
 /* =====================================================================
    Loadkit design tokens
-   - :root  = structural tokens (density, type, focus geometry) — theme-independent
-   - [data-theme="…"] = a swappable COLOR palette. Add a block to add a theme.
-     Every component styles against these vars, so a theme swap re-skins the whole
-     app (including the focus glow, which uses --accent / --accent-glow).
+   - :root  = structural tokens (density, type, focus geometry)
+   - the color palette below. Loadkit ships ONE palette (the Rig design language's
+     "Night" face); the user-selectable themes (revealed, ember, cobalt, crate) were
+     retired. Every component styles against these vars, so changing the palette
+     re-skins the whole app (including the focus glow, which uses --accent / --accent-glow).
    ===================================================================== */
 
 :root {
@@ -94,11 +95,10 @@
   --radius-sm2: var(--radius-sm);
 }
 
-/* ---------- Themes (color palettes) ---------- */
+/* ---------- Color palette ---------- */
 
-/* default = Midnight Lime (also the :root fallback if no data-theme) */
-:root,
-:root[data-theme="lime"] {
+/* Midnight Lime: the only palette. */
+:root {
   --ink: #08090c; --bg: #0b0d11; --surface: #14171e; --surface-2: #1b1f28;
   --line: rgba(233,240,250,0.08); --line-strong: rgba(233,240,250,0.14);
   --fg: #eef2f7; --muted: #8b95a7; --muted-2: #5c6576;
@@ -108,54 +108,10 @@
   --glow-1: rgba(198,255,58,0.10); --glow-2: rgba(70,110,190,0.12);
 }
 
-/* Revealed — deckrevealed heritage: neon violet-magenta on deep purple-black */
-:root[data-theme="revealed"] {
-  --ink: #07050c; --bg: #0b0713; --surface: #17111f; --surface-2: #201829;
-  --line: rgba(236,225,250,0.09); --line-strong: rgba(236,225,250,0.16);
-  --fg: #f3eefa; --muted: #a394b5; --muted-2: #6d5f80;
-  --accent: #cc4dff; --accent-ink: #14001f;
-  --accent-glow: rgba(204,77,255,0.5); --accent-soft: rgba(204,77,255,0.16);
-  --info: #37cdbe;
-  --glow-1: rgba(204,77,255,0.14); --glow-2: rgba(55,205,190,0.10);
-}
-
-/* Ember — couchrig living-room warmth: amber on warm dark */
-:root[data-theme="ember"] {
-  --ink: #0c0806; --bg: #100b08; --surface: #1d1511; --surface-2: #271c16;
-  --line: rgba(250,238,228,0.09); --line-strong: rgba(250,238,228,0.16);
-  --fg: #f7efe8; --muted: #b39c8b; --muted-2: #7a6555;
-  --accent: #ff9d3c; --accent-ink: #1f1000;
-  --accent-glow: rgba(255,157,60,0.5); --accent-soft: rgba(255,157,60,0.16);
-  --info: #ffd27a;
-  --glow-1: rgba(255,157,60,0.13); --glow-2: rgba(190,90,50,0.12);
-}
-
-/* Cobalt — Ally / ROG-inspired clean tech: electric cyan on carbon */
-:root[data-theme="cobalt"] {
-  --ink: #05080d; --bg: #080c13; --surface: #101724; --surface-2: #16202f;
-  --line: rgba(224,236,250,0.09); --line-strong: rgba(224,236,250,0.16);
-  --fg: #eaf2fb; --muted: #8496ad; --muted-2: #566579;
-  --accent: #2dd4ff; --accent-ink: #001722;
-  --accent-glow: rgba(45,212,255,0.5); --accent-soft: rgba(45,212,255,0.15);
-  --info: #7c9cff;
-  --glow-1: rgba(45,212,255,0.13); --glow-2: rgba(60,90,190,0.14);
-}
-
-/* Crate (PREMIUM) — aggressive carbon + signature red */
-:root[data-theme="crate"] {
-  --ink: #0a0708; --bg: #0d0a0b; --surface: #181315; --surface-2: #221a1c;
-  --line: rgba(250,232,235,0.09); --line-strong: rgba(250,232,235,0.16);
-  --fg: #f6eef0; --muted: #ab949a; --muted-2: #755f65;
-  --accent: #ff2e4d; --accent-ink: #1c0006;
-  --accent-glow: rgba(255,46,77,0.5); --accent-soft: rgba(255,46,77,0.15);
-  --info: #ff8f6b;
-  --glow-1: rgba(255,46,77,0.12); --glow-2: rgba(120,40,50,0.14);
-}
-
 /* keep --primary as an alias so any older refs still resolve */
 :root { --primary: var(--accent); }
 
-/* ---- The signature: a glowing focus state, recolored by the active theme. ----
+/* ---- The signature: a glowing focus state, recolored by the palette's accent. ----
    Keyboard uses a steady outline; the controller gets the larger glowing selector. */
 .focus-ring { position: relative; transition: transform 150ms cubic-bezier(.2,.7,.3,1), box-shadow 150ms ease; }
 /* `:focus-visible` is UNCONDITIONAL: it is the keyboard accessibility guarantee, and the browser

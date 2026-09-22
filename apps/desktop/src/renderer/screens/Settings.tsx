@@ -12,7 +12,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { betaOptInAtom } from '../lib/flags';
 import { telemetryAtom } from '../lib/telemetry';
 import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../input/inputMode';
-import { themeAtom, THEMES, motionEnabledAtom, type ThemeDef } from '../theme';
+import { motionEnabledAtom } from '../theme';
 import { presentationAtom } from '../lib/presentation';
 import { useInstallNow } from '../components/UpdateStatusLine';
 import type { Presentation } from '@shared/types';
@@ -62,35 +62,6 @@ function ActionButton({ label, onPress }: { label: string; onPress: () => void }
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
         font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
       {label}
-    </button>
-  );
-}
-
-function ThemeSwatch({ theme, active, onPress }: { theme: ThemeDef; active: boolean; onPress: () => void }) {
-  const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
-  return (
-    <button ref={ref} onClick={onPress} aria-label={theme.name}
-      // w-[8.8em], not w-[132px]: the box's own padding/height (p-2.5, h-9) are rem-based, so a
-      // fixed px width stopped following --font-base once `zoom` was removed. 8.8em resolves off
-      // the button's inherited font-size — #root's --font-base, since nothing between here and
-      // #root sets its own font-size — so it reproduces 132px exactly at the base 15px and then
-      // tracks --font-base (and therefore --ui-scale) the same way the children now do.
-      className={`focus-ring relative flex w-[8.8em] flex-col gap-2.5 rounded-sm2 border p-2.5 text-left transition-colors
-        ${active ? 'border-accent' : 'border-line hover:border-line-strong'} ${focused ? 'is-focused' : ''}`}
-      style={{ background: theme.swatch.bg }}>
-      <div className="flex gap-1.5">
-        <span className="h-9 flex-1 rounded-tile" style={{ background: theme.swatch.surface }} />
-        <span className="h-9 w-3.5 rounded-tile" style={{ background: theme.swatch.accent, boxShadow: `0 0 10px ${theme.swatch.accent}66` }} />
-      </div>
-      <div className="flex items-center justify-between gap-1">
-        <span className="truncate font-display text-[0.76em] font-medium text-white/90">{theme.name}</span>
-        {theme.premium && (
-          <span className="shrink-0 rounded-tile bg-white/12 px-1.5 py-0.5 text-[0.58em] font-semibold uppercase tracking-wide text-white/75">Pro</span>
-        )}
-      </div>
-      {active && <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full ring-2 ring-black/30"
-        style={{ background: theme.swatch.accent }} />}
     </button>
   );
 }
@@ -207,7 +178,6 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
   useEffect(() => { setFocus(focusKey); }, [focusKey]);
   const [manual, setManual] = useAtom(manualModeAtom);
   const [presentation, setPresentationAtom] = useAtom(presentationAtom);
-  const [theme, setTheme] = useAtom(themeAtom);
   const [motionEnabled, setMotionEnabled] = useAtom(motionEnabledAtom);
   const mode = useAtomValue(displayModeAtom);
   const modality = useAtomValue(modalityAtom);
@@ -285,16 +255,6 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
         <div className="grid items-start gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 28em), 1fr))' }}>
         <div role="group" aria-label="Appearance and controls">
         <h2 className="mb-4 font-display text-[1.2em] font-semibold">Appearance and controls</h2>
-
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Theme</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">Choose the colors used throughout Loadkit.</p>
-          <div className="flex flex-wrap gap-3">
-            {THEMES.map((t) => (
-              <ThemeSwatch key={t.id} theme={t} active={theme === t.id} onPress={() => setTheme(t.id)} />
-            ))}
-          </div>
-        </section>
 
         <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
           <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Display mode</h2>

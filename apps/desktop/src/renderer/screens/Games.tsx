@@ -131,8 +131,8 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
             bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
           {/* Per-tile source badge — same top-left "badge slot" FocusableTile uses for its
               category chip, but token-styled (bg-surface/text-muted/border-line) rather than
-              FocusableTile's hardcoded rgba/white — this one has to read correctly across all
-              five themes, not just the one dark palette FocusableTile's chip was built against. */}
+              FocusableTile's hardcoded rgba/white — this one follows the palette tokens
+              rather than baking in one set of colors. */}
           <span data-testid={`game-badge-${id}`}
             className="absolute left-2 top-2 rounded-full border border-line bg-surface/90 px-2 py-0.5
               text-[0.6em] font-medium uppercase tracking-wider text-muted backdrop-blur-xs">

@@ -13,7 +13,6 @@ import {
   pointerIsDriving,
 } from './input/inputMode';
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
-import { themeAtom } from './theme';
 import { sessionAtom } from './lib/session';
 import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
@@ -138,7 +137,6 @@ export function App() {
   const mode = useAtomValue(displayModeAtom);
   // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
   const manual = useAtomValue(manualModeAtom);
-  const theme = useAtomValue(themeAtom);
   const [session, setSession] = useAtom(sessionAtom);
   const sessionRevision = useRef(0);
   const acceptSession = useCallback((next: Session | null) => {
@@ -245,7 +243,6 @@ export function App() {
       modality, sawNonGamepadInput, expectsController: expectsController(platform),
     }));
   }, [modality, mode, sawNonGamepadInput, platform]);
-  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   // useLayoutEffect (not useEffect): the initial applyScale() must run BEFORE the browser
   // paints, or a 4K/TV panel flashes at scale=1 (tiny) for one frame and then snaps to ~2x.
   useLayoutEffect(() => {
