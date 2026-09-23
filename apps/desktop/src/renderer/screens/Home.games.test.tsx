@@ -1,0 +1,123 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { createStore, Provider } from 'jotai';
+import { init } from '@noriginmedia/norigin-spatial-navigation';
+import type { GameLibraryEntry } from '@shared/types';
+import type { RigResultsResponse } from '@shared/bench-types';
+import { Home } from './Home';
+import { __resetHomeGamesCache } from '../lib/useHomeGames';
+import { manualModeAtom } from '../input/inputMode';
+import { nodelessFocusableKeys } from '../input/navTrace';
+
+init({ debug: false, visualDebug: false });
+
+const win = window as unknown as { loadkit?: unknown };
+afterEach(() => { delete win.loadkit; __resetHomeGamesCache(); });
+
+const game = (appId: string, name: string, slug?: string): GameLibraryEntry => ({
+  installed: { appId, name, installDir: `/games/${name}`, store: 'steam' },
+  game: slug ? ({ id: slug, name, art: {} } as never) : null,
+  applicableRecipes: [],
+});
+
+const LIBRARY = [game('1', 'Hades II', 'hades-ii'), game('2', 'Balatro', 'balatro'), game('3', 'Celeste')];
+const MINUTES_AGO = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+function mockBridge(opts: { recents?: { key: string; at: string }[]; results?: Record<string, RigResultsResponse> } = {}) {
+  win.loadkit = {
+    getGameLibrary: vi.fn(async () => LIBRARY),
+    getGameRecents: vi.fn(async () => opts.recents ?? [
+      { key: 'steam:1', at: MINUTES_AGO(120) },
+      { key: 'steam:2', at: MINUTES_AGO(60 * 30) },
+      { key: 'steam:99', at: MINUTES_AGO(5) }, // since uninstalled: must drop out
+    ]),
+    benchmark: { results: vi.fn(async (slug: string) => opts.results?.[slug] ?? { status: 'none', rejected: 0, runnable: true }) },
+  };
+}
+
+const apps = [{ id: 'netflix', name: 'Netflix', url: 'x', category: 'Entertainment', art: {} }];
+const focused = () => document.querySelector('.is-focused');
+
+function renderHome(props: Partial<Parameters<typeof Home>[0]> = {}, store = createStore()) {
+  const onOpenGame = vi.fn();
+  const onLaunchGame = vi.fn();
+  render(
+    <Provider store={store}>
+      <Home entries={apps} recent={[{ slug: 'netflix', at: '2026-09-20' }]} favorites={[]} onOpen={() => {}}
+        onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} {...props} />
+    </Provider>,
+  );
+  return { onOpenGame, onLaunchGame };
+}
+
+describe('Home, games first', () => {
+  it('leads with the last game played and focuses Resume, so one press of A starts it', async () => {
+    mockBridge();
+    const { onLaunchGame } = renderHome();
+    const hero = await screen.findByTestId('home-hero');
+    expect(within(hero).getByRole('heading', { name: 'Hades II' })).toBeInTheDocument();
+    expect(hero).toHaveTextContent(/Continue playing · Last played 2 h ago · Steam/);
+    await waitFor(() => expect(focused()?.textContent).toContain('Resume'));
+    fireEvent.click(within(hero).getByRole('button', { name: /Resume/ }));
+    expect(onLaunchGame).toHaveBeenCalledWith(LIBRARY[0]);
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('has exactly one action in the banner (the reason the old one was removed)', async () => {
+    mockBridge();
+    renderHome();
+    const hero = await screen.findByTestId('home-hero');
+    expect(within(hero).getAllByRole('button')).toHaveLength(1);
+  });
+
+  it('shows recently played games, newest first, dropping ones since uninstalled; a tile opens the game', async () => {
+    mockBridge();
+    const { onOpenGame } = renderHome();
+    const shelf = (await screen.findByRole('heading', { name: 'Recently played' })).closest('section')!;
+    const tiles = within(shelf).getAllByRole('button');
+    expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Hades II'), expect.stringContaining('Balatro')]);
+    fireEvent.click(tiles[1]);
+    expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[1]);
+    // The app shelf keeps its place below, renamed so two "Recent" rows don't collide.
+    expect(screen.getByRole('heading', { name: 'Recent apps' })).toBeInTheDocument();
+  });
+
+  it('puts fps on a tile only when the game has been measured on this rig', async () => {
+    mockBridge({
+      results: {
+        balatro: { status: 'ok', result: { passes: 3, fpsAvg: 144, fps1Low: 120, frametimeP50Ms: 6.9, frameCapHz: null, settings: {}, measuredAt: '2026-09-18T10:00:00Z', runId: 'r', bundleHash: 'h', rejected: 0 } },
+      },
+    });
+    renderHome();
+    const shelf = (await screen.findByRole('heading', { name: 'Recently played' })).closest('section')!;
+    await waitFor(() => expect(within(shelf).getByTitle('144 fps average on this rig')).toBeInTheDocument());
+    // Hades II has no result: no pill, and no "Untested" either.
+    expect(within(within(shelf).getAllByRole('button')[0]).queryByTitle(/fps average/)).toBeNull();
+    expect(within(shelf).queryByText(/Untested/)).toBeNull();
+  });
+
+  it('has no banner and focuses the first shelf when nothing has been played yet', async () => {
+    mockBridge({ recents: [] });
+    renderHome();
+    await waitFor(() => expect(focused()?.textContent).toContain('Netflix'));
+    expect(screen.queryByTestId('home-hero')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Recent' })).toBeInTheDocument();
+  });
+
+  it('shows no banner when the caller cannot launch games (no dead Resume button)', async () => {
+    mockBridge();
+    renderHome({ onLaunchGame: undefined });
+    await screen.findByRole('heading', { name: 'Recently played' });
+    expect(screen.queryByTestId('home-hero')).toBeNull();
+  });
+
+  it('collapses the banner to a slim bar on handheld', async () => {
+    mockBridge();
+    const store = createStore();
+    store.set(manualModeAtom, 'handheld');
+    renderHome({}, store);
+    const hero = await screen.findByTestId('home-hero');
+    expect(hero.getAttribute('style') ?? '').not.toContain('height');
+    expect(within(hero).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
+  });
+});

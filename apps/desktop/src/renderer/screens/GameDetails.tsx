@@ -14,6 +14,7 @@ import { Benchmark, BenchmarkAffordance } from './Benchmark';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { GameHero } from '../components/GameHero';
+import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
@@ -275,7 +276,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     <FocusProvider value={rootKey}>
       <div ref={rootRef} className="w-full">
         <GameHero name={installed.name} wide={Boolean(game)}
-          art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...game?.art }}
+          art={gameArt(entry)}
           top={(
             <button
               ref={backRef as React.RefObject<HTMLButtonElement>}
@@ -414,7 +415,7 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
     <FocusProvider value={focusKey}>
       <div ref={ref} className="w-full">
         <GameHero name={entry.owned.name}
-          art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...entry.game?.art }}
+          art={gameArt(entry)}
           top={<button ref={backRef} data-focusable="true" onClick={onBack}
             className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>}>
           <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>

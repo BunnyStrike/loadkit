@@ -1,0 +1,48 @@
+import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { GameTileFace, formatFps, verdictFor } from '@novalite/rig-ui';
+import { CoverArt } from './CoverArt';
+import { useFocusScroll } from '../lib/useFocusScroll';
+import { useHoverFocus } from '../lib/useHoverFocus';
+import { useRigResults } from '../lib/useRigResults';
+import { formatLastPlayed } from '../lib/lastPlayed';
+import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
+import type { RecentGame } from '../lib/useHomeGames';
+
+const DOT = { great: 'bg-great', playable: 'bg-playable', rough: 'bg-rough', untested: '' } as const;
+
+/** How the game runs here, on the tile: only when it has actually been measured. An untested
+ *  game shows nothing (the detail page's readout says "Not benchmarked yet"), so the shelf isn't
+ *  a wall of "Untested" pills for the long stretch before most games have a result. */
+function FpsPill({ gameSlug }: { gameSlug: string | undefined }) {
+  const res = useRigResults(gameSlug);
+  if (res?.status !== 'ok') return null;
+  const fps = formatFps(res.result.fpsAvg);
+  return (
+    <span title={`${fps} fps average on this rig`}
+      className="inline-flex items-center gap-1.5 rounded-full bg-[rgba(6,7,9,0.72)] px-2 py-0.5 font-mono text-[0.68em] text-fg backdrop-blur-xs">
+      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${DOT[verdictFor(res.result.fpsAvg).tone]}`} />
+      {fps}
+    </span>
+  );
+}
+
+/** A game on Home's "Recently played" shelf: the shared tile face inside LoadKit's
+ *  controller-focusable button, like FocusableTile. Pressing it opens the game's page. */
+export function RecentGameTile({ game, onSelect }: { game: RecentGame; onSelect: (g: RecentGame) => void }) {
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused, focusKey } = useFocusable({ onEnterPress: () => onSelect(game), onFocus: centerOnFocus });
+  const onHoverFocus = useHoverFocus(focusKey);
+  const { installed } = game.entry;
+  const subtitle = [STORE_LABEL[installed.store], formatLastPlayed(game.at)].filter(Boolean).join(' · ');
+  return (
+    <button ref={ref} data-focusable="true" type="button" onClick={() => onSelect(game)} onMouseEnter={onHoverFocus}
+      className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
+        transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
+      style={{ width: 'var(--tile)' }}>
+      <GameTileFace className="transition duration-200 group-hover:brightness-[1.08]"
+        title={installed.name} subtitle={subtitle}
+        art={<CoverArt name={installed.name} art={gameArt(game.entry)} kind="cover-2:3" className="h-full w-full" />}
+        topLeft={<FpsPill gameSlug={game.entry.game?.id} />} />
+    </button>
+  );
+}

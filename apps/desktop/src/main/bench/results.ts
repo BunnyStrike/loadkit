@@ -117,9 +117,27 @@ export function parseMetrics(raw: Buffer): Metrics | null {
  *  name, size and mtime, seal.json included, so any write to the bundle forces a fresh check. */
 const verifyCache = new Map<string, { key: string; ok: boolean }>();
 
-/** Test-only: forget cached verification outcomes. */
+/** Parsed manifests by bundle dir, reused while manifest.json's size and mtime are unchanged.
+ *  Every game's readout scans the whole bundles directory to find its own bundles, and Home asks
+ *  for several games at once; without this each ask re-reads and re-parses every manifest. */
+const manifestCache = new Map<string, { key: string; raw: Buffer; manifest: Manifest | null }>();
+
+async function readManifestCached(dir: string, deps: ResultsDeps): Promise<{ raw: Buffer; manifest: Manifest | null }> {
+  const path = join(dir, MANIFEST);
+  const st = await deps.stat(path);
+  const key = `${st.size}:${st.mtimeMs}`;
+  const hit = manifestCache.get(dir);
+  if (hit?.key === key) return hit;
+  const raw = await deps.readFile(path);
+  const entry = { key, raw, manifest: parseManifest(raw) };
+  manifestCache.set(dir, entry);
+  return entry;
+}
+
+/** Test-only: forget cached verification outcomes and manifests. */
 export function __resetResultsCache(): void {
   verifyCache.clear();
+  manifestCache.clear();
 }
 
 /** rigbench's bundle.Verify, minus the signature check (local bundles are unsigned). */
@@ -179,9 +197,8 @@ export async function readRigResults(
   const read = await Promise.all(entries.filter((e) => e.isDir).map(async (e) => {
     const dir = join(bundlesDir, e.name);
     try {
-      const raw = await deps.readFile(join(dir, MANIFEST));
-      const manifest = parseManifest(raw);
-      return manifest && manifest.workload === recipeId ? { dir, manifest, raw } : null;
+      const parsed = await readManifestCached(dir, deps);
+      return parsed.manifest && parsed.manifest.workload === recipeId ? { dir, manifest: parsed.manifest, raw: parsed.raw } : null;
     } catch {
       return null;
     }
