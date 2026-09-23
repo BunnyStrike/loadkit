@@ -177,10 +177,18 @@ describe('resolveRenderResolution — game session (the strict case)', () => {
     if (!r.ok) expect(r.error).toContain('disagree');
   });
 
-  it('REFUSES an unparseable clamp instead of falling back to the display mode', () => {
-    const r = resolveRenderResolution({ display: UHD, gameResolutionGlobal: ['Native'], session: 'game' });
+  it.each(['Default', '4k', '1440p'])('REFUSES an unparseable clamp (%s) instead of falling back to the display mode', (raw) => {
+    const r = resolveRenderResolution({ display: UHD, gameResolutionGlobal: [raw], session: 'game' });
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toContain('Native');
+    if (!r.ok) expect(r.error).toContain(raw);
+  });
+
+  // Steam Machine, 2026-09-23: a 3440x1440 display with Game Mode set to "Native" was refused.
+  // "Native" is Steam's "the display's own resolution", so it agrees with the display by definition.
+  it.each(['Native', 'native', ' NATIVE '])('accepts "%s" as the display mode', (raw) => {
+    const r = resolveRenderResolution({ display: { width: 3440, height: 1440 }, gameResolutionGlobal: [raw], session: 'game' });
+    expect(r).toMatchObject({ ok: true, resolution: '3440x1440' });
+    if (r.ok) expect(r.detail).toContain('display\'s own resolution');
   });
 });
 
