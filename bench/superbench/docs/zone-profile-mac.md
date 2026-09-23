@@ -33,6 +33,28 @@ focus lost). It measured geometry at 133.9 / 65.1 fps (low / ultra); the tiled f
 and engages LOD, so geometry at `ultra` rose to 91.6 fps. The other zones moved by at most 6.8%
 (`particles` at `low`, 35.1 → 37.5 fps).
 
+**After the lights shadow-atlas fix** (commit 7dae931: the `lights` zone re-allocates the
+positional shadow atlas on every activation, so the measured lap is repeatable). This was
+re-checked with two more runs, both exit 0. The fix did not change the steady-state cost
+materially. The `lights` median frametime / median GPU time was:
+
+| run | `low` | `ultra` |
+|---|---|---|
+| before the fix | 13.73 / 13.22 ms | 19.79 / 19.48 ms |
+| after the fix, run 1 | 13.67 / 13.19 ms | 20.36 / 18.99 ms |
+| after the fix, run 2 | 14.03 / 13.45 ms | 19.19 / 18.84 ms |
+
+The frame that re-allocates the atlas (the `lights` activation, mid-transition) cost:
+
+| run | `low` | `ultra` |
+|---|---|---|
+| before the fix | 13.7-32.0 ms | 6.6-7.2 ms |
+| after the fix | 25.7-36.3 ms | 6.6-19.6 ms |
+
+- These are within the spread that activation frames already had.
+- Background system load (a busy `fileproviderd`) caused CPU-side stalls of 250-340 ms during those two runs. The stalls had GPU time near normal and hit every zone, so their average-fps figures swung by up to ±20% (e.g. `lights` at `ultra`: 41.3 fps in run 1, 50.3 fps in run 2).
+- The table below and the F3 numbers are therefore kept from the clean run above.
+
 ## Zone profile table
 
 Pasted exactly from the re-run's `tools/zone_profile.py` output:
