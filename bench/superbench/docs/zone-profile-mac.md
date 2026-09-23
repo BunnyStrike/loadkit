@@ -16,53 +16,46 @@ Absolute tuning to spec §5.7's targets is S4's job, on the Steam Machine and De
 
 ## Run log
 
-`tests/zone_profile.sh` (default `low ultra`) was run twice:
+Re-run on 2026-09-23 after the final-review fixes (gi orbs out of SDFGI and the probe, F1;
+geometry field tiled into 11x11 MultiMesh tiles, M4). `SUPERBENCH_KEEP=<dir>
+tests/zone_profile.sh` (default `low ultra`), one attempt, exit 0:
 
-1. **Attempt 1** — `low` succeeded; `ultra` exited 4 (focus lost) partway through the lap:
-   ```
-   display: 7680x3240
-   running preset low ...
-   ok: 6805 frames, build dev, 7680x3240 low: geometry 133.2 fps, lights 71.8 fps, gi 69.2 fps, volumetrics 86.0 fps, particles 34.9 fps, drawcalls 123.5 fps
-   running preset ultra ...
-   FAIL: preset ultra exited 4: superbench: focus: window lost focus or left exclusive fullscreen mid-lap
-   ```
-   Per the implementer instructions ("if a run exits 4, retry up to 2 more times"), this was
-   retried.
-2. **Attempt 2** — both presets succeeded, exit 0:
-   ```
-   display: 7680x3240
-   running preset low ...
-   ok: 6837 frames, build dev, 7680x3240 low: geometry 133.9 fps, lights 74.0 fps, gi 69.5 fps, volumetrics 85.9 fps, particles 35.1 fps, drawcalls 122.0 fps
-   running preset ultra ...
-   ok: 4395 frames, build dev, 7680x3240 ultra: geometry 65.1 fps, lights 50.3 fps, gi 43.7 fps, volumetrics 46.0 fps, particles 21.3 fps, drawcalls 100.6 fps
-   ```
-   No third attempt was needed.
+```
+display: 7680x3240
+running preset low ...
+ok: 6924 frames, build dev, 7680x3240 low: geometry 137.7 fps, lights 72.2 fps, gi 69.2 fps, volumetrics 87.2 fps, particles 37.5 fps, drawcalls 122.6 fps
+running preset ultra ...
+ok: 4756 frames, build dev, 7680x3240 ultra: geometry 91.6 fps, lights 50.6 fps, gi 44.0 fps, volumetrics 46.4 fps, particles 21.5 fps, drawcalls 100.7 fps
+```
+
+The pre-fix run (Task 10, commit d8bce88) needed two attempts (the first `ultra` run exited 4,
+focus lost). It measured geometry at 133.9 / 65.1 fps (low / ultra); the tiled field now culls
+and engages LOD, so geometry at `ultra` rose to 91.6 fps. The other zones moved by at most 6.8%
+(`particles` at `low`, 35.1 → 37.5 fps).
 
 ## Zone profile table
 
-Pasted exactly from attempt 2's `tools/zone_profile.py` output:
+Pasted exactly from the re-run's `tools/zone_profile.py` output:
 
 ```
 display 7680x3240, build dev
 zone         | low                     | ultra                   
-geometry     |    133.9 fps  gpu 0.73  |     65.1 fps  gpu 0.98  
-lights       |     74.0 fps  gpu 0.97  |     50.3 fps  gpu 0.98  
-gi           |     69.5 fps  gpu 0.98  |     43.7 fps  gpu 0.99  
-volumetrics  |     85.9 fps  gpu 0.97  |     46.0 fps  gpu 0.98  
-particles    |     35.1 fps  gpu 0.98  |     21.3 fps  gpu 0.99  
-drawcalls    |    122.0 fps  gpu 0.46  |    100.6 fps  gpu 0.89  
+geometry     |    137.7 fps  gpu 0.46  |     91.6 fps  gpu 0.96  
+lights       |     72.2 fps  gpu 0.97  |     50.6 fps  gpu 0.98  
+gi           |     69.2 fps  gpu 0.97  |     44.0 fps  gpu 0.99  
+volumetrics  |     87.2 fps  gpu 0.97  |     46.4 fps  gpu 0.98  
+particles    |     37.5 fps  gpu 0.97  |     21.5 fps  gpu 0.99  
+drawcalls    |    122.6 fps  gpu 0.46  |    100.7 fps  gpu 0.88  
 ```
 
 `tools/zone_profile.py` exited 0: every zone cleared the 10 fps floor at `low` (lowest is
-`particles` at 35.1 fps), and no zone ran faster at `ultra` than at `low` (all six zones slow
-down from `low` to `ultra`, as expected from a preset that only raises render quality).
+`particles` at 37.5 fps), and no zone ran faster at `ultra` than at `low`.
 
 ## Tuning
 
 **No tuning was required.** All zones cleared the `--min-fps 10` floor at `low` with margin
-(the closest is `particles` at 35.1 fps, still 3.5x the floor), and every zone's `ultra` fps is
-lower than its `low` fps, so the monotonic-within-noise check passed on the first successful
-run (attempt 2). No zone content constants in `scenes/flythrough/zones/*.gd` were changed.
+(the closest is `particles` at 37.5 fps, 3.75x the floor), and every zone is slower at `ultra`
+than at `low`. No zone content constants in `scenes/flythrough/zones/*.gd` were changed.
 
 ## Zones do what they claim
 
@@ -70,27 +63,47 @@ For each zone, whether its GPU/CPU lean matches its intent (spec §5.2), judged 
 share (mean `gpu_ms` / mean `frametime_ms`) above. A human call; S4 repeats this on real
 hardware (Steam Machine, Deck).
 
-- **`geometry`** (dense instanced + unique meshes, vertex/raster throughput) — GPU share 0.73
-  at `low`, 0.98 at `ultra`. Leans GPU as expected for a raster-bound zone; the lower share at
-  `low` reflects less GPU work per frame at reduced quality, not a CPU bottleneck (its own fps
-  is the fastest of all six zones at both presets). Matches intent.
+- **`geometry`** (dense instanced + unique meshes, vertex/raster throughput) — GPU share 0.46
+  at `low`, 0.96 at `ultra`; the fastest zone at `low` (137.7 fps). At `ultra` it is
+  GPU-bound as intended. At `low`, where the LOD threshold is coarsest and there is no MSAA, it
+  leans CPU (see the open questions).
 - **`lights`** (dozens of shadowed omni/spot lights) — GPU share 0.97/0.98. Strongly GPU-bound,
   as expected: shadow-map rendering is GPU work. Matches intent.
-- **`gi`** (SDFGI, reflection probes, SSR) — GPU share 0.98/0.99, tied for the highest of the
-  six zones. Matches intent: this zone should lean GPU the hardest, and it does.
+- **`gi`** (SDFGI, reflection probes, SSR) — GPU share 0.97/0.99. Matches intent: GPU-bound.
 - **`volumetrics`** (volumetric fog, SSAO, glow, DOF) — GPU share 0.97/0.98. Matches intent:
   volumetric fog raymarching and post-processing are GPU-bound.
-- **`particles`** (GPU particles, stacked transparency) — GPU share 0.98/0.99, and the lowest
-  fps of the six zones at both presets (35.1 / 21.3 fps), consistent with heavy overdraw/fill
+- **`particles`** (GPU particles, stacked transparency) — GPU share 0.97/0.99, and the lowest
+  fps of the six zones at both presets (37.5 / 21.5 fps), consistent with heavy overdraw/fill
   rate cost. Matches intent.
 - **`drawcalls`** (thousands of unique non-instanced objects + skinned characters) — GPU share
-  0.46 at `low`, the lowest of any zone at any preset, rising to 0.89 at `ultra`. This is the
-  one zone expected to lean CPU (draw-call submission, not GPU fill), and it is the clear
-  outlier toward CPU cost at `low`. At `ultra` its GPU share converges toward the other zones
-  because `ultra`'s heavier per-object render quality (shadows, MSAA, etc.) adds GPU cost on
-  top of the same CPU submission cost — the zone's *fps* is still the highest of the six at
-  both presets, meaning it stays the cheapest zone overall, which is consistent with CPU
-  draw-call submission being the intended (and comparatively light, on a 20-P-core M3 Ultra)
-  cost rather than a GPU bottleneck.
+  0.46 at `low`, rising to 0.88 at `ultra`. At `low` it leans CPU (draw-call submission), as
+  intended. It is **not** the fastest zone at `low` (geometry is, 137.7 vs 122.6 fps); it is
+  the fastest at `ultra` (100.7 fps). At `ultra` its GPU share of 0.88 means it has become
+  largely GPU-bound, so it no longer isolates CPU submission there (see the open questions).
 
-No zone's GPU/CPU lean looked unexpected. No open questions are flagged for S4 from this pass.
+## Open S4 questions
+
+- **`drawcalls` is largely GPU-bound at `ultra`** (GPU share 0.88 here; 0.89 in the pre-fix
+  run). A CPU-submission zone that turns GPU-bound at the top preset measures the GPU there, not
+  submission. S4 should check this on the Steam Machine and Deck, and decide whether the zone's
+  per-object render cost at `ultra` (shadows, MSAA) needs to come down.
+- **`geometry` leans CPU at `low`** (GPU share 0.46 after tiling; 0.73 before). At `low` the
+  coarse LOD leaves little GPU work per frame, so per-tile culling and submission show. S4
+  should check whether the zone still stresses vertex/raster throughput at `low` on the target
+  hardware.
+- **Transition frames carry one-off activation work into the headline** (final-review F3,
+  measured here, harness unchanged). Each zone switch lands in a single transition frame:
+  particle restart with a 4 s preprocess, a probe render, SDFGI and fog buffers, and visibility
+  across about 3k nodes. That happens six times per lap, and transition frames count toward the
+  headline p99 and lows. From this run's result files:
+
+  | preset | largest `transition` frametime | median frametime (all frames) | ratio | headline p99 |
+  |---|---|---|---|---|
+  | `low` | 82.5 ms | 11.40 ms | 7.2x | 31.1 ms |
+  | `ultra` | 115.5 ms | 10.97 ms | 10.5x | 47.5 ms |
+
+  In both presets the largest transition frames fall in the transition into `particles`,
+  about 0.65-0.8 s after the switch (t ≈ 51.4-51.5 s; the zone starts at 51.5 s). The frames
+  on the switch itself cost at most 32.0 ms (`low`, into `lights`) and 25.8 ms (`ultra`,
+  into `volumetrics`). Whether transition frames should stay in the headline, or activation
+  work should move out of the measured lap, is an operator decision for S4.

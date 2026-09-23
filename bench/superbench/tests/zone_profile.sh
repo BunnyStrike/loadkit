@@ -4,6 +4,7 @@
 # zone's average fps and GPU share. Each preset takes over the display for a few
 # minutes; don't touch the machine (losing focus is exit 4).
 # Usage: tests/zone_profile.sh [preset...]   (default: low ultra, lowest first)
+#   SUPERBENCH_KEEP=<dir>  copy each preset's result file there
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${ROOT}/tests/lib/godot.sh"
@@ -32,6 +33,7 @@ for p in "${PRESETS[@]}"; do
 	fi
 	f="$(find "${WORK}/${p}" -maxdepth 1 -name 'superbench_*.csv' | head -1)"
 	python3 "${ROOT}/tools/check_result.py" "${f}" || exit 1
+	[[ -n "${SUPERBENCH_KEEP:-}" ]] && cp "${f}" "${SUPERBENCH_KEEP}/${p}_$(basename "${f}")" && echo "kept ${f} -> ${SUPERBENCH_KEEP}"
 	FILES+=("${f}")
 done
 python3 "${ROOT}/tools/zone_profile.py" "${FILES[@]}"
