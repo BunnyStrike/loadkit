@@ -19,6 +19,9 @@ type StandalonePlan struct {
 	Platform   gamerecipe.Platform
 	Ladder     Ladder
 	InstallDir string // resolved (no {steamapps} placeholder)
+	// ExecPath, when set, runs the benchmark as a direct child process instead
+	// of through Steam (resolved - no {home} placeholder). See directexec.go.
+	ExecPath string
 }
 
 // DefaultStandaloneBenchTimeout is how long a pass waits for the game's own
@@ -54,6 +57,9 @@ type StandaloneOptions struct {
 	// which is the only layer that holds the sealed bundle's identity.
 	// Nil is the normal case and every Emit call tolerates it.
 	Status *StatusWriter
+
+	// Direct runs one direct-exec pass (ExecPath set). Nil means RunDirect.
+	Direct DirectRunner
 }
 
 func standaloneTriggerPath(installDir, triggerFile string) string {
@@ -76,13 +82,16 @@ func standaloneNeedsTrigger(plat gamerecipe.Platform) bool {
 
 // ExecuteStandalone runs the no-navigation loop: for each rung, write the
 // trigger/settings file into the install dir, then for each pass launch the
-// game (Steam wraps Proton + DRM), wait for a fresh result file to appear AND
-// the process to exit, and import it. No Driver, no route, no screendetect.
+// benchmark and import its fresh result. Steam-launched games (Proton + DRM)
+// are started via steam and awaited by polling result_glob; a recipe with
+// exec_path runs the binary as a direct child - a non-zero exit fails the pass
+// immediately with the binary's own reason line. No Driver, no route.
 func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 	var sum Summary
 	if o.BenchTimeout == 0 {
 		o.BenchTimeout = DefaultStandaloneBenchTimeout
 	}
+	direct := p.ExecPath != ""
 	needsTrigger := standaloneNeedsTrigger(p.Platform)
 	tmpl := standaloneTemplatePath(p.InstallDir, p.Platform.TemplateFile)
 	trigger := standaloneTriggerPath(p.InstallDir, p.Platform.TriggerFile)
@@ -90,18 +99,17 @@ func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 	for ri, rung := range p.Ladder.Rungs {
 		sum.Rungs++
 		// StopGame, not a bare Close: a game that survives steam://close makes
-		// every launch below a no-op against an already-running process.
-		if err := steam.StopGame(p.Game.AppID, o.ExeName); err != nil {
-			sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d: %v", ri, err))
-			continue
+		// every launch below a no-op against an already-running process. A
+		// direct child is always awaited or killed by RunDirect instead.
+		if !direct {
+			if err := steam.StopGame(p.Game.AppID, o.ExeName); err != nil {
+				sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d: %v", ri, err))
+				continue
+			}
 		}
-		// Trigger written once per rung (settings = rung). NOTE: Task 5 confirms
-		// whether Alien: Isolation consumes/renames BENCHMARK.TXT after a run; if
-		// it does, move this WriteKeyValue INSIDE the pass loop so each pass is
-		// re-armed. Launch-arg-only games (no template/trigger file declared,
-		// e.g. Portal 2's timedemo) skip this write entirely - there is no file
-		// to write, and the rung's settings (if any) are still recorded in the
-		// bundle by OnPass.
+		// Trigger written once per rung (settings = rung). Launch-arg-only games
+		// (no template/trigger file declared, e.g. Portal 2's timedemo) skip this
+		// write entirely - the rung's settings are still recorded by OnPass.
 		if needsTrigger {
 			if _, err := settings.WriteKeyValue(tmpl, trigger, p.Game.SettingsMap, rung); err != nil {
 				sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d settings: %v", ri, err))
@@ -112,6 +120,15 @@ func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 			// A new pass is being attempted, whether or not the launch below
 			// actually succeeds - this is the "pass_started" boundary.
 			o.Status.Emit("pass_started", fmt.Sprintf("rung %d pass %d", ri, pass))
+			if direct {
+				resultFile, err := runDirectPass(p, o)
+				if err != nil {
+					sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d pass %d %v", ri, pass, err))
+					continue
+				}
+				importStandalonePass(&sum, o, ri, pass, resultFile)
+				continue
+			}
 			started := time.Now()
 			var launchErr error
 			if len(p.Game.LaunchArgs) > 0 {
@@ -132,15 +149,8 @@ func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 			resultFile, err := waitForStandaloneResult(p.InstallDir, p.Platform.ResultGlob, started, o.ExeName, o.BenchTimeout)
 			if err != nil {
 				sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d pass %d result: %v", ri, pass, err))
-			} else if o.OnPass != nil {
-				if err := o.OnPass(ri, pass, resultFile); err != nil {
-					sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d pass %d import: %v", ri, pass, err))
-				} else {
-					sum.Passes++
-					// As in the menu-nav path, pass_imported/bundle_sealed are
-					// emitted by OnPass itself (cmd/rigbench), which is the only
-					// layer holding the sealed bundle's run id and hash.
-				}
+			} else {
+				importStandalonePass(&sum, o, ri, pass, resultFile)
 			}
 			// A game left running here poisons every remaining pass, so a
 			// failure to stop it is recorded rather than ignored - that silent
@@ -152,11 +162,27 @@ func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 			}
 		}
 	}
-	_ = steam.StopGame(p.Game.AppID, o.ExeName)
+	if !direct {
+		_ = steam.StopGame(p.Game.AppID, o.ExeName)
+	}
 	if needsTrigger {
 		_ = os.Remove(trigger) // un-arm the benchmark: leave the game as the operator had it
 	}
 	return sum, nil
+}
+
+// importStandalonePass hands one pass's result file to OnPass and records the
+// outcome. As in the menu-nav path, pass_imported/bundle_sealed are emitted by
+// OnPass itself (cmd/rigbench), the only layer holding the sealed bundle's id.
+func importStandalonePass(sum *Summary, o StandaloneOptions, ri, pass int, resultFile string) {
+	if o.OnPass == nil {
+		return
+	}
+	if err := o.OnPass(ri, pass, resultFile); err != nil {
+		sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d pass %d import: %v", ri, pass, err))
+		return
+	}
+	sum.Passes++
 }
 
 // waitForStandaloneResult polls until a fresh result file (mtime >= started)
