@@ -74,11 +74,26 @@ if [[ -x "${HOME}/superbench-run/set-mode.sh" ]]; then
 	fi
 	sleep 3
 fi
+# Task 6 finding: on this device's MangoHud build (v0.8.3-rc1-24-g33c2c7dd+),
+# "no_display" silently disables ALL logging -- confirmed empirically with
+# vkmark: identical MANGOHUD_CONFIG minus "no_display" reliably logs every
+# frame; with "no_display" the output folder stays empty every time,
+# regardless of autostart_log/log_interval. So the HUD is hidden a different
+# way: bind toggle_hud to an unused key and send that key via xdotool right
+# after launch, well before the measured lap starts (bench.gd has no
+# _input/_unhandled_input handling, so this cannot affect the benchmark).
+MANGOHUD_TOGGLE_KEY="F13"
 if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
-	export MANGOHUD=1 MANGOHUD_CONFIG="no_display,autostart_log=1,log_interval=0,output_folder=${DIR}/mangohud"
+	export MANGOHUD=1 MANGOHUD_CONFIG="toggle_hud=${MANGOHUD_TOGGLE_KEY},autostart_log=1,log_interval=0,output_folder=${DIR}/mangohud"
 fi
 timeout 900 \
-	"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log"
+	"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log" &
+HARNESS_PID=$!
+if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
+	sleep 5
+	xdotool key --clearmodifiers "${MANGOHUD_TOGGLE_KEY}" || echo "xdotool toggle_hud key send failed" >&2
+fi
+wait "${HARNESS_PID}"
 RC=$?
 echo "rc=${RC} $(grep '^superbench: ' "${DIR}/err.log" | tail -1)"
 exit "${RC}"

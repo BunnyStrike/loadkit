@@ -483,6 +483,92 @@ from `HeadlineTrace()` (zone frames only). No harness change, no re-export, no r
 `c200703` remains the valid candidate build.
 
 ### 1. MangoHud cross-check (avg within 1 %, p99 within 5 %)
+
+**Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Rung: primary,
+2560x1440 `high`. Build `c200703` (deployed by Task 3/4; not re-exported for this task).
+`mangohud --version`: `v0.8.3-rc1-24-g33c2c7dd+`.
+
+**Pre-flight:** `ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"` printed nothing
+before both attempts below. The device had drifted to Game Mode (gamescope) since Tasks
+5/5b left it there; switched back to Desktop Mode with
+`ssh steammachine 'steamos-session-select plasma'` (the same procedure the Session section
+above used), confirmed `Type=x11` and `SUPERBENCH_COMPOSITOR=kwin_x11` via
+`session-env.sh` before running.
+
+**First attempt — brief's config, `no_display` folder-empty rule fired:**
+
+```
+$ superbench/tools/device_bench.sh steammachine 2560x1440 high /tmp/sb-s4/mangohud --mangohud
+session: adopted process=kwin_x11 pid=67647 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+$ ls /tmp/sb-s4/mangohud/mangohud/
+(empty)
+```
+
+Meta build_id confirmed valid (`"build_id":"c200703"`) and `rc=0`, but the MangoHud folder
+was empty — the brief's "MangoHud did not log per frame" rule. `err.log` showed MangoHud's
+Vulkan layer *did* attach (`[MANGOHUD] [info] [cpu.cpp:636] hwmon: using input: ...`), so the
+process was hooked; only the log file never appeared.
+
+**Diagnosis (fast iteration against `vkmark`/`vkcube`, not the ~90 s harness, to isolate the
+cause):** with the brief's exact `MANGOHUD_CONFIG` (`no_display,autostart_log=1,log_interval=0,
+output_folder=...`) against `vkmark` (a stable, non-flaky test app — `vkcube` proved
+inconsistent under this MangoHud layer independent of config and was abandoned as a probe),
+the output folder was empty every time. Removing only `no_display` (keeping
+`autostart_log=1,log_interval=0`) reliably produced a full per-frame CSV every time. Confirmed
+both directions twice. Root cause: on this MangoHud build
+(`v0.8.3-rc1-24-g33c2c7dd+`), `no_display` disables logging entirely, not just the on-screen
+overlay — `log_interval`'s spelling was not the issue (present verbatim in
+`/usr/lib/libMangoHud.so`'s strings, alongside `autostart_log`, `toggle_hud`, `log_duration`).
+
+**Fix:** since the HUD must still be hidden (spec §8.4.1) but `no_display` cannot be used,
+`superbench/tools/device_bench.sh` now binds `toggle_hud=F13` instead of setting
+`no_display`, launches the harness in the background, sleeps 5 s (well inside the ~14 s
+warmup phase before any measured zone starts), sends the toggle via
+`xdotool key --clearmodifiers F13`, then `wait`s for the harness. `superbench/harness/bench.gd`
+has no `_input`/`_unhandled_input` handling, so the injected keypress cannot affect the
+benchmark. Verified the toggle-mid-run does not corrupt logging: an 8 s `vkmark` run with the
+key sent after 1 s still produced a complete, uncorrupted per-frame CSV.
+
+**Re-run with the fix:**
+
+```
+$ superbench/tools/device_bench.sh steammachine 2560x1440 high /tmp/sb-s4/mangohud --mangohud
+session: adopted process=kwin_x11 pid=67647 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+$ ls /tmp/sb-s4/mangohud/mangohud/
+superbench.x86_64_2026-09-23_16-46-36.csv
+```
+
+Meta build_id line (superbench result CSV):
+```
+# superbench-meta: {"adapter":{"api_version":"1.4.350","name":"AMD Steam Machine (RADV NAVI33)","vendor":"AMD"},"build_id":"c200703","engine_version":"4.7.2.stable.official.ed1daf0bf","frame_count":24313,"fullscreen":"exclusive_fullscreen","max_fps":0,"measured_ms":76500.833,"preset":"high","renderer":"forward_plus/vulkan","resolution_applied":"2560x1440","resolution_requested":"2560x1440","schema_version":1,"vsync":"disabled","warmup_ms":13746.842, ...}
+```
+`build_id` confirmed `c200703`. `err.log` had no engine `ERROR:` lines (one benign
+deprecation `WARNING:` and one leaked-RID `WARNING:`, both pre-existing/unrelated; MangoHud's
+own `[MANGOHUD] [error] [cpu.cpp:794] Failed to initialize CPU power data` lines are MangoHud
+failing to read a RAPL power-capping node it has no permission for — its own log tag, not a
+Godot engine `ERROR:`, and unrelated to frame logging, which succeeded).
+
+```
+$ python3 superbench/tools/mangohud_crosscheck.py /tmp/sb-s4/mangohud/superbench_*.csv /tmp/sb-s4/mangohud/mangohud/superbench.x86_64_2026-09-23_16-46-36.csv
+superbench: 24313 frames, avg 317.81 fps, p99 16.818 ms
+mangohud:   24293 frames, avg 317.59 fps, p99 16.837 ms
+delta:      frames 0.08% (max 5%), avg 0.07% (max 1%), p99 0.11% (max 5%)
+ok
+```
+
+Frame-count delta 0.08 % — MangoHud logged essentially every frame of the measured window (no
+sampling). Avg fps delta 0.07 % (limit 1 %) and p99 delta 0.11 % (limit 5 %): both comfortably
+inside tolerance on the first fixed re-run, no transient re-run needed.
+
+Afterwards, display restored: `ssh steammachine '~/superbench-run/set-mode.sh 3440x1440'` →
+verified `xrandr` shows `3440x1440 59.97*+`.
+
+**Verdict: PASS.** avg fps and p99 frametime both within tolerance; frame count confirms
+MangoHud logged per-frame. `superbench/tools/device_bench.sh`'s `--mangohud` path fixed
+(`no_display` → `toggle_hud` + `xdotool` toggle) and committed.
+
 ### 2. Reproducibility (5 passes, per-zone CV < 2 %)
 ### 3. Zones do what they claim
 ### 4. Scaling + no frame cap
