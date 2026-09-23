@@ -95,7 +95,9 @@ type superbenchRefusal struct {
 // never disagree about which workloads passed: an unvalidated superbench
 // build kept out of what gets published is also kept out of what rig_index
 // folds together, because both read the same filtered list this function
-// returns rather than each re-deriving their own.
+// returns rather than each re-deriving their own. With --baseline, push also
+// runs it over the baseline device's rows and hands profile.Build only the
+// workloads that pass on BOTH sides (profile.Build reads the baseline too).
 //
 // A workload whose rows cannot even be resolved (ambiguous population, no
 // population at all, or a raw store failure) is left in the allowed set

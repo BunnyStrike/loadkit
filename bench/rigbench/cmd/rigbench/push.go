@@ -224,7 +224,16 @@ func runPush(args []string) {
 	// Build - a malformed store, no runs for this device/platform at all -
 	// still has no honest partial answer and stays fatal.
 	if *baseline != "" {
-		prof, err := profile.Build(st, devID, platID, *baseline, *basePlat, workloads, score.Options{MaxSpreadPct: *maxSpread, RequiredPasses: requiredPasses, Quarantine: q})
+		// profile.Build also reads the BASELINE's rows for every workload, so
+		// the superbench gate must hold there too: an unvalidated or dev build
+		// on the baseline device would otherwise feed the published rig_index.
+		// Only the rig_index input is baseline-gated - `workloads` (this
+		// device's own data, published by the loop below) is left alone.
+		indexWorkloads, baseRefused := gateWorkloadsForSuperbench(st, *baseline, *basePlat, workloads, q, *recipeDir, loadRecipes)
+		for _, r := range baseRefused {
+			warn("rig_index: leaving out %s: baseline %s/%s: %v", r.WorkloadID, *baseline, *basePlat, r.Err)
+		}
+		prof, err := profile.Build(st, devID, platID, *baseline, *basePlat, indexWorkloads, score.Options{MaxSpreadPct: *maxSpread, RequiredPasses: requiredPasses, Quarantine: q})
 		if err != nil {
 			var amb *store.AmbiguousPopulationError
 			if !errors.As(err, &amb) {

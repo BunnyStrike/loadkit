@@ -1,12 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bunnystrike/rigbench/internal/bundle"
+	"github.com/bunnystrike/rigbench/internal/couchrig"
 	"github.com/bunnystrike/rigbench/internal/gamerecipe"
 	"github.com/bunnystrike/rigbench/internal/metrics"
 	"github.com/bunnystrike/rigbench/internal/plan"
@@ -145,5 +149,81 @@ func TestAggregateZones(t *testing.T) {
 	}
 	if aggregateZones([]store.Row{{}}) != nil {
 		t.Error("a workload without zones must push no zones")
+	}
+}
+
+// seedSuperbenchBaselineStore: device dev/plat ran a VALIDATED superbench
+// build; baseline ref/plat ran only the unvalidated dev build, at half the
+// fps. alien-isolation is identical on both, so a rig_index built only from
+// gated workloads is exactly the alien-isolation-only index.
+func seedSuperbenchBaselineStore(t *testing.T) (storePath, recipeDir string) {
+	t.Helper()
+	storePath = filepath.Join(t.TempDir(), "index.sqlite")
+	st, err := store.Open(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	add := func(dev, workload, tool, res, preset string, fps float64) {
+		for i := 0; i < 3; i++ {
+			if err := st.RecordRun(bundle.Manifest{
+				RunID: fmt.Sprintf("%s-%s-%d", dev, workload, i), DeviceID: dev, PlatformID: "plat",
+				Workload: workload, Pass: i + 1, BundleHash: fmt.Sprintf("%s%s%060d", dev[:1], workload[:1], i),
+				CaptureSource: "benchmark", CaptureTool: tool, Primed: true, CacheWarmed: true,
+				Settings: map[string]string{"resolution": res, "preset": preset},
+			}, metrics.Metrics{FrameCount: 100, FPSAvg: fps, FPS1PercentLow: fps * 0.9}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	add("dev", "superbench", "superbench/9f3c2a1", "2560x1440", "high", 100)
+	add("ref", "superbench", "superbench/dev", "2560x1440", "high", 50)
+	add("dev", "alien-isolation", "mangohud", "3840x2160", "Ultra", 100)
+	add("ref", "alien-isolation", "mangohud", "3840x2160", "Ultra", 100)
+
+	recipeDir = t.TempDir()
+	yaml := "id: superbench\nkind: standalone_benchmark\nresult_format: superbench\nvalidated_builds: [\"9f3c2a1\"]\n" +
+		"platforms:\n  linux:\n    exec_path: \"{home}/superbench/superbench.x86_64\"\n    install_dir: \"{home}/superbench\"\n    process_name: superbench.x86_64\n"
+	if err := os.WriteFile(filepath.Join(recipeDir, "superbench.yaml"), []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return storePath, recipeDir
+}
+
+// F3 (final review): an unvalidated superbench build on the BASELINE device
+// must not feed rig_index. The device's own validated aggregate still
+// publishes - only the profile.Build input is baseline-gated.
+func TestPushBaselineUnvalidatedSuperbenchIsKeptOutOfRigIndex(t *testing.T) {
+	storePath, recipeDir := seedSuperbenchBaselineStore(t)
+	push := func(workloads string) (couchrig.Payload, string) {
+		stdout, stderr := capturePushOutput(t, func() {
+			runPush([]string{
+				"--store", storePath, "--recipes", recipeDir,
+				"--workloads", workloads,
+				"--baseline", "ref", "--baseline-platform", "plat",
+				"--dry-run", "--device", "dev", "--platform", "plat",
+			})
+		})
+		var p couchrig.Payload
+		if err := json.Unmarshal([]byte(stdout), &p); err != nil {
+			t.Fatalf("dry-run payload is not valid JSON: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, stderr)
+		}
+		return p, stderr
+	}
+	want, _ := push("alien-isolation")
+	got, stderr := push("superbench,alien-isolation")
+
+	if want.Profile.RigIndex == nil || got.Profile.RigIndex == nil {
+		t.Fatalf("rig_index absent: alien-only %v, both %v\nstderr:\n%s", want.Profile.RigIndex, got.Profile.RigIndex, stderr)
+	}
+	if *got.Profile.RigIndex != *want.Profile.RigIndex {
+		t.Errorf("rig_index = %v, want %v (the baseline's unvalidated superbench/dev rows must not fold in)",
+			*got.Profile.RigIndex, *want.Profile.RigIndex)
+	}
+	if _, ok := got.Profile.Aggregates["superbench"]; !ok {
+		t.Errorf("the device's own validated superbench aggregate must still publish:\n%+v", got.Profile.Aggregates)
+	}
+	if n := strings.Count(stderr, "rig_index"); n != 1 || !strings.Contains(stderr, "baseline ref/plat") || !strings.Contains(stderr, "superbench") {
+		t.Errorf("want exactly one warning naming superbench and baseline ref/plat, got:\n%s", stderr)
 	}
 }
