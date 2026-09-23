@@ -225,6 +225,98 @@ since Tasks 5–8 run there. Confirmed via `loginctl show-session ... -p Type` �
 and `pgrep -fa 'rigbench|steamapps/common'` empty (nothing left running).
 
 ### Switch cost (operator decision 2026-09-23: cut switch cost; ≤ 3× lap median)
+
+**Status: FAILS the operator's hitch acceptance rule at both `low` and `ultra`.** Per the
+brief's fallback ("Exit 1 with only a hitch failure: STOP"), this is a **STOP
+(NEEDS_CONTEXT)**, not a retune — excluding switch frames from the headline is a contract
+change that needs its own plan. The scene was not changed.
+
+Build `c200703`, primary resolution `2560x1440` (Task 4's decided rung), Desktop Mode (X11,
+`kwin_x11`). Pre-flight `pgrep -fa 'rigbench|steamapps/common'` printed nothing before either
+run.
+
+```
+$ superbench/tools/device_bench.sh steammachine 2560x1440 low   /tmp/sb-s4/hitch-low
+session: adopted process=kwin_x11 pid=59170 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+
+$ superbench/tools/device_bench.sh steammachine 2560x1440 ultra /tmp/sb-s4/hitch-ultra
+session: adopted process=kwin_x11 pid=59170 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+```
+
+Both `out.log`s wrote a valid CSV with no engine `ERROR:` lines (only the same benign
+`environment_set_ssr_roughness_quality` deprecation and "7 RIDs of type Texture were leaked"
+`WARNING:` lines seen in Task 4). Both files' meta confirm `build_id: c200703`.
+
+```
+$ python3 superbench/tools/zone_profile.py --max-hitch-ratio 3 /tmp/sb-s4/hitch-low/superbench_*.csv /tmp/sb-s4/hitch-ultra/superbench_*.csv
+FAIL: low into geometry: 3.5 ms is 3.1x the median (max 3.0x)
+FAIL: low into gi: 14.9 ms is 13.0x the median (max 3.0x)
+FAIL: low into volumetrics: 4.1 ms is 3.6x the median (max 3.0x)
+FAIL: low into particles: 35.6 ms is 31.1x the median (max 3.0x)
+FAIL: low into drawcalls: 15.5 ms is 13.6x the median (max 3.0x)
+FAIL: ultra into gi: 16.5 ms is 4.3x the median (max 3.0x)
+FAIL: ultra into particles: 47.8 ms is 12.5x the median (max 3.0x)
+FAIL: ultra into drawcalls: 23.6 ms is 6.2x the median (max 3.0x)
+display 2560x1440, build c200703
+zone         | low 2560x1440           | ultra 2560x1440         
+geometry     |    895.2 fps  gpu 0.84  |    290.9 fps  gpu 0.95  
+lights       |    430.1 fps  gpu 0.84  |    231.4 fps  gpu 0.96  
+gi           |    246.5 fps  gpu 0.96  |    147.7 fps  gpu 0.97  
+volumetrics  |    342.0 fps  gpu 0.94  |    154.7 fps  gpu 0.97  
+particles    |     64.9 fps  gpu 0.98  |     43.3 fps  gpu 0.98  
+drawcalls    |    243.8 fps  gpu 0.58  |    233.7 fps  gpu 0.75  
+hitches low 2560x1440: lap median 1.14 ms
+  into geometry          3.53 ms    3.1x
+  into lights            2.81 ms    2.5x
+  into gi               14.92 ms   13.0x
+  into volumetrics       4.12 ms    3.6x
+  into particles        35.62 ms   31.1x
+  into drawcalls        15.53 ms   13.6x
+  tail                   7.16 ms    6.3x
+hitches ultra 2560x1440: lap median 3.82 ms
+  into geometry          3.72 ms    1.0x
+  into lights            5.62 ms    1.5x
+  into gi               16.50 ms    4.3x
+  into volumetrics       6.71 ms    1.8x
+  into particles        47.84 ms   12.5x
+  into drawcalls        23.57 ms    6.2x
+  tail                   4.96 ms    1.3x
+$ echo "EXIT=$?"
+EXIT=1
+```
+
+Exit 1, and every `FAIL:` line is a hitch-ratio failure (`<preset> into <zone>: ... is
+<ratio>x the median (max 3.0x)`) — no `at low: ... fps < 10.0` (min-fps) or `is faster than`
+(monotonic) failures are present. Per the brief this is "Exit 1 with only a hitch failure" →
+STOP.
+
+**Worst offender at both presets: `into particles`** (`low`: 35.6 ms / 31.1×; `ultra`: 47.8 ms
+/ 12.5×), followed by `into drawcalls` and `into gi`. `into lights` at `low` (2.5×) is under
+the 3× threshold and not a failure. `tail` is excluded from the rule by `zone_profile.py`
+itself (it follows no switch) and is not in the FAIL list at either preset.
+
+**Mac "before" numbers (S3, for comparison, into particles):** low 82.5 ms / 7.2×, ultra
+115.5 ms / 10.5×. On this Steam Machine, `into particles` is *lower* in absolute cost at both
+presets (low: 35.6 ms vs 82.5 ms; ultra: 47.8 ms vs 115.5 ms) — the switch-cost cut did
+reduce the raw hitch. But the ratio to the lap median is *worse* at `low` (31.1× vs 7.2×) and
+also worse at `ultra` (12.5× vs 10.5×), because the Steam Machine's lap median frametime is
+far lower than the Mac's (faster hardware, lower denominator), so the same order of absolute
+hitch cost lands as a much larger multiple of it.
+
+Display restored to `3440x1440` after the runs:
+```
+$ ssh steammachine '~/superbench-run/set-mode.sh 3440x1440'
+rc=0
+$ ssh steammachine 'xrandr | grep "\*"'
+   3440x1440     59.97*+
+```
+
+**This STOPs Task 5.** No scene change was made. Per the operator's fallback, resolving this
+(excluding switch frames from the headline) is a contract change and needs its own plan —
+not in scope here.
+
 ### 1. MangoHud cross-check (avg within 1 %, p99 within 5 %)
 ### 2. Reproducibility (5 passes, per-zone CV < 2 %)
 ### 3. Zones do what they claim
