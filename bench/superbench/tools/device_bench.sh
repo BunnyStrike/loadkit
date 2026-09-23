@@ -15,6 +15,16 @@
 # - With --mangohud, MangoHud logs every frame with its HUD hidden (spec §8.4.1).
 # Prints rc=<harness exit code>, copies the run dir to <local-out-dir>, and exits
 # with that code.
+#
+# Wrapper exit codes (distinct from the harness's own CONTRACT.md exit codes
+# 0-5 -- these fire only when the harness either never ran or was aborted
+# before completing a lap, so there is no ambiguity with a harness rc):
+#   1  no graphical session found (session-env.sh)
+#   2  usage error (bad WxH/preset/--mangohud argument)
+#   3  set-mode.sh failed to apply the requested resolution
+#   6  --mangohud: the HUD-hiding xdotool keypress failed to send; the
+#      harness is killed rather than left to produce a result with the HUD
+#      still visible, which would silently violate spec §8.4.1
 set -uo pipefail
 HOST="${1:?usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]}"
 RES="${2:?}"
@@ -85,16 +95,30 @@ fi
 MANGOHUD_TOGGLE_KEY="F13"
 if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
 	export MANGOHUD=1 MANGOHUD_CONFIG="toggle_hud=${MANGOHUD_TOGGLE_KEY},autostart_log=1,log_interval=0,output_folder=${DIR}/mangohud"
-fi
-timeout 900 \
-	"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log" &
-HARNESS_PID=$!
-if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
+	# Backgrounded only on this path, so the HUD-hiding key can be sent mid-launch:
+	# launch, wait for the window, send the toggle, then wait for the harness to
+	# finish. If the keypress can't be sent, the harness would otherwise run its
+	# full lap with the HUD visible and still look like a normal pass -- a silent
+	# spec §8.4.1 violation. So fail loudly instead: kill the harness and exit
+	# with a distinct wrapper code (6; see the exit-code table above), matching
+	# how session-env.sh and set-mode.sh already fail loudly above.
+	timeout 900 \
+		"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log" &
+	HARNESS_PID=$!
 	sleep 5
-	xdotool key --clearmodifiers "${MANGOHUD_TOGGLE_KEY}" || echo "xdotool toggle_hud key send failed" >&2
+	if ! xdotool key --clearmodifiers "${MANGOHUD_TOGGLE_KEY}"; then
+		echo "xdotool toggle_hud key send failed" >&2
+		kill "${HARNESS_PID}" 2>/dev/null
+		wait "${HARNESS_PID}" 2>/dev/null
+		exit 6
+	fi
+	wait "${HARNESS_PID}"
+	RC=$?
+else
+	timeout 900 \
+		"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log"
+	RC=$?
 fi
-wait "${HARNESS_PID}"
-RC=$?
 echo "rc=${RC} $(grep '^superbench: ' "${DIR}/err.log" | tail -1)"
 exit "${RC}"
 REMOTE
