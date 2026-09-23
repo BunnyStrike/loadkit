@@ -40,11 +40,12 @@ func camera_attributes() -> CameraAttributes:
 func stats() -> Dictionary:
 	return {}
 
-## "<zone>/<node>" -> transform for everything the zone moves (determinism tests).
+## node name -> transform for everything the zone moves (determinism tests).
+## Only the active zone's snapshot is used, so cross-zone collisions are safe.
 func snapshot() -> Dictionary:
 	var out := {}
 	for m in _movers:
-		out["%s/%s" % [name, m.name]] = m.transform
+		out[String(m.name)] = m.transform
 	return out
 
 ## The shared baseline: procedural sky, filmic tonemap and sky ambient light.
