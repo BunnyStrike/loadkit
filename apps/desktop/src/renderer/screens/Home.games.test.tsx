@@ -51,6 +51,35 @@ function renderHome(props: Partial<Parameters<typeof Home>[0]> = {}, store = cre
 }
 
 describe('Home, games first', () => {
+  // On the Steam Machine the launch log was empty (games are started from Steam), so Home showed
+  // no games at all. Steam's own LastPlayed now counts.
+  it('leads with a game last played from Steam, with nothing in LoadKit’s own launch log', async () => {
+    const played = { ...LIBRARY[2], installed: { ...LIBRARY[2].installed, lastPlayedAt: MINUTES_AGO(90) } } as GameLibraryEntry;
+    win.loadkit = {
+      getGameLibrary: vi.fn(async () => [LIBRARY[0], LIBRARY[1], played]),
+      getGameRecents: vi.fn(async () => []),
+      benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
+    };
+    renderHome();
+    const hero = await screen.findByTestId('home-hero');
+    expect(within(hero).getByRole('heading', { name: 'Celeste' })).toBeInTheDocument();
+    expect(hero).toHaveTextContent(/Last played 1 h ago/);
+  });
+
+  it('takes the newer of LoadKit’s launch log and Steam’s LastPlayed for each game', async () => {
+    // Hades II: logged 2 h ago, but Steam saw it 10 min ago. Balatro: logged 1 h ago only.
+    const hades = { ...LIBRARY[0], installed: { ...LIBRARY[0].installed, lastPlayedAt: MINUTES_AGO(10) } } as GameLibraryEntry;
+    win.loadkit = {
+      getGameLibrary: vi.fn(async () => [hades, LIBRARY[1], LIBRARY[2]]),
+      getGameRecents: vi.fn(async () => [{ key: 'steam:2', at: MINUTES_AGO(60) }, { key: 'steam:1', at: MINUTES_AGO(120) }]),
+      benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
+    };
+    renderHome();
+    const hero = await screen.findByTestId('home-hero');
+    expect(within(hero).getByRole('heading', { name: 'Hades II' })).toBeInTheDocument();
+    expect(hero).toHaveTextContent(/Last played 10 min ago/);
+  });
+
   it('leads with the last game played and focuses Resume, so one press of A starts it', async () => {
     mockBridge();
     const { onLaunchGame } = renderHome();

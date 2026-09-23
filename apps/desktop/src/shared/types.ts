@@ -255,6 +255,10 @@ export interface InstalledGame {
   installDir: string;
   store: 'steam' | 'epic' | 'gog' | 'battlenet' | 'manual';
   libraryPath?: string;
+  /** When the store last saw this game played (ISO), from the store's own record: Steam's
+   *  appmanifest `LastPlayed`. Absent when the store doesn't say or it was never played. Home
+   *  merges it with LoadKit's own launch log, so games played from Steam count as recent too. */
+  lastPlayedAt?: string;
 }
 
 /** A game the user pointed us at directly (Task 1 of the manual add-a-game feature), rather than
