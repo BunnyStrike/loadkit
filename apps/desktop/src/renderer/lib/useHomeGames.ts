@@ -27,18 +27,29 @@ export function __resetHomeGamesCache(): void {
   cache = null;
 }
 
+/** Every installed game with a known last-played time, newest first. A time comes from LoadKit's
+ *  own launch log or from the store's record (Steam's LastPlayed, InstalledGame.lastPlayedAt),
+ *  whichever is newer: most players start games from Steam, and a Home that only counted
+ *  launches made inside LoadKit showed no games at all for them. */
 function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
-  const byKey = new Map(library.filter(isInstalledLibraryGame).map((e) => [libraryGameKey(e), e]));
-  return recents
-    .map((r) => ({ entry: byKey.get(r.key), at: r.at }))
-    .filter((r): r is RecentGame => r.entry !== undefined)
-    .slice(0, MAX_RECENT);
+  const logged = new Map(recents.map((r) => [r.key, r.at]));
+  const out: RecentGame[] = [];
+  for (const entry of library) {
+    if (!isInstalledLibraryGame(entry)) continue;
+    const times = [logged.get(libraryGameKey(entry)), entry.installed.lastPlayedAt]
+      .filter((t): t is string => typeof t === 'string' && !Number.isNaN(Date.parse(t)));
+    if (times.length === 0) continue;
+    const at = times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
+    out.push({ entry, at });
+  }
+  return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_RECENT);
 }
 
 /**
- * Installed games LoadKit has launched, newest first, for Home's "Continue playing" banner and
- * "Recently played" shelf: the game library (getGameLibrary) joined with the local launch log
- * (getGameRecents). A launched game that has since been uninstalled drops out.
+ * Installed games with a known last-played time, newest first, for Home's "Continue playing"
+ * banner and "Recently played" shelf: the game library (getGameLibrary, which carries Steam's own
+ * LastPlayed) joined with LoadKit's local launch log (getGameRecents). An uninstalled game drops
+ * out. A game played from Steam shows up after the next library scan (LIBRARY_MAX_AGE_MS).
  *
  * Window focus (a player coming back from a game) refreshes only the launch log, which is a
  * small local file, so the banner shows what was just played without rescanning every store.

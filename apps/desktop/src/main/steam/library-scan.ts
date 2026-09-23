@@ -69,15 +69,28 @@ export function parseLibraryFolders(text: string): string[] {
   return paths;
 }
 
-/** appid + name + installdir from an appmanifest_*.acf, or null if any is missing. */
-export function parseAppManifest(text: string): { appId: string; name: string; installdir: string } | null {
+/** Steam's `LastPlayed` (unix seconds, "0" when never played) as ISO, or undefined for anything
+ *  that isn't a plausible time: a malformed or future stamp must not make a game "recent". */
+function lastPlayedIso(raw: string | undefined, nowMs: number): string | undefined {
+  if (!raw || !/^\d+$/.test(raw)) return undefined;
+  const ms = Number(raw) * 1000;
+  if (ms <= 0 || ms > nowMs + 24 * 3600 * 1000) return undefined;
+  return new Date(ms).toISOString();
+}
+
+/** appid + name + installdir (and LastPlayed, when set) from an appmanifest_*.acf, or null if any
+ *  of the first three is missing. */
+export function parseAppManifest(text: string, nowMs: number = Date.now()): {
+  appId: string; name: string; installdir: string; lastPlayedAt?: string;
+} | null {
   const state = asNode(parseKeyValues(text).AppState);
   if (!state) return null;
   const appId = asString(state.appid);
   const name = asString(state.name);
   const installdir = asString(state.installdir);
   if (!appId || !name || !installdir) return null;
-  return { appId, name, installdir };
+  const lastPlayedAt = lastPlayedIso(asString(state.LastPlayed) ?? undefined, nowMs);
+  return { appId, name, installdir, ...(lastPlayedAt ? { lastPlayedAt } : {}) };
 }
 
 /** Enumerate installed Steam games across every library. Never throws — a library or a
@@ -121,6 +134,7 @@ export function scanInstalledGames(root: string, deps: ScanDeps): InstalledGame[
         installDir,
         store: 'steam',
         libraryPath,
+        ...(manifest.lastPlayedAt ? { lastPlayedAt: manifest.lastPlayedAt } : {}),
       });
     }
   }

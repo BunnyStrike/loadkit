@@ -27,6 +27,23 @@ describe('parseAppManifest', () => {
     });
   });
 
+  // Steam's own play history: most players start games from Steam, not LoadKit.
+  const acf = (lastPlayed?: string) => `"AppState"\n{\n\t"appid"\t\t"214490"\n\t"name"\t\t"Alien: Isolation"\n\t"installdir"\t\t"Alien Isolation"\n${lastPlayed === undefined ? '' : `\t"LastPlayed"\t\t"${lastPlayed}"\n`}}\n`;
+  const NOW = Date.parse('2026-09-23T12:00:00Z');
+
+  it('reads LastPlayed as an ISO time', () => {
+    expect(parseAppManifest(acf('1786135502'), NOW)?.lastPlayedAt).toBe(new Date(1786135502 * 1000).toISOString());
+  });
+
+  it.each([['absent', undefined], ['never played', '0'], ['malformed', 'soon'], ['in the future', String(NOW / 1000 + 7 * 86400)]])(
+    'leaves lastPlayedAt out when LastPlayed is %s',
+    (_label, raw) => {
+      const m = parseAppManifest(acf(raw), NOW);
+      expect(m).not.toBeNull();
+      expect(m).not.toHaveProperty('lastPlayedAt');
+    },
+  );
+
   it('returns null when a required field is missing', () => {
     expect(parseAppManifest(fixture('appmanifest_broken.acf'))).toBeNull();
   });
