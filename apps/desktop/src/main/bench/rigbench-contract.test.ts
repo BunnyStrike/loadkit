@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, accessSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildLadderYaml } from './ladder';
-import { buildGamerunArgs, FLAG_LADDER } from './rigbench-argv';
+import { buildGamerunArgs, buildRunArgv, FLAG_LADDER } from './rigbench-argv';
 
 // THE GUARD THAT WAS MISSING.
 //
@@ -128,6 +128,18 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     expect(stderr).not.toMatch(/flag provided but not defined/);
     expect(stderr).not.toMatch(/is required/);
     expect(r.status, `rigbench refused the argv:\n${stderr}`).not.toBe(2);
+  });
+
+  // The warm-up's argv carries --passes, which the measured one doesn't: it must clear the same
+  // gates, or every warm-up would exit 2 and every run would be measured cold.
+  it('parses the warm-up argv too, --passes included', () => {
+    const warm = buildRunArgv({
+      recipeId: PROBE_RECIPE_ID, recipesDir: join(dir, 'recipes'), ladderPath: join(dir, 'ladder.yaml'), benchRootDir: dir,
+    }).warmup.buildArgs(join(dir, 'warm-status.json'));
+    const r = run([...warm, '--device', 'contract-probe-device', '--platform', 'contract-probe-platform']);
+    expect(r.stderr ?? '').not.toMatch(/flag provided but not defined/);
+    expect(r.status, `rigbench refused the warm-up argv:\n${r.stderr ?? ''}`).not.toBe(2);
+    expect(`${r.stdout ?? ''}${r.stderr ?? ''}`).toMatch(/must declare platform process_name/);
   });
 
   it('reaches the standalone executor — i.e. it got past --ladder, the ladder/game match and the session gate', () => {
