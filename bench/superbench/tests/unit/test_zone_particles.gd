@@ -14,6 +14,9 @@ func run(t) -> void:
 	t.ok(st["fixed_seed"], "every emitter uses a fixed seed")
 	t.eq(st["particles"], Zone.EMITTERS * Zone.AMOUNT, "particle budget as specified")
 	t.ok(st["additive"], "additive, unshaded billboards (stacked transparency)")
+	for c in z.get_children():
+		if c is GPUParticles3D:
+			c.emitting = false
 	z.activated()
 	var emitting := true
 	for c in z.get_children():
