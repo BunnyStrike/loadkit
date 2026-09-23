@@ -14,10 +14,17 @@ import (
 func canonicalPayload() Payload {
 	low := 47.5
 	rig := 123.4
+	sbLow := 70.1
+	share := 0.61
 	return Payload{
 		Profile: Profile{
 			Aggregates: map[string]Aggregate{
 				"metro-exodus": {FPSAvg: 62.34, FPS1PctLow: &low, BundleHashes: []string{"h1", "h2", "h3"}, Valid: true},
+				"superbench": {FPSAvg: 88.2, FPS1PctLow: &sbLow, BundleHashes: []string{"s1", "s2", "s3"}, Valid: true,
+					Zones: []Zone{
+						{ID: "geometry", Name: "Geometry", Frames: 1500, AvgFPS: 91.3, Low1PctFPS: 70.1, P99FrametimeMs: 14.2, GPUShare: &share},
+						{ID: "drawcalls", Name: "Draw calls", Frames: 1200, AvgFPS: 80.4, Low1PctFPS: 61.0, P99FrametimeMs: 16.9, GPUShare: nil},
+					}},
 			},
 			RigIndex: &rig,
 		},
@@ -29,6 +36,10 @@ func canonicalPayload() Payload {
 			RunID: "run-1", Workload: "metro-exodus", BundleHash: "h1", SteamBuildID: "4940658",
 			CaptureTool: "metro-exodus", CaptureSource: "benchmark", Scene: "12_valley_benchmark",
 			Settings: Settings{Resolution: "1080p", Preset: "Extreme", Upscaling: "none"},
+		}, {
+			RunID: "run-sb-1", Workload: "superbench", BundleHash: "s1", SteamBuildID: "9f3c2a1",
+			CaptureTool: "superbench/9f3c2a1", CaptureSource: "benchmark", Scene: "benchmark",
+			Settings: Settings{Resolution: "1440p", Preset: "high", Upscaling: "none"},
 		}},
 	}
 }

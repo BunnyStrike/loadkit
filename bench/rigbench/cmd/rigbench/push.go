@@ -35,6 +35,7 @@ import (
 	"github.com/bunnystrike/rigbench/internal/bundle"
 	"github.com/bunnystrike/rigbench/internal/couchrig"
 	"github.com/bunnystrike/rigbench/internal/device"
+	"github.com/bunnystrike/rigbench/internal/gamerecipe"
 	"github.com/bunnystrike/rigbench/internal/plan"
 	"github.com/bunnystrike/rigbench/internal/platform"
 	"github.com/bunnystrike/rigbench/internal/profile"
@@ -67,6 +68,7 @@ func runPush(args []string) {
 	// index is derived and rebuildable, this is not. Same convention as
 	// `rigbench score`.
 	quarantineDir := fs.String("quarantine", "", "directory of bundle-exclusion entries (default: quarantine.d beside --store)")
+	recipeDir := fs.String("recipes", "recipes/games", "game recipe dir (superbench validated_builds gate)")
 	_ = fs.Parse(args)
 
 	if *url == "" && !*dryRun {
@@ -209,6 +211,17 @@ func runPush(args []string) {
 		}
 	}
 
+	// Recipes load lazily, only when a superbench row is actually present, so
+	// pushing other titles never depends on the recipe directory existing.
+	var recipes map[string]gamerecipe.GameRecipe
+	var recipesErr error
+	loadRecipes := func() (map[string]gamerecipe.GameRecipe, error) {
+		if recipes == nil && recipesErr == nil {
+			recipes, recipesErr = gamerecipe.Load(*recipeDir)
+		}
+		return recipes, recipesErr
+	}
+
 	var pushed, skipped int
 	for _, wl := range workloads {
 		// wl.Filter() is the zero Filter for a bare --workloads entry (no
@@ -261,6 +274,13 @@ func runPush(args []string) {
 		}
 		m := rep.Manifest // representative settings/run_id/bundle_hash for the workload - non-quarantined, see pushAggregate
 
+		nonQuarantined := filterQuarantined(rows, q)
+		if err := gateSuperbenchRows(nonQuarantined, loadRecipes); err != nil {
+			warn("skip %s: %v", wl.ID, err)
+			skipped++
+			continue
+		}
+
 		res, resOK := couchrig.NormalizeResolution(m.Settings["resolution"])
 		if !resOK {
 			warn("skip %s: resolution %q has no couchrig tier (1080p/1440p/4k) - won't mislabel it", wl.ID, m.Settings["resolution"])
@@ -312,6 +332,7 @@ func runPush(args []string) {
 		}
 		payload.Profile.Aggregates[wl.ID] = couchrig.Aggregate{
 			FPSAvg: agg.FPSAvg, FPS1PctLow: low, BundleHashes: agg.BundleHashes, Valid: agg.Valid,
+			Zones: aggregateZones(nonQuarantined),
 		}
 		payload.Manifests = append(payload.Manifests, couchrig.Manifest{
 			RunID: m.RunID, Workload: wl.ID, BundleHash: m.Settings["bundle_hash"], // fallback below
