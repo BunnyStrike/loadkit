@@ -16,13 +16,23 @@
 # Prints rc=<harness exit code>, copies the run dir to <local-out-dir>, and exits
 # with that code.
 #
-# Wrapper exit codes (distinct from the harness's own CONTRACT.md exit codes
-# 0-5 -- these fire only when the harness either never ran or was aborted
-# before completing a lap, so there is no ambiguity with a harness rc):
-#   1  no graphical session found (session-env.sh)
-#   2  usage error (bad WxH/preset/--mangohud argument)
-#   3  set-mode.sh failed to apply the requested resolution
-#   6  --mangohud: the HUD-hiding xdotool keypress failed to send; the
+# Wrapper exit codes. These fire only when the harness either never ran or
+# was aborted before completing a lap -- no result file, no "rc=" line from
+# a finished harness run -- so context always disambiguates them from a
+# harness exit. The harness's own CONTRACT.md exit codes run 0-7, not 0-5,
+# and codes 1-3 below do collide numerically with harness codes 1-3; that's
+# pre-existing and left as is (renumbering would just move the same
+# disambiguate-by-context requirement onto different numbers). Code 10 is
+# chosen outside 0-7 so it can never be mistaken for a harness code:
+#   1  no graphical session found (session-env.sh) -- numerically collides
+#      with harness 1, "Unexpected internal error"
+#   2  usage error (bad WxH/preset/--mangohud argument) -- numerically
+#      collides with harness 2, "Config invalid (missing/unknown key,
+#      malformed value)"
+#   3  set-mode.sh failed to apply the requested resolution -- numerically
+#      collides with harness 3, "Resolution not applied (applied ≠
+#      requested)"
+#   10 --mangohud: the HUD-hiding xdotool keypress failed to send; the
 #      harness is killed rather than left to produce a result with the HUD
 #      still visible, which would silently violate spec §8.4.1
 set -uo pipefail
@@ -100,7 +110,7 @@ if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
 	# finish. If the keypress can't be sent, the harness would otherwise run its
 	# full lap with the HUD visible and still look like a normal pass -- a silent
 	# spec §8.4.1 violation. So fail loudly instead: kill the harness and exit
-	# with a distinct wrapper code (6; see the exit-code table above), matching
+	# with a distinct wrapper code (10; see the exit-code table above), matching
 	# how session-env.sh and set-mode.sh already fail loudly above.
 	timeout 900 \
 		"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log" &
@@ -110,7 +120,7 @@ if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
 		echo "xdotool toggle_hud key send failed" >&2
 		kill "${HARNESS_PID}" 2>/dev/null
 		wait "${HARNESS_PID}" 2>/dev/null
-		exit 6
+		exit 10
 	fi
 	wait "${HARNESS_PID}"
 	RC=$?
