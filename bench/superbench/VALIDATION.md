@@ -382,29 +382,98 @@ Exit 0, every zone `ok` at both presets — switch cost stays confined to the tr
 frames it was measured in; none of it leaks into the first 30 frames of the zone that
 follows.
 
-**Sealed headline figures.** New rigbench (built locally, not yet installed anywhere as the
-new released version — the device copy at `~/superbench-run/rigbench` was updated for this
-task; `~/superbench` and the deployed `c200703` build are untouched) re-sealed both of Task
-5's result files:
+**Sealed headline figures.** rigbench commit `f578b5482` (`feat(rigbench): superbench headline
+= zone frames only...`) was built locally and used to re-seal both of Task 5's result files.
+This is also the exact commit `scp`'d to the device's `~/superbench-run/rigbench` (Step 4
+above) — `rigbench version` itself only ever prints a bare `rigbench 0.1.0 (<os>/<arch>)`
+(the Makefile's `LDFLAGS := -s -w` embeds no git commit), so the commit id is recorded here
+instead: `git rev-parse HEAD` = `f578b5482a65d7b3c981355134c0a91eb42cea28` at build time,
+with no changes to `rigbench/internal/capture/superbench.go` or `rigbench/cmd/rigbench/import.go`
+since that commit (only test/doc files were touched afterward), so this binary's import/headline
+behavior is exactly commit `f578b5482`'s. `~/superbench` and the deployed `c200703` build are
+untouched — only rigbench moved.
 
 ```
+$ W=$(mktemp -d)
 $ (cd rigbench && go build -o /tmp/rigbench ./cmd/rigbench)
-$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-low/superbench_*.csv   --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite"
-$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-ultra/superbench_*.csv --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite"
+$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-low/superbench_*.csv   --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite" 2>&1
+imported: superbench pass 1 (import-steam-machine-steamos-3.8.27-superbench-p1-251f9840d581)
+  ...
+  frames:          24448 valid, 0 corrupt
+  duration:        65.99s
+  fps_avg:         370.483
+  fps_1pct_low:    63.598
+  fps_0.1pct_low:  63.163
+  ...
+  MULTI-REGIME:    this capture mixes 2 distinct performance regimes (e.g. menu + gameplay + a capped cutscene); fps_avg averages them and is not a clean hardware number - re-capture a tighter window
+  bundle_hash:     192891242bbc109663b888445725f3f08b7265d0a62b962f7dad01361747e14e
+rc=0
+
+$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-ultra/superbench_*.csv --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite" 2>&1
+imported: superbench pass 1 (import-steam-machine-steamos-3.8.27-superbench-p1-e6d7444e2118)
+  ...
+  frames:          12117 valid, 0 corrupt
+  duration:        65.98s
+  fps_avg:         183.642
+  fps_1pct_low:    42.278
+  fps_0.1pct_low:  42.077
+  ...
+  MULTI-REGIME:    this capture mixes 2 distinct performance regimes (e.g. menu + gameplay + a capped cutscene); fps_avg averages them and is not a clean hardware number - re-capture a tighter window
+  bundle_hash:     ee0782c920f02af09467e845623c4db7614382b5b8ecc152ade806849a699197
+rc=0
 ```
 
-Each sealed `metrics.json`'s `frame_count` equals the sum of its `zones[].frames` (confirmed
-by direct inspection, not assumed) — the headline now covers exactly the zone frames, no
-more and no fewer:
+Corrected from fix round 1: the only import-time output on stderr, for either file, is the
+informational `MULTI-REGIME:` line above (an artifact of the multi-zone content, already seen
+in earlier tasks) — there is no `rigbench import: WARNING -` line at all (the renderer matched
+`forward_plus/vulkan`, so `sb.Warnings` is empty). The renderer-deprecation/Texture-RID-leaked
+`WARNING:` lines referenced in an earlier draft of this section belong to the harness's own
+engine log from the ORIGINAL device run (Task 5's `err.log`, already recorded above under
+"Ran both laps..."), not to this `rigbench import` step, which reads the already-written CSV
+and produces none of its own.
+
+Inspected each sealed `metrics.json` directly, rather than trusting the `import` summary's
+stdout alone:
+
+```
+$ python3 -c "
+import json
+m = json.load(open('$W/b/import-steam-machine-steamos-3.8.27-superbench-p1-251f9840d581/metrics.json'))
+zone_frames = sum(z['frames'] for z in m['zones'])
+print('frame_count:', m['frame_count'], 'zone_frames_sum:', zone_frames, 'match:', m['frame_count']==zone_frames)
+print('fps_avg:', m.get('fps_avg')); print('fps_1pct_low:', m.get('fps_1pct_low'))
+print('duration_ms:', m.get('duration_ms')); print('frame_cap_hz present:', 'frame_cap_hz' in m)
+"
+frame_count: 24448 zone_frames_sum: 24448 match: True
+fps_avg: 370.48334013037817
+fps_1pct_low: 63.59767899749202
+duration_ms: 65989.47199999982
+frame_cap_hz present: False
+# (same command against the ultra bundle's metrics.json)
+frame_count: 12117 zone_frames_sum: 12117 match: True
+fps_avg: 183.64208401832263
+fps_1pct_low: 42.278452175383606
+duration_ms: 65981.60799999983
+frame_cap_hz present: False
+```
+
+`frame_count` equals the sum of `zones[].frames` for both bundles — the headline now covers
+exactly the zone frames, no more and no fewer:
 
 | preset | frame_count | sum(zones.frames) | match | fps_avg | fps_1pct_low |
 |---|---|---|---|---|---|
 | low (2560x1440) | 24448 | 24448 | yes | 370.483 | 63.598 |
 | ultra (2560x1440) | 12117 | 12117 | yes | 183.642 | 42.278 |
 
-Both sealed bundles also carry no `frame_cap_hz` (consistent with §8.4 check 4) and the same
-two benign warnings already accepted in Tasks 4/5 (renderer/leak deprecation
-`WARNING:` lines) — no engine `ERROR:` lines, and no new import-time errors.
+Neither sealed bundle carries a `frame_cap_hz` (consistent with §8.4 check 4), and neither
+import produced an engine `ERROR:` line or an import-time error.
+
+**Note on `duration_ms`:** each sealed `metrics.json`'s `duration_ms` (~65.99s / ~65.98s
+above) is now the ZONE-ONLY elapsed time — the sum of the kept frames' frametimes, per
+`HeadlineTrace`'s re-accumulated `TimeMs` — not the full measured lap. The result files'
+own meta `measured_ms` (the full lap, transitions included) is ~76.5s for both
+(`76500.412`/`76499.797`); the ~10.5s difference is the six transitions' combined duration,
+now excluded from the headline exactly as intended.
 
 **Verdict: switch cost confined to transitions; headline excludes them.** The 3×-median hitch
 failures recorded in Task 5 above remain a true fact about the transition frames — they are

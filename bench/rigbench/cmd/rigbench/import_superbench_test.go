@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -89,6 +90,27 @@ func TestDoImportSuperbenchSealsZones(t *testing.T) {
 	}
 	if mt.FrameCount != zoneFrames {
 		t.Errorf("headline frame_count = %d, want %d (zone frames only; transitions excluded)", mt.FrameCount, zoneFrames)
+	}
+	// Fix round 1 (Important finding): the frame-count checks above pass even
+	// if HeadlineTrace silently corrupted the underlying frame data (as long
+	// as the COUNT of kept frames is right), because zones are computed from
+	// sb.Trace - the same backing array an in-place mutant could have
+	// clobbered. Comparing each zone's own AvgFPS against the fixture's own
+	// zone_summary (the harness's readback, already reconciled by
+	// ParseSuperbench) catches that: a corrupted frame changes the recomputed
+	// average, not just the count.
+	summaryByID := make(map[string]float64, len(run.Meta.ZoneSummary))
+	for _, s := range run.Meta.ZoneSummary {
+		summaryByID[s.ID] = s.AvgFPS
+	}
+	for _, z := range mt.Zones {
+		want, ok := summaryByID[z.ID]
+		if !ok {
+			t.Fatalf("metrics zone %q has no matching fixture zone_summary entry", z.ID)
+		}
+		if diff := math.Abs(z.AvgFPS-want) / want; diff > 0.005 {
+			t.Errorf("zone %s AvgFPS = %.3f, want %.3f from the fixture's zone_summary (within 0.5%%)", z.ID, z.AvgFPS, want)
+		}
 	}
 	sealed, err := os.ReadFile(filepath.Join(o.BundleRoot, m.RunID, "metrics.json"))
 	if err != nil {

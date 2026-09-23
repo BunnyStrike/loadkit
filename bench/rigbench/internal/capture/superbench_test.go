@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -319,6 +320,34 @@ func TestSuperbenchHeadlineTraceExcludesTransitions(t *testing.T) {
 	}
 	if h.Source != run.Trace.Source || len(run.Trace.Frames) != 10 {
 		t.Errorf("source %q / full trace %d frames: HeadlineTrace must not alter the run", h.Source, len(run.Trace.Frames))
+	}
+}
+
+// TestSuperbenchHeadlineTraceDoesNotMutateTheRealFixture is a stronger guard
+// than TestSuperbenchHeadlineTraceExcludesTransitions: that test's synthetic
+// frametimes are uniform (10ms every row), so a mutant that filters IN PLACE
+// (e.g. out.Frames = r.Trace.Frames[:0] then append - reusing the same
+// backing array and overwriting it as it goes) still produces the "right"
+// counts and TimeMs values by coincidence, even though it has silently
+// corrupted run.Trace.Frames for every caller that reads it afterwards (e.g.
+// doImport's zone computation, which reads sb.Trace right after this runs).
+// The real fixture's frametimes are NOT uniform, so any element-level
+// corruption of the original backing array is caught by a full structural
+// comparison (reflect.DeepEqual) of a frames snapshot taken before
+// HeadlineTrace() runs against the same field read back after.
+func TestSuperbenchHeadlineTraceDoesNotMutateTheRealFixture(t *testing.T) {
+	run, err := ParseSuperbench(bytes.NewReader(realSuperbenchFixture(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := make([]Frame, len(run.Trace.Frames))
+	copy(before, run.Trace.Frames)
+	if len(before) == 0 {
+		t.Fatal("real fixture has no frames to compare")
+	}
+	_ = run.HeadlineTrace()
+	if !reflect.DeepEqual(before, run.Trace.Frames) {
+		t.Fatal("HeadlineTrace() mutated run.Trace.Frames - the raw, sealed trace must be left untouched")
 	}
 }
 

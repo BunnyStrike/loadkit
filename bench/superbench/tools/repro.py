@@ -7,8 +7,13 @@ with a coefficient of variation (sample stdev / mean) below --max-cv (default 2 
 Usage: repro.py [--max-cv 0.02] <result.csv>...   (at least 3 files)
 
 Per-zone avg_fps is each file's zone_summary: the harness's own figure, which
-rigbench reconciles against the rows. The headline (all measured frames) is
-printed for the record but is not gated.
+rigbench reconciles against the rows. The headline is printed for the record
+but is not gated; it is ZONE FRAMES ONLY (S4 operator decision, 2026-09-23):
+transition frames carry each zone switch's one-off cost and are excluded, to
+match rigbench's own headline (capture.SuperbenchRun.HeadlineTrace). It is
+derived from zone_summary alone (sum of zone frames, over sum of each zone's
+own frames/avg_fps time), not from frame_count/measured_ms, which still spans
+the whole lap including transitions.
 """
 import argparse
 import json
@@ -21,6 +26,17 @@ META_PREFIX = "# superbench-meta: "
 def read_meta(path):
     with open(path, newline="") as f:
         return json.loads(f.readline()[len(META_PREFIX):])
+
+
+def zone_headline_fps(meta):
+    """The headline, zone frames only (S4, 2026-09-23): transitions excluded,
+    matching rigbench's capture.SuperbenchRun.HeadlineTrace. Derived from
+    zone_summary alone - sum of each zone's frames, over the sum of each
+    zone's own elapsed time (frames / avg_fps) - never from frame_count /
+    measured_ms, which still spans transitions."""
+    total_frames = sum(s["frames"] for s in meta["zone_summary"])
+    total_seconds = sum(s["frames"] / s["avg_fps"] for s in meta["zone_summary"])
+    return total_frames / total_seconds
 
 
 def main():
@@ -42,7 +58,7 @@ def main():
     series = []
     for z in metas[0]["zones"]:
         series.append((z["id"], [next(s["avg_fps"] for s in m["zone_summary"] if s["id"] == z["id"]) for m in metas]))
-    series.append(("headline", [1000.0 * m["frame_count"] / m["measured_ms"] for m in metas]))
+    series.append(("headline", [zone_headline_fps(m) for m in metas]))
     failures = []
     for zid, fps in series:
         mean = statistics.mean(fps)
