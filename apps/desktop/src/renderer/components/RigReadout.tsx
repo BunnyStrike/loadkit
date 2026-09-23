@@ -86,7 +86,7 @@ export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onR
         <div className="flex flex-col gap-3">
           <p className="flex items-start gap-2.5 rounded-sm2 bg-accent-soft px-3 py-2.5 text-[0.82em] leading-snug text-fg-2">
             <Gauge className="mt-px shrink-0 text-accent" />
-            <span><span className="font-semibold text-accent">Benchmark ready.</span> LoadKit has a verified benchmark route for this game.</span>
+            <span><span className="font-semibold text-accent">Benchmark ready.</span> LoadKit has a benchmark for this game. It checks this rig before anything runs.</span>
           </p>
           <RunButton onPress={onRunBenchmark} />
         </div>

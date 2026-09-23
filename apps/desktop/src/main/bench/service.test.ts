@@ -798,3 +798,22 @@ describe('createBenchmarkService > check', () => {
     expect(await createBenchmarkService(baseDeps({ checkPermitted: () => false })).check('alien-isolation')).toEqual({ status: 'not-permitted' });
   });
 });
+
+// Review finding: run.ts writes its intent only after the runner is ready, so the reattach()
+// gate alone let a second press during the runner download start a second rigbench.
+describe('createBenchmarkService > one start at a time', () => {
+  it('answers in-progress to a start or check while another start is still going', async () => {
+    let release!: (v: { ok: true; path: string }) => void;
+    const deps = baseDeps({ ensureRunner: vi.fn(() => new Promise<{ ok: true; path: string }>((r) => { release = r; })) });
+    const svc = createBenchmarkService(deps);
+    const first = svc.start('alien-isolation');
+    await vi.waitFor(() => expect(deps.ensureRunner).toHaveBeenCalledOnce());
+    expect(await svc.start('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'in-progress' });
+    release({ ok: true, path: '/bin/rigbench' });
+    expect((await first).status).toBe('ran');
+    expect(deps.runBenchmark).toHaveBeenCalledOnce();
+    // ...and it lets go afterwards, refusal or not.
+    expect((await svc.check('alien-isolation')).status).toBe('ready');
+  });
+});

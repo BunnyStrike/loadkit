@@ -25,6 +25,8 @@ describe('timelineFrom', () => {
     const rows = timelineFrom(outcome);
     expect(rows.map((r) => r.label)).toEqual(['LoadKit closed', 'Pass 1 measured', 'Pass 2 not kept', 'LoadKit reopened']);
     expect(rows[1]).toMatchObject({ tone: 'ok', detail: 'Captured and sealed · a3f9e1b2…' });
+    // The window closed before the warm-up; the first event is the measured run's, not that moment.
+    expect(rows[0].at).toBeNull();
     expect(rows[2].tone).toBe('bad');
   });
 

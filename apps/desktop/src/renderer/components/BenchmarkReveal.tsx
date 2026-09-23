@@ -10,9 +10,6 @@ import { PlayGlyph, PressPlayButton } from './PressPlaySheet';
 export const REVEAL_DONE_KEY = 'press-play::reveal::done';
 export const REVEAL_AGAIN_KEY = 'press-play::reveal::again';
 
-/** Below this many sealed passes a run isn't authoritative (Benchmark.tsx's same rule). */
-const AUTHORITATIVE_PASS_COUNT = 3;
-
 function Timeline({ rows }: { rows: TimelineRow[] }) {
   const dot = { ok: 'bg-great', bad: 'bg-rough', info: 'bg-muted' };
   return (
@@ -75,7 +72,6 @@ export function BenchmarkReveal({ reveal, onDone, onRunAgain }: {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  const passes = outcome.kind === 'success' ? outcome.bundles.length : 0;
   const again = <PressPlayButton primary={!head.ok} focusKey={REVEAL_AGAIN_KEY} onPress={onRunAgain}>
     {head.ok ? 'Run again' : <><PlayGlyph />Try again</>}
   </PressPlayButton>;
@@ -91,11 +87,6 @@ export function BenchmarkReveal({ reveal, onDone, onRunAgain }: {
         <div className="mx-auto grid w-full max-w-[72rem] gap-6 px-5 pb-10 lg:grid-cols-[minmax(0,1fr)_26em] lg:gap-10">
           <div className="flex min-w-0 flex-col gap-4">
             {outcome.kind === 'success' ? <RigReadout gameSlug={reveal.gameSlug} /> : <NoResult outcome={outcome} />}
-            {outcome.kind === 'success' && passes < AUTHORITATIVE_PASS_COUNT ? (
-              <p className="text-[0.85em] text-playable">
-                {passes === 1 ? 'One measured pass' : `${passes} measured passes`}: fewer than {AUTHORITATIVE_PASS_COUNT}, so this isn’t authoritative yet.
-              </p>
-            ) : null}
             {outcome.kind === 'success' && reveal.unverified ? (
               <p className="text-[0.85em] text-playable">Measured on a game build LoadKit couldn’t confirm against the verified one.</p>
             ) : null}

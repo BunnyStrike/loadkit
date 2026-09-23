@@ -61,7 +61,9 @@ export function shortHash(hash: string): string {
  */
 export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   const events: StatusEvent[] = outcome.kind === 'success' || outcome.kind === 'failed' ? outcome.events : [];
-  const rows: TimelineRow[] = [{ at: events[0] ? clock(events[0].at) : null, label: 'LoadKit closed', detail: 'Nothing of LoadKit’s on screen during the run', tone: 'info' }];
+  // No time on this row: the window closes before the discarded warm-up, and these events are
+  // the measured run's, which starts minutes later. LoadKit has no clock reading for it.
+  const rows: TimelineRow[] = [{ at: null, label: 'LoadKit closed', detail: 'Nothing of LoadKit’s on screen during the run', tone: 'info' }];
 
   // Split the events into passes at each pass_started.
   const passes: StatusEvent[][] = [];

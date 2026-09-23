@@ -125,8 +125,12 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
+  // Once only: a held A (key repeat) or a double click can press Start again before the
+  // 'starting' render removes the button.
+  const started = useRef(false);
   function start() {
-    if (!api) return;
+    if (!api || started.current) return;
+    started.current = true;
     setPhase({ kind: 'starting' });
     // A measured run destroys this window before start() resolves (Invariant P); its answer is
     // collected by the recreated window through takeReveal. Only an early end lands here.
@@ -137,6 +141,7 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
       } else if (r.status === 'refused') setPhase({ kind: 'refused', reason: r.reason, detail: r.detail });
       else setPhase({ kind: 'blocked', message: blockedMessage(r.status) });
     }).catch(() => setPhase({ kind: 'blocked', message: 'Something went wrong starting the benchmark.' }));
+    // The sheet now shows only OK, so there's no way back to Start from here; nothing to reset.
   }
 
   return (

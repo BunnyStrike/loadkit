@@ -57,4 +57,19 @@ describe('createRevealSlot', () => {
     await old.promise;
     expect(await slot.take()).toMatchObject({ gameSlug: 'elden-ring' });
   });
+
+  // Review finding: a second press answered "in progress" used to clear the slot, and the
+  // running benchmark came back to Home instead of its result.
+  it('a start that does not run never displaces the run already tracked', async () => {
+    const slot = createRevealSlot();
+    const running = deferred<BenchmarkStartResult>();
+    slot.track('elden-ring', 'Elden Ring', running.promise);
+    const second = Promise.resolve<BenchmarkStartResult>({ status: 'in-progress' });
+    slot.track('elden-ring', 'Elden Ring', second);
+    await second;
+    await Promise.resolve();
+    const taken = slot.take();
+    running.resolve(ran);
+    expect(await taken).toMatchObject({ gameSlug: 'elden-ring', outcome });
+  });
 });

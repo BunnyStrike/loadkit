@@ -13,7 +13,8 @@ import type { BenchmarkReveal, BenchmarkStartResult } from '../../shared/bench-t
  * the sealed bundles the readout reads.
  */
 export interface RevealSlot {
-  /** Record a start() for `gameSlug` that is about to run. Replaces anything recorded before. */
+  /** Record a start() for `gameSlug` that is about to run. It replaces what was recorded before
+   *  only if it turns out to run. */
   track(gameSlug: string, gameName: string, run: Promise<BenchmarkStartResult>): void;
   /** The tracked run's outcome, once: later calls return null. Waits for the run when it has not
    *  finished yet (the recreated window can ask before the status file has been read). null when
@@ -26,10 +27,12 @@ export function createRevealSlot(): RevealSlot {
   return {
     track(gameSlug, gameName, run) {
       const entry = { gameSlug, gameName, run };
+      const previous = pending;
       pending = entry;
       // A start that didn't run was answered in the window that asked (it still exists), so
-      // there is nothing to reveal later. Drop it as soon as that is known.
-      const drop = () => { if (pending === entry) pending = null; };
+      // there is nothing to reveal for it. Put back what it displaced: a second press answered
+      // "in progress" must never cost the running benchmark its reveal (review finding).
+      const drop = () => { if (pending === entry) pending = previous; };
       run.then((r) => { if (r.status !== 'ran') drop(); }, drop);
     },
     async take() {

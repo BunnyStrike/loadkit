@@ -125,6 +125,15 @@ describe('PressPlaySheet', () => {
     expect(underneath).not.toHaveBeenCalled();
   });
 
+  it('starts once, however many times Start is pressed', async () => {
+    const api = mockApi();
+    sheet();
+    const btn = await screen.findByRole('button', { name: /start benchmark/i });
+    fireEvent.click(btn);
+    fireEvent.click(btn);
+    expect(api.start).toHaveBeenCalledOnce();
+  });
+
   it('ignores B / Escape while handing over', async () => {
     mockApi();
     const onClose = vi.fn();
@@ -174,11 +183,13 @@ describe('PressPlayLayer', () => {
     expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeInTheDocument();
   });
 
-  it('says when a result stands on fewer than three passes', async () => {
+  // The pass-count caveat is the readout card's own, from the same bundles the numbers come
+  // from; the reveal adds only what the card can't know.
+  it('says when the build was not confirmed, and leaves pass counts to the readout', async () => {
     mockApi({ takeReveal: async () => ({ gameSlug: 'elden-ring', gameName: 'Elden Ring', outcome: { ...success, bundles: [success.bundles[0]] }, unverified: true }) });
     render(<Provider store={createStore()}><PressPlayLayer /></Provider>);
-    expect(await screen.findByText(/One measured pass: fewer than 3/)).toBeInTheDocument();
-    expect(screen.getByText(/couldn’t confirm against the verified one/)).toBeInTheDocument();
+    expect(await screen.findByText(/couldn’t confirm against the verified one/)).toBeInTheDocument();
+    expect(screen.queryByText(/fewer than 3/)).toBeNull();
   });
 
   it('renders nothing when there is nothing to reveal or confirm', async () => {
