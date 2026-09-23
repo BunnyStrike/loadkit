@@ -38,7 +38,14 @@ fi
 
 RUN="superbench-work/run-$(date -u +%Y%m%dT%H%M%SZ)-${RES}-${PRESET}"
 
-ssh "${HOST}" bash -s -- "${RES}" "${PRESET}" "${RUN}" "${MANGOHUD_FLAG}" <<'REMOTE'
+# ssh also drops a trailing empty argv element when it re-joins argv into the
+# command string it sends the remote shell, so an empty MANGOHUD_FLAG (the
+# common case: --mangohud omitted) makes the remote side see only 3 args and
+# fail on `${4}` under `set -u`. Send a non-empty sentinel instead; the remote
+# side only ever compares it against the literal `--mangohud`.
+MANGOHUD_ARG="${MANGOHUD_FLAG:-none}"
+
+ssh "${HOST}" bash -s -- "${RES}" "${PRESET}" "${RUN}" "${MANGOHUD_ARG}" <<'REMOTE'
 set -u
 RES="$1"; PRESET="$2"; DIR="${HOME}/$3"; MANGOHUD_FLAG="$4"
 mkdir -p "${DIR}/mangohud"
