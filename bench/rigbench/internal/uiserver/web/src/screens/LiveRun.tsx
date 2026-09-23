@@ -71,7 +71,7 @@ export function LiveRun({ runID }: { runID: string }) {
         <code>{status.run_id}</code>
         <span className="rounded border border-line px-2 py-0.5">{status.phase}</span>
         {status.terminal && (
-          <span className={status.ok ? 'text-info' : 'text-accent'}>
+          <span className={status.ok ? 'text-success' : 'text-danger'}>
             {status.ok ? 'completed' : 'failed'}
           </span>
         )}
