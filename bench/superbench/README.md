@@ -34,7 +34,12 @@ presets scale render quality only — content is identical across presets (spec 
   every zone's frame twice per preset and requires byte-identical PNGs, with one exception —
   the `gi` zone (SDFGI) allows a max channel difference of 2/255 on at most 15% of its pixels,
   since its GPU light accumulation is not bit-exact run to run. Every other zone must stay
-  byte-identical. **Needs the real display**, though only small (non-fullscreen) windows.
+  byte-identical. It also renders each preset after a warm-up-style lap (`--after-lap`),
+  because the harness measures every zone on its second activation: those `lap` lines compare
+  against the cold run, except `volumetrics`, which compares two after-lap runs — its fog's
+  temporal history carries over from the previous activation, so it differs from a cold start
+  but is repeatable lap to lap. **Needs the real display**, though only small
+  (non-fullscreen) windows.
 - `tests/zone_profile.sh [preset...]` — spec §9 S3's relative zone-profile sanity: runs the
   real harness once per preset (default `low ultra`) in exclusive fullscreen, then prints each
   zone's average fps and GPU share via `tools/zone_profile.py`. **Needs the real display**;

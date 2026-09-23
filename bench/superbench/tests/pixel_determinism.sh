@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Spec §8.2 (pixels, same machine): renders every zone's frame twice per preset,
 # at a fixed simulated frame rate, and requires byte-identical PNGs (cold/cold).
-# It also renders a third run after one warm-up-style lap (--after-lap) and
-# compares it against the first cold run with the same rules. Those lines are
-# tagged `lap`: they check the harness path, where each zone is measured on its
-# second activation.
+# It also renders two runs after one warm-up-style lap (--after-lap) and
+# compares the first against the first cold run (lap vs cold) with the same
+# rules, except for zones listed in ZONE_LAP_COMPARE_ below, which compare the
+# two after-lap runs (lap vs lap). Those lines are tagged `lap`: they check the
+# harness path, where each zone is measured on its second activation.
 # It needs a real display. The windows are small and never fullscreen.
 # Usage: tests/pixel_determinism.sh [preset...]   (default: low medium high ultra)
 set -uo pipefail
@@ -41,6 +42,22 @@ zone_max_fraction() { # zone_max_fraction <zone-id> -> prints its max differing 
 	echo "${!var:-1.0}"
 }
 
+# What each zone's after-lap frame is compared against (same bash-3.2-safe
+# scheme): ZONE_LAP_COMPARE_<zone id>=lap compares it with a second after-lap
+# run; the default, cold, compares it with cold run a.
+# volumetrics: volumetric fog's temporal reprojection blends in history from the
+# zone's previous activation, so after a lap its frame legitimately differs from
+# a cold first activation (<= 2/255 on 13-29% of pixels, 2026-09-23). That
+# history is path-dependent but repeatable: two after-lap runs match exactly.
+# Lap vs lap keeps the zone's content and cost and still demands byte-identical
+# pixels on the path the harness measures. Its cold/cold check is unchanged.
+ZONE_LAP_COMPARE_volumetrics=lap
+
+zone_lap_other() { # zone_lap_other <zone-id> -> prints the run its after-lap frame is compared with
+	local var="ZONE_LAP_COMPARE_$1"
+	if [[ "${!var:-cold}" == "lap" ]]; then echo lap2; else echo a; fi
+}
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 FAILED=0
@@ -58,40 +75,45 @@ render() { # render <preset> <run> [extra zone_frames args...]
 	fi
 }
 
-compare() { # compare <tag> <preset> <run> <other run> : every zone frame of <run> against <other run>
-	local tag="$1" p="$2" ra="$3" rb="$4" f z zone_id tol frac diff_out diff_rc diff_line
+compare() { # compare <tag> <preset> <run> <other run|per-zone-lap> : every zone frame of <run> against <other run>
+	# per-zone-lap: each zone's other run comes from zone_lap_other().
+	local tag="$1" p="$2" ra="$3" other="$4" rb note f z zone_id tol frac diff_out diff_rc diff_line
 	for f in "${WORK}/${p}/${ra}"/*.png; do
 		z="$(basename "${f}")"
 		zone_id="${z%.png}"
+		rb="${other}"
+		[[ "${other}" == "per-zone-lap" ]] && rb="$(zone_lap_other "${zone_id}")"
+		note=""
+		[[ "${rb}" == "lap2" ]] && note=" (vs lap)"
 		tol="$(zone_tolerance "${zone_id}")"
 		frac="$(zone_max_fraction "${zone_id}")"
 		if cmp -s "${f}" "${WORK}/${p}/${rb}/${z}"; then
-			echo "ok    ${tag}${p} ${z}"
+			echo "ok    ${tag}${p} ${z}${note}"
 		elif [[ "${tol}" -gt 0 ]]; then
 			diff_out="$("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/${rb}/${z}" "--max-diff=${tol}" "--max-fraction=${frac}" 2>&1)"
 			diff_rc=$?
 			diff_line="$(grep '^image_diff:' <<<"${diff_out}")"
 			if [[ "${diff_rc}" == "0" ]]; then
-				echo "ok~   ${tag}${p} ${z}: ${diff_line}"
+				echo "ok~   ${tag}${p} ${z}${note}: ${diff_line}"
 			else
-				echo "DIFF  ${tag}${p} ${z}: ${diff_line}"
+				echo "DIFF  ${tag}${p} ${z}${note}: ${diff_line}"
 				FAILED=1
 			fi
 		else
-			echo "DIFF  ${tag}${p} ${z}: $("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/${rb}/${z}" 2>&1 | grep '^image_diff:')"
+			echo "DIFF  ${tag}${p} ${z}${note}: $("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/${rb}/${z}" 2>&1 | grep '^image_diff:')"
 			FAILED=1
 		fi
 	done
 }
 
 for p in "${PRESETS[@]}"; do
-	render "${p}" a && render "${p}" b && render "${p}" lap --after-lap || { FAILED=1; continue; }
-	for r in a lap; do
+	render "${p}" a && render "${p}" b && render "${p}" lap --after-lap && render "${p}" lap2 --after-lap || { FAILED=1; continue; }
+	for r in a lap lap2; do
 		count=$(find "${WORK}/${p}/${r}" -name '*.png' | wc -l | tr -d ' ')
 		[[ "${count}" == "6" ]] || { echo "FAIL: preset ${p} run ${r} rendered ${count} zone frames, want 6" >&2; FAILED=1; }
 	done
 	compare "" "${p}" a b
-	compare "lap " "${p}" lap a
+	compare "lap " "${p}" lap per-zone-lap
 done
 [[ "${FAILED}" == "0" ]] && echo "OK: every zone frame is pixel-identical across runs, cold and after a lap (within the per-zone tolerance)." && exit 0
 exit 1
