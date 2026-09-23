@@ -19,6 +19,19 @@ docs/superpowers/specs/2026-09-22-superbench-design.md.
 
 Blank lines and lines starting with `#` are ignored.
 
+> **Note: invoking a Godot build (added after the final review; §6.1 text above unchanged).**
+> - Godot builds of superbench must be invoked as **`-- --benchmark`**, for example
+>   `superbench.x86_64 -- --benchmark`. Godot 4 has its own `--benchmark` engine flag, and it
+>   consumes it in both editor and exported builds. Only arguments after the `--` separator
+>   reach the harness (`OS.get_cmdline_user_args()`).
+> - A bare `--benchmark` is therefore swallowed by the engine: the app exits 0 without running
+>   and writes nothing. `tests/smoke.sh` case 2b documents this engine behaviour.
+> - rigbench's recipe passes `launch_args: ["--", "--benchmark"]`.
+> - `--superbench-dir=<dir>` goes after the `--` as well.
+> - **Install directory:** the harness looks for `superbench.cfg` in `--superbench-dir` if it is
+>   given, and otherwise in the executable's directory. rigbench's `install_dir` must therefore
+>   equal the executable's directory.
+
 ## Output
 
 On success exactly **one** file is written to the install directory: **`superbench_<ts>.csv`** where

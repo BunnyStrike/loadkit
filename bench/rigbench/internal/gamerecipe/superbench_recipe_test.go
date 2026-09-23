@@ -17,7 +17,9 @@ func TestShippedSuperbenchRecipe(t *testing.T) {
 	if !g.IsStandalone() || g.ResultFormat != "superbench" || g.AppID != "" {
 		t.Errorf("kind/format/appid = %v/%q/%q", g.IsStandalone(), g.ResultFormat, g.AppID)
 	}
-	if !reflect.DeepEqual(g.LaunchArgs, []string{"--benchmark"}) {
+	// Godot 4 consumes a bare --benchmark as its own engine flag; only args
+	// after the "--" separator reach OS.get_cmdline_user_args (CONTRACT.md "Input").
+	if !reflect.DeepEqual(g.LaunchArgs, []string{"--", "--benchmark"}) {
 		t.Errorf("launch_args = %v", g.LaunchArgs)
 	}
 	if !reflect.DeepEqual(g.SettingsMap, map[string]string{"resolution": "resolution", "preset": "preset"}) {

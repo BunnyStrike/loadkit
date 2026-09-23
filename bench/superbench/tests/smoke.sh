@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end: runs the REAL harness and checks the contract from outside.
-# Cases 1-2 run headless. Cases 3-5 need a real display (the Mac dev loop) and
+# Cases 1-2b run headless. Cases 3-5 need a real display (the Mac dev loop) and
 # take over the screen in exclusive fullscreen for ~20 s — don't touch the
 # machine while they run (losing focus is exit 4, by design).
 #   SUPERBENCH_SMOKE_HEADLESS_ONLY=1  skip cases 3-5
@@ -30,6 +30,14 @@ run() {
 	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
 }
 
+# run_no_separator <args...> ; like run (headless) but WITHOUT the "--" separator.
+run_no_separator() {
+	run_with_timeout 300 "${GODOT_BIN}" --headless --path "${ROOT}" "$@" \
+		>"${WORK}/out.log" 2>"${WORK}/err.log"
+	RC=$?
+	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
+}
+
 echo "1. no --benchmark -> exit 0, nothing written"
 run 1 "--superbench-dir=${WORK}"
 [[ "${RC}" == "0" ]] || fail "exit ${RC}, want 0"
@@ -43,6 +51,18 @@ run 1 --benchmark "--superbench-dir=${WORK}"
 [[ "${ERR}" == *"unknown key fps"* ]] || fail "stderr reason: '${ERR}'"
 SUPERBENCH_LINE_COUNT="$(grep -c '^superbench: ' "${WORK}/err.log")"
 [[ "${SUPERBENCH_LINE_COUNT}" == "1" ]] || fail "expected exactly one 'superbench: ' stderr line, got ${SUPERBENCH_LINE_COUNT}"
+[[ "$(results)" == "0" ]] || fail "a result file was written"
+check_no_partial
+
+echo "2b. ENGINE BEHAVIOUR: bare --benchmark (no '--') is swallowed by Godot -> exit 0, nothing written"
+# Documents why CONTRACT.md requires '-- --benchmark': Godot 4 consumes a bare
+# --benchmark as its own engine flag, so the harness never sees it, even with
+# a config that would otherwise exit 2. If an engine change ever alters this,
+# this case fails and the contract + recipe must be revisited.
+printf 'resolution=1920x1080\npreset=high\nfps=60\n' >"${WORK}/superbench.cfg"
+run_no_separator --benchmark "--superbench-dir=${WORK}"
+[[ "${RC}" == "0" ]] || fail "exit ${RC}, want 0 (Godot no longer swallows a bare --benchmark? stderr: ${ERR})"
+[[ -z "${ERR}" ]] || fail "the harness saw a bare --benchmark: '${ERR}'"
 [[ "$(results)" == "0" ]] || fail "a result file was written"
 check_no_partial
 

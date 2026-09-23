@@ -10,7 +10,7 @@ result_format: superbench
 passes: 3
 expected_build: ""               # set to the build deployed to the devices (tools/export.sh prints it); mismatch -> WARN + recorded
 validated_builds: []             # spec §7.5 — append a build only when §8.4 hardware validation passes for it
-launch_args: ["--benchmark"]
+launch_args: ["--", "--benchmark"]    # Godot 4 consumes a bare --benchmark as its own engine flag; "--" passes it to the harness
 settings_map:                    # ladder rung field -> superbench.cfg key
   resolution: resolution
   preset: preset
