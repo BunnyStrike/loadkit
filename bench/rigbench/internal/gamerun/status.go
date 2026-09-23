@@ -113,6 +113,13 @@ func (w *StatusWriter) write() error {
 		return fmt.Errorf("marshaling status: %w", err)
 	}
 	dir := filepath.Dir(w.path)
+	// Create the directory: a caller that names a status file in a directory that doesn't exist yet
+	// otherwise gets every write failing, and a detached run has no one watching for that. LoadKit's
+	// first Steam Machine run (2026-09-23) captured three good passes and still read back as "no
+	// status" because of exactly this.
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("creating status directory %s: %w", dir, err)
+	}
 	tmp, err := os.CreateTemp(dir, ".status-*")
 	if err != nil {
 		return fmt.Errorf("creating temp status file in %s: %w", dir, err)
