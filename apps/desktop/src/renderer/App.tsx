@@ -38,6 +38,7 @@ import { MinecraftRoute } from './screens/Minecraft';
 import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
+import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
@@ -541,6 +542,8 @@ export function App() {
           </main>
           <ButtonHintBar family={family}
             hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+          {/* Press Play's confirm sheet and result reveal, over whatever route is showing. */}
+          <PressPlayLayer />
         </>
       )}
     </div>

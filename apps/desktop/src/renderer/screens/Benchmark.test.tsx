@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { BenchmarkOutcome, BenchmarkTarget } from '@shared/bench-types';
+import { Provider, createStore } from 'jotai';
 import { BenchmarkAffordance, Benchmark } from './Benchmark';
+import { pressPlayAtom } from '../lib/pressPlay';
 
 init({ debug: false, visualDebug: false });
 
@@ -119,18 +121,6 @@ describe('Benchmark', () => {
     expect(screen.getByText('onlyhash')).toBeTruthy();
   });
 
-  it('renders an actionable message for a session-mode refusal, never a stack trace', async () => {
-    mockLoadkitBenchmark({
-      reattach: vi.fn(async () => ({ status: 'none' })),
-      start: vi.fn(async () => ({ status: 'refused', reason: 'session-mode', detail: 'switch to Desktop Mode to run this benchmark' })),
-    });
-    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
-    const startBtn = await screen.findByRole('button', { name: /start benchmark/i });
-    fireEvent.click(startBtn);
-    expect(await screen.findByText(/Desktop Mode/i)).toBeTruthy();
-    expect(screen.queryByText(/at Object|at Module|\.tsx:\d+/)).toBeNull();
-  });
-
   it('shows no number for an unknown outcome', async () => {
     const outcome: BenchmarkOutcome = { kind: 'unknown' };
     mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
@@ -160,19 +150,6 @@ describe('Benchmark', () => {
     mockLoadkitBenchmark({ reattach: vi.fn(async () => ({ status: 'resolved', outcome })) });
     render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
     expect(await screen.findByText(/could not recreate its window/i)).toBeTruthy();
-  });
-
-  it('labels an unverified successful result rather than presenting it as confirmed', async () => {
-    mockLoadkitBenchmark({
-      reattach: vi.fn(async () => ({ status: 'none' })),
-      start: vi.fn(async () => ({
-        status: 'ran', unverified: true,
-        outcome: { kind: 'success', runId: 'r1', bundles: [{ runId: 'p1', bundleHash: 'h1' }], events: [] },
-      })),
-    });
-    render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
-    fireEvent.click(await screen.findByRole('button', { name: /start benchmark/i }));
-    expect(await screen.findByText(/unverified \(or unconfirmable\) installed build/i)).toBeTruthy();
   });
 
   it('labels an unverified result recovered via reattach() too — the path that actually fires for a real, successful run (fix round 1, Important 2)', async () => {
@@ -240,7 +217,8 @@ describe('Benchmark', () => {
       mockLoadkitBenchmark({
         reattach: vi.fn(async () => ({ status: 'resolved', outcome: RESULT, unverified: false, gameSlug: 'alien-isolation' })),
       });
-      render(<Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} />);
+      const pressPlayStore = createStore();
+      render(<Provider store={pressPlayStore}><Benchmark target={TARGET} gameName="Alien: Isolation" onBack={vi.fn()} /></Provider>);
 
       // The result really is showing, and there is no start affordance while it does.
       await screen.findByText('h1');
@@ -249,9 +227,10 @@ describe('Benchmark', () => {
       fireEvent.click(screen.getByRole('button', { name: /run again/i }));
 
       expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeTruthy();
-      // ...and it actually starts a run, rather than being a button back into the same result.
+      // ...and it actually leads to a run: Press Play's confirm sheet for this game, rather than a
+      // button back into the same result.
       fireEvent.click(screen.getByRole('button', { name: /start benchmark/i }));
-      await waitFor(() => expect((window as any).loadkit.benchmark.start).toHaveBeenCalledWith('alien-isolation'));
+      expect(pressPlayStore.get(pressPlayAtom)).toEqual({ kind: 'sheet', gameSlug: 'alien-isolation', gameName: 'Alien: Isolation' });
     });
 
     it('clears the persisted mailbox for THIS game so a later mount is not re-pinned to the same result', async () => {

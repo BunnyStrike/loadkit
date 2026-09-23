@@ -6,7 +6,8 @@ import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeEntry } fro
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
+import { pressPlayAtom } from '../lib/pressPlay';
 import { platformAtom } from '../input/inputMode';
 import type { BenchmarkTarget } from '@shared/bench-types';
 import { TabStrip, type TabDef } from '../components/TabStrip';
@@ -186,6 +187,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [tab, setTab] = useState<'fixes' | 'guides' | 'bench'>('fixes');
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
+  const openPressPlay = useSetAtom(pressPlayAtom);
   // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
   // and TabStrip hides the single tab.
   const tabs: TabDef[] = game
@@ -316,10 +318,9 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             it run here" straight under the hero; at lg it moves to the right-hand rail. */}
         {game ? (
           <div className="lg:col-start-2 lg:row-start-1 lg:pt-5">
-            <RigReadout gameSlug={game.id} onRunBenchmark={os === 'macos' ? undefined : () => {
-              setTab('bench');
-              setFocus('game-details::tab::bench');
-            }} />
+            {/* Press Play: one press to the confirm sheet, which then runs and reports back. */}
+            <RigReadout gameSlug={game.id} onRunBenchmark={os === 'macos' ? undefined
+              : () => openPressPlay({ kind: 'sheet', gameSlug: game.id, gameName: installed.name })} />
           </div>
         ) : null}
         <div className={game ? 'min-w-0 lg:col-start-1 lg:row-start-1' : undefined}>

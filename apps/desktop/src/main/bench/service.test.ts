@@ -757,3 +757,63 @@ describe('createBenchmarkService > start > the run-time resolution ladder', () =
     expect(prepareLadder).not.toHaveBeenCalled();
   });
 });
+
+// Press Play's confirm sheet asks check() what start() would decide, before anything runs.
+describe('createBenchmarkService > check', () => {
+  it('is ready when every gate passes, and says what it checked', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'ready', unverified: false, session: 'game', buildChecked: true });
+  });
+
+  it('never downloads the runner, runs doctor or starts a run', async () => {
+    const deps = baseDeps();
+    await createBenchmarkService(deps).check('alien-isolation');
+    expect(deps.ensureRunner).not.toHaveBeenCalled();
+    expect(deps.runDoctor).not.toHaveBeenCalled();
+    expect(deps.runBenchmark).not.toHaveBeenCalled();
+    expect(deps.writeLastResult).not.toHaveBeenCalled();
+  });
+
+  it('carries a warn-policy build it could not confirm as unverified', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, verifiedBuildId: '42' }], getInstalledBuildId: () => '41' }));
+    expect(await svc.check('alien-isolation')).toMatchObject({ status: 'ready', unverified: true, buildChecked: true });
+  });
+
+  it('gives the same refusal start() would, for the same reason', async () => {
+    const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game' }] });
+    const svc = createBenchmarkService(deps);
+    const checked = await svc.check('alien-isolation');
+    expect(checked).toEqual({ status: 'refused', reason: 'session-mode', detail: 'switch to Game Mode to run this benchmark' });
+    expect(await svc.start('alien-isolation')).toEqual(checked);
+  });
+
+  it('refuses on an unreadable display, like start()', async () => {
+    const svc = createBenchmarkService(baseDeps({ prepareLadder: () => ({ ok: false, error: 'set a game resolution' }) }));
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'refused', reason: 'display-resolution', detail: 'set a game resolution' });
+  });
+
+  it('reports a run already in progress, no target, and no permission', async () => {
+    expect(await createBenchmarkService(baseDeps({ reattach: async () => ({ status: 'in-progress' }) })).check('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await createBenchmarkService(baseDeps()).check('balatro')).toEqual({ status: 'no-target' });
+    expect(await createBenchmarkService(baseDeps({ checkPermitted: () => false })).check('alien-isolation')).toEqual({ status: 'not-permitted' });
+  });
+});
+
+// Review finding: run.ts writes its intent only after the runner is ready, so the reattach()
+// gate alone let a second press during the runner download start a second rigbench.
+describe('createBenchmarkService > one start at a time', () => {
+  it('answers in-progress to a start or check while another start is still going', async () => {
+    let release!: (v: { ok: true; path: string }) => void;
+    const deps = baseDeps({ ensureRunner: vi.fn(() => new Promise<{ ok: true; path: string }>((r) => { release = r; })) });
+    const svc = createBenchmarkService(deps);
+    const first = svc.start('alien-isolation');
+    await vi.waitFor(() => expect(deps.ensureRunner).toHaveBeenCalledOnce());
+    expect(await svc.start('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'in-progress' });
+    release({ ok: true, path: '/bin/rigbench' });
+    expect((await first).status).toBe('ran');
+    expect(deps.runBenchmark).toHaveBeenCalledOnce();
+    // ...and it lets go afterwards, refusal or not.
+    expect((await svc.check('alien-isolation')).status).toBe('ready');
+  });
+});

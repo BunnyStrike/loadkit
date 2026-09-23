@@ -18,7 +18,9 @@ import type { SubmissionApi } from '../shared/submission';
 // shared/types.ts, which lane/loadkit-assets owns concurrently.
 const benchmarkApi: BenchmarkApi = {
   getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
-  start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
+  start: (gameSlug, gameName) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug, gameName),
+  check: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:check', gameSlug),
+  takeReveal: () => ipcRenderer.invoke('loadkit:benchmark:takeReveal'),
   reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
   dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
   results: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:results', gameSlug),

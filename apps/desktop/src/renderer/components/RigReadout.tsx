@@ -6,7 +6,7 @@ import { useRigResults } from '../lib/useRigResults';
 // The card itself (verdict bands, stats, caveats, provenance line) is the design system's shared
 // RigReadoutCard from @novalite/rig-ui, the same one CouchRig renders. What stays here is what's
 // LoadKit-only: fetching this machine's results over IPC, turning rigbench's settings map into a
-// line, and the controller-focusable "Run a benchmark" button.
+// line, and the controller-focusable "Benchmark on this rig" button (Press Play's entry point).
 
 export { verdictFor } from '@novalite/rig-ui';
 
@@ -46,28 +46,50 @@ export function toReadoutState(res: RigResultsResponse | null): ReadoutState {
 /** Its own component so the focusable exists only while the button does (the node-less
  *  focusable class of bug GameDetails.tsx's PlayButton note describes). */
 function RunButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'game-details::rig-readout::run', onEnterPress: onPress });
+  const { ref, focused } = useFocusable({ focusKey: RUN_BENCHMARK_FOCUS_KEY, onEnterPress: onPress });
   return (
     <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" onClick={onPress}
-      className={`focus-ring self-start rounded-sm2 border border-line-strong bg-s3 px-4 py-2 text-[0.85em] font-medium text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`}>
-      Run a benchmark
+      className={`focus-ring flex w-full items-center justify-center gap-2.5 rounded-sm2 border border-line-strong bg-s3 px-4 py-3 text-[0.95em] font-semibold text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`}>
+      <Gauge className="text-accent" />
+      Benchmark on this rig
     </button>
   );
 }
+
+function Gauge({ className }: { className?: string }) {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={className}>
+      <path d="M3.34 19a10 10 0 1 1 17.32 0" /><path d="m12 14 4-4" />
+    </svg>
+  );
+}
+
+export const RUN_BENCHMARK_FOCUS_KEY = 'game-details::rig-readout::run';
 
 /**
  * "On this rig": how this game runs on this machine, from its own sealed rigbench bundles
  * (main/bench/results.ts, window.loadkit.benchmark.results).
  *
- * `onRunBenchmark` is offered only when the caller can actually start one (GameDetails passes
- * none on macOS, which has no rigbench build). A dead button is a worse lie than none.
+ * When there is no result and a live benchmark exists, the card says the game is benchmark ready
+ * and offers Press Play: one press to its confirm sheet. `onRunBenchmark` is passed only when the
+ * caller can actually start one (GameDetails passes none on macOS, which has no rigbench build);
+ * without it, or without a live target, there is no badge and no button. A dead button is a worse
+ * lie than none, and "ready" would be one too.
  */
 export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onRunBenchmark?: () => void }) {
   const res = useRigResults(gameSlug);
-  // Only when a live target exists right now: otherwise the Benchmark tab has nothing to start.
   const canRun = res?.status === 'none' && res.runnable && onRunBenchmark;
   return (
     <RigReadoutCard title="On this rig" state={toReadoutState(res)}
-      action={canRun ? <RunButton onPress={onRunBenchmark} /> : undefined} />
+      action={canRun ? (
+        <div className="flex flex-col gap-3">
+          <p className="flex items-start gap-2.5 rounded-sm2 bg-accent-soft px-3 py-2.5 text-[0.82em] leading-snug text-fg-2">
+            <Gauge className="mt-px shrink-0 text-accent" />
+            <span><span className="font-semibold text-accent">Benchmark ready.</span> LoadKit has a benchmark for this game. It checks this rig before anything runs.</span>
+          </p>
+          <RunButton onPress={onRunBenchmark} />
+        </div>
+      ) : undefined} />
   );
 }

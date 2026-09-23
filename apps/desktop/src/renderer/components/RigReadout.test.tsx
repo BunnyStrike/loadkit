@@ -80,7 +80,8 @@ describe('RigReadout', () => {
     render(<RigReadout gameSlug="hades-ii" onRunBenchmark={onRun} />);
     expect(await screen.findByText('Not benchmarked on this machine yet.')).toBeInTheDocument();
     expect(screen.getByTestId('rig-verdict')).toHaveTextContent('Untested');
-    fireEvent.click(screen.getByRole('button', { name: 'Run a benchmark' }));
+    expect(screen.getByText('Benchmark ready.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark on this rig' }));
     expect(onRun).toHaveBeenCalledOnce();
   });
 
@@ -98,6 +99,7 @@ describe('RigReadout', () => {
     render(<RigReadout gameSlug="hades-ii" onRunBenchmark={vi.fn()} />);
     await screen.findByText('Not benchmarked on this machine yet.');
     expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText('Benchmark ready.')).toBeNull();
   });
 
   // Offline and nothing remembered: it must not claim the game can't be benchmarked, nor that

@@ -110,6 +110,7 @@ import {
 import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
+import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation, RecipeEntry } from '../shared/types';
 import type { QueuedWrite } from './library';
@@ -657,6 +658,9 @@ const benchmarkQuitGuard = createBenchmarkQuitGuard({
   getWindowCount: () => BrowserWindow.getAllWindows().length,
   quit: () => app.quit(),
 });
+
+/** Press Play's result, carried from the window a run destroys to the one it recreates. */
+const benchmarkReveal = createRevealSlot();
 
 /** run.ts's startBenchmark, fully wired: destroying/recreating the ACTUAL BrowserWindow (never
  *  hide/minimize — see run.ts's module header for why), spawning the ACTUAL rigbench binary
@@ -1336,13 +1340,19 @@ else {
     void library.flushQueue();
     const benchmark = buildBenchmarkService();
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
-    ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string) => {
+    ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
       // Remember which recipe this game's bundles will be filed under, so its results stay
       // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
       const target = await benchmark.getTarget(gameSlug).catch(() => null);
       if (target) rememberRecipe(recipeIndexPath(), gameSlug, target.rigbenchRecipeId);
-      return benchmark.start(gameSlug);
+      const run = benchmark.start(gameSlug);
+      // A run destroys the window that asked, so its answer goes to the one recreated after it
+      // (bench/reveal.ts). The name is display-only; a missing one falls back to the slug.
+      benchmarkReveal.track(gameSlug, typeof gameName === 'string' && gameName ? gameName : gameSlug, run);
+      return run;
     });
+    ipcMain.handle('loadkit:benchmark:check', (_e, gameSlug: string) => benchmark.check(gameSlug));
+    ipcMain.handle('loadkit:benchmark:takeReveal', () => benchmarkReveal.take());
     ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
     // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally
     // makes writeLastResultFile's `result === null` branch (above) live code rather than a dead
