@@ -527,6 +527,21 @@ func emitBundleEvents(sw *gamerun.StatusWriter, sealed bundle.Manifest) {
 	sw.Emit("bundle_sealed", sealed.BundleHash)
 }
 
+// expectedBuildWarning compares the build a result self-reports against the
+// recipe's expected_build (RIGB-7 pattern: WARN and record, never fail - a
+// mismatched build is still an honest measurement of that build). "" when the
+// recipe declares none, the format self-reports none, or they agree.
+func expectedBuildWarning(recipe gamerecipe.GameRecipe, raw []byte) string {
+	if recipe.ExpectedBuild == "" {
+		return ""
+	}
+	got, ok := capture.ReportedBuild(recipe.ResultFormat, raw)
+	if !ok || got == recipe.ExpectedBuild {
+		return ""
+	}
+	return fmt.Sprintf("build mismatch: recipe %s expects build %s, the result reports %s", recipe.ID, recipe.ExpectedBuild, got)
+}
+
 // runStandaloneGamerun ties the standalone-benchmark loop to the import
 // pipeline. Its OnPass imports the game's own result file via doImport with the
 // recipe's result_format (e.g. "alien-isolation").
@@ -570,16 +585,19 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 		fmt.Fprintln(os.Stderr, "rigbench gamerun:", err)
 		return 1
 	}
+	var home string
+	home, err = os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "rigbench gamerun:", err)
+		return 1
+	}
 	if steamapps == "" {
-		var home string
-		home, err = os.UserHomeDir()
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "rigbench gamerun:", err)
-			return 1
-		}
 		steamapps = filepath.Join(home, ".local", "share", "Steam", "steamapps")
 	}
-	installDir := strings.ReplaceAll(plat.InstallDir, "{steamapps}", steamapps)
+	installDir := gamerun.ExpandHome(strings.ReplaceAll(plat.InstallDir, "{steamapps}", steamapps), home)
+	// exec_path set = a native binary run as a direct child, not through Steam
+	// (superbench). Empty keeps the Steam path exactly as before.
+	execPath := gamerun.ExpandHome(plat.ExecPath, home)
 
 	onPass := func(rungIdx, passNum int, resultFile string) error {
 		// Settings records the rung this pass ran under (converted from
@@ -593,6 +611,10 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 			settingsClaim[k] = fmt.Sprint(v)
 		}
 
+		raw, readErr := os.ReadFile(resultFile)
+		if readErr != nil {
+			return fmt.Errorf("reading %s to verify what it ran: %w", resultFile, readErr)
+		}
 		// settingsClaim is what we ASKED for. Games that write their own result
 		// file also record what they ACTUALLY ran at, and the two can differ
 		// silently: asked 2560x1440, the display had no such mode, Alien fell back
@@ -600,10 +622,6 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 		// publish a 4K measurement labelled 1440p. Check before importing, and fail
 		// the pass rather than record a resolution the run did not use.
 		if want := strings.TrimSpace(settingsClaim["resolution"]); want != "" {
-			raw, readErr := os.ReadFile(resultFile)
-			if readErr != nil {
-				return fmt.Errorf("reading %s to verify the resolution it ran at: %w", resultFile, readErr)
-			}
 			if got, selfReports := capture.ReportedResolution(recipe.ResultFormat, raw); selfReports {
 				if !capture.SameResolution(want, got) {
 					return fmt.Errorf(
@@ -615,6 +633,12 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 				}
 				fmt.Printf("gamerun: verified %s pass %d ran at %s (game's own readback)\n", recipe.ID, passNum, got)
 			}
+		}
+		notes := fmt.Sprintf("gamerun(standalone): %s ladder rung %d/%d %v pass %d",
+			recipe.ID, rungIdx, len(ladder.Rungs)-1, rung, passNum)
+		if w := expectedBuildWarning(recipe, raw); w != "" {
+			fmt.Fprintln(os.Stderr, "gamerun: WARNING:", w)
+			notes += "; " + w
 		}
 		sealed, mt, err := doImport(os.DirFS("/"), importOptions{
 			Format:   recipe.ResultFormat, // e.g. "alien-isolation"
@@ -634,8 +658,7 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 			CacheWarmed:   cacheWarmed,
 			BundleRoot:    bundleRoot,
 			StorePath:     storePath,
-			Notes: fmt.Sprintf("gamerun(standalone): %s ladder rung %d/%d %v pass %d",
-				recipe.ID, rungIdx, len(ladder.Rungs)-1, rung, passNum),
+			Notes:         notes,
 		})
 		if err != nil {
 			return err
@@ -648,7 +671,7 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 	}
 
 	sum, err := gamerun.ExecuteStandalone(gamerun.StandalonePlan{
-		Game: recipe, Platform: plat, Ladder: ladder, InstallDir: installDir,
+		Game: recipe, Platform: plat, Ladder: ladder, InstallDir: installDir, ExecPath: execPath,
 	}, gamerun.StandaloneOptions{
 		ExeName: plat.ProcessName, OnPass: onPass, Status: sw,
 		BenchTimeout: benchTimeout,
