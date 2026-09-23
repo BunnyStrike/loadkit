@@ -247,7 +247,14 @@ rc=0
 
 Both `out.log`s wrote a valid CSV with no engine `ERROR:` lines (only the same benign
 `environment_set_ssr_roughness_quality` deprecation and "7 RIDs of type Texture were leaked"
-`WARNING:` lines seen in Task 4). Both files' meta confirm `build_id: c200703`.
+`WARNING:` lines seen in Task 4). Both files' meta confirm `build_id: c200703`, checked
+individually (not just via `zone_profile.py`'s header, which only reflects the first file):
+
+```
+$ python3 -c "import json,sys; [print(p, json.loads(open(p).readline()[len('# superbench-meta: '):])['build_id']) for p in sys.argv[1:]]" /tmp/sb-s4/hitch-low/superbench_*.csv /tmp/sb-s4/hitch-ultra/superbench_*.csv
+/tmp/sb-s4/hitch-low/superbench_20260923T214545Z.csv c200703
+/tmp/sb-s4/hitch-ultra/superbench_20260923T214729Z.csv c200703
+```
 
 ```
 $ python3 superbench/tools/zone_profile.py --max-hitch-ratio 3 /tmp/sb-s4/hitch-low/superbench_*.csv /tmp/sb-s4/hitch-ultra/superbench_*.csv
