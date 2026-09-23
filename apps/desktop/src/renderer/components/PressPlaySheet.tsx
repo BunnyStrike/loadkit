@@ -161,7 +161,7 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
               <p className="font-mono text-[0.7em] uppercase tracking-[0.14em] text-muted">What happens</p>
               <ol className="mt-3 space-y-2.5 text-[0.92em] leading-relaxed text-fg-2">
                 <li><span className="mr-2 font-mono text-muted">1</span>LoadKit closes its window, so nothing of ours competes with the game for the GPU.</li>
-                <li><span className="mr-2 font-mono text-muted">2</span>The game starts and quits several times: warm-up runs that are thrown away, then the measured runs. It takes a few minutes.</li>
+                <li><span className="mr-2 font-mono text-muted">2</span>The game starts and quits several times: one warm-up run that’s thrown away, then the measured runs. It takes a few minutes.</li>
                 <li><span className="mr-2 font-mono text-muted">3</span><strong className="text-fg">Hands off the controller.</strong> The benchmark drives the game itself.</li>
                 <li><span className="mr-2 font-mono text-muted">4</span>LoadKit reopens and shows your result.</li>
               </ol>

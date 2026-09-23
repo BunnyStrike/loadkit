@@ -30,6 +30,7 @@ export const FLAG_LADDER = '--ladder';
 export const FLAG_BUNDLES = '--bundles';
 export const FLAG_STORE = '--store';
 export const FLAG_CACHE_WARMED = '--cache-warmed';
+export const FLAG_PASSES = '--passes';
 
 /** Flags that MUST appear in every argv this module produces.
  *
@@ -71,7 +72,16 @@ export interface GamerunArgsInput {
    *  value, from whether the discarded warm-up pass genuinely completed, and it re-checks the argv
    *  against its own answer before spawning (see argvClaimsCacheWarmed). */
   cacheWarmed: boolean;
+  /** How many passes to run, overriding the recipe's own count (rigbench's `--passes`, which
+   *  applies to every recipe kind). Omitted: the recipe decides. A positive integer when given. */
+  passes?: number;
 }
+
+/** Passes in the discarded warm-up. Its only job is to populate the shader cache before the
+ *  measured passes, and the first pass does that: each later warm-up pass was a full game launch
+ *  and route that proved nothing new and was thrown away. The measured run keeps the recipe's
+ *  own count. */
+export const WARMUP_PASSES = 1;
 
 function requireArg(name: string, value: unknown): string {
   if (typeof value !== 'string' || value.trim() === '') {
@@ -103,6 +113,12 @@ export function buildGamerunArgs(input: GamerunArgsInput): string[] {
     args.push(FLAG_ROUTES, input.routesDir);
   }
   if (input.cacheWarmed === true) args.push(FLAG_CACHE_WARMED);
+  if (input.passes !== undefined) {
+    if (!Number.isInteger(input.passes) || input.passes < 1) {
+      throw new Error(`rigbench argv: ${FLAG_PASSES} must be a positive integer, got ${String(input.passes)}`);
+    }
+    args.push(FLAG_PASSES, String(input.passes));
+  }
   return args;
 }
 
@@ -192,7 +208,8 @@ export interface RunArgvInput {
  *  RunDeps (`buildArgs` and `warmup`), so main/index.ts's wiring is a spread, not a decision.
  *
  *  The warm-up builder deliberately takes no options: a warm-up can never affirm `--cache-warmed`
- *  (it IS the thing that would justify the claim), so there is no parameter to pass wrongly. */
+ *  (it IS the thing that would justify the claim), so there is no parameter to pass wrongly. It
+ *  runs WARMUP_PASSES passes; the measured builder leaves the count to the recipe. */
 export function buildRunArgv(input: RunArgvInput): {
   buildArgs: (statusPath: string, options: { cacheWarmed: boolean }) => string[];
   warmup: { buildArgs: (statusPath: string) => string[] };
@@ -213,7 +230,7 @@ export function buildRunArgv(input: RunArgvInput): {
     warmup: {
       buildArgs: (statusPath) => buildGamerunArgs({
         ...common, statusPath, bundlesDir: warmup.bundlesDir, storePath: warmup.storePath,
-        cacheWarmed: false,
+        cacheWarmed: false, passes: WARMUP_PASSES,
       }),
     },
   };

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   argvClaimsCacheWarmed, argvFlagValue, buildGamerunArgs, buildRunArgv, evidencePaths,
-  missingRequiredFlags, REQUIRED_GAMERUN_FLAGS,
+  missingRequiredFlags, REQUIRED_GAMERUN_FLAGS, WARMUP_PASSES,
 } from './rigbench-argv';
 
 const BASE = {
@@ -77,6 +77,17 @@ describe('buildGamerunArgs — --cache-warmed is a claim, not a formatting detai
 
   it('is not affirmed by a truthy non-true value — the claim requires the boolean, not coercion', () => {
     expect(argvClaimsCacheWarmed(buildGamerunArgs({ ...BASE, cacheWarmed: 1 as never }))).toBe(false);
+  });
+});
+
+describe('buildGamerunArgs — --passes', () => {
+  it('leaves the pass count to the recipe unless one is given', () => {
+    expect(buildGamerunArgs(BASE)).not.toContain('--passes');
+    expect(argvFlagValue(buildGamerunArgs({ ...BASE, passes: 1 }), '--passes')).toBe('1');
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('refuses %s passes rather than hand rigbench a count it would ignore or reject', (passes) => {
+    expect(() => buildGamerunArgs({ ...BASE, passes })).toThrow(/--passes/);
   });
 });
 
@@ -189,6 +200,14 @@ describe('buildRunArgv — the wiring gets both builders already paired, so it c
       expect(argvFlagValue(warmup, flag), flag).toBeDefined();
       expect(argvFlagValue(warmup, flag), flag).not.toBe(argvFlagValue(measured, flag));
     }
+  });
+
+  // The warm-up only has to populate the shader cache; every pass after the first was a full game
+  // launch that was thrown away. The measured passes stay the recipe's to decide.
+  it('the warm-up runs one pass, and the measured run keeps the recipe\'s count', () => {
+    expect(WARMUP_PASSES).toBe(1);
+    expect(argvFlagValue(builders.warmup.buildArgs('/s/warm.json'), '--passes')).toBe('1');
+    expect(builders.buildArgs('/s/m.json', { cacheWarmed: true })).not.toContain('--passes');
   });
 
   it('the warm-up can never affirm --cache-warmed — its builder takes no option to get wrong', () => {
