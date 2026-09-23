@@ -46,7 +46,7 @@ test-go:
 # those would recreate the hole this target was added to close.
 test-web:
 	@if command -v pnpm >/dev/null 2>&1; then \
-		cd internal/uiserver/web && pnpm install --frozen-lockfile --prefer-offline && pnpm exec tsc --noEmit && pnpm run test; \
+		cd internal/uiserver/web && pnpm install --ignore-workspace --frozen-lockfile --prefer-offline && pnpm exec tsc --noEmit && pnpm run test; \
 	else \
 		echo 'SKIPPING the console vitest suite: pnpm is not installed. The Go suite ran; internal/uiserver/web/src was NOT tested. Install pnpm (https://pnpm.io) to gate it here.' >&2; \
 	fi
@@ -88,8 +88,12 @@ build-all: build-linux build-windows build-arm64
 # internal/uiserver/embed.go for the full arrangement). The reminder below
 # exists so that dirty file doesn't get committed by an unrelated `git add -A`
 # and quietly go stale for the next fresh clone.
+# --ignore-workspace: this console is its own pnpm project with its own lockfile, but it now sits
+# inside the rig monorepo, whose pnpm-workspace.yaml does not list it. Without the flag pnpm walks
+# up to that workspace root, installs the monorepo instead, and the console's own dependencies
+# never arrive (tsc then fails on @testing-library/user-event, and the build on everything else).
 ui:
-	cd internal/uiserver/web && pnpm install && pnpm run build
+	cd internal/uiserver/web && pnpm install --ignore-workspace && pnpm run build
 	@echo 'internal/uiserver/web/dist/index.html is now the BUILT page and will show as modified in git. That is expected - do NOT commit it; run "make ui-reset" to restore the committed placeholder.' >&2
 
 # ui-reset restores web/dist/index.html to the committed Node-free placeholder

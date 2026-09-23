@@ -71,7 +71,7 @@ describe('App', () => {
       // The nav bar proves the app rendered at all rather than the render
       // having thrown...
       await waitFor(() =>
-        expect(screen.getByRole('link', { name: 'results' })).toBeInTheDocument());
+        expect(screen.getByRole('link', { name: 'Results' })).toBeInTheDocument());
       // ...and the default tab's own content proves it fell back to Results
       // rather than mounting whatever the prototype chain handed back.
       await waitFor(() => expect(screen.getByTestId(`run-${runs[0].run_id}`)).toBeInTheDocument());
@@ -90,6 +90,6 @@ describe('App', () => {
     render(<App />);
     // The nav bar (present on every tab) proves the app rendered at all,
     // rather than the effect's throw having unmounted everything.
-    await waitFor(() => expect(screen.getByRole('link', { name: 'results' })).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Results' })).toBeInTheDocument());
   });
 });
