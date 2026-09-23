@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { Results } from './Results';
 import runs from '../api/fixtures/runs.json';
 
@@ -39,6 +39,39 @@ describe('Results', () => {
     // is testing the flag rather than something that always renders.
     const clean = (runs as any[]).find((r) => r.frame_cap_hz == null);
     expect(screen.getByTestId(`run-${clean.run_id}`)).not.toHaveTextContent(/capped/);
+  });
+
+  it('renders n/a, not 0.00, for the 1% low of an aggregate-only run', async () => {
+    // An aggregate capture's fps_1pct_low is zero-filled, not measured.
+    // "0.00" there reads as "the game dropped to zero fps"; the rule across
+    // the Rig apps is that a figure the source doesn't have reads "n/a".
+    const agg = (runs as any[]).find((r) => r.aggregate === true);
+    expect(agg, 'the golden fixture must contain an aggregate-only run or this rule has no gate')
+      .toBeDefined();
+    render(<Results />);
+    const row = await screen.findByTestId(`run-${agg.run_id}`);
+    expect(row).not.toHaveTextContent('0.00');
+    const na = within(row).getByText('n/a');
+    expect(na).toHaveAttribute('title', expect.stringMatching(/aggregate/i));
+    // fps_avg IS real on an aggregate run and must still print.
+    expect(row).toHaveTextContent(agg.fps_avg.toFixed(2));
+
+    // A measured run keeps its number, so the n/a above is the flag's doing.
+    const measured = (runs as any[]).find((r) => r.aggregate === false);
+    const mrow = screen.getByTestId(`run-${measured.run_id}`);
+    expect(mrow).toHaveTextContent(measured.fps_1pct_low.toFixed(2));
+    expect(mrow).not.toHaveTextContent('n/a');
+  });
+
+  it('renders n/a for a zero 1% low from a server that does not send the aggregate flag', async () => {
+    const legacy = (runs as any[]).map(({ aggregate, ...rest }) => rest);
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      new Response(JSON.stringify(legacy), { status: 200 })));
+    const zero = legacy.find((r) => r.fps_1pct_low === 0);
+    render(<Results />);
+    const row = await screen.findByTestId(`run-${zero.run_id}`);
+    expect(row).not.toHaveTextContent('0.00');
+    expect(within(row).getByText('n/a')).toHaveAttribute('title', expect.stringMatching(/not measured/i));
   });
 
   it('surfaces an API refusal verbatim rather than a blank table', async () => {

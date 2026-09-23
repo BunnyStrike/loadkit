@@ -56,6 +56,25 @@ describe('Go -> zod parity', () => {
       'no passes (all 3 excluded by quarantine)';
     expect(() => ScoreEnvelope.parse(empty)).not.toThrow();
   });
+  it('carries the aggregate flag, and still parses a run from a server without it', () => {
+    // The golden fixture holds both kinds: aggregate-only devA passes and a
+    // measured devB run. Reaching the field typed is the assertion.
+    const parsed = RunSummary.array().parse(runs);
+    expect(parsed.some((r) => r.aggregate === true)).toBe(true);
+    expect(parsed.some((r) => r.aggregate === false)).toBe(true);
+    // An older server never sent the key. That must parse (to undefined =
+    // unknown), not blank the Results screen.
+    const legacy = (runs as unknown[]).map((r) => {
+      const { aggregate, ...rest } = r as Record<string, unknown>;
+      return rest;
+    });
+    const old = RunSummary.array().parse(legacy);
+    expect(old.every((r) => r.aggregate === undefined)).toBe(true);
+    // ...but a wrong type is drift, not an older server.
+    const bad = JSON.parse(JSON.stringify(runs));
+    bad[0].aggregate = 'yes';
+    expect(() => RunSummary.array().parse(bad)).toThrow();
+  });
   it('rejects a run that lost its evidence', () => {
     const stripped = (runs as unknown[]).map((r) => {
       const { bundle_hash, ...rest } = r as Record<string, unknown>;

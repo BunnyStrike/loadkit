@@ -4,6 +4,36 @@ import { RunSummary } from '../api/schemas';
 import { ProvenanceBadge } from '../components/Provenance';
 import { ErrorState, EmptyState } from '../components/States';
 
+/**
+ * The 1% low, or "n/a" when the run does not have one. An aggregate-only
+ * capture's fps_1pct_low is zero-filled (internal/metrics: Metrics.Aggregate),
+ * and printing that as "0.00" reads as "the game dropped to zero fps". The
+ * rule across the Rig apps is that a figure the source doesn't have reads
+ * "n/a", never 0.
+ *
+ * A zero is also treated as unmeasured when the flag says nothing (an older
+ * server that predates it) or even says false: a measured 1% low is
+ * 1000/mean(slowest frametimes), so an exact 0 only ever means "no frames to
+ * measure", never a real figure.
+ */
+function lowCell(r: RunSummary) {
+  if (r.aggregate) {
+    return (
+      <span className="text-muted" title="Aggregate-only capture: the source reported an average, not per-frame times, so there is no 1% low.">
+        n/a
+      </span>
+    );
+  }
+  if (r.fps_1pct_low === 0) {
+    return (
+      <span className="text-muted" title="Not measured: this run has no 1% low figure.">
+        n/a
+      </span>
+    );
+  }
+  return r.fps_1pct_low.toFixed(2);
+}
+
 export function Results() {
   const [runs, setRuns] = useState<RunSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +71,7 @@ export function Results() {
                   </span>
                 )}
               </td>
-              <td>{r.fps_1pct_low.toFixed(2)}</td>
+              <td>{lowCell(r)}</td>
               <td><ProvenanceBadge run={r} /></td>
             </tr>
           ))}

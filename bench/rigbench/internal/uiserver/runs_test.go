@@ -47,8 +47,16 @@ func seedStore(t *testing.T) string {
 		// the UI; it is long enough now so the short-form rendering this seed
 		// feeds (both the /api/runs golden fixture and Results.test.tsx) is
 		// exercised against something that actually looks like a hash prefix.
+		//
+		// The devA passes are AGGREGATE-ONLY (alien-isolation's benchmark
+		// reports a run-level average, not per-frame times), which is what
+		// their zero FPS1PercentLow has always meant: zero-filled, not
+		// measured. Saying so on the seed puts `aggregate: true` rows in the
+		// golden /api/runs fixture, so Results.test.tsx gates the "n/a"
+		// rendering against real handler output; the capped devB run below
+		// stays non-aggregate, so the fixture holds both kinds.
 		Pass: 1, BundleHash: "abc123def456", CaptureSource: "benchmark", Primed: true, CacheWarmed: true,
-	}, metrics.Metrics{FrameCount: 5, FPSAvg: 166.778, FPS1PercentLow: 0}); err != nil {
+	}, metrics.Metrics{FrameCount: 5, FPSAvg: 166.778, FPS1PercentLow: 0, Aggregate: true}); err != nil {
 		t.Fatal(err)
 	}
 	// Passes 2 and 3, so devA/platA/alien-isolation clears BOTH pass floors:
@@ -78,7 +86,7 @@ func seedStore(t *testing.T) string {
 		if err := st.RecordRun(bundle.Manifest{
 			RunID: p.id, DeviceID: "devA", PlatformID: "platA", Workload: "alien-isolation",
 			Pass: p.pass, BundleHash: p.hash, CaptureSource: "benchmark", Primed: true, CacheWarmed: true,
-		}, metrics.Metrics{FrameCount: 5, FPSAvg: 166.778, FPS1PercentLow: 0}); err != nil {
+		}, metrics.Metrics{FrameCount: 5, FPSAvg: 166.778, FPS1PercentLow: 0, Aggregate: true}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -718,6 +726,60 @@ func TestRunsCarryFrameCapSoTheUICanSurfaceIt(t *testing.T) {
 	}
 	if *got[0].FrameCapHz != 60 {
 		t.Fatalf("frame_cap_hz = %v, want 60", *got[0].FrameCapHz)
+	}
+}
+
+// An aggregate-only capture's FPS1PercentLow is zero-filled, not measured
+// (see metrics.Metrics.Aggregate). The list response has to say which a run
+// is, or the console can only print that zero as "0.00" - which reads as
+// "the game dropped to zero fps". The field must also be PRESENT on a
+// measured run rather than omitted, because the console treats a missing
+// field (an older server) as unknown, not as measured.
+func TestRunsCarryAggregateFlagSoTheUIDoesNotPrintAZeroFilledLow(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "index.sqlite")
+	st, err := store.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range []struct {
+		id  string
+		agg bool
+		low float64
+	}{
+		{"run-aggregate", true, 0},
+		{"run-measured", false, 58.1},
+	} {
+		if err := st.RecordRun(bundle.Manifest{
+			RunID: r.id, DeviceID: "d", PlatformID: "p", Workload: "w", Pass: 1,
+			BundleHash: "h-" + r.id, CaptureSource: "benchmark", Primed: true, CacheWarmed: true,
+		}, metrics.Metrics{FrameCount: 10, FPSAvg: 60, FPS1PercentLow: r.low, Aggregate: r.agg}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st.Close()
+
+	srv := New(Config{StorePath: p})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, localRequest(http.MethodGet, "/api/runs", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	var raw []map[string]any
+	decodeJSON(t, rec, &raw)
+	if len(raw) != 2 {
+		t.Fatalf("runs = %d, want 2: %v", len(raw), raw)
+	}
+	want := map[string]bool{"run-aggregate": true, "run-measured": false}
+	for _, r := range raw {
+		id, _ := r["run_id"].(string)
+		v, ok := r["aggregate"]
+		if !ok {
+			t.Fatalf("run %s: aggregate key absent from the response; a measured run must say false, not omit it", id)
+		}
+		if v != want[id] {
+			t.Fatalf("run %s: aggregate = %v, want %v", id, v, want[id])
+		}
 	}
 }
 
