@@ -1,4 +1,11 @@
 @import "tailwindcss";
+/* Night type, bundled into the build (and so into the rigbench binary via go:embed) rather than
+   fetched from a font CDN: the console is a loopback-only tool that must work offline on a bench
+   box and must not report its use to a third party. Archivo's `wdth` file carries the width axis
+   the wordmark uses. */
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
 /* The Rig design language's Night face, the same palette as LoadKit (see the rig repo's
    packages/rig-ui and apps/loadkit-desktop/src/renderer/styles/tokens.css). Copied here on
@@ -19,7 +26,9 @@
   --color-fg-2: #b8c0cc;
   --color-muted: #8a93a3;
   --color-faint: #5a6270;
-  --color-line: rgba(238, 241, 245, 0.12);
+  /* Night's line-strong (0.14), not its hairline (0.07): the console is dense tables read at a
+     desk, where row rules need to show. */
+  --color-line: rgba(238, 241, 245, 0.14);
   --color-accent: #c6ff3a;
   --color-accent-ink: #0b0f02;
   --color-info: #5cc8ff;
@@ -27,9 +36,9 @@
   --color-caveat: #f2c14e;
   --color-danger: #ff6b5e;
 
-  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-  --font-display: "Archivo", "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Archivo Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
 @layer base {
