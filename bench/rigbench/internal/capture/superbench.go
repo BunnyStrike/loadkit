@@ -35,6 +35,24 @@ const (
 
 var superbenchHeader = []string{"frame", "t_ms", "frametime_ms", "gpu_ms", "zone"}
 
+// superbenchMetaKeys is the CONTRACT.md "Meta" field list, verbatim and in
+// order (global-constraints.md: "all 16 required, no others"). Presence is
+// checked structurally (§ validateSuperbenchMetaShape) BEFORE the typed
+// decode, because a typed decode alone lets a missing or null field pass
+// silently as its zero value - e.g. an absent max_fps reads as 0 (a value
+// that also happens to be the one honesty requires), and an absent
+// resolution_requested/resolution_applied pair both read as "" and compare
+// equal. That is a fail-OPEN bug for a format whose entire job is catching a
+// dishonest run, so shape is verified independently of Go's zero values.
+var superbenchMetaKeys = []string{
+	"schema_version", "build_id", "engine_version", "renderer", "preset",
+	"resolution_requested", "resolution_applied", "vsync", "max_fps", "fullscreen",
+	"adapter", "zones", "warmup_ms", "measured_ms", "frame_count", "zone_summary",
+}
+var superbenchAdapterKeys = []string{"name", "vendor", "api_version"}
+var superbenchZoneKeys = []string{"id", "name", "t_start_ms", "t_end_ms"}
+var superbenchZoneSummaryKeys = []string{"id", "frames", "avg_fps"}
+
 type SuperbenchZone struct {
 	ID       string  `json:"id"`
 	Name     string  `json:"name"`
@@ -110,7 +128,11 @@ func ParseSuperbench(r io.Reader) (SuperbenchRun, error) {
 		return run, fmt.Errorf("%w: line 1 is not a superbench meta line", ErrUnknownHeader)
 	}
 	run.MetaLine = first
-	dec := json.NewDecoder(strings.NewReader(strings.TrimPrefix(first, superbenchMetaPrefix)))
+	metaJSON := strings.TrimPrefix(first, superbenchMetaPrefix)
+	if err := validateSuperbenchMetaShape([]byte(metaJSON)); err != nil {
+		return run, err
+	}
+	dec := json.NewDecoder(strings.NewReader(metaJSON))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&run.Meta); err != nil {
 		return run, fmt.Errorf("superbench: meta line: %w", err)
@@ -191,6 +213,80 @@ func ParseSuperbench(r io.Reader) (SuperbenchRun, error) {
 		run.GPUMs = gpu
 	}
 	return run, reconcileSuperbench(run)
+}
+
+// validateSuperbenchMetaShape checks that the meta JSON carries exactly the
+// required keys at the top level and in each nested object, with none of
+// them JSON null, BEFORE any typed decode happens. See superbenchMetaKeys for
+// why this cannot be left to the typed decode's zero values. It also rejects
+// any data trailing the JSON object on the meta line: a plain json.Decode
+// into a struct silently stops after the first value and ignores everything
+// after it, so trailing bytes must be checked explicitly (dec.Token(),
+// requiring io.EOF) rather than left to the typed decode.
+func validateSuperbenchMetaShape(raw []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	var top map[string]json.RawMessage
+	if err := dec.Decode(&top); err != nil {
+		return fmt.Errorf("superbench: meta line: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("superbench: meta line: trailing data after the JSON object")
+	}
+	if err := requireExactKeys(top, superbenchMetaKeys, "meta"); err != nil {
+		return err
+	}
+
+	var adapter map[string]json.RawMessage
+	if err := json.Unmarshal(top["adapter"], &adapter); err != nil {
+		return fmt.Errorf("superbench: meta.adapter: %w", err)
+	}
+	if err := requireExactKeys(adapter, superbenchAdapterKeys, "meta.adapter"); err != nil {
+		return err
+	}
+
+	var zones []map[string]json.RawMessage
+	if err := json.Unmarshal(top["zones"], &zones); err != nil {
+		return fmt.Errorf("superbench: meta.zones: %w", err)
+	}
+	for i, z := range zones {
+		if err := requireExactKeys(z, superbenchZoneKeys, fmt.Sprintf("meta.zones[%d]", i)); err != nil {
+			return err
+		}
+	}
+
+	var summary []map[string]json.RawMessage
+	if err := json.Unmarshal(top["zone_summary"], &summary); err != nil {
+		return fmt.Errorf("superbench: meta.zone_summary: %w", err)
+	}
+	for i, s := range summary {
+		if err := requireExactKeys(s, superbenchZoneSummaryKeys, fmt.Sprintf("meta.zone_summary[%d]", i)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// requireExactKeys reports an error naming the offending key when m does not
+// carry exactly the keys in want, non-null. ctx names the object in the error
+// message (e.g. "meta", "meta.adapter", "meta.zones[0]").
+func requireExactKeys(m map[string]json.RawMessage, want []string, ctx string) error {
+	wantSet := make(map[string]bool, len(want))
+	for _, k := range want {
+		wantSet[k] = true
+		v, ok := m[k]
+		if !ok {
+			return fmt.Errorf("superbench: %s: missing required key %q", ctx, k)
+		}
+		if strings.TrimSpace(string(v)) == "null" {
+			return fmt.Errorf("superbench: %s: key %q is null", ctx, k)
+		}
+	}
+	for k := range m {
+		if !wantSet[k] {
+			return fmt.Errorf("superbench: %s: unexpected key %q", ctx, k)
+		}
+	}
+	return nil
 }
 
 func validateSuperbenchMeta(m SuperbenchMeta) error {

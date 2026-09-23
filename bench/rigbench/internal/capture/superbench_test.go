@@ -150,6 +150,24 @@ func TestSuperbenchRejects(t *testing.T) {
 			m["_header"] = "frame,t_ms,frametime_ms,gpu,zone"
 			return r
 		}, "gpu_ms"},
+		{"missing max_fps", func(m map[string]any, r [][]string) [][]string { delete(m, "max_fps"); return r }, "max_fps"},
+		{"missing renderer", func(m map[string]any, r [][]string) [][]string { delete(m, "renderer"); return r }, "renderer"},
+		{"null max_fps", func(m map[string]any, r [][]string) [][]string { m["max_fps"] = nil; return r }, "max_fps"},
+		{"missing adapter.vendor", func(m map[string]any, r [][]string) [][]string {
+			delete(m["adapter"].(map[string]any), "vendor")
+			return r
+		}, "vendor"},
+		{"non-numeric gpu_ms", func(_ map[string]any, r [][]string) [][]string { r[0][3] = "abc"; return r }, "gpu_ms"},
+		{"t_ms going backwards", func(_ map[string]any, r [][]string) [][]string { r[1][1] = "5.0000"; return r }, "backwards"},
+		{"row with 6 fields", func(_ map[string]any, r [][]string) [][]string {
+			r[0] = append(r[0], "extra")
+			return r
+		}, "wrong number of fields"},
+		{"zero data rows", func(_ map[string]any, _ [][]string) [][]string { return nil }, "no frame rows"},
+		{"duplicate zone_summary id", func(m map[string]any, r [][]string) [][]string {
+			m["zone_summary"].([]any)[1].(map[string]any)["id"] = "geometry"
+			return r
+		}, "repeated"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -158,6 +176,24 @@ func TestSuperbenchRejects(t *testing.T) {
 				t.Fatalf("ParseSuperbench() error = %v, want one mentioning %q", err, c.want)
 			}
 		})
+	}
+}
+
+// TestSuperbenchMetaTrailingDataRejected covers the case a synth() mutation
+// cannot reach: valid JSON followed by more bytes on the same meta line.
+// json.Decoder.Decode stops after the first value and silently ignores
+// anything after it, so this must be checked separately (dec.Token() after
+// Decode, requiring io.EOF).
+func TestSuperbenchMetaTrailingDataRejected(t *testing.T) {
+	raw := synth(t, nil)
+	line, rest, ok := strings.Cut(string(raw), "\n")
+	if !ok {
+		t.Fatal("synth() output has no newline")
+	}
+	tampered := line + " {}" + "\n" + rest
+	_, err := ParseSuperbench(strings.NewReader(tampered))
+	if err == nil || !strings.Contains(err.Error(), "trailing data") {
+		t.Fatalf("ParseSuperbench() error = %v, want one mentioning trailing data", err)
 	}
 }
 

@@ -40,7 +40,7 @@ func ReportedResolution(format string, raw []byte) (string, bool) {
 		return string(m[1]), true
 	case "superbench":
 		m, ok := superbenchMetaFromRaw(raw)
-		if !ok {
+		if !ok || m.ResolutionApplied == "" {
 			return "", false
 		}
 		return m.ResolutionApplied, true
