@@ -457,12 +457,16 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	// exactly like cyberpunk's summary.json above, and is hashed as the
 	// settings readback for the same reason.
 	if sb != nil {
-		merged := make(map[string]string, len(settings)+2)
+		merged := make(map[string]string, len(settings)+3)
 		for k, v := range settings {
 			merged[k] = v
 		}
 		merged["resolution"] = sb.Meta.ResolutionApplied
 		merged["preset"] = sb.Meta.Preset
+		// The build is part of what was measured: store.SettingsKey groups by
+		// settings, so without this, different superbench builds would pool
+		// into one aggregate (steam_build_id is not part of the grouping).
+		merged["superbench_build"] = sb.Meta.BuildID
 		settings = merged
 		settingsHash = sha256Hex([]byte(sb.MetaLine))
 		steamBuildID = sb.Meta.BuildID

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/bunnystrike/rigbench/internal/capture"
+	"github.com/bunnystrike/rigbench/internal/store"
 )
 
 func superbenchFixturePath(t *testing.T) string {
@@ -61,6 +62,20 @@ func TestDoImportSuperbenchSealsZones(t *testing.T) {
 	}
 	if m.Settings["resolution"] != run.Meta.ResolutionApplied || m.Settings["preset"] != run.Meta.Preset {
 		t.Errorf("settings %v, want the harness readback %s/%s", m.Settings, run.Meta.ResolutionApplied, run.Meta.Preset)
+	}
+	// F4 (final review): the build is part of the settings, so store.SettingsKey
+	// puts different superbench builds in different comparable populations.
+	if m.Settings["superbench_build"] != run.Meta.BuildID {
+		t.Errorf("settings[superbench_build] = %q, want the self-reported build %q", m.Settings["superbench_build"], run.Meta.BuildID)
+	}
+	other := m
+	other.Settings = map[string]string{}
+	for k, v := range m.Settings {
+		other.Settings[k] = v
+	}
+	other.Settings["superbench_build"] = "0000000"
+	if k1, _ := store.SettingsKey(m); k1 == func() string { k2, _ := store.SettingsKey(other); return k2 }() {
+		t.Error("two superbench builds share one settings key - they would pool into one aggregate")
 	}
 	if m.SettingsHash != sha256Hex([]byte(run.MetaLine)) {
 		t.Error("settings_hash is not the hash of the meta line (the harness's own readback)")
