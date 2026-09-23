@@ -2,14 +2,19 @@ package main
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bunnystrike/rigbench/internal/bundle"
 	"github.com/bunnystrike/rigbench/internal/gamerecipe"
 	"github.com/bunnystrike/rigbench/internal/metrics"
+	"github.com/bunnystrike/rigbench/internal/plan"
+	"github.com/bunnystrike/rigbench/internal/quarantine"
 	"github.com/bunnystrike/rigbench/internal/store"
 )
+
+const testRecipeDir = "recipes/games"
 
 func TestSuperbenchBuildGate(t *testing.T) {
 	recipes := map[string]gamerecipe.GameRecipe{"superbench": {ID: "superbench", ValidatedBuilds: []string{"9f3c2a1"}}}
@@ -23,9 +28,16 @@ func TestSuperbenchBuildGate(t *testing.T) {
 		{"unvalidated build refused", bundle.Manifest{Workload: "superbench", CaptureTool: "superbench/deadbee"}, "not in"},
 		{"dev build refused", bundle.Manifest{Workload: "superbench", CaptureTool: "superbench/dev"}, "not in"},
 		{"no recipe fails closed", bundle.Manifest{Workload: "superbench-x", CaptureTool: "superbench/9f3c2a1"}, "no recipe"},
+		{"no recipe names the searched dir", bundle.Manifest{Workload: "superbench-x", CaptureTool: "superbench/9f3c2a1"}, "searched " + testRecipeDir},
+		// A superbench workload re-imported under a different --format (e.g.
+		// --format mangohud) keeps Workload=="superbench" but loses the
+		// "superbench/<build>" capture_tool - a capture_tool-only check would
+		// let this slip past the gate entirely.
+		{"mangohud reimport of a superbench workload is refused", bundle.Manifest{Workload: "superbench", CaptureTool: "mangohud"}, "not captured by the superbench harness"},
+		{"empty build after the prefix is refused", bundle.Manifest{Workload: "superbench", CaptureTool: "superbench/"}, "not captured by the superbench harness"},
 	}
 	for _, c := range cases {
-		err := superbenchBuildGate(c.m, recipes)
+		err := superbenchBuildGate(c.m, recipes, testRecipeDir)
 		if c.want == "" && err != nil {
 			t.Errorf("%s: refused: %v", c.name, err)
 		}
@@ -42,19 +54,76 @@ func TestGateSuperbenchRowsChecksEveryPassAndLoadsRecipesLazily(t *testing.T) {
 		return map[string]gamerecipe.GameRecipe{"superbench": {ID: "superbench", ValidatedBuilds: []string{"9f3c2a1"}}}, nil
 	}
 	other := []store.Row{{Manifest: bundle.Manifest{Workload: "metro-exodus", CaptureTool: "metro-exodus"}}}
-	if err := gateSuperbenchRows(other, load); err != nil || loads != 0 {
+	if err := gateSuperbenchRows(other, testRecipeDir, load); err != nil || loads != 0 {
 		t.Errorf("non-superbench rows: err %v, recipe loads %d (want nil, 0)", err, loads)
 	}
 	mixed := []store.Row{
 		{Manifest: bundle.Manifest{Workload: "superbench", CaptureTool: "superbench/9f3c2a1"}},
 		{Manifest: bundle.Manifest{Workload: "superbench", CaptureTool: "superbench/deadbee"}},
 	}
-	if err := gateSuperbenchRows(mixed, load); err == nil {
+	if err := gateSuperbenchRows(mixed, testRecipeDir, load); err == nil {
 		t.Error("a workload with one unvalidated pass was allowed")
 	}
+	// A row that dodges the capture_tool-prefix check by workload alone (see
+	// isSuperbenchRow) must still trigger a (lazy) recipe load and get gated.
+	viaWorkloadOnly := []store.Row{{Manifest: bundle.Manifest{Workload: "superbench", CaptureTool: "mangohud"}}}
+	loadsBefore := loads
+	if err := gateSuperbenchRows(viaWorkloadOnly, testRecipeDir, load); err == nil {
+		t.Error("a superbench workload captured by mangohud was allowed")
+	} else if !strings.Contains(err.Error(), "not captured by the superbench harness") {
+		t.Errorf("err = %v, want one naming the missing harness capture", err)
+	}
+	if loads == loadsBefore {
+		t.Error("workload-only detection did not trigger a recipe load")
+	}
 	broken := func() (map[string]gamerecipe.GameRecipe, error) { return nil, errors.New("boom") }
-	if err := gateSuperbenchRows(mixed[:1], broken); err == nil || !strings.Contains(err.Error(), "boom") {
+	if err := gateSuperbenchRows(mixed[:1], testRecipeDir, broken); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Errorf("recipe load failure: err = %v, want refusal naming it", err)
+	}
+}
+
+func TestGateWorkloadsForSuperbenchReturnsAllowedSubsetAndRefusalReasons(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "i.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	rec := func(workload, tool, hash string) {
+		m := bundle.Manifest{
+			RunID: workload + "-" + hash, DeviceID: "d", PlatformID: "p", Workload: workload,
+			Pass: 1, BundleHash: hash, CaptureTool: tool, Primed: true, CacheWarmed: true,
+		}
+		if err := st.RecordRun(m, metrics.Metrics{FPSAvg: 60, FPS1PercentLow: 50, PacingMs: 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec("superbench", "superbench/deadbee", "h1sb")
+	rec("metro-exodus", "metro-exodus", "h1me")
+
+	load := func() (map[string]gamerecipe.GameRecipe, error) {
+		return map[string]gamerecipe.GameRecipe{"superbench": {ID: "superbench", ValidatedBuilds: []string{"9f3c2a1"}}}, nil
+	}
+	workloads := []plan.Workload{{ID: "superbench"}, {ID: "metro-exodus"}}
+
+	allowed, refused := gateWorkloadsForSuperbench(st, "d", "p", workloads, quarantine.Set{}, testRecipeDir, load)
+
+	if len(allowed) != 1 || allowed[0].ID != "metro-exodus" {
+		t.Errorf("allowed = %+v, want only metro-exodus", allowed)
+	}
+	if len(refused) != 1 || refused[0].WorkloadID != "superbench" {
+		t.Fatalf("refused = %+v, want one entry naming superbench", refused)
+	}
+	if !strings.Contains(refused[0].Err.Error(), "not in") {
+		t.Errorf("refused[0].Err = %v, want a reason naming the failed validated_builds check", refused[0].Err)
+	}
+
+	// A workload with no runs at all is not a superbench gate refusal - it is
+	// left in the allowed set for the caller's own SelectRuns/profile.Build
+	// handling to report.
+	allowed2, refused2 := gateWorkloadsForSuperbench(st, "d", "p", []plan.Workload{{ID: "unindexed"}}, quarantine.Set{}, testRecipeDir, load)
+	if len(allowed2) != 1 || allowed2[0].ID != "unindexed" || len(refused2) != 0 {
+		t.Errorf("allowed = %+v, refused = %+v, want the unindexed workload left in allowed, unrefused", allowed2, refused2)
 	}
 }
 

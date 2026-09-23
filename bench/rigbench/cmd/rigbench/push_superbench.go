@@ -7,23 +7,50 @@ import (
 	"github.com/bunnystrike/rigbench/internal/bundle"
 	"github.com/bunnystrike/rigbench/internal/couchrig"
 	"github.com/bunnystrike/rigbench/internal/gamerecipe"
+	"github.com/bunnystrike/rigbench/internal/plan"
+	"github.com/bunnystrike/rigbench/internal/quarantine"
 	"github.com/bunnystrike/rigbench/internal/store"
 )
 
 const superbenchToolPrefix = "superbench/"
 
-// superbenchBuildGate refuses a superbench bundle (capture_tool
-// "superbench/<build>") whose build is not in its recipe's validated_builds
-// (superbench spec §7.5). Every other bundle passes untouched. It fails
-// closed: no recipe to check against means refused, never allowed.
-func superbenchBuildGate(m bundle.Manifest, recipes map[string]gamerecipe.GameRecipe) error {
-	build, ok := strings.CutPrefix(m.CaptureTool, superbenchToolPrefix)
-	if !ok {
+// superbenchWorkloadID is the fixed workload/recipe id for rig's in-house
+// benchmark (recipes/games/superbench.yaml).
+const superbenchWorkloadID = "superbench"
+
+// isSuperbenchRow reports whether m is a superbench row - EITHER its workload
+// is superbench's fixed id, OR its capture_tool already claims the harness's
+// "superbench/<build>" prefix. Checking both closes two different ways to
+// dodge the gate: a workload-only check misses a foreign/forged capture_tool
+// claiming "superbench/..." under some other workload id (already covered by
+// the capture_tool half); a capture_tool-only check misses an operator who
+// re-imports a superbench capture under `--format mangohud` - capture_tool
+// becomes "mangohud" while Workload stays "superbench" - which is exactly
+// how a build that never ran under the harness's own gate could otherwise
+// reach couchrig.
+func isSuperbenchRow(m bundle.Manifest) bool {
+	return m.Workload == superbenchWorkloadID || strings.HasPrefix(m.CaptureTool, superbenchToolPrefix)
+}
+
+// superbenchBuildGate refuses a superbench row (per isSuperbenchRow) in two
+// cases: its capture_tool does not actually prove it was captured by the
+// superbench harness (no "superbench/<build>" prefix, or an empty build after
+// it - e.g. a re-import under a different --format, or a bare "superbench/"),
+// or its build is not in its recipe's validated_builds (spec §7.5). Every
+// other row passes untouched. It fails closed in both cases: no verifiable
+// capture_tool, or no recipe to check against, means refused, never allowed.
+func superbenchBuildGate(m bundle.Manifest, recipes map[string]gamerecipe.GameRecipe, recipeDir string) error {
+	if !isSuperbenchRow(m) {
 		return nil
+	}
+	build, ok := strings.CutPrefix(m.CaptureTool, superbenchToolPrefix)
+	if !ok || build == "" {
+		return fmt.Errorf("superbench workload %s run %s: capture_tool %q was not captured by the superbench harness (want %s<build>) - refusing to trust an unverifiable build",
+			m.Workload, m.RunID, m.CaptureTool, superbenchToolPrefix)
 	}
 	r, found := recipes[m.Workload]
 	if !found {
-		return fmt.Errorf("superbench bundle %s: no recipe %q to check validated_builds against", m.RunID, m.Workload)
+		return fmt.Errorf("superbench bundle %s: no recipe %q to check validated_builds against (searched %s)", m.RunID, m.Workload, recipeDir)
 	}
 	if !r.BuildValidated(build) {
 		return fmt.Errorf("superbench build %s is not in %s validated_builds %v - validate it on hardware first (spec §8.4)",
@@ -33,22 +60,63 @@ func superbenchBuildGate(m bundle.Manifest, recipes map[string]gamerecipe.GameRe
 }
 
 // gateSuperbenchRows applies superbenchBuildGate to every pass of a workload.
-// Recipes load lazily, only when a superbench row is present, so pushing other
-// titles never depends on the recipe directory.
-func gateSuperbenchRows(rows []store.Row, load func() (map[string]gamerecipe.GameRecipe, error)) error {
+// Recipes load lazily, only when a superbench row (per isSuperbenchRow) is
+// present, so pushing other titles never depends on the recipe directory.
+func gateSuperbenchRows(rows []store.Row, recipeDir string, load func() (map[string]gamerecipe.GameRecipe, error)) error {
 	for _, r := range rows {
-		if !strings.HasPrefix(r.Manifest.CaptureTool, superbenchToolPrefix) {
+		if !isSuperbenchRow(r.Manifest) {
 			continue
 		}
 		recipes, err := load()
 		if err != nil {
 			return fmt.Errorf("cannot load recipes to check superbench validated_builds: %w", err)
 		}
-		if err := superbenchBuildGate(r.Manifest, recipes); err != nil {
+		if err := superbenchBuildGate(r.Manifest, recipes, recipeDir); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// superbenchRefusal names one workload gateWorkloadsForSuperbench excluded,
+// and why.
+type superbenchRefusal struct {
+	WorkloadID string
+	Err        error
+}
+
+// gateWorkloadsForSuperbench applies the superbench validated-build gate to
+// every workload's non-quarantined rows - the same st.SelectRuns +
+// filterQuarantined path the per-workload publish loop uses - and returns the
+// allowed subset plus the reason each refused workload was excluded.
+//
+// It is the ONE place this gate runs, called before BOTH the --baseline
+// rig_index computation and the per-workload publish loop, so the two can
+// never disagree about which workloads passed: an unvalidated superbench
+// build kept out of what gets published is also kept out of what rig_index
+// folds together, because both read the same filtered list this function
+// returns rather than each re-deriving their own.
+//
+// A workload whose rows cannot even be resolved (ambiguous population, no
+// population at all, or a raw store failure) is left in the allowed set
+// unchanged - those are not superbench gate failures, and the caller's own
+// SelectRuns handling (the publish loop) or profile.Build already reports
+// them appropriately. Only an actual gate refusal removes a workload here.
+func gateWorkloadsForSuperbench(st *store.Store, devID, platID string, workloads []plan.Workload, q quarantine.Set, recipeDir string, load func() (map[string]gamerecipe.GameRecipe, error)) (allowed []plan.Workload, refused []superbenchRefusal) {
+	allowed = make([]plan.Workload, 0, len(workloads))
+	for _, wl := range workloads {
+		rows, _, err := st.SelectRuns(devID, platID, wl.ID, wl.Filter())
+		if err != nil {
+			allowed = append(allowed, wl)
+			continue
+		}
+		if gateErr := gateSuperbenchRows(filterQuarantined(rows, q), recipeDir, load); gateErr != nil {
+			refused = append(refused, superbenchRefusal{WorkloadID: wl.ID, Err: gateErr})
+			continue
+		}
+		allowed = append(allowed, wl)
+	}
+	return allowed, refused
 }
 
 // aggregateZones folds each zone's per-pass figures into one cross-pass value:

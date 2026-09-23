@@ -153,6 +153,32 @@ func runPush(args []string) {
 
 	devID, platID := resolveDevicePlatform(*deviceID, *platformID)
 
+	// Recipes load lazily, only when a superbench row is actually present, so
+	// pushing other titles never depends on the recipe directory existing.
+	var recipes map[string]gamerecipe.GameRecipe
+	var recipesErr error
+	loadRecipes := func() (map[string]gamerecipe.GameRecipe, error) {
+		if recipes == nil && recipesErr == nil {
+			recipes, recipesErr = gamerecipe.Load(*recipeDir)
+		}
+		return recipes, recipesErr
+	}
+
+	// The superbench validated-build gate runs ONCE, here, before rig_index
+	// (below) and before the per-workload publish loop - see
+	// gateWorkloadsForSuperbench for why a single choke point matters: an
+	// unvalidated build excluded from the loop's publish list must also be
+	// excluded from --baseline's rig_index, and there being one filtered
+	// `workloads` both consumers read is what guarantees that, rather than
+	// two independent gate checks that could silently drift apart.
+	var pushed, skipped int
+	var refusedSuperbench []superbenchRefusal
+	workloads, refusedSuperbench = gateWorkloadsForSuperbench(st, devID, platID, workloads, q, *recipeDir, loadRecipes)
+	for _, r := range refusedSuperbench {
+		warn("skip %s: %v", r.WorkloadID, r.Err)
+		skipped++
+	}
+
 	// Platform environment: os/session from live detection (accurate on the box
 	// that benched). Version fields rigbench does not capture stay empty.
 	plat := couchrig.Platform{ProtonVersion: protonVersion}
@@ -211,18 +237,6 @@ func runPush(args []string) {
 		}
 	}
 
-	// Recipes load lazily, only when a superbench row is actually present, so
-	// pushing other titles never depends on the recipe directory existing.
-	var recipes map[string]gamerecipe.GameRecipe
-	var recipesErr error
-	loadRecipes := func() (map[string]gamerecipe.GameRecipe, error) {
-		if recipes == nil && recipesErr == nil {
-			recipes, recipesErr = gamerecipe.Load(*recipeDir)
-		}
-		return recipes, recipesErr
-	}
-
-	var pushed, skipped int
 	for _, wl := range workloads {
 		// wl.Filter() is the zero Filter for a bare --workloads entry (no
 		// settings/cache/primed to narrow with) and an operator-authored
@@ -274,12 +288,10 @@ func runPush(args []string) {
 		}
 		m := rep.Manifest // representative settings/run_id/bundle_hash for the workload - non-quarantined, see pushAggregate
 
+		// The superbench gate already ran, once, above (gateWorkloadsForSuperbench)
+		// - workloads is its allowed subset, so no unvalidated build reaches here.
+		// nonQuarantined is still needed for the zone aggregate below.
 		nonQuarantined := filterQuarantined(rows, q)
-		if err := gateSuperbenchRows(nonQuarantined, loadRecipes); err != nil {
-			warn("skip %s: %v", wl.ID, err)
-			skipped++
-			continue
-		}
 
 		res, resOK := couchrig.NormalizeResolution(m.Settings["resolution"])
 		if !resOK {
