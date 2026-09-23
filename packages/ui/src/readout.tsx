@@ -134,9 +134,9 @@ function ShieldIcon() {
   );
 }
 
-function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: string; level: 2 | 3; fmt: Fmt }) {
+function Measured({ m, title, level, fmt, compact }: { m: ReadoutMeasurement; title: string; level: 2 | 3; fmt: Fmt; compact: boolean }) {
   const verdict = verdictFor(m.fpsAvg);
-  const hasFrametime = m.frametimeP50Ms !== undefined;
+  const hasFrametime = !compact && m.frametimeP50Ms !== undefined;
   return (
     <>
       <Header title={title} verdict={verdict} level={level} />
@@ -147,7 +147,7 @@ function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: stri
           <Stat value={m.frametimeP50Ms == null ? "n/a" : m.frametimeP50Ms.toFixed(1)} label="ms frametime" />
         ) : null}
       </div>
-      <div>
+      {compact ? null : <div>
         <div className="relative h-2 rounded-full bg-rig-track" role="img"
           aria-label={`${fmt(m.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
           <div className={`absolute inset-y-0 left-0 rounded-full ${TONE[verdict.tone].bar}`}
@@ -160,7 +160,7 @@ function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: stri
         <div aria-hidden="true" className="mt-1.5 flex justify-between font-mono text-[0.62em] text-rig-faint">
           <span>0</span><span>30</span><span>60</span><span>90</span><span>120</span><span>{SCALE_FPS}</span>
         </div>
-      </div>
+      </div>}
       {m.frameCapHz != null ? (
         <p className="text-[0.76em] text-rig-playable">
           Capped at {Math.round(m.frameCapHz)} Hz, so this measures the cap, not the rig.
@@ -175,7 +175,7 @@ function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: stri
       {/* Settings get their own line: in a narrow rail one combined line truncated away the
           date and hash, which are the parts that make the number checkable. */}
       <div className="flex flex-col gap-1 border-t border-rig-line pt-3 font-mono text-[0.68em] text-rig-muted">
-        {m.settings ? <div className="text-rig-fg-2">{m.settings}</div> : null}
+        {m.settings && !compact ? <div className="text-rig-fg-2">{m.settings}</div> : null}
         <div className="flex items-center gap-2">
           <ShieldIcon />
           <span>
@@ -183,7 +183,7 @@ function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: stri
             {m.hash ? <> · <span title={m.hash}>{shortHash(m.hash)}</span></> : null}
           </span>
         </div>
-        {m.provenanceLink ? (
+        {m.provenanceLink && !compact ? (
           <a href={m.provenanceLink.href} className="self-start text-rig-fg-2 underline underline-offset-2">
             {m.provenanceLink.label}
           </a>
@@ -193,13 +193,16 @@ function Measured({ m, title, level, fmt }: { m: ReadoutMeasurement; title: stri
   );
 }
 
-export function RigReadoutCard({ title, state, action, headingLevel = 2, className = "", formatFps: fmt = formatFps }: {
+export function RigReadoutCard({ title, state, action, headingLevel = 2, className = "", formatFps: fmt = formatFps, variant = "full" }: {
   /** "On this rig", "On Steam Deck OLED" … */
   title: string;
   state: ReadoutState;
   /** How the app formats fps elsewhere, so the card and the tables beside it show the same
    *  number for the same measurement. Defaults to whole numbers at 10 fps and up. */
   formatFps?: Fmt;
+  /** compact: average and 1% low only, no bar, settings or link, for tight spots such as a
+   *  banner. Caveats and the provenance line stay: a number never loses what qualifies it. */
+  variant?: "full" | "compact";
   /** An app-specific control shown in the untested state (e.g. start a benchmark). */
   action?: ReactNode;
   headingLevel?: 2 | 3;
@@ -214,7 +217,7 @@ export function RigReadoutCard({ title, state, action, headingLevel = 2, classNa
           <div className="h-16 animate-pulse rounded-md bg-rig-track" />
         </>
       ) : state.kind === "measured" ? (
-        <Measured m={state.measurement} title={title} level={headingLevel} fmt={fmt} />
+        <Measured m={state.measurement} title={title} level={headingLevel} fmt={fmt} compact={variant === "compact"} />
       ) : state.kind === "unavailable" ? (
         <>
           <Header title={title} verdict={UNKNOWN} level={headingLevel} />

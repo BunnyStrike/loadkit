@@ -97,3 +97,17 @@ describe("RigReadoutCard options", () => {
     expect(out).toContain("Couldn&#x27;t check right now.");
   });
 });
+
+describe("RigReadoutCard compact", () => {
+  it("drops the bar, frametime and settings but keeps caveats and provenance", () => {
+    const out = renderToStaticMarkup(
+      <RigReadoutCard title="On this rig" variant="compact" state={{ kind: "measured", measurement: { ...M, frameCapHz: 60, passes: 1 } }} />,
+    );
+    expect(out).not.toContain('role="img"');
+    expect(out).not.toContain("frametime");
+    expect(out).not.toContain("High · 2560×1440");
+    expect(out).toContain("Capped at 60 Hz");
+    expect(out).toContain("1 pass.");
+    expect(out).toContain("Sealed rigbench run · Sep 18, 2026");
+  });
+});

@@ -18,7 +18,9 @@ export function settingsSummary(settings: Record<string, string>): string {
     .join(' · ');
 }
 
-function toState(res: RigResultsResponse | null): ReadoutState {
+/** A results answer as the shared card's state. Exported for Home's banner, which shows the
+ *  same readout in its compact form. */
+export function toReadoutState(res: RigResultsResponse | null): ReadoutState {
   if (res === null) return { kind: 'loading' };
   if (res.status === 'no-target') return { kind: 'untested', message: 'LoadKit can’t benchmark this game yet.' };
   if (res.status === 'unavailable') return { kind: 'unavailable', message: 'Couldn’t check for benchmark results right now.' };
@@ -65,7 +67,7 @@ export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onR
   // Only when a live target exists right now: otherwise the Benchmark tab has nothing to start.
   const canRun = res?.status === 'none' && res.runnable && onRunBenchmark;
   return (
-    <RigReadoutCard title="On this rig" state={toState(res)}
+    <RigReadoutCard title="On this rig" state={toReadoutState(res)}
       action={canRun ? <RunButton onPress={onRunBenchmark} /> : undefined} />
   );
 }

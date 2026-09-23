@@ -5,13 +5,14 @@ import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameLibraryEntry } from '@shared/types';
 import type { RigResultsResponse } from '@shared/bench-types';
 import { Home } from './Home';
+import { __resetHomeGamesCache } from '../lib/useHomeGames';
 import { manualModeAtom } from '../input/inputMode';
 import { nodelessFocusableKeys } from '../input/navTrace';
 
 init({ debug: false, visualDebug: false });
 
 const win = window as unknown as { loadkit?: unknown };
-afterEach(() => { delete win.loadkit; });
+afterEach(() => { delete win.loadkit; __resetHomeGamesCache(); });
 
 const game = (appId: string, name: string, slug?: string): GameLibraryEntry => ({
   installed: { appId, name, installDir: `/games/${name}`, store: 'steam' },

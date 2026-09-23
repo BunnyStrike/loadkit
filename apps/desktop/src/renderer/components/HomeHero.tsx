@@ -1,7 +1,7 @@
 import { useAtomValue } from 'jotai';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
-import { VerdictChip, formatFps, verdictFor } from '@novalite/rig-ui';
-import type { RigResult } from '@shared/bench-types';
+import { RigReadoutCard, VerdictChip, formatFps, verdictFor } from '@novalite/rig-ui';
+import { toReadoutState } from './RigReadout';
 import { MotionArt } from './MotionArt';
 import { heroArtKind } from './GameHero';
 import { displayModeAtom } from '../input/inputMode';
@@ -28,23 +28,6 @@ function ResumeButton({ onPress, large }: { onPress: () => void; large: boolean 
       {PlayIcon}
       Resume
     </button>
-  );
-}
-
-/** How the game runs here, in the banner. Only when measured: nothing is better than a guess. */
-function RigSummary({ result }: { result: RigResult }) {
-  return (
-    <div className="absolute bottom-[1.6em] right-[1.6em] flex w-[18em] flex-col gap-2.5 rounded-sm2 border border-line-strong
-      bg-[rgba(10,12,15,0.74)] p-[1em] backdrop-blur-md">
-      <div className="flex items-center justify-between">
-        <span className="font-mono text-[0.62em] uppercase tracking-[0.14em] text-muted">On this rig</span>
-        <VerdictChip verdict={verdictFor(result.fpsAvg)} />
-      </div>
-      <div className="flex items-baseline gap-5">
-        <div><span className="font-mono text-[1.6em] font-medium text-fg">{formatFps(result.fpsAvg)}</span><span className="text-[0.75em] text-muted"> avg fps</span></div>
-        <div><span className="font-mono text-[1.6em] font-medium text-fg">{result.fps1Low === null ? 'n/a' : formatFps(result.fps1Low)}</span><span className="text-[0.75em] text-muted"> 1% low</span></div>
-      </div>
-    </div>
   );
 }
 
@@ -94,7 +77,12 @@ export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: R
             </div>
             <div><ResumeButton onPress={resume} large /></div>
           </div>
-          {measured ? <RigSummary result={measured} /> : null}
+          {/* The design system's readout in its compact form: the same numbers, caveats and
+              source line as the game's page. Only when measured: nothing beats a guess. */}
+          {measured ? (
+            <RigReadoutCard title="On this rig" variant="compact" state={toReadoutState(res)}
+              className="absolute bottom-[1.6em] right-[1.6em] w-[19em] bg-[rgba(10,12,15,0.78)]! backdrop-blur-md" />
+          ) : null}
         </>
       )}
     </section>
