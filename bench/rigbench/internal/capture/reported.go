@@ -38,8 +38,28 @@ func ReportedResolution(format string, raw []byte) (string, bool) {
 			return "", false
 		}
 		return string(m[1]), true
+	case "superbench":
+		m, ok := superbenchMetaFromRaw(raw)
+		if !ok {
+			return "", false
+		}
+		return m.ResolutionApplied, true
 	}
 	return "", false
+}
+
+// ReportedBuild returns the build id a result file says produced it, for
+// formats that self-report one (superbench's meta build_id). ok is false for
+// every other format and for a file whose meta cannot be read.
+func ReportedBuild(format string, raw []byte) (string, bool) {
+	if format != "superbench" {
+		return "", false
+	}
+	m, ok := superbenchMetaFromRaw(raw)
+	if !ok || strings.TrimSpace(m.BuildID) == "" {
+		return "", false
+	}
+	return m.BuildID, true
 }
 
 // resTier maps "WIDTHxHEIGHT" (or an already-tiered string) to the height that
