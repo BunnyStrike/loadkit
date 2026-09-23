@@ -90,6 +90,9 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** When each installed game was last launched from LoadKit, newest first, keyed by
+   *  libraryGameKey (`store:appId`). Local only (main/game-recents.ts). */
+  getGameRecents(): Promise<{ key: string; at: string }[]>;
   /** Version + update health, for the About section in Settings. Deliberately a separate call
    *  from the TopBar's status subscription: the TopBar stays quiet about failures (an offline
    *  device must look normal), while Settings tells the truth to someone who went looking. */

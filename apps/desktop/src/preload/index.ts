@@ -58,6 +58,7 @@ const baseApi: LoadkitApi = {
   openBattleNet: () => ipcRenderer.invoke('loadkit:openBattleNet'),
   getBattleNet: () => ipcRenderer.invoke('loadkit:getBattleNet'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
+  getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
   writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),

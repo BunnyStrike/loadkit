@@ -107,7 +107,8 @@ type Route =
   // there. Carried ON THE ROUTE rather than held in a ref: a ref would survive navigating away
   // and send Back to a stale screen.
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
-  | { name: 'game-details'; entry: GameLibraryEntry }
+  // `from` says where Back returns to: Home's shelf opens games too, not only the Games tab.
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: 'library' | 'games' }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[] }
   | { name: 'guides' }
   | { name: 'minecraft' };
@@ -480,7 +481,9 @@ export function App() {
             )}
             {route.name === 'library' && (
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
-                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
+                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
+                onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
+                onLaunchGame={(e) => { void requestLaunch(e); }} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC
@@ -503,7 +506,7 @@ export function App() {
                 // might not know these fixes exist", and on this screen the user is looking straight
                 // at them. Prompting here would be nagging, not helping.
                 onLaunch={(entry) => { void doLaunch(entry); }}
-                onBack={() => setRoute({ name: 'games' })} />
+                onBack={() => setRoute(route.from === 'library' ? { name: 'library' } : { name: 'games' })} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (

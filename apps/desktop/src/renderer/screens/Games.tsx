@@ -3,11 +3,12 @@ import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 import { isEditing } from '../input/navigation';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { InstalledGame, LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
 import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
 import { TabStrip } from '../components/TabStrip';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
+import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
@@ -34,7 +35,6 @@ function basenameOf(path: string): string {
 // of `installed.appId` alone.
 const compositeId = libraryGameKey;
 
-const STORE_LABEL: Record<InstalledGame['store'], string> = { steam: 'Steam', epic: 'Epic', gog: 'GOG', battlenet: 'Battle.net', manual: 'Added' };
 
 // `Grid` / `FocusableTile` (used by Library) are typed directly to `AppEntry` — they render an
 // app catalog entry, not a Steam install joined to a recipe catalog row. Rather than force a
@@ -126,7 +126,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
         className={`focus-ring group block w-full overflow-hidden rounded-tile border border-line bg-surface text-left
           transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}>
         <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-          <CoverArt name={identity.name} art={{ ...(entry.storeMetadata?.cover ? { 'cover-2:3': { url: entry.storeMetadata.cover } } : {}), ...entry.game?.art }} kind="cover-2:3" className="aspect-[2/3] w-full" />
+          <CoverArt name={identity.name} art={gameArt(entry)} kind="cover-2:3" className="aspect-[2/3] w-full" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
             bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
           {/* Per-tile source badge — same top-left "badge slot" FocusableTile uses for its

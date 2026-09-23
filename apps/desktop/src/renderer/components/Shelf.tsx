@@ -1,5 +1,6 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
+import type { ReactNode } from 'react';
 import type { AppEntry } from '@shared/types';
 import { FocusableTile } from './FocusableTile';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -33,12 +34,30 @@ export function Shelf(props: ShelfProps) {
   return <ShelfBody {...props} />;
 }
 
-function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusEntry, favoriteIds, featuredId }: ShelfProps) {
+function ShelfBody({ title, entries, focusKey, onSelect, onFocusEntry, favoriteIds, featuredId }: ShelfProps) {
+  return (
+    <ShelfRow title={title} focusKey={focusKey}>
+      {entries.map((e) => (
+        <div key={e.id} className="shrink-0">
+          {/* showCategory={false}: this shelf's heading already states the category, so a
+              pill repeating it on every tile is noise laid over the art. */}
+          <FocusableTile entry={e} onSelect={onSelect} onFocus={onFocusEntry} showCategory={false}
+            favorited={favoriteIds.includes(e.id)} variant={e.id === featuredId ? 'featured' : 'standard'} />
+        </div>
+      ))}
+    </ShelfRow>
+  );
+}
+
+/** The shelf's frame, heading and horizontally scrolling, focus-safe track, for any kind of
+ *  tile (app entries above; Home's recently played games too). Callers must not render it
+ *  empty, for the reason on `Shelf` above. */
+export function ShelfRow({ title, focusKey: focusKeyParam, children }: {
+  title: string; focusKey?: string; children: ReactNode;
+}) {
   const { ref, focusKey } = useFocusable({
     focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
   });
-  // Native scrolling: wheel moves the page; trackpad horizontal gestures and
-  // Shift+wheel scroll the shelf. Never redirect vertical wheel input sideways.
   return (
     <FocusProvider value={focusKey}>
       <section className="mb-8">
@@ -56,14 +75,7 @@ function ShelfBody({ title, entries, focusKey: focusKeyParam, onSelect, onFocusE
           className="flex gap-[var(--gap)] overflow-x-auto px-shell
             [scrollbar-width:none] [&::-webkit-scrollbar]:hidden
             [mask-image:linear-gradient(to_right,transparent,#000_var(--pad-shell),#000_calc(100%-var(--pad-shell)),transparent)]">
-          {entries.map((e) => (
-            <div key={e.id} className="shrink-0">
-              {/* showCategory={false}: this shelf's heading already states the category, so a
-                  pill repeating it on every tile is noise laid over the art. */}
-              <FocusableTile entry={e} onSelect={onSelect} onFocus={onFocusEntry} showCategory={false}
-                favorited={favoriteIds.includes(e.id)} variant={e.id === featuredId ? 'featured' : 'standard'} />
-            </div>
-          ))}
+          {children}
         </div>
       </section>
     </FocusProvider>

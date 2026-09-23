@@ -102,6 +102,7 @@ import { readStatusFile } from './bench/status';
 import { buildRunArgv, evidencePaths } from './bench/rigbench-argv';
 import { readResultsForGame } from './bench/results';
 import { readRecipeIndex, rememberRecipe } from './bench/recipe-index';
+import { readGameRecents, recordGamePlayed } from './game-recents';
 import {
   buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
   type DisplayMode, type SteamSession,
@@ -249,6 +250,11 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
 // plus bench/service.ts's orchestration into window.loadkit.benchmark. Everything Electron/
 // fs/process-coupled lives here, exactly like buildSteamService/buildInstaller above; the
 // decision logic itself lives in the already-tested bench/*.ts modules and bench/service.ts.
+
+/** When each game was last launched from LoadKit (game-recents.ts). */
+function gameRecentsPath(): string {
+  return join(app.getPath('userData'), 'loadkit', 'game-recents.json');
+}
 
 /** gameSlug -> recipe id, for reading results offline (bench/recipe-index.ts). */
 function recipeIndexPath(): string {
@@ -1705,7 +1711,17 @@ else {
     // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.
-    ipcMain.handle('loadkit:launchGame', (_e, installed) => {
+    ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
+      const result = await launchInstalledGame(_e, installed);
+      // Home's "Continue playing" reads this. Only a launch that actually went out counts.
+      if (result?.ok && installed?.store && installed?.appId) {
+        recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
+      }
+      return result;
+    });
+    ipcMain.handle('loadkit:getGameRecents', () => readGameRecents(gameRecentsPath()));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- same untyped IPC payload as before this wrapper existed
+    function launchInstalledGame(_e: Electron.IpcMainInvokeEvent, installed: any) {
       if (installed?.store === 'battlenet') {
         guardGameRequest(_e);
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
@@ -1722,7 +1738,7 @@ else {
         });
       }
       return launchGame(installed, shell.openExternal);
-    });
+    }
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
