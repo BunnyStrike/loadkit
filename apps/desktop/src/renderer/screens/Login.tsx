@@ -4,6 +4,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { VirtualKeyboard } from '../components/VirtualKeyboard';
+import { PhoneSignIn } from '../components/PhoneSignIn';
 import { modalityAtom } from '../input/inputMode';
 import { Screen } from '../components/Screen';
 
@@ -93,27 +94,30 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
 
   return (
     <FocusProvider value={focusKey}>
-      <Screen ref={ref} width="narrow" align="center" className="gap-5">
+      <Screen ref={ref} width="reading" align="center" className="gap-5">
         <div>
           <h1 className="font-display text-[1.4em] font-semibold text-fg">{mode === 'sign-in' ? 'Sign in to Loadkit' : 'Create your Loadkit account'}</h1>
-          <p className="mt-1 text-[0.85em] text-muted">Use your Loadkit email and password. Connect Steam from Account after signing in to sync your games.</p>
+          <p className="mt-1 text-[0.85em] text-muted">Use your Loadkit email and password, or scan the code with your phone. Connect Steam from Account after signing in to sync your games.</p>
         </div>
-        <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
-          <div className="flex flex-col gap-3.5">
-            {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}
-            <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
-            <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
-          </div>
-          {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
-          <div className="flex items-center gap-3">
-            <Btn type="submit" id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
-            <Btn id="login-back" label="Back" onPress={onBack} />
-          </div>
-          <button type="button" data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
-            className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">
-            {mode === 'sign-in' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
-          </button>
-        </form>
+        <div className="grid items-start gap-8 md:grid-cols-[minmax(0,1fr)_auto]">
+          <form className="flex flex-col gap-5" onSubmit={(e) => { e.preventDefault(); void submit(); }}>
+            <div className="flex flex-col gap-3.5">
+              {mode === 'sign-up' && <Field id="name" label="Name (optional)" type="text" value={name} onChange={setName} onOpenOsk={() => openOsk('name')} />}
+              <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
+              <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
+            </div>
+            {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
+            <div className="flex items-center gap-3">
+              <Btn type="submit" id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
+              <Btn id="login-back" label="Back" onPress={onBack} />
+            </div>
+            <button type="button" data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
+              className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">
+              {mode === 'sign-in' ? 'Need an account? Sign up' : 'Have an account? Sign in'}
+            </button>
+          </form>
+          <PhoneSignIn onAuthed={onAuthed} />
+        </div>
         {oskField && (
           <div className="mt-2">
             <VirtualKeyboard value={values[oskField]} onChange={setters[oskField]} onClose={() => setOskField(null)} />
