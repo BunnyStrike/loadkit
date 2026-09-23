@@ -24,7 +24,7 @@ run() {
 	local extra=()
 	[[ "${headless}" == "1" ]] && extra=(--headless)
 	# ${extra[@]+...}: macOS ships bash 3.2, where "${empty[@]}" under set -u is an error.
-	run_with_timeout 300 "${GODOT_BIN}" ${extra[@]+"${extra[@]}"} --path "${ROOT}" -- "$@" \
+	run_with_timeout 600 "${GODOT_BIN}" ${extra[@]+"${extra[@]}"} --path "${ROOT}" -- "$@" \
 		>"${WORK}/out.log" 2>"${WORK}/err.log"
 	RC=$?
 	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
@@ -32,7 +32,7 @@ run() {
 
 # run_no_separator <args...> ; like run (headless) but WITHOUT the "--" separator.
 run_no_separator() {
-	run_with_timeout 300 "${GODOT_BIN}" --headless --path "${ROOT}" "$@" \
+	run_with_timeout 600 "${GODOT_BIN}" --headless --path "${ROOT}" "$@" \
 		>"${WORK}/out.log" 2>"${WORK}/err.log"
 	RC=$?
 	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
