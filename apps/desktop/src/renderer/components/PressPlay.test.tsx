@@ -196,8 +196,8 @@ describe('PressPlayLayer', () => {
   it('caveats a result measured without a completed warm-up', async () => {
     mockApi({ takeReveal: async () => ({ gameSlug: 'elden-ring', gameName: 'Elden Ring', outcome: { ...success, warmup: 'cold' }, unverified: false }) });
     render(<Provider store={createStore()}><PressPlayLayer /></Provider>);
-    expect(await screen.findByText(/Measured on a cold shader cache/)).toBeInTheDocument();
-    expect(screen.getByText('Warm-up didn’t complete')).toBeInTheDocument();
+    expect(await screen.findByText(/treats them as a cold-cache run/)).toBeInTheDocument();
+    expect(screen.getByText('Warm-up not counted')).toBeInTheDocument();
   });
 
   it('renders nothing when there is nothing to reveal or confirm', async () => {

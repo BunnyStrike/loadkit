@@ -52,7 +52,7 @@ describe('timelineFrom', () => {
   it('says what the outcome recorded about the warm-up, and nothing when it isn’t known', () => {
     const base = { kind: 'success' as const, runId: 'r', bundles: [], events: [] };
     expect(timelineFrom({ ...base, warmup: 'warm' })[1]).toMatchObject({ label: 'Warm-up', tone: 'ok' });
-    expect(timelineFrom({ ...base, warmup: 'cold' })[1]).toMatchObject({ label: 'Warm-up didn’t complete', tone: 'bad' });
+    expect(timelineFrom({ ...base, warmup: 'cold' })[1]).toMatchObject({ label: 'Warm-up not counted', tone: 'bad' });
     expect(timelineFrom(base).some((r) => r.label.startsWith('Warm-up'))).toBe(false);
   });
 

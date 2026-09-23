@@ -68,7 +68,9 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   // file is deleted), so only what the outcome recorded about it is said, and nothing when that
   // isn't known.
   if (outcome.warmup === 'warm') rows.push({ at: null, label: 'Warm-up', detail: 'Thrown away · shader cache warmed before measuring', tone: 'ok' });
-  if (outcome.warmup === 'cold') rows.push({ at: null, label: 'Warm-up didn’t complete', detail: 'The measured passes ran on a cold shader cache', tone: 'bad' });
+  // 'cold' is rigbench's classification, not a claim about the warm-up: it also covers a warm-up
+  // that finished but couldn't be counted, so the copy says only what is known.
+  if (outcome.warmup === 'cold') rows.push({ at: null, label: 'Warm-up not counted', detail: 'The measured passes weren’t marked cache-warmed', tone: 'bad' });
 
   // Split the events into passes at each pass_started.
   const passes: StatusEvent[][] = [];

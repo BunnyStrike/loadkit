@@ -453,24 +453,24 @@ function toValidatedBundle(v: unknown): SealedBundle | null {
 function toValidatedOutcome(v: unknown): BenchmarkOutcome | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
-  const windowRestoreFailed: Pick<BenchmarkOutcome, 'windowRestoreFailed' | 'warmup'> = {
+  const flags: Pick<BenchmarkOutcome, 'windowRestoreFailed' | 'warmup'> = {
     ...(typeof r.windowRestoreFailed === 'boolean' ? { windowRestoreFailed: r.windowRestoreFailed } : {}),
     // Same rule: only a value this module writes survives; anything else reads as "not known".
     ...(r.warmup === 'warm' || r.warmup === 'cold' ? { warmup: r.warmup } : {}),
   };
-  if (r.kind === 'unknown') return { kind: 'unknown', ...windowRestoreFailed };
-  if (r.kind === 'abandoned') return { kind: 'abandoned', ...windowRestoreFailed };
+  if (r.kind === 'unknown') return { kind: 'unknown', ...flags };
+  if (r.kind === 'abandoned') return { kind: 'abandoned', ...flags };
   if (r.kind === 'failed') {
     if (typeof r.error !== 'string') return null;
     const events = Array.isArray(r.events) ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null) : [];
-    return { kind: 'failed', error: r.error, events, ...windowRestoreFailed };
+    return { kind: 'failed', error: r.error, events, ...flags };
   }
   if (r.kind === 'success') {
     const runId = asNonEmptyString(r.runId);
     if (runId === null) return null;
     const bundles = Array.isArray(r.bundles) ? r.bundles.map(toValidatedBundle).filter((b): b is SealedBundle => b !== null) : [];
     const events = Array.isArray(r.events) ? r.events.map(toValidatedEvent).filter((e): e is StatusEvent => e !== null) : [];
-    return { kind: 'success', runId, bundles, events, ...windowRestoreFailed };
+    return { kind: 'success', runId, bundles, events, ...flags };
   }
   return null;
 }

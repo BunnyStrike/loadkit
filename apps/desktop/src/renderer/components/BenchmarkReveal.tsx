@@ -88,7 +88,7 @@ export function BenchmarkReveal({ reveal, onDone, onRunAgain }: {
           <div className="flex min-w-0 flex-col gap-4">
             {outcome.kind === 'success' ? <RigReadout gameSlug={reveal.gameSlug} /> : <NoResult outcome={outcome} />}
             {outcome.kind === 'success' && outcome.warmup === 'cold' ? (
-              <p className="text-[0.85em] text-playable">Measured on a cold shader cache because the warm-up didn’t complete. That under-reports, and rigbench marks this result invalid.</p>
+              <p className="text-[0.85em] text-playable">These passes weren’t marked cache-warmed (the warm-up didn’t complete, or couldn’t be counted), so rigbench treats them as a cold-cache run, which under-reports, and marks this result invalid.</p>
             ) : null}
             {outcome.kind === 'success' && reveal.unverified ? (
               <p className="text-[0.85em] text-playable">Measured on a game build LoadKit couldn’t confirm against the verified one.</p>
