@@ -129,3 +129,36 @@ hardware (Steam Machine, Deck).
   on the switch itself cost at most 32.0 ms (`low`, into `lights`) and 25.8 ms (`ultra`,
   into `volumetrics`). Whether transition frames should stay in the headline, or activation
   work should move out of the measured lap, is an operator decision for S4.
+
+## S4 switch-cost change (2026-09-23)
+
+The operator's S4 decision was to cut switch cost by making activation cheaper and moving its
+one-off work into the lead-in before the camera arrives, rather than excluding switch frames
+from the headline. Three changes (`superbench/scenes/flythrough/layout.gd`,
+`superbench/scenes/flythrough/zones/zone_particles.gd`):
+
+1. **Switch at the transition start, not the midpoint** (`layout.gd`, `active_index`): the
+   active zone now changes at `t_start_ms - TRANSITION_MS` instead of
+   `t_start_ms - TRANSITION_MS / 2.0`. A switch's one-off cost now lands on a transition frame
+   while the camera is still leaving the previous zone, and the new zone gets the full 1.5 s
+   transition to settle (SDFGI, fog history, particle fill) before its statistics begin.
+2. **Cheaper particle preprocess** (`zone_particles.gd`): each emitter's `preprocess` dropped
+   from `LIFETIME` (4.0 s) to a new `PREPROCESS` constant (2.5 s). Combined with the 1.5 s of
+   real simulation the zone now gets before its statistics begin (change 1), a restarted
+   emitter still reaches one full 4 s lifetime by zone start, at about 60% of the old
+   preprocess cost.
+3. **Staggered emitter restarts** (`zone_particles.gd`): `activated()` no longer restarts all
+   six emitters in the same frame; it queues them, and `set_time()` restarts at most one
+   emitter per call. The six restarts are spread across the six frames after activation
+   instead of landing on a single frame.
+
+**Before (S3 Mac numbers, already recorded above):** worst transition frame 82.5 ms at `low`
+(7.2x the lap's median frametime), 115.5 ms at `ultra` (10.5x), both in the switch into
+`particles`.
+
+**After:** not measured on the Mac for this change — the Mac was in active use during this
+task, so `tests/zone_profile.sh` (which needs exclusive fullscreen focus) could not complete;
+every attempt exited 4 (focus lost). The unit gate (`tests/run.sh`, 326/326) and
+`tests/pixel_determinism.sh` (all four presets, cold and lap; every line `ok`, gi the only
+`ok~`) both pass with the change in place. The "after" hitch numbers, and acceptance against
+the ≤ 3x median criterion, are measured on the Steam Machine in S4a Task 5.

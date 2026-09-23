@@ -2,7 +2,7 @@ extends Node3D
 ## The superbench flythrough: six zones laid out along +X (layout.gd) and one
 ## time-driven camera (camera_rig.gd). Only the active zone is visible, and the
 ## camera renders with that zone's environment and camera attributes. Both switch
-## at the midpoint of a transition (Layout.active_index).
+## at the start of a transition (Layout.active_index).
 ##
 ## Scene API (CONTRACT.md "Scene API"): get_zones(), get_lap_ms(), set_time(t_ms).
 ## Determinism (spec §5.3):

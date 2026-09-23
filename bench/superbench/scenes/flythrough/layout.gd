@@ -42,12 +42,16 @@ static func center(index: int) -> Vector3:
 	return Vector3(index * ZONE_SPACING, 0.0, 0.0)
 
 ## Index of the zone whose content and environment are active at t_ms. The switch
-## happens at the MIDPOINT of each transition. Whatever a switch costs therefore
-## lands in a transition frame, which counts toward the headline but never toward
-## a zone's statistics.
+## happens at the START of each transition, the moment the previous zone ends:
+## - Whatever a switch costs lands in a transition frame, which counts toward the
+##   headline and never toward a zone's statistics.
+## - The zone gets the whole 1.5 s transition to settle (SDFGI, fog history,
+##   particle fill) before its statistics begin.
+## The operator's S4 decision (2026-09-23) was to cut switch cost; see
+## docs/superpowers/plans/2026-09-23-superbench-s4a.md.
 static func active_index(t_ms: float) -> int:
 	var z := zones()
 	for i in range(z.size() - 1, -1, -1):
-		if t_ms >= float(z[i]["t_start_ms"]) - TRANSITION_MS / 2.0:
+		if t_ms >= float(z[i]["t_start_ms"]) - TRANSITION_MS:
 			return i
 	return 0
