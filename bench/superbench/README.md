@@ -1,0 +1,42 @@
+# superbench
+
+rig's in-house benchmark: a pinned-engine Godot scene that renders a fixed, deterministic
+workload and reports frame timing in a machine-readable format that rigbench can ingest. See
+[`CONTRACT.md`](CONTRACT.md) for the normative input/output contract, and the design spec at
+`docs/superpowers/specs/2026-09-22-superbench-design.md` for the full rationale.
+
+## Commands
+
+- `tests/run.sh` — headless unit-test gate. Imports the project on first run in a checkout,
+  then runs `res://tests/run_tests.gd` and fails on a non-zero exit, a timeout, engine error
+  text, or a missing `[RESULT] PASS n/n` sentinel.
+- `tests/smoke.sh` — real-window smoke check on the Mac (headless mode cannot verify the
+  actual renderer/GPU path).
+- `tools/export.sh linux|macos` — builds the pinned export for the given platform.
+- `tools/check_result.py` — validates a `superbench_<ts>.csv` result file against the contract.
+
+## Engine pin
+
+Godot **4.7.2** (`4.7.2.stable.official.ed1daf0bf`). The test runner and export script refuse
+any other version.
+
+## Export
+
+`tools/export.sh linux|macos` produces a pinned, headless export using `export_presets.cfg`:
+
+- `tools/export.sh linux` → `build/linux/superbench.x86_64` (ELF, x86_64), with
+  `superbench.cfg.template` copied alongside.
+- `tools/export.sh macos` → `build/macos/superbench.zip` (an unsigned/ad-hoc `superbench.app`
+  bundle; notarization is never enabled).
+
+The build ID stamped into every export is `git rev-parse --short=7 HEAD` of the commit being
+exported, so the script refuses to run against a dirty `superbench/` tree — a build ID that
+doesn't identify its content is worthless as evidence. Commit first, then export from that
+clean commit. Both exports embed `res://build_id.txt` and `res://harness/presets.cfg`; a
+benchmark run reports that build ID in its result meta line (dev/unexported runs report
+`build_id = "dev"`).
+
+Linux exports require the `linux_release.x86_64` and `linux_debug.x86_64` export templates for
+4.7.2.stable in `~/Library/Application Support/Godot/export_templates/4.7.2.stable/`, next to
+`macos.zip`. Downloading and verifying those templates is a one-time, human-approved step (see
+the task history); `tools/export.sh` itself never downloads anything.

@@ -1,0 +1,15 @@
+id: superbench-deck
+version: 1
+passes: 3
+
+titles:
+  - id: superbench
+    label: "superbench (rig in-house benchmark)"
+    tier: A
+    presets:
+      deck-800-low: { resolution: "1280x800", preset: "low" }
+      deck-800-medium: { resolution: "1280x800", preset: "medium" }
+    notes: |
+      v1 editorial ladder for the Steam Deck (spec §7.4). couchrig's resolution tiers are
+      1080p/1440p/4k only, so `rigbench push` skips 1280x800 rows ("no couchrig tier")
+      until an 800p tier exists — an S4 decision. Bundles still seal locally.

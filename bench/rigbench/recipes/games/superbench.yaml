@@ -1,0 +1,26 @@
+# superbench — rig's in-house benchmark (spec docs/superpowers/specs/2026-09-22-superbench-design.md).
+# A native Linux binary run as a DIRECT child process (exec_path), not through Steam: no appid.
+# Install on a device: copy superbench/build/linux/* (tools/export.sh linux) to ~/superbench/.
+# The harness never changes the display mode: set the display to the rung's resolution first,
+# or the run exits 3 ("resolution not applied").
+id: superbench
+kind: standalone_benchmark
+requires_session: any            # confirmed on hardware in S4 (spec §11)
+result_format: superbench
+passes: 3
+expected_build: ""               # set to the build deployed to the devices (tools/export.sh prints it); mismatch -> WARN + recorded
+validated_builds: []             # spec §7.5 — append a build only when §8.4 hardware validation passes for it
+launch_args: ["--", "--benchmark"]    # Godot 4 consumes a bare --benchmark as its own engine flag; "--" passes it to the harness
+settings_map:                    # ladder rung field -> superbench.cfg key
+  resolution: resolution
+  preset: preset
+notes: "Self-timed; rigbench seals. Push refuses builds not in validated_builds."
+platforms:
+  linux:
+    run_mode: native
+    exec_path: "{home}/superbench/superbench.x86_64"
+    install_dir: "{home}/superbench"
+    trigger_file: superbench.cfg
+    template_file: superbench.cfg.template   # shipped in the export; contains exactly the two keys
+    result_glob: "superbench_*.csv"
+    process_name: superbench.x86_64

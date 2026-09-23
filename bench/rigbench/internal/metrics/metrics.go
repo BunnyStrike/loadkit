@@ -100,6 +100,10 @@ type Metrics struct {
 	// span, and FPSAvg is 1000/mean(those same frametimes) rather than
 	// len(Frames)/(DurationMs/1000) - see the Compute doc comment.
 	Aggregate bool `json:"aggregate"`
+
+	// Zones is present only for zoned workloads (superbench): per-zone figures,
+	// transitions excluded. See zones.go.
+	Zones []Zone `json:"zones,omitempty"`
 }
 
 // Compute derives Metrics from a trace.
