@@ -30,6 +30,13 @@ function ask(api: ResultsApi, gameSlug: string): Promise<RigResultsResponse> {
   return promise;
 }
 
+/** Drop the reused answer for one game, so the next ask reads the bundles again. Press Play calls
+ *  this when a run's result arrives in a window that already asked about that game. */
+export function forgetRigResults(gameSlug: string): void {
+  const api = window.loadkit?.benchmark?.results;
+  if (api) answers.get(api)?.delete(gameSlug);
+}
+
 export function useRigResults(gameSlug: string | null | undefined): RigResultsResponse | null {
   const [fetched, setFetched] = useState<{ slug: string; res: RigResultsResponse } | null>(null);
   const hasApi = Boolean(window.loadkit?.benchmark?.results);

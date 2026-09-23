@@ -1,4 +1,4 @@
-import type { BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
+import type { BenchmarkCheckResult, BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
 import { preflight, type PreflightContext, type PreflightResult } from './preflight';
 import { findTargetForSlug } from './targets';
@@ -125,6 +125,9 @@ export interface BenchmarkServiceDeps {
 export interface BenchmarkService {
   getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
   start(gameSlug: string): Promise<BenchmarkStartResult>;
+  /** start()'s gate (permission, a live run, the target, preflight's cheap checks, the resolution
+   *  ladder) without starting anything. See BenchmarkCheckResult. */
+  check(gameSlug: string): Promise<BenchmarkCheckResult>;
   /** `gameSlug` (fix round 2, Critical) scopes the 'resolved' case: this module claims a pending
    *  result — from either run.ts's own crash-recovery reattach() or the persisted-result
    *  fallback — ONLY when it belongs to the game being asked about. See reattachWithLastResult's
@@ -356,6 +359,53 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     };
   }
 
+  /** Everything start() checks before it touches the runner, shared with check() so the confirm
+   *  sheet and the run can never disagree about whether a game may run. Ordered cheapest first. */
+  async function gate(gameSlug: string): Promise<
+    | { ok: false; result: Exclude<BenchmarkCheckResult, { status: 'ready' }> }
+    | { ok: true; target: BenchmarkTarget; baseCtx: PreflightContext; ladder: { ok: true; path: string }; unverified: boolean }
+  > {
+    // license.ts is the single permission check-point every run entry point passes through
+    // (see that file's header comment) — checked first, before anything else does any work.
+    if (!deps.checkPermitted()) return { ok: false, result: { status: 'not-permitted' } };
+
+    // Re-checked here, not merely trusted from whatever the renderer last saw on mount: the
+    // renderer's own guard (Task 7's UI) can be stale by the time the user presses Start, and
+    // two rigbench processes driving the same game at once produces bogus timeouts and phantom
+    // bundles (see ReattachResult's doc comment). This is the trust boundary; validate at it.
+    // Deliberately the RAW, unscoped deps.reattach() — see that field's own doc comment for why
+    // 'in-progress' must block a new start regardless of which game either run is for.
+    const reattachResult = await deps.reattach();
+    if (reattachResult.status === 'in-progress') return { ok: false, result: { status: 'in-progress' } };
+
+    const target = await getTarget(gameSlug);
+    if (!target) return { ok: false, result: { status: 'no-target' } };
+
+    const platform = await deps.getPlatform();
+    const installedBuildId = deps.getInstalledBuildId(target.steamAppId);
+    const baseCtx = toPreflightContext(platform, installedBuildId);
+
+    // Cheapest checks first (OS, device class, session, build), exactly as preflight.ts's own
+    // doc comment prescribes — runnerAvailable/doctorOk are left unset (they default to
+    // "passing", see PreflightContext's comment), so a refusal on any of these five reasons is
+    // caught BEFORE ensureRunner potentially downloads a multi-hundred-MB binary for a game
+    // that was never going to run here anyway (e.g. the wrong device class).
+    const cheapCheck = safePreflight(target, baseCtx);
+    if (!cheapCheck.ok) return { ok: false, result: { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail } };
+
+    // The resolution ladder is resolved HERE — after the cheap, more fundamental refusals (a run
+    // that can never happen on this OS/device/session is not a resolution problem), but BEFORE
+    // ensureRunner, for the same reason those five checks are: a machine whose render resolution
+    // cannot be established can never produce a sealable bundle, so refusing now costs the user a
+    // sentence, while refusing after ensureRunner can cost a multi-hundred-MB download — and
+    // refusing after the RUN, which is where rigbench's own import gate catches it, costs a full
+    // multi-minute capture. See the dep's doc comment for the hazard itself.
+    const ladder = await safePrepareLadder(deps, target, platform.session);
+    if (!ladder.ok) return { ok: false, result: { status: 'refused', reason: 'display-resolution', detail: ladder.error } };
+
+    return { ok: true, target, baseCtx, ladder, unverified: cheapCheck.unverified };
+  }
+
   return {
     getTarget,
     reattach: reattachWithLastResult,
@@ -372,44 +422,21 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       safeWriteLastResult(deps, null);
     },
 
+    async check(gameSlug: string): Promise<BenchmarkCheckResult> {
+      const g = await gate(gameSlug);
+      if (!g.ok) return g.result;
+      return {
+        status: 'ready',
+        unverified: g.unverified,
+        session: g.target.requiresSession,
+        buildChecked: Boolean(g.target.verifiedBuildId),
+      };
+    },
+
     async start(gameSlug: string): Promise<BenchmarkStartResult> {
-      // license.ts is the single permission check-point every run entry point passes through
-      // (see that file's header comment) — checked first, before anything else does any work.
-      if (!deps.checkPermitted()) return { status: 'not-permitted' };
-
-      // Re-checked here, not merely trusted from whatever the renderer last saw on mount: the
-      // renderer's own guard (Task 7's UI) can be stale by the time the user presses Start, and
-      // two rigbench processes driving the same game at once produces bogus timeouts and phantom
-      // bundles (see ReattachResult's doc comment). This is the trust boundary; validate at it.
-      // Deliberately the RAW, unscoped deps.reattach() — see that field's own doc comment for why
-      // 'in-progress' must block a new start regardless of which game either run is for.
-      const reattachResult = await deps.reattach();
-      if (reattachResult.status === 'in-progress') return { status: 'in-progress' };
-
-      const target = await getTarget(gameSlug);
-      if (!target) return { status: 'no-target' };
-
-      const platform = await deps.getPlatform();
-      const installedBuildId = deps.getInstalledBuildId(target.steamAppId);
-      const baseCtx = toPreflightContext(platform, installedBuildId);
-
-      // Cheapest checks first (OS, device class, session, build), exactly as preflight.ts's own
-      // doc comment prescribes — runnerAvailable/doctorOk are left unset (they default to
-      // "passing", see PreflightContext's comment), so a refusal on any of these five reasons is
-      // caught BEFORE ensureRunner potentially downloads a multi-hundred-MB binary for a game
-      // that was never going to run here anyway (e.g. the wrong device class).
-      const cheapCheck = safePreflight(target, baseCtx);
-      if (!cheapCheck.ok) return { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail };
-
-      // The resolution ladder is resolved HERE — after the cheap, more fundamental refusals (a run
-      // that can never happen on this OS/device/session is not a resolution problem), but BEFORE
-      // ensureRunner, for the same reason those five checks are: a machine whose render resolution
-      // cannot be established can never produce a sealable bundle, so refusing now costs the user a
-      // sentence, while refusing after ensureRunner can cost a multi-hundred-MB download — and
-      // refusing after the RUN, which is where rigbench's own import gate catches it, costs a full
-      // multi-minute capture. See the dep's doc comment for the hazard itself.
-      const ladder = await safePrepareLadder(deps, target, platform.session);
-      if (!ladder.ok) return { status: 'refused', reason: 'display-resolution', detail: ladder.error };
+      const g = await gate(gameSlug);
+      if (!g.ok) return g.result;
+      const { target, baseCtx, ladder } = g;
 
       // ensureRunner documents that it never rejects, and goes to real lengths to keep that
       // promise — but it is an INJECTED dependency here, and this module has already learned once

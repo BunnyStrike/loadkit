@@ -180,6 +180,37 @@ export type BenchmarkStartResult =
   | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
   | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };
 
+/** window.loadkit.benchmark.check()'s result: start()'s own gate, run without starting anything,
+ *  so Press Play's confirm sheet can show what was checked before the player commits. Every
+ *  refusal start() can give before it touches the runner is given here too, with the same reason
+ *  and sentence. The runner download and `rigbench doctor` are NOT part of it: a check must stay
+ *  cheap (it writes only the resolution ladder start() would write anyway), and those two happen
+ *  after Start, while LoadKit's window is still up. */
+export type BenchmarkCheckResult =
+  | { status: 'no-target' }
+  | { status: 'not-permitted' }
+  | { status: 'in-progress' }
+  | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
+  | {
+      status: 'ready';
+      /** The run would go ahead on a build the recipe was not verified against (a `warn` target). */
+      unverified: boolean;
+      /** The session the recipe requires, which this machine is in ('any' when it has no rule). */
+      session: 'game' | 'desktop' | 'any';
+      /** Whether the target names a verified build at all (so there was a build to check). */
+      buildChecked: boolean;
+    };
+
+/** A finished Press Play run, waiting for the window LoadKit recreated after it. A measured run
+ *  destroys the window that pressed Start (Invariant P), so the answer to that press can only be
+ *  collected by the next renderer: window.loadkit.benchmark.takeReveal() hands it over once. */
+export interface BenchmarkReveal {
+  gameSlug: string;
+  gameName: string;
+  outcome: BenchmarkOutcome;
+  unverified: boolean;
+}
+
 // What the "On this rig" readout shows: this machine's own sealed rigbench evidence for one game,
 // read straight from the bundles on disk (main/bench/results.ts), never from the network.
 //
@@ -235,8 +266,17 @@ export interface BenchmarkApi {
   getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
   /** Preflight + run a benchmark for the game's slug. See BenchmarkStartResult for the full
    *  discriminated result — in particular, 'in-progress' means a run is ALREADY driving the game
-   *  and no new one was started. */
-  start(gameSlug: string): Promise<BenchmarkStartResult>;
+   *  and no new one was started.
+   *
+   *  `gameName` is display-only: it names the game on the result reveal the recreated window
+   *  shows (see takeReveal). */
+  start(gameSlug: string, gameName?: string): Promise<BenchmarkStartResult>;
+  /** start()'s gate without starting anything — see BenchmarkCheckResult. Never rejects. */
+  check(gameSlug: string): Promise<BenchmarkCheckResult>;
+  /** The run this LoadKit process started and whose window it recreated, handed over ONCE (the
+   *  next call returns null). Waits for the run's outcome when the new window asks before the run
+   *  has finished being read. null when there is nothing to reveal. Never rejects. */
+  takeReveal(): Promise<BenchmarkReveal | null>;
   /** Whether a benchmark left running (or just-finished-but-undelivered — see ReattachResult's
    *  own comment) by a previous renderer is still in flight or has a result waiting FOR THIS
    *  GAME. Call this before ever offering to start a new run — see ReattachResult's doc comment

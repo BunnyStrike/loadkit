@@ -757,3 +757,44 @@ describe('createBenchmarkService > start > the run-time resolution ladder', () =
     expect(prepareLadder).not.toHaveBeenCalled();
   });
 });
+
+// Press Play's confirm sheet asks check() what start() would decide, before anything runs.
+describe('createBenchmarkService > check', () => {
+  it('is ready when every gate passes, and says what it checked', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'ready', unverified: false, session: 'game', buildChecked: true });
+  });
+
+  it('never downloads the runner, runs doctor or starts a run', async () => {
+    const deps = baseDeps();
+    await createBenchmarkService(deps).check('alien-isolation');
+    expect(deps.ensureRunner).not.toHaveBeenCalled();
+    expect(deps.runDoctor).not.toHaveBeenCalled();
+    expect(deps.runBenchmark).not.toHaveBeenCalled();
+    expect(deps.writeLastResult).not.toHaveBeenCalled();
+  });
+
+  it('carries a warn-policy build it could not confirm as unverified', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, verifiedBuildId: '42' }], getInstalledBuildId: () => '41' }));
+    expect(await svc.check('alien-isolation')).toMatchObject({ status: 'ready', unverified: true, buildChecked: true });
+  });
+
+  it('gives the same refusal start() would, for the same reason', async () => {
+    const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game' }] });
+    const svc = createBenchmarkService(deps);
+    const checked = await svc.check('alien-isolation');
+    expect(checked).toEqual({ status: 'refused', reason: 'session-mode', detail: 'switch to Game Mode to run this benchmark' });
+    expect(await svc.start('alien-isolation')).toEqual(checked);
+  });
+
+  it('refuses on an unreadable display, like start()', async () => {
+    const svc = createBenchmarkService(baseDeps({ prepareLadder: () => ({ ok: false, error: 'set a game resolution' }) }));
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'refused', reason: 'display-resolution', detail: 'set a game resolution' });
+  });
+
+  it('reports a run already in progress, no target, and no permission', async () => {
+    expect(await createBenchmarkService(baseDeps({ reattach: async () => ({ status: 'in-progress' }) })).check('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await createBenchmarkService(baseDeps()).check('balatro')).toEqual({ status: 'no-target' });
+    expect(await createBenchmarkService(baseDeps({ checkPermitted: () => false })).check('alien-isolation')).toEqual({ status: 'not-permitted' });
+  });
+});
