@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -159,6 +160,10 @@ type Platform struct {
 	// whose completion gate depends on the process exiting; menu-nav recipes use
 	// the --exe flag instead.
 	ProcessName string `yaml:"process_name"`
+	// ExecPath, when set, makes a standalone_benchmark run start this native
+	// binary directly instead of launching through Steam (superbench, spec
+	// 2026-09-22 §7.1). May contain {home}. AppID is not required when set.
+	ExecPath string `yaml:"exec_path"`
 	// Fixed-route fields (Kind == KindFixedRoute). SaveParent is the directory
 	// that CONTAINS the game's per-account save folder (may contain {prefix});
 	// the runner resolves the account (STEAMID64) subdir under it at run time.
@@ -218,6 +223,13 @@ type GameRecipe struct {
 	// up-front, actionable error. Session is already a platform-id discriminator,
 	// so bundles from different modes never average together.
 	RequiresSession string `yaml:"requires_session"`
+	// ExpectedBuild is the build id the device under test should be running
+	// (superbench: the exported git short sha). A result that self-reports a
+	// different build WARNS and is recorded in the bundle notes; it never fails.
+	ExpectedBuild string `yaml:"expected_build"`
+	// ValidatedBuilds lists build ids that passed hardware validation (spec
+	// §8.4). `rigbench push` refuses a superbench bundle whose build is not here.
+	ValidatedBuilds []string `yaml:"validated_builds"`
 	// Notes is free-text operator guidance surfaced in docs/handoff (e.g. "demo
 	// recording needs a desktop session; playback runs anywhere"). Not consumed
 	// by the runner.
@@ -253,6 +265,11 @@ func (g GameRecipe) EffectiveKind() string {
 		return KindGameBenchmark
 	}
 	return g.Kind
+}
+
+// BuildValidated reports whether id is listed in ValidatedBuilds.
+func (g GameRecipe) BuildValidated(id string) bool {
+	return id != "" && slices.Contains(g.ValidatedBuilds, id)
 }
 
 // Load reads every *.yaml in dir.

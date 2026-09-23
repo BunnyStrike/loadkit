@@ -51,6 +51,13 @@ func ExpandPath(template, prefix, userprofile string) string {
 	return s
 }
 
+// ExpandHome resolves the {home} placeholder (the runner user's home directory)
+// in a recipe path. Native non-Steam binaries (superbench) need a home-relative
+// install dir that works on every device without hard-coding a username.
+func ExpandHome(template, home string) string {
+	return strings.ReplaceAll(template, "{home}", home)
+}
+
 // Plan is a fully-resolved run: one game, one platform, one ladder.
 type Plan struct {
 	Game     gamerecipe.GameRecipe
