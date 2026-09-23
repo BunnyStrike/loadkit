@@ -2,7 +2,14 @@
 # One real superbench lap on a SteamOS device, driven over SSH.
 # Usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]
 # What it does:
-# - Runs inside the logged-in session (DISPLAY=:0), holding a sleep inhibitor.
+# - Adopts the live desktop/Game-Mode session's environment (DISPLAY,
+#   XAUTHORITY, WAYLAND_DISPLAY, XDG_RUNTIME_DIR) via
+#   ~/superbench-run/session-env.sh, so it can talk to that session's X/Wayland
+#   server over a plain SSH login. Operator decision 2026-09-23: no
+#   systemd-inhibit / polkit involvement -- the device's auto-suspend is
+#   disabled at the OS level instead. If no compositor process is found,
+#   prints "no graphical session found" and exits 1 without running the
+#   harness.
 # - If ~/superbench-run/set-mode.sh exists on the device, calls it first with WxH.
 #   The harness never changes the display mode, so the mode must already match.
 # - With --mangohud, MangoHud logs every frame with its HUD hidden (spec §8.4.1).
@@ -50,7 +57,16 @@ set -u
 RES="$1"; PRESET="$2"; DIR="${HOME}/$3"; MANGOHUD_FLAG="$4"
 mkdir -p "${DIR}/mangohud"
 printf 'resolution=%s\npreset=%s\n' "${RES}" "${PRESET}" >"${DIR}/superbench.cfg"
-export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000
+
+"${HOME}/superbench-run/session-env.sh" >"${DIR}/session-env.out" 2>"${DIR}/session.log"
+SESSION_RC=$?
+if [[ ${SESSION_RC} -ne 0 ]]; then
+	echo "no graphical session found"
+	exit 1
+fi
+eval "$(cat "${DIR}/session-env.out")"
+echo "session: $(tail -1 "${DIR}/session.log")"
+
 if [[ -x "${HOME}/superbench-run/set-mode.sh" ]]; then
 	if ! "${HOME}/superbench-run/set-mode.sh" "${RES}" >"${DIR}/set-mode.log" 2>&1; then
 		echo "set-mode failed: $(tail -1 "${DIR}/set-mode.log")"
@@ -61,7 +77,7 @@ fi
 if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
 	export MANGOHUD=1 MANGOHUD_CONFIG="no_display,autostart_log=1,log_interval=0,output_folder=${DIR}/mangohud"
 fi
-timeout 900 systemd-inhibit --what=idle:sleep --why=superbench \
+timeout 900 \
 	"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log"
 RC=$?
 echo "rc=${RC} $(grep '^superbench: ' "${DIR}/err.log" | tail -1)"

@@ -16,5 +16,6 @@ ssh "${HOST}" 'mkdir -p ~/superbench ~/superbench-run/recipes/games ~/superbench
 scp -q "${ROOT}/build/linux/superbench.x86_64" "${ROOT}/build/linux/superbench.cfg.template" "${HOST}:superbench/"
 scp -q "${REPO}/rigbench/dist/rigbench-linux-amd64" "${HOST}:superbench-run/rigbench"
 scp -q "${REPO}/rigbench/recipes/games/superbench.yaml" "${HOST}:superbench-run/recipes/games/"
-ssh "${HOST}" 'chmod +x ~/superbench/superbench.x86_64 ~/superbench-run/rigbench && ~/superbench-run/rigbench version'
+scp -q "${ROOT}/tools/session-env.sh" "${HOST}:superbench-run/session-env.sh"
+ssh "${HOST}" 'chmod +x ~/superbench/superbench.x86_64 ~/superbench-run/rigbench ~/superbench-run/session-env.sh && ~/superbench-run/rigbench version'
 echo "deployed build ${SHA} to ${HOST}"
