@@ -10,14 +10,24 @@ check below passes on that exact build.
 
 ### Session
 
-**Status: BLOCKED — decision not reached.** Both attempts failed before the harness could
-produce a measurable lap. Neither failure reflects a Game-Mode-vs-Desktop-Mode capability
-difference; both trace to the same root cause: a plain SSH login on this device is not part
-of the active graphical session's authentication context, so it can neither hold a
-`systemd-inhibit` lock nor talk to the X server as that session's user.
+**Status: DECIDED.** `requires_session: desktop`. Primary rung for Tasks 5–8: `2560x1440`
+`high`. The suite ladder stays as is (per the brief's table, row 1).
 
-**Pre-flight (both attempts):** `ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"`
-printed nothing before each attempt, confirming nothing else was benchmarking.
+**Summary:** the first pass at both attempts failed before the harness could produce a
+measurable lap, for reasons unrelated to Game-Mode-vs-Desktop-Mode capability (see "First
+attempts" below). The operator decided (2026-09-23) to drop `systemd-inhibit` entirely —
+device auto-suspend is now disabled at the OS level instead — and to have the tooling adopt
+the live compositor's session environment (`DISPLAY`/`XAUTHORITY`/`WAYLAND_DISPLAY`/
+`XDG_RUNTIME_DIR`) rather than assume fixed values. No polkit or other system/security
+settings were changed. With that in place, Desktop Mode produced a valid lap
+(`rc=0`); Game Mode consistently failed with `rc=4` (gamescope will not grant exclusive
+fullscreen to a window launched outside Steam) across 3 attempts.
+
+**Pre-flight (every attempt below, both rounds):**
+`ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"` printed nothing beforehand,
+confirming nothing else was benchmarking.
+
+#### First attempts (pre-operator-decision) — evidence for the operator decision
 
 **Tooling fix applied first:** `superbench/tools/device_bench.sh`, run verbatim as given,
 failed immediately with `bash: line 2: $4: unbound variable` for every plain (non
@@ -25,11 +35,11 @@ failed immediately with `bash: line 2: $4: unbound variable` for every plain (no
 shell to re-parse, and drops a trailing *empty* argument in that process, so the empty
 `MANGOHUD_FLAG` never reaches the remote script's `$4` under `set -u`. Fixed by sending a
 non-empty sentinel (`none`) instead of `""` when `--mangohud` is omitted; the remote side
-still only ever compares it against the literal `--mangohud`. See commit for
-`superbench/tools/device_bench.sh`. This is a pre-existing bug in the Task 3 tool, not a
-session-mode result, and was required before either attempt below could run at all.
+still only ever compares it against the literal `--mangohud`. This is a pre-existing bug in
+the Task 3 tool, not a session-mode result, and was required before either attempt below
+could run at all.
 
-#### Step 1: Game Mode attempt
+##### Step 1: Game Mode attempt (first pass)
 
 Device was in Game Mode, gamescope at 3440x1440.
 
@@ -68,9 +78,7 @@ not, regardless of Game Mode vs Desktop Mode.
 
 No system/security settings were changed to work around this (out of scope; see report).
 
-**Per the brief's table: `rc≠0` → "fails". Recorded verbatim above.**
-
-#### Step 2: Desktop Mode attempt
+##### Step 2: Desktop Mode attempt (first pass)
 
 1. `ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"` → nothing (clean).
 2. Switched session:
@@ -112,19 +120,109 @@ No system/security settings were changed to work around this (out of scope; see 
    not the harness's CONTRACT.md `rc=3` resolution-mismatch code — the harness binary never
    ran, same as Step 1.)
 
-**Per the brief's table: `rc≠0` → "fails". Recorded verbatim above.**
+Both first-pass attempts: `rc≠0` → "fails | fails". Rather than record this as the final
+BLOCKED verdict, it was escalated to the operator, since both failures were pre-harness
+session/auth-plumbing failures (`systemd-inhibit` polkit authorization, and X11 `Xauthority`
+discovery), not evidence about which session type the benchmark itself can run under.
+
+#### Operator decision (2026-09-23) and re-implementation
+
+Adopt the live session's environment; drop `systemd-inhibit`; operator disables device
+auto-suspend at the OS level. No polkit or other system/security settings changed.
+
+- `superbench/tools/device_bench.sh`: removed the `systemd-inhibit` wrapper, kept
+  `timeout 900`. The remote side now runs `~/superbench-run/session-env.sh`, records what it
+  adopted (names only, not values) to `${DIR}/session.log`, `eval`s its `export` lines, and
+  exits 1 with `no graphical session found` if no compositor process is found — all before
+  touching `set-mode.sh` or the harness.
+- `superbench/tools/session-env.sh` (new, canonical copy; deployed to
+  `~/superbench-run/session-env.sh`): finds the newest process owned by the user matching, in
+  order, `gamescope-wl`, `kwin_x11`/`kwin_wayland`, `plasmashell`, and adopts `DISPLAY`,
+  `XAUTHORITY`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` from that process's
+  `/proc/<pid>/environ` (`tr '\0' '\n'`). Also exports `SUPERBENCH_COMPOSITOR=<name>`.
+  **Finding:** `gamescope-wl`'s `environ` is `Permission denied` even to other same-uid
+  processes (unlike `kwin_x11`'s, which reads fine under the same `ptrace_scope=1`) — most
+  likely gamescope hardens its own process deliberately. Not worked around via privilege or
+  security-setting changes. Since Game Mode's env is already a documented, device-probed
+  constant (this file's device facts: "gamescope's X screen is 3440x1440 @ 59.94 Hz", and
+  `global-constraints.md`: "The Game Mode env has `DISPLAY=:0` and
+  `XDG_RUNTIME_DIR=/run/user/1000`"), independently re-verified live
+  (`ssh steammachine 'DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000 xrandr'` succeeds against
+  gamescope's embedded Xwayland with no `XAUTHORITY`), `session-env.sh` falls back to exactly
+  those two values for `gamescope-wl` only, and only when `environ` adoption produced
+  nothing.
+- `superbench/tools/set-mode-x11.sh` (new, reference copy; deployed as
+  `~/superbench-run/set-mode.sh`): now `eval`s `session-env.sh` instead of hardcoding
+  `DISPLAY=:0` (fixing the first-pass `Xauthority` failure), and no-ops
+  (`set-mode: gamescope session detected, no-op ...`, `rc=0`) when the adopted compositor is
+  `gamescope-wl`, so it never touches gamescope's own resolution.
+- `superbench/tools/deploy_device.sh`: now also `scp`s `session-env.sh` on a full deploy.
+  **Not re-run** — the two new/changed device-side scripts were `scp`'d directly into
+  `~/superbench-run/`; the deployed build stays `c200703`.
+
+**Verification (no full lap):**
+```
+$ ssh steammachine 'eval "$(~/superbench-run/session-env.sh)"; xrandr | head -3'
+adopted process=kwin_x11 pid=52609 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+Screen 0: minimum 320 x 200, current 3440 x 1440, maximum 16384 x 16384
+...
+HDMI-A-0 connected primary 3440x1440+0+0 ...
+```
+```
+$ ssh steammachine '~/superbench-run/set-mode.sh 2560x1440; xrandr | grep "\*"'
+RC=0
+   2560x1440    120.00*   59.95
+$ ssh steammachine '~/superbench-run/set-mode.sh 3440x1440; xrandr | grep "\*"'
+RC=0
+   3440x1440     59.97*+
+```
+Both switches confirmed by reading the mode back.
+
+##### Step 1 (re-run): Desktop Mode attempt
+
+```
+$ superbench/tools/device_bench.sh steammachine 2560x1440 low /tmp/sb-s4/desktop
+session: adopted process=kwin_x11 pid=52609 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+```
+`out.log`: `superbench: wrote .../superbench_20260923T213012Z.csv (35525 frames)`. No engine
+`ERROR:` lines (two benign deprecation/leak `WARNING:` lines only).
+```
+$ python3 superbench/tools/check_result.py /tmp/sb-s4/desktop/superbench_*.csv
+ok: 35525 frames, build c200703, 2560x1440 low: geometry 901.5 fps, lights 434.4 fps,
+gi 247.8 fps, volumetrics 345.2 fps, particles 65.1 fps, drawcalls 236.3 fps
+```
+**Result: rc=0, valid result file → Desktop Mode works.**
+
+##### Step 2 (re-run): Game Mode attempt
+
+Switched to Game Mode (`steamos-session-select gamescope`), confirmed adoption
+(`SUPERBENCH_COMPOSITOR=gamescope-wl`, fallback `DISPLAY=:0`/`XDG_RUNTIME_DIR` as above), and
+`set-mode.sh` correctly no-op'd. Ran 3 times (original + 2 retries, per the brief's "retry
+once to rule out a transient" and the device rule allowing up to 2 more retries on `rc=4`):
+```
+$ superbench/tools/device_bench.sh steammachine 3440x1440 low /tmp/sb-s4/game-mode2
+session: adopted process=gamescope-wl pid=56578 vars=DISPLAY,XDG_RUNTIME_DIR(fallback:environ unreadable)
+rc=4 superbench: fullscreen: window is windowed, need exclusive_fullscreen
+
+$ superbench/tools/device_bench.sh steammachine 3440x1440 low /tmp/sb-s4/game-mode2-retry1
+rc=4 superbench: fullscreen: window is windowed, need exclusive_fullscreen
+
+$ superbench/tools/device_bench.sh steammachine 3440x1440 low /tmp/sb-s4/game-mode2-retry2
+rc=4 superbench: fullscreen: window is windowed, need exclusive_fullscreen
+```
+**Result: rc=4, consistent across 3 attempts (not transient) → Game Mode fails.** Matches the
+brief's table exactly: "gamescope does not focus a window launched outside Steam."
 
 ### Decision
 
-Both attempts: **fails | fails → BLOCKED.** Neither Game Mode nor Desktop Mode could be
-exercised as specified; both failures are pre-harness, session/auth-plumbing failures
-(`systemd-inhibit` polkit authorization, and X11 `Xauthority` discovery) rather than evidence
-about which session type the benchmark itself can run under. No primary rung has been
-selected. `~/superbench-run/set-mode.sh` (X11, non-functional as committed) is left in place
-on the device for the operator to inspect or fix.
+Per the brief's table, row 1: Game Mode fails (rc≠0), Desktop Mode rc=0 →
+**`requires_session: desktop`.** Primary rung for Tasks 5–8: **`2560x1440` `high`**. The
+suite ladder stays as is.
 
-**Device left in Desktop Mode** (not switched back to Game Mode — see report: the "switch
-back to Game Mode" instruction applies only when the decision is `game`, which it is not).
+**Device switched back to Desktop Mode** (X11, `kwin_x11`) after the Game Mode attempts,
+since Tasks 5–8 run there. Confirmed via `loginctl show-session ... -p Type` → `Type=x11`,
+and `pgrep -fa 'rigbench|steamapps/common'` empty (nothing left running).
 
 ### Switch cost (operator decision 2026-09-23: cut switch cost; ≤ 3× lap median)
 ### 1. MangoHud cross-check (avg within 1 %, p99 within 5 %)
