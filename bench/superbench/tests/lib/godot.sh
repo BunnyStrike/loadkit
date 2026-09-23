@@ -53,3 +53,19 @@ run_with_timeout() {
 		return "${rc}"
 	fi
 }
+
+# display_resolution <godot-bin> <project-root> <scratch-dir>: prints the display's
+# current WxH. The harness never changes the display mode. Asked for an impossible
+# 1x1, it exits 3 and reports the mode it found ("... applied WxH").
+display_resolution() {
+	local bin="$1" root="$2" dir="$3"
+	printf 'resolution=1x1\npreset=low\n' >"${dir}/superbench.cfg"
+	run_with_timeout 120 "${bin}" --path "${root}" -- --benchmark "--superbench-dir=${dir}" >/dev/null 2>"${dir}/resolution.err"
+	local rc=$?
+	rm -f "${dir}/superbench.cfg"
+	if [[ "${rc}" != "3" ]]; then
+		echo "display_resolution: expected exit 3, got ${rc}: $(grep '^superbench: ' "${dir}/resolution.err" | tail -1)" >&2
+		return 1
+	fi
+	sed -nE 's/^superbench: .*applied ([0-9]+x[0-9]+).*/\1/p' "${dir}/resolution.err" | tail -1
+}
