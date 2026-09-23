@@ -1,0 +1,16 @@
+id: superbench-steam-machine
+version: 1
+passes: 3
+
+titles:
+  - id: superbench
+    label: "superbench (rig in-house benchmark)"
+    tier: A
+    presets:
+      sm-1440-high: { resolution: "2560x1440", preset: "high" }
+      sm-4k-high: { resolution: "3840x2160", preset: "high" }
+      sm-1080-medium: { resolution: "1920x1080", preset: "medium" }
+    notes: |
+      v1 editorial ladder for the Steam Machine (spec §7.4). Set the display to each
+      rung's mode before running it (the harness exits 3 otherwise). Expected to change
+      after S4 tuning.
