@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # End-to-end: runs the REAL harness and checks the contract from outside.
 # Cases 1-2b run headless. Cases 3-5 need a real display (the Mac dev loop) and
-# take over the screen in exclusive fullscreen for ~20 s — don't touch the
-# machine while they run (losing focus is exit 4, by design).
+# take over the screen in exclusive fullscreen for about 2 minutes (case 4 runs
+# the full harness at low: warm-up lap plus the 76.5 s measured lap) — don't
+# touch the machine while they run (losing focus is exit 4, by design).
 #   SUPERBENCH_SMOKE_HEADLESS_ONLY=1  skip cases 3-5
 #   SUPERBENCH_KEEP=<dir>              copy the valid result file there
 set -uo pipefail
@@ -24,7 +25,7 @@ run() {
 	local extra=()
 	[[ "${headless}" == "1" ]] && extra=(--headless)
 	# ${extra[@]+...}: macOS ships bash 3.2, where "${empty[@]}" under set -u is an error.
-	run_with_timeout 300 "${GODOT_BIN}" ${extra[@]+"${extra[@]}"} --path "${ROOT}" -- "$@" \
+	run_with_timeout 600 "${GODOT_BIN}" ${extra[@]+"${extra[@]}"} --path "${ROOT}" -- "$@" \
 		>"${WORK}/out.log" 2>"${WORK}/err.log"
 	RC=$?
 	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
@@ -32,7 +33,7 @@ run() {
 
 # run_no_separator <args...> ; like run (headless) but WITHOUT the "--" separator.
 run_no_separator() {
-	run_with_timeout 300 "${GODOT_BIN}" --headless --path "${ROOT}" "$@" \
+	run_with_timeout 600 "${GODOT_BIN}" --headless --path "${ROOT}" "$@" \
 		>"${WORK}/out.log" 2>"${WORK}/err.log"
 	RC=$?
 	ERR="$(grep '^superbench: ' "${WORK}/err.log" | tail -1)"
