@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# One real superbench lap on a SteamOS device, driven over SSH.
+# Usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]
+# What it does:
+# - Runs inside the logged-in session (DISPLAY=:0), holding a sleep inhibitor.
+# - If ~/superbench-run/set-mode.sh exists on the device, calls it first with WxH.
+#   The harness never changes the display mode, so the mode must already match.
+# - With --mangohud, MangoHud logs every frame with its HUD hidden (spec §8.4.1).
+# Prints rc=<harness exit code>, copies the run dir to <local-out-dir>, and exits
+# with that code.
+set -uo pipefail
+HOST="${1:?usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]}"
+RES="${2:?}"
+PRESET="${3:?}"
+OUT="${4:?}"
+MANGOHUD_FLAG="${5:-}"
+RUN="superbench-work/run-$(date -u +%Y%m%dT%H%M%SZ)-${RES}-${PRESET}"
+
+ssh "${HOST}" bash -s -- "${RES}" "${PRESET}" "${RUN}" "${MANGOHUD_FLAG}" <<'REMOTE'
+set -u
+RES="$1"; PRESET="$2"; DIR="${HOME}/$3"; MANGOHUD_FLAG="$4"
+mkdir -p "${DIR}/mangohud"
+printf 'resolution=%s\npreset=%s\n' "${RES}" "${PRESET}" >"${DIR}/superbench.cfg"
+export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000
+if [[ -x "${HOME}/superbench-run/set-mode.sh" ]]; then
+	"${HOME}/superbench-run/set-mode.sh" "${RES}" >"${DIR}/set-mode.log" 2>&1 || { echo "set-mode failed: $(tail -1 "${DIR}/set-mode.log")"; }
+	sleep 3
+fi
+if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
+	export MANGOHUD=1 MANGOHUD_CONFIG="no_display,autostart_log=1,log_interval=0,output_folder=${DIR}/mangohud"
+fi
+timeout 900 systemd-inhibit --what=idle:sleep --why=superbench \
+	"${HOME}/superbench/superbench.x86_64" -- --benchmark "--superbench-dir=${DIR}" >"${DIR}/out.log" 2>"${DIR}/err.log"
+RC=$?
+echo "rc=${RC} $(grep '^superbench: ' "${DIR}/err.log" | tail -1)"
+exit "${RC}"
+REMOTE
+RC=$?
+mkdir -p "${OUT}"
+scp -q -r "${HOST}:${RUN}/." "${OUT}/"
+exit "${RC}"
