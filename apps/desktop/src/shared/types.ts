@@ -73,6 +73,28 @@ export interface AuthResult {
   session?: Session;
 }
 
+export interface DeviceLoginStart {
+  userCode: string;
+  verificationUriComplete: string;
+  /** ISO timestamp */
+  expiresAt: string;
+  /** seconds between polls */
+  interval: number;
+}
+
+export type DeviceLoginPoll =
+  | { status: 'pending'; interval: number }
+  | { status: 'approved'; session: Session }
+  | { status: 'denied' }
+  | { status: 'expired' }
+  | { status: 'error' }
+  /** The server confirmed the device code and a token was stored, but getSession could not
+   *  confirm a session for it after a few retries (see main/auth.ts's pollDeviceLogin). This is
+   *  terminal like 'approved', WITHOUT a Session to hand back — the renderer must stop polling
+   *  and show "signed in" rather than rolling a fresh code over a token that is, in fact,
+   *  already stored. */
+  | { status: 'unconfirmed' };
+
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];
@@ -125,6 +147,11 @@ export interface LoadkitApi {
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
+  /** "Sign in with your phone": begin an RFC 8628 device-code sign-in. null = unavailable. */
+  startDeviceLogin(): Promise<DeviceLoginStart | null>;
+  /** One poll of the pending phone sign-in. On `approved` the session is already stored. */
+  pollDeviceLogin(): Promise<DeviceLoginPoll>;
+  cancelDeviceLogin(): Promise<void>;
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;

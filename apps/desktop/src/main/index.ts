@@ -1311,6 +1311,14 @@ else {
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
     ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password); });
     ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name); });
+    ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
+    ipcMain.handle('loadkit:pollDeviceLogin', async () => {
+      const res = await auth.pollDeviceLogin();
+      // Same account reset a password sign-in does — a different user may now be signed in.
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      return res;
+    });
+    ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
     ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); } } });
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
