@@ -169,6 +169,14 @@ describe('readResultsForGame', () => {
     expect(await readResultsForGame('balatro', deps().d)).toEqual({ status: 'no-target' });
   });
 
+  // "Run again" on a measured readout needs the same answer an untested one gets.
+  it('marks a measured result runnable only when a live target exists', async () => {
+    bundle('p1', { startedAt: '2026-09-18T10:00:00Z' });
+    expect(await readResultsForGame('elden-ring', deps().d)).toMatchObject({ status: 'ok', runnable: true });
+    expect(await readResultsForGame('elden-ring', deps({ loadTargets: async () => ({ ok: false }), knownRecipe: () => 'elden-ring' }).d))
+      .toMatchObject({ status: 'ok', runnable: false });
+  });
+
   it('marks an empty result runnable only when a live target exists', async () => {
     expect(await readResultsForGame('elden-ring', deps().d)).toEqual({ status: 'none', rejected: 0, runnable: true });
     expect(await readResultsForGame('elden-ring', deps({ loadTargets: async () => ({ ok: false }), knownRecipe: () => 'elden-ring' }).d))

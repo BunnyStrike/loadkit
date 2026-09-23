@@ -453,7 +453,11 @@ function toValidatedBundle(v: unknown): SealedBundle | null {
 function toValidatedOutcome(v: unknown): BenchmarkOutcome | null {
   if (!v || typeof v !== 'object') return null;
   const r = v as Record<string, unknown>;
-  const windowRestoreFailed = typeof r.windowRestoreFailed === 'boolean' ? { windowRestoreFailed: r.windowRestoreFailed } : {};
+  const windowRestoreFailed: Pick<BenchmarkOutcome, 'windowRestoreFailed' | 'warmup'> = {
+    ...(typeof r.windowRestoreFailed === 'boolean' ? { windowRestoreFailed: r.windowRestoreFailed } : {}),
+    // Same rule: only a value this module writes survives; anything else reads as "not known".
+    ...(r.warmup === 'warm' || r.warmup === 'cold' ? { warmup: r.warmup } : {}),
+  };
   if (r.kind === 'unknown') return { kind: 'unknown', ...windowRestoreFailed };
   if (r.kind === 'abandoned') return { kind: 'abandoned', ...windowRestoreFailed };
   if (r.kind === 'failed') {
@@ -1437,7 +1441,11 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
   const outcome = safeDeriveOutcome(trusted ? snapshot : null);
   clearTrustedStatus(deps, statusPath, trusted); // fix round 3: never delete a snapshot we just distrusted
   safeWriteIntent(deps, null);
-  return withWindowRestoreFlag(outcome, restored);
+  // Whether the measured passes ran warm, read off the argv that was actually spawned rather than
+  // off `warm.cacheWarmed`: warmedArgsOrFallback can fall back to the unwarmed argv after a
+  // completed warm-up, and then those passes were measured cold whatever the warm-up did.
+  const warmth: Pick<BenchmarkOutcome, 'warmup'> = deps.warmup ? { warmup: argvClaimsCacheWarmed(args) ? 'warm' : 'cold' } : {};
+  return withWindowRestoreFlag({ ...outcome, ...warmth }, restored);
 }
 
 export interface ReattachDeps {

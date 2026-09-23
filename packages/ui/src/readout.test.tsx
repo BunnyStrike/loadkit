@@ -75,6 +75,15 @@ describe("RigReadoutCard", () => {
     expect(out).toContain("Run a benchmark");
   });
 
+  it("shows the caller's action under measured numbers too (LoadKit's Run again)", () => {
+    const out = renderToStaticMarkup(
+      <RigReadoutCard title="On this rig" state={{ kind: "measured", measurement: M }}
+        action={<button type="button">Run again</button>} />,
+    );
+    expect(out).toContain("Run again");
+    expect(out.indexOf("Run again")).toBeGreaterThan(out.indexOf("Sealed rigbench run"));
+  });
+
   it("uses the requested heading level", () => {
     expect(renderToStaticMarkup(<RigReadoutCard title="On Steam Deck" headingLevel={3} state={{ kind: "loading" }} />)).toContain("<h3");
   });

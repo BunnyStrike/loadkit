@@ -85,6 +85,24 @@ describe('RigReadout', () => {
     expect(onRun).toHaveBeenCalledOnce();
   });
 
+  it('offers Run again under a measured result when a run can start', async () => {
+    mockResults({ status: 'ok', result: RESULT, runnable: true });
+    const onRun = vi.fn();
+    render(<RigReadout gameSlug="elden-ring" onRunBenchmark={onRun} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Run again' }));
+    expect(onRun).toHaveBeenCalledOnce();
+    // Measured: no "Benchmark ready" badge, that's for a game with no result yet.
+    expect(screen.queryByText('Benchmark ready.')).toBeNull();
+  });
+
+  // Offline (no live target), or an older main process that doesn't say: no dead button.
+  it.each([false, undefined])('offers no Run again when runnable is %s', async (runnable) => {
+    mockResults({ status: 'ok', result: RESULT, ...(runnable === undefined ? {} : { runnable }) });
+    render(<RigReadout gameSlug="elden-ring" onRunBenchmark={vi.fn()} />);
+    await screen.findByText('74');
+    expect(screen.queryByRole('button')).toBeNull();
+  });
+
   it('offers no run button when the caller cannot start one', async () => {
     mockResults({ status: 'none', rejected: 0, runnable: true });
     render(<RigReadout gameSlug="hades-ii" />);

@@ -425,11 +425,19 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
       { gameSlug: 'alien-isolation', outcome: success, unverified: true },
       // windowRestoreFailed must survive too — the whole point of Task 7's own "never swallow it" rule.
       { gameSlug: 'alien-isolation', outcome: { ...success, windowRestoreFailed: true }, unverified: false },
+      // ...and whether the measured passes ran warm, which the reveal caveats the number with.
+      { gameSlug: 'alien-isolation', outcome: { ...success, warmup: 'warm' }, unverified: false },
+      { gameSlug: 'alien-isolation', outcome: { kind: 'failed', error: 'boom', events: [], warmup: 'cold' }, unverified: false },
     ];
     for (const c of cases) {
       const roundTripped = toPersistedResult(JSON.parse(JSON.stringify(c)));
       expect(roundTripped).toEqual(c);
     }
+  });
+
+  it('drops a warm-up value it never writes rather than guessing at it', () => {
+    const r = toPersistedResult({ gameSlug: 'alien-isolation', outcome: { ...success, warmup: 'lukewarm' }, unverified: false });
+    expect(r?.outcome).toEqual(success);
   });
 
   it('THE END-TO-END PROOF: a result survives a full destroy/recreate cycle — write via JSON.stringify, "restart" (a brand-new read with no shared state), read back exactly, including which game it belongs to', () => {
@@ -1279,15 +1287,19 @@ describe('startBenchmark — the discarded warm-up pass', () => {
   it('runs NO warm-up and claims no warm cache when none is configured — the pre-existing behaviour, unchanged', async () => {
     const buildArgs = vi.fn((statusPath: string) => argv(statusPath));
     const spawn = autoSpawn([0]);
-    await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
+    const out = await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+    // No warm-up configured: nothing to say about one, rather than a claim it ran cold.
+    expect(out.warmup).toBeUndefined();
   });
 
   it('runs the warm-up FIRST, then the measured pass, and only then claims --cache-warmed', async () => {
     const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
     const spawn = autoSpawn([0, 0]);
-    await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
+    const out = await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
+    // The reveal's timeline reads this: the measured passes really did run warm.
+    expect(out.warmup).toBe('warm');
 
     expect(spawn).toHaveBeenCalledTimes(2);
     // First spawn is the warm-up, at its OWN status path; second is the measured run.
@@ -1371,6 +1383,8 @@ describe('startBenchmark — every way a warm-up can fail answers "not warmed", 
     expect(measured).not.toContain('--cache-warmed');
     // ...and the run itself still produced a result — a failed warm-up costs a claim, not a run.
     expect(out.kind).toBe('success');
+    // ...and says so, read off the argv actually spawned, so the reveal can caveat the number.
+    expect(out.warmup).toBe('cold');
   });
 });
 
