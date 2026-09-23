@@ -14,6 +14,28 @@ RES="${2:?}"
 PRESET="${3:?}"
 OUT="${4:?}"
 MANGOHUD_FLAG="${5:-}"
+
+# ssh joins argv into one string and the remote shell re-parses it, so it does
+# not preserve argument boundaries: an unvalidated RES/PRESET containing
+# spaces or shell metacharacters (e.g. `;`) can corrupt the remote positional
+# args or run an extra command. Validate strictly before the ssh call so no
+# argument can carry shell metacharacters through.
+if [[ ! "${RES}" =~ ^[0-9]+x[0-9]+$ ]]; then
+	echo "usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]: <WxH> must match ^[0-9]+x[0-9]+\$, got '${RES}'" >&2
+	exit 2
+fi
+case "${PRESET}" in
+	low|medium|high|ultra) ;;
+	*)
+		echo "usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]: <preset> must be one of low|medium|high|ultra, got '${PRESET}'" >&2
+		exit 2
+		;;
+esac
+if [[ -n "${MANGOHUD_FLAG}" && "${MANGOHUD_FLAG}" != "--mangohud" ]]; then
+	echo "usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]: fifth argument must be empty or exactly --mangohud, got '${MANGOHUD_FLAG}'" >&2
+	exit 2
+fi
+
 RUN="superbench-work/run-$(date -u +%Y%m%dT%H%M%SZ)-${RES}-${PRESET}"
 
 ssh "${HOST}" bash -s -- "${RES}" "${PRESET}" "${RUN}" "${MANGOHUD_FLAG}" <<'REMOTE'
@@ -23,7 +45,10 @@ mkdir -p "${DIR}/mangohud"
 printf 'resolution=%s\npreset=%s\n' "${RES}" "${PRESET}" >"${DIR}/superbench.cfg"
 export DISPLAY=:0 XDG_RUNTIME_DIR=/run/user/1000
 if [[ -x "${HOME}/superbench-run/set-mode.sh" ]]; then
-	"${HOME}/superbench-run/set-mode.sh" "${RES}" >"${DIR}/set-mode.log" 2>&1 || { echo "set-mode failed: $(tail -1 "${DIR}/set-mode.log")"; }
+	if ! "${HOME}/superbench-run/set-mode.sh" "${RES}" >"${DIR}/set-mode.log" 2>&1; then
+		echo "set-mode failed: $(tail -1 "${DIR}/set-mode.log")"
+		exit 3
+	fi
 	sleep 3
 fi
 if [[ "${MANGOHUD_FLAG}" == "--mangohud" ]]; then
