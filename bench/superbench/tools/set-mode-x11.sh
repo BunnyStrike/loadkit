@@ -9,7 +9,14 @@
 # No-ops when the adopted session turns out to be gamescope (Game Mode): the
 # harness must not touch gamescope's own display mode.
 set -euo pipefail
-eval "$(~/superbench-run/session-env.sh)"
+# Only run session-env.sh's compositor scan if DISPLAY isn't already set --
+# device_bench.sh's remote side already adopts it (and exports
+# SUPERBENCH_COMPOSITOR) before calling this script, so a second scan here
+# would be redundant. A standalone invocation (no inherited DISPLAY) still
+# adopts it itself.
+if [[ -z "${DISPLAY:-}" ]]; then
+	eval "$(~/superbench-run/session-env.sh)"
+fi
 if [[ "${SUPERBENCH_COMPOSITOR:-}" == "gamescope-wl" ]]; then
 	echo "set-mode: gamescope session detected, no-op (Game Mode owns its own resolution)"
 	exit 0

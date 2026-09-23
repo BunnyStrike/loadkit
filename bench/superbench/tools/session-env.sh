@@ -18,8 +18,13 @@
 # stdout: only `export ...` lines -- safe to consume with `eval "$(...)"`.
 # stderr: a names-only summary (process, pid, adopted var names -- never
 #         values) for logging.
-# Exit 1 with "no graphical session found" (stderr) if no candidate matches;
-# nothing is printed to stdout in that case.
+# Exit 1, nothing on stdout, in two cases:
+#   - no candidate process matches: "no graphical session found" (stderr).
+#   - a candidate matched but neither DISPLAY nor WAYLAND_DISPLAY could be
+#     adopted from it (environ read denied/empty, no applicable fallback):
+#     "session-env: <proc> found but no DISPLAY/WAYLAND_DISPLAY could be
+#     adopted" (stderr). This is the case that used to fall through silently
+#     and only surface later as an opaque "Can't open display".
 set -uo pipefail
 
 PID=""
@@ -44,6 +49,8 @@ fi
 # to silence "Permission denied".
 ENVIRON="$(tr '\0' '\n' 2>/dev/null <"/proc/${PID}/environ" || true)"
 VARS=""
+HAVE_DISPLAY=""
+HAVE_WAYLAND_DISPLAY=""
 while IFS= read -r line; do
 	case "${line}" in
 		DISPLAY=*|XAUTHORITY=*|WAYLAND_DISPLAY=*|XDG_RUNTIME_DIR=*)
@@ -51,6 +58,8 @@ while IFS= read -r line; do
 			val="${line#*=}"
 			printf 'export %s=%q\n' "${var}" "${val}"
 			VARS="${VARS:+${VARS},}${var}"
+			[[ "${var}" == "DISPLAY" ]] && HAVE_DISPLAY=1
+			[[ "${var}" == "WAYLAND_DISPLAY" ]] && HAVE_WAYLAND_DISPLAY=1
 			;;
 	esac
 done <<<"${ENVIRON}"
@@ -71,6 +80,17 @@ if [[ "${PROC}" == "gamescope-wl" && -z "${VARS}" ]]; then
 	printf 'export DISPLAY=%q\n' ':0'
 	printf 'export XDG_RUNTIME_DIR=%q\n' '/run/user/1000'
 	VARS="DISPLAY,XDG_RUNTIME_DIR(fallback:environ unreadable)"
+	HAVE_DISPLAY=1
+fi
+
+# A compositor process was found, but neither DISPLAY nor WAYLAND_DISPLAY
+# could be adopted from it (environ read denied or empty, and -- for
+# anything other than gamescope-wl -- no fallback exists). Fail loudly here
+# instead of letting callers proceed with no display at all and hit an
+# opaque "Can't open display" deep inside xrandr/the harness.
+if [[ -z "${HAVE_DISPLAY}" && -z "${HAVE_WAYLAND_DISPLAY}" ]]; then
+	echo "session-env: ${PROC} found but no DISPLAY/WAYLAND_DISPLAY could be adopted" >&2
+	exit 1
 fi
 
 printf 'export SUPERBENCH_COMPOSITOR=%q\n' "${PROC}"
