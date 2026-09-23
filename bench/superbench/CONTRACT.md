@@ -127,3 +127,14 @@ What a scene must expose to the harness:
 ## Conformance
 
 `tools/check_result.py <file>` must pass on any engine's output.
+
+Readers (`tools/check_result.py` and rigbench's `superbench` import adapter) apply the same
+checks: the exact header line (column names and order, no whitespace), `preset` in
+`low|medium|high|ultra`, `fullscreen` = `exclusive_fullscreen`, `vsync` = `disabled`,
+`max_fps` = `0`, `resolution_applied` = `resolution_requested`, and `measured_ms` equal to the
+last row's `t_ms` within 0.001 ms.
+
+**Renderer:** readers are renderer-agnostic and never reject a file for its `renderer`. The
+harness itself enforces Forward+ on Vulkan (exit 7 otherwise). rigbench records the renderer
+(it is in the sealed meta line) and prints a warning on stderr when it is not
+`forward_plus/vulkan`.

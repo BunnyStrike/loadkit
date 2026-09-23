@@ -344,6 +344,11 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		return bundle.Manifest{}, metrics.Metrics{}, fmt.Errorf(
 			"refusing to import %s: it did not parse as %s: %w", o.LogPath, adapterName, err)
 	}
+	if sb != nil {
+		for _, w := range sb.Warnings {
+			fmt.Fprintln(os.Stderr, "rigbench import: WARNING -", w)
+		}
+	}
 
 	devID, err := resolveDeviceID(root, o.DeviceID)
 	if err != nil {

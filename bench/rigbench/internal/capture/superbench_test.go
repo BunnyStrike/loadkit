@@ -168,6 +168,21 @@ func TestSuperbenchRejects(t *testing.T) {
 			m["zone_summary"].([]any)[1].(map[string]any)["id"] = "geometry"
 			return r
 		}, "repeated"},
+		// Parity with superbench/tools/check_result.py (final review F2/M5).
+		{"fullscreen windowed", func(m map[string]any, r [][]string) [][]string { m["fullscreen"] = "windowed"; return r }, "fullscreen"},
+		{"preset potato", func(m map[string]any, r [][]string) [][]string { m["preset"] = "potato"; return r }, "preset"},
+		{"measured_ms off", func(m map[string]any, r [][]string) [][]string { m["measured_ms"] = 100.01; return r }, "measured_ms"},
+		{"header reordered (rows consistent)", func(m map[string]any, r [][]string) [][]string {
+			m["_header"] = "frame,t_ms,frametime_ms,zone,gpu_ms"
+			for _, row := range r {
+				row[3], row[4] = row[4], row[3]
+			}
+			return r
+		}, "header"},
+		{"header with whitespace", func(m map[string]any, r [][]string) [][]string {
+			m["_header"] = "frame, t_ms,frametime_ms,gpu_ms,zone"
+			return r
+		}, "header"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -176,6 +191,30 @@ func TestSuperbenchRejects(t *testing.T) {
 				t.Fatalf("ParseSuperbench() error = %v, want one mentioning %q", err, c.want)
 			}
 		})
+	}
+}
+
+// Renderer is deliberately NOT a rejection (CONTRACT.md "Conformance": readers
+// stay renderer-agnostic; the harness itself refuses a non-Forward+/Vulkan run
+// with exit 7). The adapter records it and surfaces a warning instead.
+func TestSuperbenchRendererWarnsButImports(t *testing.T) {
+	run, err := ParseSuperbench(bytes.NewReader(synth(t, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Warnings) != 0 {
+		t.Errorf("forward_plus/vulkan run warned: %v", run.Warnings)
+	}
+	raw := synth(t, func(m map[string]any, r [][]string) [][]string { m["renderer"] = "mobile/opengl3"; return r })
+	run, err = ParseSuperbench(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("a non-forward_plus/vulkan renderer must not be rejected: %v", err)
+	}
+	if run.Meta.Renderer != "mobile/opengl3" {
+		t.Errorf("Meta.Renderer = %q, want it recorded", run.Meta.Renderer)
+	}
+	if len(run.Warnings) != 1 || !strings.Contains(run.Warnings[0], "mobile/opengl3") {
+		t.Errorf("Warnings = %v, want one naming the renderer", run.Warnings)
 	}
 }
 

@@ -31,7 +31,18 @@ const (
 	// t_ms delta. Rows carry 4 decimals, so honest rounding stays under
 	// 0.0002 ms; an edited frametime cannot hide inside 0.001.
 	superbenchFrametimeTolerance = 0.001
+	// superbenchMeasuredMsTolerance (ms): meta measured_ms must equal the last
+	// row's t_ms (check_result.py MEASURED_MS_TOL).
+	superbenchMeasuredMsTolerance = 0.001
+	// superbenchExpectedRenderer is the only renderer the harness runs on
+	// (it exits 7 otherwise). Readers stay renderer-agnostic (CONTRACT.md
+	// "Conformance"), so another value is recorded and warned about, never
+	// rejected.
+	superbenchExpectedRenderer = "forward_plus/vulkan"
 )
+
+// superbenchPresets is CONTRACT.md's preset set (check_result.py PRESETS).
+var superbenchPresets = map[string]bool{"low": true, "medium": true, "high": true, "ultra": true}
 
 var superbenchHeader = []string{"frame", "t_ms", "frametime_ms", "gpu_ms", "zone"}
 
@@ -101,6 +112,9 @@ type SuperbenchRun struct {
 	Trace    Trace
 	Zone     []string  // per frame, parallel to Trace.Frames
 	GPUMs    []float64 // per frame; nil when any row lacks gpu_ms
+	// Warnings are non-fatal findings the caller prints (e.g. a renderer
+	// other than forward_plus/vulkan: recorded, not rejected - CONTRACT.md).
+	Warnings []string
 }
 
 type superbench struct{}
@@ -140,6 +154,11 @@ func ParseSuperbench(r io.Reader) (SuperbenchRun, error) {
 	if err := validateSuperbenchMeta(run.Meta); err != nil {
 		return run, err
 	}
+	if run.Meta.Renderer != superbenchExpectedRenderer {
+		run.Warnings = append(run.Warnings, fmt.Sprintf(
+			"superbench: renderer %q is not %s; recorded, not rejected (the harness itself refuses other renderers with exit 7)",
+			run.Meta.Renderer, superbenchExpectedRenderer))
+	}
 
 	cr := csv.NewReader(br)
 	cr.FieldsPerRecord = len(superbenchHeader)
@@ -147,14 +166,14 @@ func ParseSuperbench(r io.Reader) (SuperbenchRun, error) {
 	if err != nil {
 		return run, fmt.Errorf("%w: %v", ErrUnknownHeader, err)
 	}
-	col := map[string]int{}
-	for i, name := range header {
-		col[strings.TrimSpace(name)] = i
+	// Exact column names and order, no whitespace tolerance: the same rule
+	// as check_result.py (rows[0] == HEADER), so the two readers agree.
+	if strings.Join(header, ",") != strings.Join(superbenchHeader, ",") {
+		return run, fmt.Errorf("%w: header %q, want exactly %q", ErrUnknownHeader, header, superbenchHeader)
 	}
-	for _, want := range superbenchHeader {
-		if _, ok := col[want]; !ok {
-			return run, fmt.Errorf("%w: header %v lacks %q", ErrUnknownHeader, header, want)
-		}
+	col := map[string]int{}
+	for i, name := range superbenchHeader {
+		col[name] = i
 	}
 	known := map[string]bool{SuperbenchTransition: true}
 	for _, z := range run.Meta.Zones {
@@ -208,6 +227,9 @@ func ParseSuperbench(r io.Reader) (SuperbenchRun, error) {
 	}
 	if len(run.Trace.Frames) != run.Meta.FrameCount {
 		return run, fmt.Errorf("superbench: %d rows but meta frame_count %d", len(run.Trace.Frames), run.Meta.FrameCount)
+	}
+	if math.Abs(run.Meta.MeasuredMs-prevT) > superbenchMeasuredMsTolerance {
+		return run, fmt.Errorf("superbench: measured_ms %.4f != the last row's t_ms %.4f", run.Meta.MeasuredMs, prevT)
 	}
 	if gpuComplete {
 		run.GPUMs = gpu
@@ -301,6 +323,10 @@ func validateSuperbenchMeta(m SuperbenchMeta) error {
 		return fmt.Errorf("superbench: vsync %q, want disabled", m.VSync)
 	case m.MaxFPS != 0:
 		return fmt.Errorf("superbench: max_fps %d, want 0 (a frame cap)", m.MaxFPS)
+	case m.Fullscreen != "exclusive_fullscreen":
+		return fmt.Errorf("superbench: fullscreen %q, want exclusive_fullscreen", m.Fullscreen)
+	case !superbenchPresets[m.Preset]:
+		return fmt.Errorf("superbench: preset %q, want one of low|medium|high|ultra", m.Preset)
 	case len(m.Zones) == 0:
 		return fmt.Errorf("superbench: meta declares no zones")
 	}
