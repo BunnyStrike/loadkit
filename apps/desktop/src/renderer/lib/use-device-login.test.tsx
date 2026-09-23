@@ -103,4 +103,51 @@ describe('useDeviceLogin', () => {
     expect(api.pollDeviceLogin).not.toHaveBeenCalled();
     expect(api.cancelDeviceLogin).toHaveBeenCalled();
   });
+
+  it('goes unavailable (not stuck loading) when startDeviceLogin rejects', async () => {
+    const api = {
+      startDeviceLogin: vi.fn().mockRejectedValue(new Error('ipc down')),
+      pollDeviceLogin: vi.fn(),
+      cancelDeviceLogin: vi.fn(async () => {}),
+    };
+    (window as unknown as { loadkit: unknown }).loadkit = api;
+    const { result } = renderHook(() => useDeviceLogin(() => {}));
+    await tick(0);
+    expect(result.current.state.phase).toBe('unavailable');
+    expect(api.pollDeviceLogin).not.toHaveBeenCalled();
+  });
+
+  it('treats a rejected pollDeviceLogin as an error (3-strikes, then unavailable)', async () => {
+    const api = {
+      startDeviceLogin: vi.fn().mockResolvedValueOnce(code(1)),
+      pollDeviceLogin: vi.fn().mockRejectedValue(new Error('ipc down')),
+      cancelDeviceLogin: vi.fn(async () => {}),
+    };
+    (window as unknown as { loadkit: unknown }).loadkit = api;
+    const { result } = renderHook(() => useDeviceLogin(() => {}));
+    await tick(5_000); await tick(5_000);
+    expect(result.current.state.phase).toBe('ready');
+    await tick(5_000);
+    expect(result.current.state.phase).toBe('unavailable');
+  });
+
+  it('treats an unconfirmed poll as terminal: phase approved, onApproved not called, no further polls', async () => {
+    const api = stub([{ status: 'unconfirmed' } as unknown as DeviceLoginPoll]);
+    const onApproved = vi.fn();
+    const { result } = renderHook(() => useDeviceLogin(onApproved));
+    await tick(5_000);
+    expect(result.current.state.phase).toBe('approved');
+    expect(onApproved).not.toHaveBeenCalled();
+    await tick(30_000);
+    expect(api.pollDeviceLogin).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats an unrecognized poll status as an error rather than getting stuck', async () => {
+    stub([{ status: 'bogus' } as unknown as DeviceLoginPoll, { status: 'bogus' } as unknown as DeviceLoginPoll, { status: 'bogus' } as unknown as DeviceLoginPoll]);
+    const { result } = renderHook(() => useDeviceLogin(() => {}));
+    await tick(5_000); await tick(5_000);
+    expect(result.current.state.phase).toBe('ready');
+    await tick(5_000);
+    expect(result.current.state.phase).toBe('unavailable');
+  });
 });
