@@ -41,6 +41,13 @@ var _frame_t := 0.0
 var _frame_zone := ""
 var _observed := {}
 var _timer = FrameTimer.new()
+## Set by _notification; a minimized window never calls frame_post_draw, so the
+## honesty check there would never run. _process polls this every frame instead.
+var _lost_focus := false
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		_lost_focus = true
 
 func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
@@ -87,8 +94,12 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	match _phase:
 		Phase.WARMUP:
+			if not _still_honest():
+				return
 			_scene.set_time(_warmup_t)
 		Phase.MEASURE:
+			if not _still_honest():
+				return
 			_frame_t = _timer.elapsed_ms(Time.get_ticks_usec())
 			_frame_zone = Timeline.zone_at(_zones, _frame_t)
 			_scene.set_time(minf(_frame_t, _lap_ms))
@@ -105,6 +116,11 @@ func _on_frame_post_draw() -> void:
 			if verdict["code"] != ExitCodes.OK:
 				_fail(verdict["code"], verdict["error"])
 				return
+			# window_set_mode(EXCLUSIVE_FULLSCREEN) in _ready() itself fires a
+			# transient FOCUS_OUT/FOCUS_IN pair as the window is reconfigured;
+			# SETTLE_FRAMES exists to ride that out, so clear anything _lost_focus
+			# latched during settle before WARMUP starts trusting the flag.
+			_lost_focus = false
 			_phase = Phase.WARMUP
 			_warmup_start_usec = now
 			_warmup_t = 0.0
@@ -169,7 +185,7 @@ func _finish() -> void:
 	_done(ExitCodes.OK)
 
 func _still_honest() -> bool:
-	if DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN \
+	if _lost_focus or DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN \
 			or not DisplayServer.window_is_focused():
 		_fail(ExitCodes.FULLSCREEN, "focus: window lost focus or left exclusive fullscreen mid-lap")
 		return false
