@@ -28,7 +28,8 @@ presets scale render quality only — content is identical across presets (spec 
   text, or a missing `[RESULT] PASS n/n` sentinel.
 - `tests/smoke.sh` — real-window smoke check on the Mac (headless mode cannot verify the
   actual renderer/GPU path). **Needs the real display**; cases 3-5 take over the screen in
-  exclusive fullscreen for ~20 s.
+  exclusive fullscreen for about 2 minutes (case 4 runs the full harness at `low`: a
+  fixed-step warm-up lap, about 30 s on the dev Mac, then the 76.5 s measured lap).
 - `tests/pixel_determinism.sh [preset...]` — spec §8.2's same-machine pixel check: renders
   every zone's frame twice per preset and requires byte-identical PNGs, with one exception —
   the `gi` zone (SDFGI) allows a max channel difference of 2/255 on at most 15% of its pixels,
