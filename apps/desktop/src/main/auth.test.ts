@@ -247,4 +247,99 @@ describe('createAuthService device login', () => {
     expect(await polling).toEqual({ status: 'expired' });
     expect(store.peek()).toBe('tok-pw');
   });
+
+  it('survives a FAILED password attempt: the next poll still sends the same device_code and can be approved', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start)) // startDeviceLogin
+      .mockResolvedValueOnce(err('authorization_pending')) // first poll: still pending
+      .mockResolvedValueOnce(jsonRes({ message: 'Invalid' }, { status: 401 })) // failed signIn
+      .mockResolvedValueOnce(jsonRes({ access_token: 'tok-phone' })) // second poll: approved
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com' } })); // getSession
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'pending', interval: 5 });
+
+    const signInResult = await svc.signIn('a@b.com', 'wrong-password');
+    expect(signInResult.ok).toBe(false);
+
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'approved', session: { userId: 'u1', email: 'a@b.com' } });
+    expect(store.peek()).toBe('tok-phone');
+    const [, tokenInit] = fetchImpl.mock.calls[3];
+    expect(JSON.parse((tokenInit as RequestInit).body as string)).toMatchObject({ device_code: 'dev-secret' });
+  });
+
+  it('honours an approval that lands while a password attempt is in flight but FAILS', async () => {
+    const store = tokenStore();
+    let releasePoll!: (r: Response) => void;
+    let releaseSignIn!: (r: Response) => void;
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start)) // startDeviceLogin
+      .mockImplementationOnce(() => new Promise<Response>((r) => { releasePoll = r; })) // poll (in flight)
+      .mockImplementationOnce(() => new Promise<Response>((r) => { releaseSignIn = r; })) // signIn (in flight)
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com' } })); // getSession
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    const polling = svc.pollDeviceLogin();
+    const signingIn = svc.signIn('a@b.com', 'wrong-password');
+
+    // The failed password attempt resolves first...
+    releaseSignIn(jsonRes({ message: 'Invalid' }, { status: 401 }));
+    expect((await signingIn).ok).toBe(false);
+    // ...but it must NOT invalidate the poll that resolves after it.
+    releasePoll(jsonRes({ access_token: 'tok-phone' }));
+
+    expect(await polling).toEqual({ status: 'approved', session: { userId: 'u1', email: 'a@b.com' } });
+    expect(store.peek()).toBe('tok-phone');
+  });
+
+  it('cancelling during an in-flight poll reports expired and writes no token', async () => {
+    const store = tokenStore();
+    let releasePoll!: (r: Response) => void;
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start)) // startDeviceLogin
+      .mockImplementationOnce(() => new Promise<Response>((r) => { releasePoll = r; })); // poll (in flight)
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    const polling = svc.pollDeviceLogin();
+    svc.cancelDeviceLogin();
+    releasePoll(jsonRes({ access_token: 'tok-phone' }));
+    expect(await polling).toEqual({ status: 'expired' });
+    expect(store.peek()).toBeNull();
+  });
+
+  it('retries getSession a few times after approval before reporting the session', async () => {
+    const store = tokenStore();
+    const sleepImpl = vi.fn().mockResolvedValue(undefined);
+    // getSession misses via a network error (not a reached-empty-session 200) so it keeps the
+    // just-written token between retries instead of clearing it — see getSession's own "network
+    // error ≠ invalid token" comment.
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start)) // startDeviceLogin
+      .mockResolvedValueOnce(jsonRes({ access_token: 'tok-phone' })) // poll: approved
+      .mockRejectedValueOnce(new Error('offline')) // getSession attempt 1: miss
+      .mockRejectedValueOnce(new Error('offline')) // getSession attempt 2: miss
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com' } })); // getSession attempt 3: hit
+    const svc = createAuthService({ ...store, fetchImpl, sleepImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'approved', session: { userId: 'u1', email: 'a@b.com' } });
+    expect(store.peek()).toBe('tok-phone');
+    expect(sleepImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports unconfirmed (not error) when getSession never confirms the stored token, and keeps the token', async () => {
+    const store = tokenStore();
+    const sleepImpl = vi.fn().mockResolvedValue(undefined);
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start)) // startDeviceLogin
+      .mockResolvedValueOnce(jsonRes({ access_token: 'tok-phone' })) // poll: approved
+      .mockRejectedValueOnce(new Error('offline')) // getSession attempt 1: miss
+      .mockRejectedValueOnce(new Error('offline')) // getSession attempt 2: miss
+      .mockRejectedValueOnce(new Error('offline')); // getSession attempt 3: miss
+    const svc = createAuthService({ ...store, fetchImpl, sleepImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'unconfirmed' });
+    expect(store.peek()).toBe('tok-phone');
+    expect(sleepImpl).toHaveBeenCalledTimes(2);
+  });
 });

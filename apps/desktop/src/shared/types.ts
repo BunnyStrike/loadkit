@@ -87,7 +87,13 @@ export type DeviceLoginPoll =
   | { status: 'approved'; session: Session }
   | { status: 'denied' }
   | { status: 'expired' }
-  | { status: 'error' };
+  | { status: 'error' }
+  /** The server confirmed the device code and a token was stored, but getSession could not
+   *  confirm a session for it after a few retries (see main/auth.ts's pollDeviceLogin). This is
+   *  terminal like 'approved', WITHOUT a Session to hand back — the renderer must stop polling
+   *  and show "signed in" rather than rolling a fresh code over a token that is, in fact,
+   *  already stored. */
+  | { status: 'unconfirmed' };
 
 export interface LibraryData {
   favorites: string[];

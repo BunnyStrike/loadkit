@@ -6,6 +6,9 @@ export interface AuthDeps {
   clearToken(): void;
   fetchImpl?: typeof fetch;
   base?: string;
+  /** Delay between pollDeviceLogin's post-approval getSession confirmation retries. Defaults to
+   *  a real short sleep; tests inject a fast/no-op version instead of relying on fake timers. */
+  sleepImpl?: (ms: number) => Promise<void>;
 }
 
 export interface AuthService {
@@ -34,23 +37,31 @@ function toSession(body: UserBody): Session | null {
 export function createAuthService(deps: AuthDeps): AuthService {
   const doFetch = deps.fetchImpl ?? fetch;
   const base = deps.base ?? DEFAULT_BASE;
+  const sleep = deps.sleepImpl ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   // Main-process fetch has no browser origin. Better Auth requires its trusted
   // API origin on credential POSTs; keep server-side origin/CSRF checks enabled.
   const origin = new URL(base).origin;
   let revision = 0;
+  // Bumped ONLY on a successful credential sign-in/sign-up (token written) or on signOut — never
+  // on a failed/in-flight credential attempt. This is what pollDeviceLogin/startDeviceLogin use
+  // to detect "the user actually signed in another way while this device flow was pending", as
+  // opposed to `revision`, which still bumps on every credential attempt (used only for the
+  // credential/getSession same-call race checks below, unrelated to the device flow).
+  let signedInGeneration = 0;
   // RFC 8628 "sign in with your phone". The device_code is a bearer secret for the
   // pending sign-in, so it stays here in main; the renderer only sees the user code + QR URL.
   let device: { code: string; interval: number } | null = null;
   // Guards startDeviceLogin against being superseded by a cancel or a later start while its
   // own fetch is still in flight (e.g. Login unmount->cancel->remount->start while the first
   // start's response hasn't landed yet) — without this, a late-resolving start could overwrite
-  // a newer `device` with a stale one, or resurrect a code the caller already cancelled.
+  // a newer `device` with a stale one, or resurrect a code the caller already cancelled. Bumped
+  // by cancelDeviceLogin, a newer startDeviceLogin call, and a SUCCESSFUL credential sign-in/
+  // signOut — never by a failed credential attempt, or a QR the user just scanned would be
+  // killed by an incidental typo'd password.
   let deviceAttempt = 0;
 
   async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
     const attempt = ++revision;
-    device = null;
-    deviceAttempt++;
     try {
       const res = await doFetch(`${base}/auth/${path}`, {
         method: 'POST',
@@ -67,6 +78,11 @@ export function createAuthService(deps: AuthDeps): AuthService {
       if (attempt !== revision) return { ok: false, error: 'Sign-in was cancelled.' };
       if (!token || !session) return { ok: false, error: 'malformed auth response' };
       deps.writeToken(token);
+      // A successful sign-in is the only credential outcome that should tear down a pending
+      // phone sign-in — see the deviceAttempt/signedInGeneration comment above.
+      device = null;
+      deviceAttempt++;
+      signedInGeneration++;
       return { ok: true, session };
     } catch {
       return { ok: false, error: 'network error' };
@@ -104,6 +120,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
       revision++;
       device = null;
       deviceAttempt++;
+      signedInGeneration++;
       const token = deps.readToken();
       deps.clearToken();
       if (!token) return;
@@ -151,7 +168,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     async pollDeviceLogin(): Promise<DeviceLoginPoll> {
       const pending = device;
       if (!pending) return { status: 'expired' };
-      const attempt = revision;
+      const attempt = signedInGeneration;
       try {
         const res = await doFetch(`${base}/auth/device/token`, {
           method: 'POST',
@@ -162,13 +179,30 @@ export function createAuthService(deps: AuthDeps): AuthService {
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
         const b = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
-        // A password sign-in/out (which bumps revision) or a cancel happened while we waited.
-        if (attempt !== revision || device !== pending) return { status: 'expired' };
+        // A SUCCESSFUL password sign-in/out (which bumps signedInGeneration) or a cancel
+        // happened while we waited. A failed password attempt bumps neither, so it does not
+        // land here — see the credential()/signedInGeneration comment above.
+        if (attempt !== signedInGeneration || device !== pending) return { status: 'expired' };
         if (res.ok && b.access_token) {
           device = null;
           deps.writeToken(b.access_token);
-          const session = await getSession();
-          return session ? { status: 'approved', session } : { status: 'error' };
+          // The token is stored; confirm it via getSession before reporting 'approved' so the
+          // caller gets a Session to hand off. getSession can transiently miss right after the
+          // token lands (server-side propagation, a flaky network blip) — retry a couple of
+          // times rather than immediately reporting failure: reporting 'error' here would send
+          // the renderer back into polling, which (per pollDeviceLogin's device===null above)
+          // would read `device` as gone and answer 'expired', rolling a FRESH QR code while the
+          // user is, in fact, already signed in with a token safely stored. If every retry still
+          // comes back empty, report the terminal 'unconfirmed' status instead: the renderer
+          // stops polling and shows "signed in" without a session object, rather than churning
+          // through fresh codes forever.
+          const GET_SESSION_ATTEMPTS = 3;
+          for (let i = 0; i < GET_SESSION_ATTEMPTS; i++) {
+            const session = await getSession();
+            if (session) return { status: 'approved', session };
+            if (i < GET_SESSION_ATTEMPTS - 1) await sleep(300);
+          }
+          return { status: 'unconfirmed' };
         }
         switch (b.error) {
           case 'authorization_pending': return { status: 'pending', interval: pending.interval };
