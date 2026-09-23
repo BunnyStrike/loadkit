@@ -83,6 +83,13 @@ func TestDoImportSuperbenchSealsZones(t *testing.T) {
 	if len(mt.Zones) != len(run.Meta.Zones) || mt.Zones[0].Frames == 0 {
 		t.Fatalf("metrics zones = %+v", mt.Zones)
 	}
+	zoneFrames := 0
+	for _, z := range mt.Zones {
+		zoneFrames += z.Frames
+	}
+	if mt.FrameCount != zoneFrames {
+		t.Errorf("headline frame_count = %d, want %d (zone frames only; transitions excluded)", mt.FrameCount, zoneFrames)
+	}
 	sealed, err := os.ReadFile(filepath.Join(o.BundleRoot, m.RunID, "metrics.json"))
 	if err != nil {
 		t.Fatal(err)

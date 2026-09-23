@@ -302,6 +302,26 @@ func TestSuperbenchRealFixtureMutationsAreRejected(t *testing.T) {
 	}
 }
 
+// The headline excludes transition frames (S4 operator decision, 2026-09-23):
+// they carry each zone switch's one-off cost. Zone frames keep their order and
+// frametimes, and TimeMs is re-accumulated so the span covers exactly the kept frames.
+func TestSuperbenchHeadlineTraceExcludesTransitions(t *testing.T) {
+	run, err := ParseSuperbench(bytes.NewReader(synth(t, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := run.HeadlineTrace()
+	if len(h.Frames) != 7 {
+		t.Fatalf("headline frames = %d, want 7 (10 rows minus 3 transition rows)", len(h.Frames))
+	}
+	if h.Frames[0].TimeMs != 10 || h.Frames[6].TimeMs != 70 {
+		t.Errorf("TimeMs = %v .. %v, want 10 .. 70 (re-accumulated, no transition gap)", h.Frames[0].TimeMs, h.Frames[6].TimeMs)
+	}
+	if h.Source != run.Trace.Source || len(run.Trace.Frames) != 10 {
+		t.Errorf("source %q / full trace %d frames: HeadlineTrace must not alter the run", h.Source, len(run.Trace.Frames))
+	}
+}
+
 func TestReportedResolutionAndBuildForSuperbench(t *testing.T) {
 	raw := synth(t, nil)
 	if got, ok := ReportedResolution("superbench", raw); !ok || got != "2560x1440" {

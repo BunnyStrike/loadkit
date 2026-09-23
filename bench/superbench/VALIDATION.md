@@ -324,6 +324,95 @@ $ ssh steammachine 'xrandr | grep "\*"'
 (excluding switch frames from the headline) is a contract change and needs its own plan —
 not in scope here.
 
+#### Task 5b: headline = zone frames only (operator decision, 2026-09-23)
+
+**Status: PASS.** Following Task 5's STOP, the operator decided: rigbench computes
+superbench's headline figures from zone frames only. Transition frames — which carry each
+zone switch's one-off cost, per the hitch table above — are excluded from the headline
+exactly as they were already excluded from every zone's own statistics. This is a rigbench
+change only (`capture.SuperbenchRun.HeadlineTrace`, wired into `doImport`'s superbench case);
+the harness and candidate build `c200703` were **not** rebuilt, re-exported, or re-deployed.
+The hitch table above stays as recorded — it is now **informational only**: it still shows
+switch cost is confined to the transition frames, and it is exactly what the headline now
+excludes.
+
+**Leak check:** if switch cost has bled past the transition boundary into a zone's own
+frames, excluding transitions from the headline would not actually remove it. Checked each
+zone's first 30 frames after every switch against a 3× headroom over that zone's own median
+frametime, on Task 5's two result files (`build_id c200703`, `2560x1440`, Desktop Mode,
+reused unchanged — confirmed present on disk, not re-run):
+
+```
+$ python3 - /tmp/sb-s4/hitch-low/superbench_*.csv /tmp/sb-s4/hitch-ultra/superbench_*.csv <<'PY'
+import csv, statistics, sys
+bad = 0
+for p in sys.argv[1:]:
+    with open(p) as f:
+        f.readline()
+        rows = list(csv.DictReader(f))
+    zones = {}
+    for r in rows:
+        if r["zone"] != "transition":
+            zones.setdefault(r["zone"], []).append(float(r["frametime_ms"]))
+    for z, ft in zones.items():
+        med = statistics.median(ft)
+        head = max(ft[:30])
+        ok = head <= 3 * med
+        bad += not ok
+        print(f"{p.split('/')[-2]:<12} {z:<12} first-30 max {head:7.2f} ms  zone median {med:6.2f} ms  {head / med:4.1f}x  {'ok' if ok else 'LEAK'}")
+sys.exit(1 if bad else 0)
+PY
+hitch-low    geometry     first-30 max    1.18 ms  zone median   1.11 ms   1.1x  ok
+hitch-low    lights       first-30 max    2.37 ms  zone median   2.26 ms   1.0x  ok
+hitch-low    gi           first-30 max    4.06 ms  zone median   4.01 ms   1.0x  ok
+hitch-low    volumetrics  first-30 max    2.94 ms  zone median   2.92 ms   1.0x  ok
+hitch-low    particles    first-30 max   12.73 ms  zone median  15.63 ms   0.8x  ok
+hitch-low    drawcalls    first-30 max    5.56 ms  zone median   4.06 ms   1.4x  ok
+hitch-ultra  geometry     first-30 max    3.44 ms  zone median   3.44 ms   1.0x  ok
+hitch-ultra  lights       first-30 max    4.84 ms  zone median   4.17 ms   1.2x  ok
+hitch-ultra  gi           first-30 max    6.80 ms  zone median   6.70 ms   1.0x  ok
+hitch-ultra  volumetrics  first-30 max    6.50 ms  zone median   6.47 ms   1.0x  ok
+hitch-ultra  particles    first-30 max   19.95 ms  zone median  23.49 ms   0.8x  ok
+hitch-ultra  drawcalls    first-30 max    5.02 ms  zone median   4.21 ms   1.2x  ok
+$ echo "EXIT=$?"
+EXIT=0
+```
+
+Exit 0, every zone `ok` at both presets — switch cost stays confined to the transition
+frames it was measured in; none of it leaks into the first 30 frames of the zone that
+follows.
+
+**Sealed headline figures.** New rigbench (built locally, not yet installed anywhere as the
+new released version — the device copy at `~/superbench-run/rigbench` was updated for this
+task; `~/superbench` and the deployed `c200703` build are untouched) re-sealed both of Task
+5's result files:
+
+```
+$ (cd rigbench && go build -o /tmp/rigbench ./cmd/rigbench)
+$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-low/superbench_*.csv   --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite"
+$ /tmp/rigbench import --format superbench --log /tmp/sb-s4/hitch-ultra/superbench_*.csv --workload superbench --device steam-machine --platform steamos-3.8.27 --bundles "$W/b" --store "$W/i.sqlite"
+```
+
+Each sealed `metrics.json`'s `frame_count` equals the sum of its `zones[].frames` (confirmed
+by direct inspection, not assumed) — the headline now covers exactly the zone frames, no
+more and no fewer:
+
+| preset | frame_count | sum(zones.frames) | match | fps_avg | fps_1pct_low |
+|---|---|---|---|---|---|
+| low (2560x1440) | 24448 | 24448 | yes | 370.483 | 63.598 |
+| ultra (2560x1440) | 12117 | 12117 | yes | 183.642 | 42.278 |
+
+Both sealed bundles also carry no `frame_cap_hz` (consistent with §8.4 check 4) and the same
+two benign warnings already accepted in Tasks 4/5 (renderer/leak deprecation
+`WARNING:` lines) — no engine `ERROR:` lines, and no new import-time errors.
+
+**Verdict: switch cost confined to transitions; headline excludes them.** The 3×-median hitch
+failures recorded in Task 5 above remain a true fact about the transition frames — they are
+not retuned or hidden — but they no longer contaminate the headline `fps_avg` /
+`fps_1pct_low` figures rigbench reports for `c200703`, because those figures are now computed
+from `HeadlineTrace()` (zone frames only). No harness change, no re-export, no re-deploy;
+`c200703` remains the valid candidate build.
+
 ### 1. MangoHud cross-check (avg within 1 %, p99 within 5 %)
 ### 2. Reproducibility (5 passes, per-zone CV < 2 %)
 ### 3. Zones do what they claim

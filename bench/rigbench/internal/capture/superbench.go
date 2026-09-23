@@ -117,6 +117,31 @@ type SuperbenchRun struct {
 	Warnings []string
 }
 
+// HeadlineTrace is the trace the headline figures are computed from: zone frames
+// only. Transition frames carry each zone switch's one-off cost (S4 operator
+// decision, 2026-09-23), so they are left out of the headline exactly as they are
+// left out of every zone's statistics. TimeMs is re-accumulated from the kept
+// frametimes, so the elapsed span, and therefore fps_avg, covers exactly the
+// kept frames with no gap where a transition was. The raw result file, sealed in
+// the bundle, still holds every frame.
+func (r SuperbenchRun) HeadlineTrace() Trace {
+	out := r.Trace
+	out.Frames = nil
+	out.CorruptFrames = 0
+	elapsed := 0.0
+	for i, f := range r.Trace.Frames {
+		if r.Zone[i] == SuperbenchTransition {
+			continue
+		}
+		elapsed += f.FrametimeMs
+		out.Frames = append(out.Frames, Frame{TimeMs: elapsed, FrametimeMs: f.FrametimeMs, Corrupt: f.Corrupt})
+		if f.Corrupt {
+			out.CorruptFrames++
+		}
+	}
+	return out
+}
+
 type superbench struct{}
 
 // NewSuperbench returns the adapter for superbench result files.
