@@ -98,3 +98,55 @@ func TestDoImportSuperbenchRefusesAMutatedFileWithNoBundle(t *testing.T) {
 		t.Errorf("a refused import left %d bundle(s) behind", len(entries))
 	}
 }
+
+// --- runImport CLI-level: --settings gate exemption ---
+//
+// superbench's meta line is the harness's own readback (like cyberpunk's
+// --summary), so --settings must not be required for it - exactly the brief's
+// Step 5 command, which omits --settings entirely. Every other format has no
+// such readback and must keep requiring it; TestRunImportRequiresSettings
+// (import_test.go) already covers the default (mangohud) case, so this only
+// adds the superbench acceptance plus one more explicit non-exempt rejection
+// for symmetry with the new exemption.
+
+func TestRunImportSuperbenchMakesSettingsOptional(t *testing.T) {
+	dir := t.TempDir()
+	code := runImport([]string{
+		"--log", superbenchFixturePath(t), "--workload", "w", "--format", "superbench",
+		"--device", "d", "--platform", "p",
+		"--bundles", filepath.Join(dir, "bundles"), "--store", filepath.Join(dir, "index.sqlite"),
+	})
+	if code != 0 {
+		t.Errorf("runImport() = %d, want 0 - superbench's meta line supplies its own settings, so --settings must not be required", code)
+	}
+}
+
+func TestRunImportMangohudStillRequiresSettingsDespiteSuperbenchExemption(t *testing.T) {
+	if code := runImport([]string{
+		"--log", realGameLog, "--workload", "control", "--format", "mangohud",
+		"--device", "d", "--platform", "p",
+	}); code != 2 {
+		t.Errorf("runImport() = %d, want 2 - mangohud has no self-reported settings readback, so --settings stays required", code)
+	}
+}
+
+func TestSettingsSelfReported(t *testing.T) {
+	cases := []struct {
+		format, summaryPath string
+		want                bool
+	}{
+		{"superbench", "", true},
+		{"cyberpunk", "summary.json", true},
+		{"cyberpunk", "", false},
+		{"mangohud", "", false},
+		{"alien-isolation", "", false},
+		{"source-timedemo", "", false},
+		{"metro-exodus", "", false},
+		{"sottr", "", false},
+	}
+	for _, c := range cases {
+		if got := settingsSelfReported(c.format, c.summaryPath); got != c.want {
+			t.Errorf("settingsSelfReported(%q, %q) = %v, want %v", c.format, c.summaryPath, got, c.want)
+		}
+	}
+}

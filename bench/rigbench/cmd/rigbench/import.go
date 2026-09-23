@@ -176,10 +176,10 @@ flags:
 		fmt.Fprintln(os.Stderr, "rigbench import: --summary is only valid with --format cyberpunk")
 		return 2
 	}
-	summaryGiven := *format == "cyberpunk" && strings.TrimSpace(*summaryPath) != ""
-	if strings.TrimSpace(*settingsRaw) == "" && !summaryGiven {
+	if strings.TrimSpace(*settingsRaw) == "" && !settingsSelfReported(*format, *summaryPath) {
 		fmt.Fprintln(os.Stderr, "rigbench import: --settings is required (unless --format cyberpunk --summary is "+
-			"given, which supplies its own) - a bundle with no recorded settings can never be compared against anything")
+			"given, or --format superbench, both of which supply their own readback) - a bundle with no recorded "+
+			"settings can never be compared against anything")
 		return 2
 	}
 	if *storageSource != "internal" && *storageSource != "external" {
@@ -634,6 +634,17 @@ func resolvePlatformID(root fs.FS, override string) (string, error) {
 	return plat.ID, nil
 }
 
+// settingsSelfReported reports whether the capture itself supplies settings
+// strong enough to make the operator's --settings flag optional: --format
+// cyberpunk with a --summary (the game's own summary.json settings block) or
+// --format superbench (the harness's own meta-line readback - see the sb
+// block in doImport). Every other format has no such readback, so --settings
+// stays required for them - a bundle with no recorded settings can never be
+// compared against anything.
+func settingsSelfReported(format, summaryPath string) bool {
+	return (format == "cyberpunk" && strings.TrimSpace(summaryPath) != "") || format == "superbench"
+}
+
 // parseSettings parses "key=value,key=value" into a map, rejecting anything
 // ambiguous outright rather than dropping it: a silently missing or
 // silently-overwritten setting makes a bundle claim less than it should, or
@@ -714,8 +725,12 @@ func printImportSummary(m bundle.Manifest, mt metrics.Metrics) {
 			"independently computed from the per-frame trace)\n", *m.NativeScore, m.NativeScoreUnit)
 	}
 	if m.SettingsHash != "" {
-		fmt.Printf("  settings_hash:   %s (hash of the summary.json this import read - settings below are read "+
-			"back from the game, not the operator's claim)\n", m.SettingsHash)
+		readback := "summary.json"
+		if strings.HasPrefix(m.CaptureTool, "superbench/") {
+			readback = "superbench meta line"
+		}
+		fmt.Printf("  settings_hash:   %s (hash of the %s this import read - settings below are read "+
+			"back from the game, not the operator's claim)\n", m.SettingsHash, readback)
 	}
 	if len(m.Settings) > 0 {
 		keys := make([]string, 0, len(m.Settings))
