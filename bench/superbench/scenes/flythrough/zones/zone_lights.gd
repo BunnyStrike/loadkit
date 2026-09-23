@@ -59,6 +59,23 @@ func build(rng_seed: int) -> void:
 		_params.append({"radius": rng.randf_range(4.0, 30.0), "height": rng.randf_range(2.5, 7.0), "angle": rng.randf() * TAU, "speed": rng.randf_range(-0.6, 0.6)})
 	set_time(0.0)
 
+## Every activation starts from a freshly allocated positional shadow atlas.
+## The atlas keeps each light's shadow slot between frames, and the engine
+## decides when a slot may be re-assigned using wall-clock time. So after the
+## zone has been active once (the harness warm-up lap), which slots the lights
+## land in, and at what resolution their shadows render, depends on real frame
+## timing, and the measured lap is not repeatable: two after-lap captures
+## differed by up to 146/255 (S3 final review, F2). Re-allocating at the
+## viewport's own size and depth format puts every activation back in the cold
+## state. The cost is one allocation, which lands in a transition frame
+## (activation happens mid-transition). The Viewport node's properties are
+## untouched, so the harness's preset readback still holds.
+func activated() -> void:
+	var vp := get_viewport()
+	var rid := vp.get_viewport_rid()
+	RenderingServer.viewport_set_positional_shadow_atlas_size(rid, 0, vp.positional_shadow_atlas_16_bits)
+	RenderingServer.viewport_set_positional_shadow_atlas_size(rid, vp.positional_shadow_atlas_size, vp.positional_shadow_atlas_16_bits)
+
 func set_time(t_ms: float) -> void:
 	var s := t_ms / 1000.0
 	for i in _movers.size():
