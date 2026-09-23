@@ -20,7 +20,7 @@ func run(t) -> void:
 	t.eq(Layout.active_index(Layout.lap_ms()), 5, "tail shows the last zone")
 
 	t.begin("layout: isolation + script order")
-	t.ok(Layout.ZONE_SPACING > Layout.CAMERA_FAR, "zones are farther apart than the camera can see")
+	t.ok(Layout.ZONE_SPACING > Layout.CAMERA_FAR, "backstop: zone spacing exceeds the far plane (visibility toggling is what isolates zones)")
 	var ok_paths := true
 	for i in Layout.ORDER.size():
 		ok_paths = ok_paths and String(Layout.ZONE_SCRIPTS[i]).ends_with("zone_%s.gd" % Layout.ORDER[i][0])

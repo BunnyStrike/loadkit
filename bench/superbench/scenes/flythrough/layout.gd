@@ -21,8 +21,10 @@ const ZONE_SCRIPTS := [
 	"res://scenes/flythrough/zones/zone_particles.gd",
 	"res://scenes/flythrough/zones/zone_drawcalls.gd",
 ]
-## Zone centres lie along +X, ZONE_SPACING apart. That is farther than the
-## camera's far plane, so no zone can ever draw another zone's content.
+## Zone centres lie along +X, ZONE_SPACING apart. Isolation is guaranteed by
+## visibility: only the active zone is visible (flythrough.gd). The spacing is a
+## backstop only: it exceeds the camera's far plane, but a camera at a transition
+## midpoint is ZONE_SPACING / 2 = 200 m from both neighbours, inside that plane.
 const ZONE_SPACING := 400.0
 const CAMERA_FAR := 250.0
 
