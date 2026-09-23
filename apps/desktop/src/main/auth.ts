@@ -1,4 +1,4 @@
-import type { AuthResult, Session } from '../shared/types';
+import type { AuthResult, DeviceLoginPoll, DeviceLoginStart, Session } from '../shared/types';
 
 export interface AuthDeps {
   readToken(): string | null;
@@ -14,10 +14,14 @@ export interface AuthService {
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
   getToken(): string | null;
+  startDeviceLogin(): Promise<DeviceLoginStart | null>;
+  pollDeviceLogin(): Promise<DeviceLoginPoll>;
+  cancelDeviceLogin(): void;
 }
 
 const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com';
 const TIMEOUT_MS = 8000;
+const DEVICE_CLIENT_ID = 'loadkit-desktop';
 
 type UserBody = { user?: { id?: string; email?: string; name?: string | null } | null };
 
@@ -34,9 +38,13 @@ export function createAuthService(deps: AuthDeps): AuthService {
   // API origin on credential POSTs; keep server-side origin/CSRF checks enabled.
   const origin = new URL(base).origin;
   let revision = 0;
+  // RFC 8628 "sign in with your phone". The device_code is a bearer secret for the
+  // pending sign-in, so it stays here in main; the renderer only sees the user code + QR URL.
+  let device: { code: string; interval: number } | null = null;
 
   async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
     const attempt = ++revision;
+    device = null;
     try {
       const res = await doFetch(`${base}/auth/${path}`, {
         method: 'POST',
@@ -59,11 +67,36 @@ export function createAuthService(deps: AuthDeps): AuthService {
     }
   }
 
+  async function getSession(): Promise<Session | null> {
+    const token = deps.readToken();
+    const attempt = revision;
+    if (!token) return null;
+    try {
+      const res = await doFetch(`${base}/auth/get-session`, {
+        headers: { authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(TIMEOUT_MS),
+      });
+      // 5xx is a transient server error — report no session but KEEP the token.
+      if (res.status >= 500) return null;
+      // Any other reached response is authoritative. better-auth returns 200 + null
+      // body for an invalid/expired token (not 401), so derive the session and, if
+      // there is none, clear the dead token.
+      const session = res.ok ? toSession((await res.json().catch(() => ({}))) as UserBody) : null;
+      if (attempt !== revision || deps.readToken() !== token) return null;
+      if (!session) deps.clearToken();
+      return session;
+    } catch {
+      // Network error ≠ invalid token: keep it, just report no session right now.
+      return null;
+    }
+  }
+
   return {
     signIn: (email, password) => credential('sign-in/email', { email, password }),
     signUp: (email, password, name) => credential('sign-up/email', { email, password, name: name ?? email }),
     async signOut() {
       revision++;
+      device = null;
       const token = deps.readToken();
       deps.clearToken();
       if (!token) return;
@@ -78,29 +111,65 @@ export function createAuthService(deps: AuthDeps): AuthService {
         /* ignore */
       }
     },
-    async getSession() {
-      const token = deps.readToken();
-      const attempt = revision;
-      if (!token) return null;
+    getSession,
+    getToken: () => deps.readToken(),
+    async startDeviceLogin() {
       try {
-        const res = await doFetch(`${base}/auth/get-session`, {
-          headers: { authorization: `Bearer ${token}` },
+        const res = await doFetch(`${base}/auth/device/code`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ client_id: DEVICE_CLIENT_ID }),
           signal: AbortSignal.timeout(TIMEOUT_MS),
         });
-        // 5xx is a transient server error — report no session but KEEP the token.
-        if (res.status >= 500) return null;
-        // Any other reached response is authoritative. better-auth returns 200 + null
-        // body for an invalid/expired token (not 401), so derive the session and, if
-        // there is none, clear the dead token.
-        const session = res.ok ? toSession((await res.json().catch(() => ({}))) as UserBody) : null;
-        if (attempt !== revision || deps.readToken() !== token) return null;
-        if (!session) deps.clearToken();
-        return session;
+        if (!res.ok) return null;
+        const b = (await res.json()) as {
+          device_code?: string; user_code?: string; verification_uri_complete?: string; expires_in?: number; interval?: number;
+        };
+        if (!b.device_code || !b.user_code || !b.verification_uri_complete || !b.expires_in) return null;
+        device = { code: b.device_code, interval: b.interval ?? 5 };
+        return {
+          userCode: b.user_code,
+          verificationUriComplete: b.verification_uri_complete,
+          expiresAt: new Date(Date.now() + b.expires_in * 1000).toISOString(),
+          interval: device.interval,
+        };
       } catch {
-        // Network error ≠ invalid token: keep it, just report no session right now.
         return null;
       }
     },
-    getToken: () => deps.readToken(),
+    async pollDeviceLogin(): Promise<DeviceLoginPoll> {
+      const pending = device;
+      if (!pending) return { status: 'expired' };
+      const attempt = revision;
+      try {
+        const res = await doFetch(`${base}/auth/device/token`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({
+            grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: pending.code, client_id: DEVICE_CLIENT_ID,
+          }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        const b = (await res.json().catch(() => ({}))) as { access_token?: string; error?: string };
+        // A password sign-in/out (which bumps revision) or a cancel happened while we waited.
+        if (attempt !== revision || device !== pending) return { status: 'expired' };
+        if (res.ok && b.access_token) {
+          device = null;
+          deps.writeToken(b.access_token);
+          const session = await getSession();
+          return session ? { status: 'approved', session } : { status: 'error' };
+        }
+        switch (b.error) {
+          case 'authorization_pending': return { status: 'pending', interval: pending.interval };
+          case 'slow_down': pending.interval += 5; return { status: 'pending', interval: pending.interval };
+          case 'access_denied': device = null; return { status: 'denied' };
+          case 'expired_token': case 'invalid_grant': device = null; return { status: 'expired' };
+          default: return { status: 'error' };
+        }
+      } catch {
+        return { status: 'error' };
+      }
+    },
+    cancelDeviceLogin() { device = null; },
   };
 }

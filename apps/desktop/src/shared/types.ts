@@ -73,6 +73,22 @@ export interface AuthResult {
   session?: Session;
 }
 
+export interface DeviceLoginStart {
+  userCode: string;
+  verificationUriComplete: string;
+  /** ISO timestamp */
+  expiresAt: string;
+  /** seconds between polls */
+  interval: number;
+}
+
+export type DeviceLoginPoll =
+  | { status: 'pending'; interval: number }
+  | { status: 'approved'; session: Session }
+  | { status: 'denied' }
+  | { status: 'expired' }
+  | { status: 'error' };
+
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];

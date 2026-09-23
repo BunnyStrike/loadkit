@@ -133,3 +133,88 @@ describe('createAuthService.signOut', () => {
     expect(store.peek()).toBeNull();
   });
 });
+
+describe('createAuthService device login', () => {
+  const start = { device_code: 'dev-secret', user_code: 'WDJBMJHT', verification_uri: 'https://x/device',
+    verification_uri_complete: 'https://x/device?user_code=WDJBMJHT', expires_in: 600, interval: 5 };
+  const err = (error: string) => jsonRes({ error }, { status: 400 });
+
+  it('starts a code as loadkit-desktop and never exposes the device_code', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes(start));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    const res = await svc.startDeviceLogin();
+    expect(res).toMatchObject({ userCode: 'WDJBMJHT', verificationUriComplete: start.verification_uri_complete, interval: 5 });
+    expect(JSON.stringify(res)).not.toContain('dev-secret');
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe('https://x/auth/device/code');
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({ client_id: 'loadkit-desktop' });
+  });
+
+  it('returns null when the code cannot be started', async () => {
+    const svc = createAuthService({ ...tokenStore(), fetchImpl: vi.fn().mockRejectedValue(new Error('offline')), base: 'https://x' });
+    expect(await svc.startDeviceLogin()).toBeNull();
+  });
+
+  it.each([
+    ['authorization_pending', { status: 'pending', interval: 5 }],
+    ['slow_down', { status: 'pending', interval: 10 }],
+    ['access_denied', { status: 'denied' }],
+    ['expired_token', { status: 'expired' }],
+    ['invalid_grant', { status: 'expired' }],
+  ])('maps %s', async (code, expected) => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonRes(start)).mockResolvedValueOnce(err(code));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual(expected);
+  });
+
+  it('polls with the device_code and on approval stores the token and returns the session', async () => {
+    const store = tokenStore();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start))
+      .mockResolvedValueOnce(jsonRes({ access_token: 'tok-phone', token_type: 'Bearer', expires_in: 1000, scope: '' }))
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com' } }));
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'approved', session: { userId: 'u1', email: 'a@b.com' } });
+    expect(store.peek()).toBe('tok-phone');
+    const [url, init] = fetchImpl.mock.calls[1];
+    expect(url).toBe('https://x/auth/device/token');
+    expect(JSON.parse((init as RequestInit).body as string)).toEqual({
+      grant_type: 'urn:ietf:params:oauth:grant-type:device_code', device_code: 'dev-secret', client_id: 'loadkit-desktop' });
+    expect(new Headers((init as RequestInit).headers).get('origin')).toBe('https://x');
+  });
+
+  it('reports expired when polling with nothing started or after cancel', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonRes(start));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'expired' });
+    await svc.startDeviceLogin();
+    svc.cancelDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'expired' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports error (not expired) on a network failure so the renderer can retry', async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(jsonRes(start)).mockRejectedValueOnce(new Error('offline'));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'error' });
+  });
+
+  it('drops a stale approval if the user signed in with a password meanwhile', async () => {
+    const store = tokenStore();
+    let release!: (r: Response) => void;
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes(start))
+      .mockImplementationOnce(() => new Promise<Response>((r) => { release = r; }))
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u2', email: 'pw@b.com' } }, { token: 'tok-pw' }));
+    const svc = createAuthService({ ...store, fetchImpl, base: 'https://x' });
+    await svc.startDeviceLogin();
+    const polling = svc.pollDeviceLogin();
+    await svc.signIn('pw@b.com', 'pw');
+    release(jsonRes({ access_token: 'tok-phone' }));
+    expect(await polling).toEqual({ status: 'expired' });
+    expect(store.peek()).toBe('tok-pw');
+  });
+});
