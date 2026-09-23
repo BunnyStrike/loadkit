@@ -202,6 +202,36 @@ describe('createAuthService device login', () => {
     expect(await svc.pollDeviceLogin()).toEqual({ status: 'error' });
   });
 
+  it('drops a superseded start if cancelled before its response arrives', async () => {
+    let releaseA!: (r: Response) => void;
+    const fetchImpl = vi.fn().mockImplementationOnce(() => new Promise<Response>((r) => { releaseA = r; }));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    const startingA = svc.startDeviceLogin();
+    svc.cancelDeviceLogin();
+    releaseA(jsonRes(start));
+    expect(await startingA).toBeNull();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'expired' });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a superseded start if a later start resolves first', async () => {
+    let releaseA!: (r: Response) => void;
+    const startB = { ...start, device_code: 'dev-secret-b', user_code: 'ZZZZZZZZ' };
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>((r) => { releaseA = r; }))
+      .mockResolvedValueOnce(jsonRes(startB))
+      .mockResolvedValueOnce(jsonRes({ error: 'authorization_pending' }));
+    const svc = createAuthService({ ...tokenStore(), fetchImpl, base: 'https://x' });
+    const startingA = svc.startDeviceLogin();
+    const resB = await svc.startDeviceLogin();
+    expect(resB).toMatchObject({ userCode: 'ZZZZZZZZ' });
+    releaseA(jsonRes(start));
+    expect(await startingA).toBeNull();
+    expect(await svc.pollDeviceLogin()).toEqual({ status: 'pending', interval: 5 });
+    const [, tokenInit] = fetchImpl.mock.calls[2];
+    expect(JSON.parse((tokenInit as RequestInit).body as string)).toMatchObject({ device_code: 'dev-secret-b' });
+  });
+
   it('drops a stale approval if the user signed in with a password meanwhile', async () => {
     const store = tokenStore();
     let release!: (r: Response) => void;

@@ -41,10 +41,16 @@ export function createAuthService(deps: AuthDeps): AuthService {
   // RFC 8628 "sign in with your phone". The device_code is a bearer secret for the
   // pending sign-in, so it stays here in main; the renderer only sees the user code + QR URL.
   let device: { code: string; interval: number } | null = null;
+  // Guards startDeviceLogin against being superseded by a cancel or a later start while its
+  // own fetch is still in flight (e.g. Login unmount->cancel->remount->start while the first
+  // start's response hasn't landed yet) — without this, a late-resolving start could overwrite
+  // a newer `device` with a stale one, or resurrect a code the caller already cancelled.
+  let deviceAttempt = 0;
 
   async function credential(path: string, payload: Record<string, unknown>): Promise<AuthResult> {
     const attempt = ++revision;
     device = null;
+    deviceAttempt++;
     try {
       const res = await doFetch(`${base}/auth/${path}`, {
         method: 'POST',
@@ -97,6 +103,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     async signOut() {
       revision++;
       device = null;
+      deviceAttempt++;
       const token = deps.readToken();
       deps.clearToken();
       if (!token) return;
@@ -114,6 +121,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
     getSession,
     getToken: () => deps.readToken(),
     async startDeviceLogin() {
+      const mine = ++deviceAttempt;
       try {
         const res = await doFetch(`${base}/auth/device/code`, {
           method: 'POST',
@@ -126,6 +134,9 @@ export function createAuthService(deps: AuthDeps): AuthService {
           device_code?: string; user_code?: string; verification_uri_complete?: string; expires_in?: number; interval?: number;
         };
         if (!b.device_code || !b.user_code || !b.verification_uri_complete || !b.expires_in) return null;
+        // A cancel or a newer startDeviceLogin happened while this fetch was in flight —
+        // don't resurrect a cancelled/stale code over whatever is current now.
+        if (mine !== deviceAttempt) return null;
         device = { code: b.device_code, interval: b.interval ?? 5 };
         return {
           userCode: b.user_code,
@@ -170,6 +181,6 @@ export function createAuthService(deps: AuthDeps): AuthService {
         return { status: 'error' };
       }
     },
-    cancelDeviceLogin() { device = null; },
+    cancelDeviceLogin() { device = null; deviceAttempt++; },
   };
 }
