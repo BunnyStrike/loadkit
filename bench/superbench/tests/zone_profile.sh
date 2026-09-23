@@ -36,4 +36,4 @@ for p in "${PRESETS[@]}"; do
 	[[ -n "${SUPERBENCH_KEEP:-}" ]] && cp "${f}" "${SUPERBENCH_KEEP}/${p}_$(basename "${f}")" && echo "kept ${f} -> ${SUPERBENCH_KEEP}"
 	FILES+=("${f}")
 done
-python3 "${ROOT}/tools/zone_profile.py" "${FILES[@]}"
+python3 "${ROOT}/tools/zone_profile.py" --hitches "${FILES[@]}"
