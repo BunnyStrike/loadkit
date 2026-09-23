@@ -53,7 +53,7 @@ export function NewRun({ onLaunched }: { onLaunched?: (runID: string) => void })
           className="ml-2 rounded border border-line bg-surface px-2 py-1" />
       </label>
 
-      <button onClick={launch} className="rounded border border-line px-3 py-1 text-sm">Launch</button>
+      <button onClick={launch} className="rounded-md bg-accent px-4 py-1.5 text-sm font-semibold text-accent-ink hover:brightness-110">Launch</button>
 
       {error && <ErrorState message={error} />}
       {launched && (

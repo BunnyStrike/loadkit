@@ -14,6 +14,10 @@ import { EmptyState } from './components/States';
 // runID prop threaded through from the hash (`#live/<runID>`), which the
 // other four screens don't need.
 const TABS = { results: Results, score: Score, devices: Devices, newrun: NewRun } as const;
+/** What each tab is called on screen. The hash keys stay as they were: links and bookmarks use them. */
+const TAB_LABEL: Record<keyof typeof TABS | 'live', string> = {
+  results: 'Results', score: 'Score', devices: 'Devices', newrun: 'New run', live: 'Live run',
+};
 type Tab = keyof typeof TABS | 'live';
 
 export function App() {
@@ -75,12 +79,22 @@ export function App() {
     return () => window.removeEventListener('hashchange', sync);
   }, []);
   return (
-    <div className="mx-auto max-w-5xl p-6">
-      <nav className="mb-6 flex gap-4 text-sm">
-        {[...Object.keys(TABS), 'live'].map((k) => (
-          <a key={k} href={`#${k}`} className={k === tab ? 'underline' : 'text-muted'}>{k}</a>
-        ))}
-      </nav>
+    <div className="mx-auto max-w-5xl px-6 pb-10">
+      <header className="mb-8 flex flex-wrap items-center gap-x-8 gap-y-2 border-b border-line">
+        <span className="py-4 font-display text-lg font-bold tracking-[0.08em] [font-stretch:125%]">
+          RIG<span className="text-accent">BENCH</span>
+          <span className="ml-2 font-mono text-[0.65rem] font-medium tracking-[0.14em] text-muted">CONSOLE</span>
+        </span>
+        <nav aria-label="Console" className="flex gap-1 text-sm">
+          {([...Object.keys(TABS), 'live'] as (keyof typeof TAB_LABEL)[]).map((k) => (
+            <a key={k} href={`#${k}`} aria-current={k === tab ? 'page' : undefined}
+              className={`relative px-3 py-4 no-underline ${k === tab ? 'font-semibold text-fg' : 'text-muted hover:text-fg'}`}>
+              {TAB_LABEL[k]}
+              {k === tab ? <span aria-hidden="true" className="absolute inset-x-3 -bottom-px h-0.5 rounded-full bg-accent" /> : null}
+            </a>
+          ))}
+        </nav>
+      </header>
       {tab === 'live'
         ? (liveRunID
             ? <LiveRun runID={liveRunID} />
