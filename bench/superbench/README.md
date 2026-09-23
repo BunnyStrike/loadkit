@@ -19,3 +19,24 @@ workload and reports frame timing in a machine-readable format that rigbench can
 
 Godot **4.7.2** (`4.7.2.stable.official.ed1daf0bf`). The test runner and export script refuse
 any other version.
+
+## Export
+
+`tools/export.sh linux|macos` produces a pinned, headless export using `export_presets.cfg`:
+
+- `tools/export.sh linux` → `build/linux/superbench.x86_64` (ELF, x86_64), with
+  `superbench.cfg.template` copied alongside.
+- `tools/export.sh macos` → `build/macos/superbench.zip` (an unsigned/ad-hoc `superbench.app`
+  bundle; notarization is never enabled).
+
+The build ID stamped into every export is `git rev-parse --short=7 HEAD` of the commit being
+exported, so the script refuses to run against a dirty `superbench/` tree — a build ID that
+doesn't identify its content is worthless as evidence. Commit first, then export from that
+clean commit. Both exports embed `res://build_id.txt` and `res://harness/presets.cfg`; a
+benchmark run reports that build ID in its result meta line (dev/unexported runs report
+`build_id = "dev"`).
+
+Linux exports require the `linux_release.x86_64` and `linux_debug.x86_64` export templates for
+4.7.2.stable in `~/Library/Application Support/Godot/export_templates/4.7.2.stable/`, next to
+`macos.zip`. Downloading and verifying those templates is a one-time, human-approved step (see
+the task history); `tools/export.sh` itself never downloads anything.
