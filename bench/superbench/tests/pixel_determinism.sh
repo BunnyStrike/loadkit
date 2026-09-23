@@ -14,18 +14,27 @@ else
 	PRESETS=("$@")
 fi
 
-# Per-zone pixel tolerance (spec §8.2 note). bash 3.2 has no associative
-# arrays, so each tolerance is its own ZONE_TOLERANCE_<zone id> variable, read
-# back via indirect expansion in zone_tolerance(). Zones with no variable here
-# default to 0 (byte-identical).
+# Per-zone pixel tolerance (spec §8.2 note), two limits per zone:
+# - ZONE_TOLERANCE_<zone id>: the max channel difference (0-255);
+# - ZONE_MAX_FRACTION_<zone id>: the max fraction of pixels that may differ.
+# bash 3.2 has no associative arrays, so each limit is its own variable, read
+# back via indirect expansion in zone_tolerance() / zone_max_fraction(). A zone
+# with no ZONE_TOLERANCE_ variable must be byte-identical.
 # gi is SDFGI, whose GPU light accumulation is not bit-exact run to run; diffs
 # measured 2026-09-23 on the M3 Ultra were <= 2/255 on 1.7-5.9% of pixels
-# (operator-approved tolerance; spec §8.2 note).
+# (operator-approved tolerance; spec §8.2 note). The 0.15 fraction bounds how
+# much of the frame may carry that noise.
 ZONE_TOLERANCE_gi=2
+ZONE_MAX_FRACTION_gi=0.15
 
-zone_tolerance() { # zone_tolerance <zone-id> -> prints its tolerance, default 0
+zone_tolerance() { # zone_tolerance <zone-id> -> prints its max channel diff, default 0
 	local var="ZONE_TOLERANCE_$1"
 	echo "${!var:-0}"
+}
+
+zone_max_fraction() { # zone_max_fraction <zone-id> -> prints its max differing fraction, default 1.0 (no limit)
+	local var="ZONE_MAX_FRACTION_$1"
+	echo "${!var:-1.0}"
 }
 
 WORK="$(mktemp -d)"
@@ -51,10 +60,11 @@ for p in "${PRESETS[@]}"; do
 		z="$(basename "${f}")"
 		zone_id="${z%.png}"
 		tol="$(zone_tolerance "${zone_id}")"
+		frac="$(zone_max_fraction "${zone_id}")"
 		if cmp -s "${f}" "${WORK}/${p}/b/${z}"; then
 			echo "ok    ${p} ${z}"
 		elif [[ "${tol}" -gt 0 ]]; then
-			diff_out="$("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/b/${z}" "--max-diff=${tol}" 2>&1)"
+			diff_out="$("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/b/${z}" "--max-diff=${tol}" "--max-fraction=${frac}" 2>&1)"
 			diff_rc=$?
 			diff_line="$(grep '^image_diff:' <<<"${diff_out}")"
 			if [[ "${diff_rc}" == "0" ]]; then

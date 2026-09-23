@@ -31,9 +31,9 @@ presets scale render quality only — content is identical across presets (spec 
   exclusive fullscreen for ~20 s.
 - `tests/pixel_determinism.sh [preset...]` — spec §8.2's same-machine pixel check: renders
   every zone's frame twice per preset and requires byte-identical PNGs, with one exception —
-  the `gi` zone (SDFGI) allows a max channel difference of 2/255, since its GPU light
-  accumulation is not bit-exact run to run. Every other zone must stay byte-identical. **Needs
-  the real display**, though only small (non-fullscreen) windows.
+  the `gi` zone (SDFGI) allows a max channel difference of 2/255 on at most 15% of its pixels,
+  since its GPU light accumulation is not bit-exact run to run. Every other zone must stay
+  byte-identical. **Needs the real display**, though only small (non-fullscreen) windows.
 - `tests/zone_profile.sh [preset...]` — spec §9 S3's relative zone-profile sanity: runs the
   real harness once per preset (default `low ultra`) in exclusive fullscreen, then prints each
   zone's average fps and GPU share via `tools/zone_profile.py`. **Needs the real display**;
