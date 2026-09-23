@@ -10,6 +10,15 @@ extends "res://scenes/flythrough/zones/zone_base.gd"
 ## - Emitters restart each time the zone becomes active, so every lap starts from
 ##   the same particle state. Restarts are staggered, one emitter per frame, so
 ##   the switch cost is spread over EMITTERS frames rather than landing on one.
+## - The restart schedule, like the particle simulation itself (S3 spec §5.3),
+##   advances per frame after activation, not by t_ms alone: each set_time() CALL
+##   restarts the next queued emitter, so which emitters have restarted by a given
+##   t_ms depends on how many frames have elapsed since activated(), not on t_ms
+##   itself. Every emitter POSE is still a pure function of t_ms — only the
+##   internal particle state (what has and hasn't restarted) is frame-driven.
+## - The zone contract's purity test covers poses, not particle state.
+##   Particle-state determinism is covered separately, by
+##   tests/pixel_determinism.sh, which runs at a fixed simulated frame rate.
 ##
 ## The content counts below are tuning knobs (S3 Task 10); never vary them per preset.
 
@@ -17,9 +26,11 @@ const EMITTERS := 6
 const AMOUNT := 12000
 const LIFETIME := 4.0
 ## The zone activates 1.5 s before it starts (layout.gd switches at the transition
-## start). 2.5 s of preprocess plus that 1.5 s of real simulation therefore
-## reaches one full LIFETIME by the time the zone's statistics begin, at about
-## 60 % of the old preprocess cost.
+## start). 2.5 s of preprocess plus that 1.5 s of real simulation reaches one full
+## LIFETIME by zone start for the emitter restarted on activation. Because
+## restarts are staggered one per frame, the later emitters reach it up to
+## EMITTERS - 1 frames short of zone start. Even the first is at about 60 % of
+## the old preprocess cost.
 const PREPROCESS := 2.5
 const EMITTER_RING := 8.0
 

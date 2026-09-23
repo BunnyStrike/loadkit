@@ -6,7 +6,10 @@ extends Node3D
 ##   build(rng_seed)  once, in _ready: builds ALL content from a fixed seed (spec §5.3).
 ##   activated()      each time the zone becomes the visible one (mid-transition).
 ##   set_time(t_ms)   every frame while active: animation as a pure function of the
-##                    LAP time t_ms, never of frame count or delta.
+##                    LAP time t_ms, never of frame count or delta. A zone may also
+##                    advance frame-driven internal state of its own (particles),
+##                    but everything reported by snapshot() stays a pure function
+##                    of t_ms.
 ## The zone also tells the flythrough how to render it: camera_path(),
 ## environment(), camera_attributes().
 ## Content counts are constants in each zone. They are the S3 tuning knobs and
