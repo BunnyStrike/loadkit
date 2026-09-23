@@ -13,6 +13,21 @@ if [[ $# -eq 0 ]]; then
 else
 	PRESETS=("$@")
 fi
+
+# Per-zone pixel tolerance (spec §8.2 note). bash 3.2 has no associative
+# arrays, so each tolerance is its own ZONE_TOLERANCE_<zone id> variable, read
+# back via indirect expansion in zone_tolerance(). Zones with no variable here
+# default to 0 (byte-identical).
+# gi is SDFGI, whose GPU light accumulation is not bit-exact run to run; diffs
+# measured 2026-09-23 on the M3 Ultra were <= 2/255 on 1.7-5.9% of pixels
+# (operator-approved tolerance; spec §8.2 note).
+ZONE_TOLERANCE_gi=2
+
+zone_tolerance() { # zone_tolerance <zone-id> -> prints its tolerance, default 0
+	local var="ZONE_TOLERANCE_$1"
+	echo "${!var:-0}"
+}
+
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK}"' EXIT
 FAILED=0
@@ -34,13 +49,25 @@ for p in "${PRESETS[@]}"; do
 	[[ "${count}" == "6" ]] || { echo "FAIL: preset ${p} rendered ${count} zone frames, want 6" >&2; FAILED=1; }
 	for f in "${WORK}/${p}/a"/*.png; do
 		z="$(basename "${f}")"
+		zone_id="${z%.png}"
+		tol="$(zone_tolerance "${zone_id}")"
 		if cmp -s "${f}" "${WORK}/${p}/b/${z}"; then
 			echo "ok    ${p} ${z}"
+		elif [[ "${tol}" -gt 0 ]]; then
+			diff_out="$("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/b/${z}" "--max-diff=${tol}" 2>&1)"
+			diff_rc=$?
+			diff_line="$(grep '^image_diff:' <<<"${diff_out}")"
+			if [[ "${diff_rc}" == "0" ]]; then
+				echo "ok~   ${p} ${z}: ${diff_line}"
+			else
+				echo "DIFF  ${p} ${z}: ${diff_line}"
+				FAILED=1
+			fi
 		else
 			echo "DIFF  ${p} ${z}: $("${GODOT_BIN}" --headless --path "${ROOT}" --script res://tools/image_diff.gd -- "${f}" "${WORK}/${p}/b/${z}" 2>&1 | grep '^image_diff:')"
 			FAILED=1
 		fi
 	done
 done
-[[ "${FAILED}" == "0" ]] && echo "OK: every zone frame is pixel-identical across runs." && exit 0
+[[ "${FAILED}" == "0" ]] && echo "OK: every zone frame is pixel-identical across runs (within the per-zone tolerance)." && exit 0
 exit 1

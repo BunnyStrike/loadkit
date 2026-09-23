@@ -12,6 +12,10 @@ workload and reports frame timing in a machine-readable format that rigbench can
   text, or a missing `[RESULT] PASS n/n` sentinel.
 - `tests/smoke.sh` — real-window smoke check on the Mac (headless mode cannot verify the
   actual renderer/GPU path).
+- `tests/pixel_determinism.sh [preset...]` — spec §8.2's same-machine pixel check: renders
+  every zone's frame twice per preset and requires byte-identical PNGs, with one exception —
+  the `gi` zone (SDFGI) allows a max channel difference of 2/255, since its GPU light
+  accumulation is not bit-exact run to run. Every other zone must stay byte-identical.
 - `tools/export.sh linux|macos` — builds the pinned export for the given platform.
 - `tools/check_result.py` — validates a `superbench_<ts>.csv` result file against the contract.
 
