@@ -643,6 +643,13 @@ export interface RunDeps {
   buildArgs: (statusPath: string, options: BuildArgsOptions) => string[];
   /** Directory the per-run status file is created under, e.g. `<userData>/loadkit/bench/status`. */
   statusDir: string;
+  /** Create `statusDir` (recursively) if it doesn't exist. rigbench writes its status file as a
+   *  temp file in that directory plus a rename, and does not create the directory itself, so
+   *  without this every status write fails silently. The run still captures, but LoadKit can't
+   *  read how it ended ('unknown') and never counts the warm-up. That is exactly what the first
+   *  Steam Machine run did on 2026-09-23. May throw; startBenchmark reports that as a failed run
+   *  before anything is spawned. */
+  ensureDir: (dir: string) => void;
   /** OPTIONAL discarded warm-up pass, run immediately before the measured one (see
    *  runWarmupPass). Omit it and this module behaves exactly as it did before warm-ups existed:
    *  no extra spawn, and `buildArgs` is called with `cacheWarmed: false`, which correctly marks the
@@ -1335,6 +1342,7 @@ export async function startBenchmark(target: BenchmarkTarget, deps: RunDeps): Pr
 
   let statusPath: string;
   try {
+    deps.ensureDir(deps.statusDir);
     statusPath = uniqueStatusPath(deps.statusDir, deps.randomId());
   } catch (err) {
     // Nothing has been written or spawned yet — there is no intent to clear and no window to

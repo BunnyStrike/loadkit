@@ -709,6 +709,7 @@ function runBenchmark(
     command: binaryPath,
     buildArgs: argv.buildArgs,
     statusDir: join(benchRootDir(), 'status'),
+    ensureDir: (dir) => { mkdirSync(dir, { recursive: true }); },
     // The discarded warm-up pass — see run.ts's WarmupDeps. run.ts owns its status path, refuses to
     // spawn it at all unless its --bundles/--store genuinely differ from the measured run's, and
     // decides from whether it actually completed whether the measured run may claim --cache-warmed.

@@ -105,6 +105,7 @@ function fakeDeps(over: Partial<RunDeps> = {}): RunDeps {
     command: '/home/deck/loadkit/bench/rigbench-0.4.2',
     buildArgs: vi.fn((statusPath: string) => argv(statusPath)),
     statusDir: STATUS_DIR,
+    ensureDir: vi.fn(),
     ...over,
   };
 }
@@ -1282,6 +1283,30 @@ function warmupDeps(over: Partial<RunDeps> = {}, warmupStatus: StatusSnapshot | 
     ...over,
   });
 }
+
+// Steam Machine, 2026-09-23: nothing created <bench>/status, rigbench's status writes all failed
+// silently, and a run that captured three good passes read back as 'unknown' with a cold warm-up.
+describe('startBenchmark — the status directory', () => {
+  it('creates the status directory before anything is spawned', async () => {
+    const order: string[] = [];
+    const ensureDir = vi.fn((d: string) => { order.push(`ensureDir ${d}`); });
+    const spawn = autoSpawn([0]);
+    const wrapped = vi.fn((...a: Parameters<typeof spawn>) => { order.push('spawn'); return spawn(...a); });
+    await startBenchmark(target, fakeDeps({ ensureDir, spawn: wrapped }));
+    expect(ensureDir).toHaveBeenCalledWith(STATUS_DIR);
+    expect(order[0]).toBe(`ensureDir ${STATUS_DIR}`);
+  });
+
+  it('fails the run, spawning nothing, when the directory cannot be created', async () => {
+    const spawn = autoSpawn([0]);
+    const destroyWindow = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({ ensureDir: () => { throw new Error('EACCES'); }, spawn, destroyWindow }));
+    expect(out).toMatchObject({ kind: 'failed' });
+    if (out.kind === 'failed') expect(out.error).toMatch(/status file path.*EACCES/);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(destroyWindow).not.toHaveBeenCalled();
+  });
+});
 
 describe('startBenchmark — the discarded warm-up pass', () => {
   it('runs NO warm-up and claims no warm cache when none is configured — the pre-existing behaviour, unchanged', async () => {
