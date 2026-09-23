@@ -141,6 +141,11 @@ export interface LoadkitApi {
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
+  /** "Sign in with your phone": begin an RFC 8628 device-code sign-in. null = unavailable. */
+  startDeviceLogin(): Promise<DeviceLoginStart | null>;
+  /** One poll of the pending phone sign-in. On `approved` the session is already stored. */
+  pollDeviceLogin(): Promise<DeviceLoginPoll>;
+  cancelDeviceLogin(): Promise<void>;
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
