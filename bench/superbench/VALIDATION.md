@@ -570,6 +570,86 @@ MangoHud logged per-frame. `superbench/tools/device_bench.sh`'s `--mangohud` pat
 (`no_display` → `toggle_hud` + `xdotool` toggle) and committed.
 
 ### 2. Reproducibility (5 passes, per-zone CV < 2 %)
+
+**Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Rung: primary,
+2560x1440 `high`. Build `c200703` (deployed by Task 3/4; not re-exported for this task).
+
+**Pre-flight:** `ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"` printed nothing.
+Session was already Desktop Mode/X11 (no drift since Task 6 this time — `loginctl` showed
+`Type=x11`, `State=active`).
+
+**Warm-up state:** the Godot shader/pipeline cache on the device was already warm from the
+Task 5/6 runs before pass 1 — confirmed non-empty
+`~/.local/share/godot/app_userdata/superbench/shader_cache` (4.8 MB, populated with
+`*ShaderRD` entries) and `.../superbench/vulkan` (1.2 MB), both last modified during Task
+5/5b/6. **Pass 1 below therefore measures the in-process warm-up lap only, not a cold first
+launch** — the shader/pipeline cache was not cleared for this task (out of scope per the
+brief).
+
+**Five passes, identical settings, 30 s gap between each:**
+
+```
+$ for i in 1 2 3 4 5; do
+	superbench/tools/device_bench.sh steammachine 2560x1440 high /tmp/sb-s4/repro-$i
+	sleep 30
+done
+```
+
+Each pass: `session: adopted process=kwin_x11 pid=67647 ...`, `rc=0`. Each result's meta line
+confirmed `"build_id":"c200703"`; `err.log` had zero engine `ERROR:` lines in every pass
+(checked individually: `grep -c "ERROR:" .../err.log` → `0` × 5).
+
+```
+$ python3 superbench/tools/repro.py /tmp/sb-s4/repro-*/superbench_*.csv
+build c200703, 2560x1440 high, 5 passes
+zone           mean fps    stdev       cv
+geometry          495.2     1.69    0.34%
+lights            331.2     0.53    0.16%
+gi                178.7     0.65    0.36%
+volumetrics       220.7     0.42    0.19%
+particles          60.5     0.13    0.21%
+drawcalls         242.5     5.60    2.31%
+headline          254.8     1.00    0.39%
+FAIL: drawcalls: cv 2.31% >= 2.0%
+```
+Exit code 1.
+
+**Warm-up sufficiency (spec §11):** per-pass headline fps (zone frames only, from
+`repro.py`'s `zone_headline_fps`, i.e. `superbench/tools/repro.py`'s own header-derived
+figure — not gated, printed for the record):
+
+| pass | headline fps |
+|------|--------------|
+| 1    | 254.67       |
+| 2    | 255.58       |
+| 3    | 256.02       |
+| 4    | 253.73       |
+| 5    | 253.95       |
+
+Mean of passes 2–5: 254.82 fps. Pass 1 vs that mean: **−0.06 %** — well under the 2 %
+threshold. **One warm-up lap is sufficient** to prime Godot's pipeline cache on this build;
+pass 1 (on an already-warm disk cache, see above) shows no measurable first-lap penalty
+relative to the following four passes.
+
+**Retune rule (controller override, applied as instructed):** `drawcalls` came back at
+**CV 2.31 %**, at or above the 2 % gate. Per the coordinator's explicit override for this
+task, a CV ≥ 2 % on any zone means **do not start the retune** — stop and report
+`NEEDS_CONTEXT` with the table and the offending zone(s), because a retune forces re-runs of
+Tasks 5 and 6 on a new build id. Not attempted: lowering `drawcalls`'s content constants,
+re-running `superbench/tests/run.sh`/`pixel_determinism.sh`, re-deploying, or re-running
+Tasks 5/6/7. That is left for the operator to plan.
+
+**Verdict: NEEDS_CONTEXT.** 5/6 zones and the headline pass CV < 2 % cleanly (best margin:
+`geometry` 0.34 %, worst passing: `gi` 0.36 %). `drawcalls` fails at 2.31 % CV — see table
+above for its five raw values (from `mean 242.5, stdev 5.60`). Warm-up sufficiency check
+passes independently (pass 1 vs mean 2–5: −0.06 %, well under 2 %) and is not blocked by the
+`drawcalls` finding. `build_id` `c200703` unchanged (no retune performed, no re-export/re-deploy).
+
+Afterwards, display restored: `ssh steammachine '~/superbench-run/set-mode.sh 3440x1440'` →
+`rc=0`; verified via `xrandr` showing `3440x1440 59.97*+`. Device left in Desktop Mode
+(X11) for Tasks 8–9. No stray `rigbench`/`steamapps/common` processes afterward
+(`pgrep -fa 'rigbench|steamapps/common'` → nothing).
+
 ### 3. Zones do what they claim
 ### 4. Scaling + no frame cap
 ### Verdict
