@@ -45,13 +45,15 @@ export function toReadoutState(res: RigResultsResponse | null): ReadoutState {
 
 /** Its own component so the focusable exists only while the button does (the node-less
  *  focusable class of bug GameDetails.tsx's PlayButton note describes). */
-function RunButton({ onPress }: { onPress: () => void }) {
+function RunButton({ onPress, again = false }: { onPress: () => void; again?: boolean }) {
   const { ref, focused } = useFocusable({ focusKey: RUN_BENCHMARK_FOCUS_KEY, onEnterPress: onPress });
   return (
     <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" onClick={onPress}
-      className={`focus-ring flex w-full items-center justify-center gap-2.5 rounded-sm2 border border-line-strong bg-s3 px-4 py-3 text-[0.95em] font-semibold text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`}>
+      className={again
+        ? `focus-ring flex items-center gap-2 self-start rounded-sm2 border border-line-strong bg-s3 px-3.5 py-2 text-[0.85em] font-medium text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`
+        : `focus-ring flex w-full items-center justify-center gap-2.5 rounded-sm2 border border-line-strong bg-s3 px-4 py-3 text-[0.95em] font-semibold text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`}>
       <Gauge className="text-accent" />
-      Benchmark on this rig
+      {again ? 'Run again' : 'Benchmark on this rig'}
     </button>
   );
 }
@@ -72,7 +74,8 @@ export const RUN_BENCHMARK_FOCUS_KEY = 'game-details::rig-readout::run';
  * (main/bench/results.ts, window.loadkit.benchmark.results).
  *
  * When there is no result and a live benchmark exists, the card says the game is benchmark ready
- * and offers Press Play: one press to its confirm sheet. `onRunBenchmark` is passed only when the
+ * and offers Press Play: one press to its confirm sheet. With a result, it offers Run again (same
+ * sheet) under the numbers. `onRunBenchmark` is passed only when the
  * caller can actually start one (GameDetails passes none on macOS, which has no rigbench build);
  * without it, or without a live target, there is no badge and no button. A dead button is a worse
  * lie than none, and "ready" would be one too.
@@ -80,9 +83,10 @@ export const RUN_BENCHMARK_FOCUS_KEY = 'game-details::rig-readout::run';
 export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onRunBenchmark?: () => void }) {
   const res = useRigResults(gameSlug);
   const canRun = res?.status === 'none' && res.runnable && onRunBenchmark;
+  const canRunAgain = res?.status === 'ok' && res.runnable === true && onRunBenchmark;
   return (
     <RigReadoutCard title="On this rig" state={toReadoutState(res)}
-      action={canRun ? (
+      action={canRunAgain ? <RunButton again onPress={onRunBenchmark} /> : canRun ? (
         <div className="flex flex-col gap-3">
           <p className="flex items-start gap-2.5 rounded-sm2 bg-accent-soft px-3 py-2.5 text-[0.82em] leading-snug text-fg-2">
             <Gauge className="mt-px shrink-0 text-accent" />

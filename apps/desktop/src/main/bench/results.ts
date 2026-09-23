@@ -263,5 +263,6 @@ export async function readResultsForGame(gameSlug: string, deps: GameResultsDeps
   const recipeId = target?.rigbenchRecipeId ?? deps.knownRecipe(gameSlug);
   if (!recipeId) return loaded.ok ? { status: 'no-target' } : { status: 'unavailable' };
   const res = await readRigResults(deps.bundlesDir, recipeId, deps.fs);
-  return res.status === 'none' ? { ...res, runnable: Boolean(target) } : res;
+  // Runnable either way: an untested game offers its first run, a measured one offers Run again.
+  return { ...res, runnable: Boolean(target) };
 }

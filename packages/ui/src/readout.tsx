@@ -4,7 +4,8 @@ import type { ReactNode } from "react";
  * The Rig design language's benchmark readout, shared by LoadKit ("On this rig") and CouchRig
  * ("On <device>"). Presentational only: no data fetching, no controller focus, no date or
  * locale formatting. Each app turns its own data into a `ReadoutMeasurement` and passes any
- * app-specific control (LoadKit's controller-focusable "Run a benchmark") in as `action`.
+ * app-specific control (LoadKit's controller-focusable "Benchmark on this rig" / "Run again") in
+ * as `action`, shown under an untested message or under the measured numbers.
  * That keeps it renderable as a React Server Component on CouchRig and inside Electron alike.
  *
  * Styled only with `rig-*` tokens (see theme.css), which each app maps onto its own face.
@@ -217,7 +218,10 @@ export function RigReadoutCard({ title, state, action, headingLevel = 2, classNa
           <div className="h-16 animate-pulse rounded-md bg-rig-track" />
         </>
       ) : state.kind === "measured" ? (
-        <Measured m={state.measurement} title={title} level={headingLevel} fmt={fmt} compact={variant === "compact"} />
+        <>
+          <Measured m={state.measurement} title={title} level={headingLevel} fmt={fmt} compact={variant === "compact"} />
+          {action}
+        </>
       ) : state.kind === "unavailable" ? (
         <>
           <Header title={title} verdict={UNKNOWN} level={headingLevel} />

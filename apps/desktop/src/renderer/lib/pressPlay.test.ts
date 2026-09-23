@@ -49,6 +49,13 @@ describe('timelineFrom', () => {
     expect(rows.some((r) => r.label === 'The game didn’t close cleanly' && r.detail === 'timeout')).toBe(true);
   });
 
+  it('says what the outcome recorded about the warm-up, and nothing when it isn’t known', () => {
+    const base = { kind: 'success' as const, runId: 'r', bundles: [], events: [] };
+    expect(timelineFrom({ ...base, warmup: 'warm' })[1]).toMatchObject({ label: 'Warm-up', tone: 'ok' });
+    expect(timelineFrom({ ...base, warmup: 'cold' })[1]).toMatchObject({ label: 'Warm-up not counted', tone: 'bad' });
+    expect(timelineFrom(base).some((r) => r.label.startsWith('Warm-up'))).toBe(false);
+  });
+
   it('claims no passes for a run with no record', () => {
     expect(timelineFrom({ kind: 'unknown' }).map((r) => r.label)).toEqual(['LoadKit closed', 'LoadKit reopened']);
     expect(timelineFrom({ kind: 'unknown' })[0].at).toBeNull();

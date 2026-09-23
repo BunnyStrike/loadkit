@@ -96,12 +96,18 @@ export interface SealedBundle {
 // benchmark itself may have produced a perfectly good result — it is not a fifth outcome kind, just
 // a flag any of the four can carry. Absent (not merely `false`) means restoration succeeded or was
 // never needed to be reported as failed.
+//
+// `warmup` is additive in the same way. 'warm': the discarded warm-up completed and the measured
+// passes ran with `--cache-warmed`. 'cold': a warm-up was configured but the measured passes ran
+// without that claim (the warm-up didn't finish, or the claim couldn't be made), so rigbench marks
+// the aggregate invalid: a cold shader cache under-reports. Absent: not known (no warm-up was
+// configured, or the outcome came back through crash recovery, which never saw the warm-up).
 export type BenchmarkOutcome = (
   | { kind: 'unknown' }
   | { kind: 'abandoned' }
   | { kind: 'failed'; error: string; events: StatusEvent[] }
   | { kind: 'success'; runId: string; bundles: SealedBundle[]; events: StatusEvent[] }
-) & { windowRestoreFailed?: boolean };
+) & { windowRestoreFailed?: boolean; warmup?: 'warm' | 'cold' };
 
 // reattach()'s result (fix round 1 — Important 4). A bare `BenchmarkOutcome | null` return let a
 // caller's natural `if (!outcome) showNormalUI()` treat "still running" the same as "nothing to
@@ -249,7 +255,9 @@ export type RigResultsResponse =
   /** No usable result on this machine. `runnable` is true only when a live target exists right
    *  now, so the UI offers "Run a benchmark" only when pressing it can actually start one. */
   | { status: 'none'; rejected: number; runnable: boolean }
-  | { status: 'ok'; result: RigResult };
+  /** `runnable`, as on 'none': a live target exists right now, so "Run again" can start a run.
+   *  Optional because a main process from before this field answered without it. */
+  | { status: 'ok'; result: RigResult; runnable?: boolean };
 
 // The one true shape of window.loadkit.benchmark (fix round 1, Minor). Previously hand-typed
 // identically in BOTH preload/index.ts (the runtime implementation) and renderer/window.d.ts (the

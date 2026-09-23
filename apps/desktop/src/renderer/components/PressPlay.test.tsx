@@ -192,6 +192,14 @@ describe('PressPlayLayer', () => {
     expect(screen.queryByText(/fewer than 3/)).toBeNull();
   });
 
+  // A cold measured run under-reports: the caveat sits next to the number it qualifies.
+  it('caveats a result measured without a completed warm-up', async () => {
+    mockApi({ takeReveal: async () => ({ gameSlug: 'elden-ring', gameName: 'Elden Ring', outcome: { ...success, warmup: 'cold' }, unverified: false }) });
+    render(<Provider store={createStore()}><PressPlayLayer /></Provider>);
+    expect(await screen.findByText(/treats them as a cold-cache run/)).toBeInTheDocument();
+    expect(screen.getByText('Warm-up not counted')).toBeInTheDocument();
+  });
+
   it('renders nothing when there is nothing to reveal or confirm', async () => {
     const api = mockApi();
     const { container } = render(<Provider store={createStore()}><PressPlayLayer /></Provider>);
