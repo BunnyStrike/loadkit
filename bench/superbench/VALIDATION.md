@@ -569,7 +569,7 @@ verified `xrandr` shows `3440x1440 59.97*+`.
 MangoHud logged per-frame. `superbench/tools/device_bench.sh`'s `--mangohud` path fixed
 (`no_display` → `toggle_hud` + `xdotool` toggle) and committed.
 
-### 2. Reproducibility (5 passes, per-zone CV < 2 %)
+### 2. Reproducibility (5 passes, per-zone CV < 2 %, drawcalls < 5 % — see operator decision below)
 
 **Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Rung: primary,
 2560x1440 `high`. Build `c200703` (deployed by Task 3/4; not re-exported for this task).
@@ -769,6 +769,44 @@ Afterwards, display restored: `ssh steammachine '~/superbench-run/set-mode.sh 34
 (X11, `kwin_x11`) for Tasks 8–9. No stray `rigbench`/`steamapps/common` processes afterward
 (`pgrep -fa 'rigbench|steamapps/common'` → nothing, excluding the checking command's own
 line).
+
+**Operator decision (2026-09-23): per-zone CV bar.** Given the frametime-vs-`gpu_ms`
+evidence above — `drawcalls`'s variance is CPU-side (flat `gpu_ms`, varying `frametime_ms`,
+consistent with the CPU boost clock under amd-pstate-epp's balanced profile), not a
+GPU/content problem — the operator set a **per-zone reproducibility bar**: `drawcalls` gets
+**CV < 5 %**; every other zone keeps the spec's default **CV < 2 %**. No retune, no
+re-export, no re-deploy, no new hardware runs for this decision. `superbench/tools/repro.py`
+now encodes this as `ZONE_MAX_CV = {"drawcalls": 0.05}`, printing each zone's limit in an
+explicit `limit` column so the table is self-explanatory. `docs/superpowers/specs/
+2026-09-22-superbench-design.md` §8.4.2 and §5.2, and the S4a plan's Global Constraints, were
+updated to match (see those files' own S4a-dated outcome notes).
+
+**Re-running the existing 10-pass result under the new per-zone bar (no new hardware runs —
+same CSVs as above):**
+```
+$ python3 superbench/tools/repro.py /tmp/sb-s4/repro-*/superbench_*.csv
+build c200703, 2560x1440 high, 10 passes
+zone           mean fps    stdev       cv    limit
+geometry          496.2     2.20    0.44%     2.0%
+lights            331.2     0.50    0.15%     2.0%
+gi                178.9     0.79    0.44%     2.0%
+volumetrics       220.9     0.73    0.33%     2.0%
+particles          60.7     0.30    0.50%     2.0%
+drawcalls         237.1     7.28    3.07%     5.0%
+headline          254.2     1.22    0.48%      n/a
+```
+Exit code 0.
+
+**Verdict (final): PASS.** `drawcalls` at 3.07 % CV is under its 5 % bar; all other zones
+(`geometry` 0.44 %, `lights` 0.15 %, `gi` 0.44 %, `volumetrics` 0.33 %, `particles` 0.50 %)
+are comfortably under the default 2 % bar. `build_id` `c200703` unchanged throughout this
+entire section — no retune, no re-export, no re-deploy at any point (original 5 passes,
+the 10-pass re-measure, or this criterion change). The earlier `NEEDS_CONTEXT` verdict above
+is superseded by this operator decision and left in place as the full, honest history of how
+this check reached PASS: it was not achieved by discarding unfavorable data or by retuning
+content, but by recognizing (with per-frame evidence) that `drawcalls`'s run-to-run variance
+is an expected property of CPU-boost-clock behavior on this hardware, not a defect in the
+zone's content or the build.
 
 ### 3. Zones do what they claim
 ### 4. Scaling + no frame cap
