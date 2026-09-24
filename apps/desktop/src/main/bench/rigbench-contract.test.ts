@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, accessSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildLadderYaml } from './ladder';
 import { buildGamerunArgs, buildRunArgv, FLAG_LADDER } from './rigbench-argv';
+import { limiterRestoreArgv } from './limiter-restore';
 
 // THE GUARD THAT WAS MISSING.
 //
@@ -185,6 +187,35 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     const r = run([...args, '--definitely-not-a-rigbench-flag', 'x']);
     expect(r.status).toBe(2);
     expect(r.stderr ?? '').toMatch(/flag provided but not defined/);
+  });
+});
+
+// The argv LoadKit's leftover-limiter restore runs (bench/limiter-restore.ts), against the real
+// binary: with no journal it is a clean no-op, and a leftover journal is resolved and cleared.
+describe.skipIf(RIGBENCH === null)('rigbench limiters restore accepts the argv LoadKit builds', () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'loadkit-rigbench-limiters-')); });
+  afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+  const run = (argv: string[]) => spawnSync(RIGBENCH as string, argv, { encoding: 'utf8', timeout: 60_000, cwd: dir });
+
+  it('exits 0 with no journal', () => {
+    const r = run(limiterRestoreArgv(join(dir, 'index.sqlite')));
+    expect(r.stderr ?? '').toBe('');
+    expect(r.status).toBe(0);
+  });
+
+  it('resolves and clears a leftover journal', () => {
+    const target = join(dir, 'dxvk.conf');
+    const written = 'dxgi.syncInterval = 0\n';
+    writeFileSync(target, written, 'utf8');
+    const journal = join(dir, 'limiters-journal.json');
+    writeFileSync(journal, JSON.stringify({
+      run_id: 'contract', entries: [{ path: target, written_sha256: createHash('sha256').update(written).digest('hex') }],
+    }), 'utf8');
+    const r = run(limiterRestoreArgv(join(dir, 'index.sqlite')));
+    expect(r.status).toBe(0);
+    expect(existsSync(target)).toBe(false); // it did not exist before the run
+    expect(existsSync(journal)).toBe(false);
   });
 });
 

@@ -1517,6 +1517,22 @@ function isRecordedProcessAlive(intent: RunIntent, deps: Pick<ReattachDeps, 'get
   return Math.abs(actualStartedAt - intent.startedAt) <= START_TIME_TOLERANCE_MS;
 }
 
+/** reattach()'s 'in-progress' rule, read-only: a recorded intent whose status is not terminal and
+ *  whose process is still THE SAME process LoadKit spawned. Unlike reattach() it never clears the
+ *  intent or a status file, so it can be asked at launch (bench/limiter-restore.ts) without
+ *  consuming a crash-recovered result the renderer has yet to take. Never throws. */
+export function isRunInProgress(deps: Pick<ReattachDeps, 'readIntent' | 'readStatus' | 'getProcessStartedAt'>): boolean {
+  try {
+    const intent = safeReadIntent(deps);
+    if (!intent) return false;
+    const snapshot = safeReadStatus(deps, intent.statusPath);
+    if (snapshot && snapshot.terminal) return false;
+    return isRecordedProcessAlive(intent, deps);
+  } catch {
+    return false;
+  }
+}
+
 /** Called at app start (before, or instead of, the normal startup window) to find a run that was
  *  in flight when Loadkit last quit or crashed. See ReattachResult (shared/bench-types.ts) for why
  *  this is a three-way discriminated result rather than `BenchmarkOutcome | null` (fix round 1,

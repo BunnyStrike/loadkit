@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
   startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, isPersistableIntent,
-  lastResultFilePath, toPersistedResult, isPersistableResult,
+  lastResultFilePath, toPersistedResult, isPersistableResult, isRunInProgress,
 } from './run';
 import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent, PersistedResult } from './run';
 import type { BenchmarkTarget, BenchmarkOutcome } from '../../shared/bench-types';
@@ -926,6 +926,35 @@ const STALE_INTENT: RunIntent = {
   pid: 4242,
   startedAt: NOW_MS,
 };
+
+// The launch-time limiter restore needs to know whether a detached rigbench is still alive WITHOUT
+// consuming anything: reattach() clears the intent on 'resolved', which at launch would lose a
+// crash-recovered result before the renderer could take it.
+describe('isRunInProgress', () => {
+  it('is true for a live recorded process with a non-terminal status, and writes nothing', () => {
+    const writeIntent = vi.fn();
+    const clearStatus = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => NON_TERMINAL_THIS_RUN, getProcessStartedAt: () => NOW_MS, writeIntent, clearStatus });
+    expect(isRunInProgress(d)).toBe(true);
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(clearStatus).not.toHaveBeenCalled();
+  });
+  it('is false with no intent', () => {
+    expect(isRunInProgress(fakeReattachDeps())).toBe(false);
+  });
+  it('is false once the run wrote a terminal status, and leaves the intent for reattach to resolve', () => {
+    const writeIntent = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => TERMINAL_SUCCESS, getProcessStartedAt: () => NOW_MS, writeIntent });
+    expect(isRunInProgress(d)).toBe(false);
+    expect(writeIntent).not.toHaveBeenCalled();
+  });
+  it('is false when the recorded process is gone, and leaves the intent for reattach to resolve', () => {
+    const writeIntent = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => NON_TERMINAL_THIS_RUN, getProcessStartedAt: () => null, writeIntent });
+    expect(isRunInProgress(d)).toBe(false);
+    expect(writeIntent).not.toHaveBeenCalled();
+  });
+});
 
 describe('reattach', () => {
   it('returns {status: "none"} when there is no in-progress run', async () => {
