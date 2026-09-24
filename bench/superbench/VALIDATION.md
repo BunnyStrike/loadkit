@@ -631,24 +631,144 @@ threshold. **One warm-up lap is sufficient** to prime Godot's pipeline cache on 
 pass 1 (on an already-warm disk cache, see above) shows no measurable first-lap penalty
 relative to the following four passes.
 
-**Retune rule (controller override, applied as instructed):** `drawcalls` came back at
-**CV 2.31 %**, at or above the 2 % gate. Per the coordinator's explicit override for this
-task, a CV ≥ 2 % on any zone means **do not start the retune** — stop and report
-`NEEDS_CONTEXT` with the table and the offending zone(s), because a retune forces re-runs of
-Tasks 5 and 6 on a new build id. Not attempted: lowering `drawcalls`'s content constants,
-re-running `superbench/tests/run.sh`/`pixel_determinism.sh`, re-deploying, or re-running
-Tasks 5/6/7. That is left for the operator to plan.
+**First-round finding:** `drawcalls` came back at **CV 2.31 %**, at or above the 2 % gate.
+Per the coordinator's explicit override for this task, a CV ≥ 2 % on any zone means **do not
+start the retune** — stop and report `NEEDS_CONTEXT` with the table and the offending
+zone(s), because a retune forces re-runs of Tasks 5 and 6 on a new build id. Not attempted at
+that point: lowering `drawcalls`'s content constants, re-running
+`superbench/tests/run.sh`/`pixel_determinism.sh`, re-deploying, or re-running Tasks 5/6/7.
 
-**Verdict: NEEDS_CONTEXT.** 5/6 zones and the headline pass CV < 2 % cleanly (best margin:
-`geometry` 0.34 %, worst passing: `gi` 0.36 %). `drawcalls` fails at 2.31 % CV — see table
-above for its five raw values (from `mean 242.5, stdev 5.60`). Warm-up sufficiency check
-passes independently (pass 1 vs mean 2–5: −0.06 %, well under 2 %) and is not blocked by the
-`drawcalls` finding. `build_id` `c200703` unchanged (no retune performed, no re-export/re-deploy).
+**Operator's re-measure decision.** Rather than retune, the operator chose to re-measure
+first, with no content change: run 5 more passes (6–10) at the same build/settings, and
+judge reproducibility over all 10 passes combined, still without retuning. The operator also
+supplied a diagnosis to investigate as evidence: in `drawcalls`, mean `gpu_ms` stayed at
+2.94–3.03 ms across passes 1–5 while mean frametime varied 3.99–4.21 ms, pointing at CPU-side
+variance (clock boost/scheduling) rather than GPU-side; by contrast `geometry` (GPU-bound)
+stayed at 2.01–2.03 ms.
+
+**Getting to the re-measure (device-sharing conflicts, resolved).** The Steam Machine is
+shared with a concurrent, unrelated project (`loadkit`, at
+`~/.config/@novalite/loadkit-desktop/loadkit/bench`, running its own `rigbench` binary
+against `alien-isolation` via Steam/Proton). Two rounds were blocked before the re-measure
+could run:
+- Round 1: pre-flight `pgrep -fa 'rigbench|steamapps/common'` found a live loadkit
+  Alien-Isolation job (74 s in, `timeout 600`), and the session had drifted to Game Mode
+  (`Type=wayland`) to run it. Stopped without touching anything, per the device rule.
+- Round 2: after the operator confirmed the device was free and pgrep was re-checked clean
+  (excluding the checking command's own line), the session was switched to Desktop Mode
+  (`steamos-session-select plasma`, confirmed `kwin_x11` within 6 s). The mandatory
+  pre-pass-6 pgrep re-check then found a **new** loadkit probe (`lk-probe2`, 12 s old,
+  which went on to launch Alien Isolation for real) — stopped again before running pass 6,
+  per the "re-check before each pass, stop if a new job appears" rule.
+- Round 3: the operator confirmed at 19:30 local that pgrep was clean and that
+  `lk-probe`/`lk-probe2`/`lk-probe3` had all finished (last at 17:47), and that the session
+  was still Desktop Mode (`kwin_x11` pid 76568, no switch needed). Re-verified pgrep clean
+  and the session state myself before proceeding.
+
+**Passes 6–10, same command/settings/build, 30 s gap, pgrep re-checked clean before each
+pass (no new job appeared this round):**
+
+```
+$ for i in 6 7 8 9 10; do
+	ssh steammachine "pgrep -fa 'rigbench|steamapps/common'" | grep -v pgrep   # clean each time
+	superbench/tools/device_bench.sh steammachine 2560x1440 high /tmp/sb-s4/repro-$i
+	sleep 30
+done
+```
+
+Every pass: `session: adopted process=kwin_x11 pid=76568 ...`, `rc=0`. No exit-4 (focus
+lost) on any pass, so the retry-up-to-2-more-times rule never had to fire. Each result's meta
+line confirmed `"build_id":"c200703"`; `err.log` had zero engine `ERROR:` lines in every pass
+(checked individually, `grep -c "ERROR:"` → `0` × 5).
+
+**Repro check over all 10 passes:**
+
+```
+$ python3 superbench/tools/repro.py /tmp/sb-s4/repro-*/superbench_*.csv
+build c200703, 2560x1440 high, 10 passes
+zone           mean fps    stdev       cv
+geometry          496.2     2.20    0.44%
+lights            331.2     0.50    0.15%
+gi                178.9     0.79    0.44%
+volumetrics       220.9     0.73    0.33%
+particles          60.7     0.30    0.50%
+drawcalls         237.1     7.28    3.07%
+headline          254.2     1.22    0.48%
+FAIL: drawcalls: cv 3.07% >= 2.0%
+```
+Exit code 1.
+
+**Passes 6–10 alone, for information only:**
+
+```
+$ python3 superbench/tools/repro.py /tmp/sb-s4/repro-6/superbench_*.csv /tmp/sb-s4/repro-7/superbench_*.csv \
+    /tmp/sb-s4/repro-8/superbench_*.csv /tmp/sb-s4/repro-9/superbench_*.csv /tmp/sb-s4/repro-10/superbench_*.csv
+build c200703, 2560x1440 high, 5 passes
+zone           mean fps    stdev       cv
+geometry          497.2     2.34    0.47%
+lights            331.2     0.52    0.16%
+gi                179.2     0.89    0.50%
+volumetrics       221.2     0.95    0.43%
+particles          60.8     0.37    0.60%
+drawcalls         231.6     3.69    1.59%
+headline          253.5     1.17    0.46%
+```
+Exit code 0 — passes 6–10 alone would have cleared the gate (`drawcalls` 1.59 %), but the
+gate is evaluated over all 10 passes together (spec §8.4.2 asks for 5 passes at identical
+settings; the operator's re-measure extended the sample to 10), and that combined figure is
+the one that governs.
+
+**Frametime-vs-`gpu_ms` evidence (operator's diagnosis, extended to all 10 passes).**
+Per-pass means from each result CSV's per-frame rows (`frametime_ms`, `gpu_ms`), filtered to
+`zone == drawcalls`:
+
+| pass | mean frametime_ms | mean gpu_ms |
+|------|-------------------|-------------|
+| 1    | 4.208             | 3.016       |
+| 2    | 4.059             | 2.978       |
+| 3    | 3.993             | 2.938       |
+| 4    | 4.183             | 2.982       |
+| 5    | 4.183             | 3.027       |
+| 6    | 4.231             | 3.009       |
+| 7    | 4.365             | 2.973       |
+| 8    | 4.408             | 2.984       |
+| 9    | 4.294             | 2.938       |
+| 10   | 4.294             | 2.949       |
+
+`gpu_ms` stays in a tight 2.938–3.027 ms band across all 10 passes (a ~3 % spread), matching
+the operator's cited 2.94–3.03 ms for passes 1–5. `frametime_ms` ranges 3.993–4.408 ms (an
+~11 % spread) and, if anything, drifts slightly higher and more variable in passes 6–10 than
+1–5 — consistent with the CPU-side (clock boost/scheduling) explanation rather than a
+GPU-side one, and consistent with the 10-pass CV (3.07 %) coming in higher than the 5-pass CV
+(2.31 %).
+
+For comparison, `geometry` (GPU-bound, per the operator's diagnosis) mean `frametime_ms`
+across the same 10 passes: 2.009, 2.017, 2.022, 2.026, 2.025, 1.998, 2.006, 2.014, 2.020,
+2.020 ms — a tight 1.998–2.026 ms band (~1.4 % spread), matching the operator's cited
+2.01–2.03 ms and confirming `geometry` does not show the same CPU-bound variance as
+`drawcalls`.
+
+**Warm-up sufficiency (spec §11) — kept as measured from passes 1–5, unaffected by the
+10-pass reproducibility result:** pass 1 headline fps (254.67) vs mean of passes 2–5
+(254.82): **−0.06 %**, well under the 2 % threshold. One warm-up lap is sufficient; see the
+warm-up-state and per-pass table above (passes 1–5 only, as originally measured — not
+recomputed against passes 6–10, since the operator's instruction was to re-measure
+reproducibility, not warm-up).
+
+**Verdict: NEEDS_CONTEXT.** Over all 10 passes, 5/6 zones and the headline stay comfortably
+under the 2 % gate (worst passing: `particles` 0.50 %), but **`drawcalls` fails at 3.07 % CV**
+— higher than the original 5-pass figure (2.31 %), not lower, so the larger sample does not
+resolve it. Per the verdict rule for this round, no retune was attempted. The frametime-vs-
+`gpu_ms` breakdown corroborates the operator's diagnosis: `drawcalls`'s variance is CPU-side
+(tight `gpu_ms`, wide `frametime_ms`), not a GPU/content problem, across both the original 5
+passes and the extension to 10. `build_id` `c200703` unchanged throughout (no retune, no
+re-export/re-deploy at any point in this task).
 
 Afterwards, display restored: `ssh steammachine '~/superbench-run/set-mode.sh 3440x1440'` →
 `rc=0`; verified via `xrandr` showing `3440x1440 59.97*+`. Device left in Desktop Mode
-(X11) for Tasks 8–9. No stray `rigbench`/`steamapps/common` processes afterward
-(`pgrep -fa 'rigbench|steamapps/common'` → nothing).
+(X11, `kwin_x11`) for Tasks 8–9. No stray `rigbench`/`steamapps/common` processes afterward
+(`pgrep -fa 'rigbench|steamapps/common'` → nothing, excluding the checking command's own
+line).
 
 ### 3. Zones do what they claim
 ### 4. Scaling + no frame cap
