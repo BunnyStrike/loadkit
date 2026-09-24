@@ -65,3 +65,32 @@ func TestWriteKeyValueFailsLoud(t *testing.T) {
 		t.Error("no error for a mapped key absent from the template")
 	}
 }
+
+func TestWriteKeyValueWithAppliesExtraKeys(t *testing.T) {
+	dir := t.TempDir()
+	tmpl := filepath.Join(dir, "T.TXT")
+	trig := filepath.Join(dir, "B.TXT")
+	if err := os.WriteFile(tmpl, []byte("Graphics\rFullScreen Resolution 30bpp=1920x1080\rVertical Sync=On\rParticles=Ultra"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteKeyValueWith(tmpl, trig, map[string]string{"resolution": "FullScreen Resolution 30bpp"},
+		Rung{"resolution": "3440x1440"}, map[string]string{"Vertical Sync": "Off"}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(trig)
+	want := "Graphics\rFullScreen Resolution 30bpp=3440x1440\rVertical Sync=Off\rParticles=Ultra"
+	if string(got) != want {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestWriteKeyValueWithRefusesAnExtraKeyTheTemplateLacks(t *testing.T) {
+	dir := t.TempDir()
+	tmpl := filepath.Join(dir, "T.TXT")
+	if err := os.WriteFile(tmpl, []byte("A=1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteKeyValueWith(tmpl, filepath.Join(dir, "B.TXT"), nil, Rung{}, map[string]string{"Vertical Sync": "Off"}); err == nil {
+		t.Fatal("wanted an error for a key the template does not have")
+	}
+}

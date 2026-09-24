@@ -22,6 +22,9 @@ type StandalonePlan struct {
 	// ExecPath, when set, runs the benchmark as a direct child process instead
 	// of through Steam (resolved - no {home} placeholder). See directexec.go.
 	ExecPath string
+	// TriggerOverrides are extra trigger-file keys written on top of the template for this run
+	// (a recipe's limiters.game_settings under gamerun --uncap). Nil = none.
+	TriggerOverrides map[string]string
 }
 
 // DefaultStandaloneBenchTimeout is how long a pass waits for the game's own
@@ -111,7 +114,7 @@ func ExecuteStandalone(p StandalonePlan, o StandaloneOptions) (Summary, error) {
 		// (no template/trigger file declared, e.g. Portal 2's timedemo) skip this
 		// write entirely - the rung's settings are still recorded by OnPass.
 		if needsTrigger {
-			if _, err := settings.WriteKeyValue(tmpl, trigger, p.Game.SettingsMap, rung); err != nil {
+			if _, err := settings.WriteKeyValueWith(tmpl, trigger, p.Game.SettingsMap, rung, p.TriggerOverrides); err != nil {
 				sum.Failures = append(sum.Failures, fmt.Sprintf("rung %d settings: %v", ri, err))
 				continue
 			}

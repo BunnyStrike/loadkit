@@ -8,17 +8,26 @@ import (
 	"strings"
 )
 
-// WriteKeyValue derives a benchmark trigger/settings file from a Key=Value
-// template (e.g. Alien: Isolation's BENCHMARK_TEMPLATE.TXT). It replaces each
-// mapped setting's value with the rung's value and writes the result to
-// triggerPath, preserving the template's line ending, section headers, and
-// every unmapped line. Returns the sha256 of the written bytes.
-//
-// Fails loud (writes nothing) if a rung field has no mapping, or a mapped key
-// is absent from the template — a silently dropped setting would make the
-// bundle claim a rung it did not run. Keys are matched by the text before the
-// first "=" (trimmed); section headers (lines with no "=") are left untouched.
+// WriteKeyValue is WriteKeyValueWith with no extra keys.
 func WriteKeyValue(templatePath, triggerPath string, fieldMap map[string]string, rung Rung) (string, error) {
+	return WriteKeyValueWith(templatePath, triggerPath, fieldMap, rung, nil)
+}
+
+// WriteKeyValueWith derives a benchmark trigger/settings file from a Key=Value
+// template (e.g. Alien: Isolation's BENCHMARK_TEMPLATE.TXT). It replaces each
+// mapped setting's value with the rung's value, then applies extra key=value
+// overrides written verbatim (a recipe's limiters.game_settings, e.g.
+// "Vertical Sync" -> "Off"), and writes the result to triggerPath, preserving
+// the template's line ending, section headers, and every unmapped line.
+// Returns the sha256 of the written bytes.
+//
+// Fails loud (writes nothing) if a rung field has no mapping, a mapped key is
+// absent from the template, or an extra key is absent from the template — a
+// silently dropped setting would make the bundle claim a rung it did not run,
+// and a limiter silently not applied would make an "uncapped" run a lie. Keys
+// are matched by the text before the first "=" (trimmed); section headers
+// (lines with no "=") are left untouched.
+func WriteKeyValueWith(templatePath, triggerPath string, fieldMap map[string]string, rung Rung, extra map[string]string) (string, error) {
 	raw, err := os.ReadFile(templatePath)
 	if err != nil {
 		return "", err
@@ -33,6 +42,9 @@ func WriteKeyValue(templatePath, triggerPath string, fieldMap map[string]string,
 			return "", fmt.Errorf("settings: rung field %q has no mapping in the recipe's settings_map", field)
 		}
 		targets[key] = fmt.Sprint(val)
+	}
+	for key, val := range extra {
+		targets[key] = val
 	}
 
 	lines := strings.Split(string(raw), eol)
