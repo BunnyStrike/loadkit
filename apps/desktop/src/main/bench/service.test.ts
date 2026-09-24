@@ -436,7 +436,20 @@ describe('createBenchmarkService', () => {
       // ladderPath rides alongside the materialized dirs rather than being fetched separately by
       // the runner: `rigbench gamerun` refuses to start without --ladder, so a run assembled
       // without it is not a degraded run, it is exit 2 before anything launches.
-      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', { ...materialized, ladderPath: '/tmp/ladders/x.yaml' });
+      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', { ...materialized, ladderPath: '/tmp/ladders/x.yaml', uncap: false });
+    });
+
+    it('asks runBenchmark for an uncapped run when the plan lifts something', async () => {
+      const recipeBody = 'limiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+      const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) });
+      await createBenchmarkService(deps).start('alien-isolation');
+      expect(deps.runBenchmark).toHaveBeenCalledWith(expect.anything(), '/bin/rigbench', expect.objectContaining({ uncap: true }));
+    });
+
+    it('does not ask for uncapped outside SteamOS Game Mode', async () => {
+      const deps = baseDeps();
+      await createBenchmarkService(deps).start('alien-isolation');
+      expect(deps.runBenchmark).toHaveBeenCalledWith(expect.anything(), '/bin/rigbench', expect.objectContaining({ uncap: false }));
     });
 
     it('reports a failed outcome (never a rejected call) when materializeRecipe throws', async () => {

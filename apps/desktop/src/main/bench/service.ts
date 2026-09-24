@@ -104,7 +104,7 @@ export interface BenchmarkServiceDeps {
   runBenchmark: (
     target: BenchmarkTarget,
     binaryPath: string,
-    materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+    materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
   ) => Promise<BenchmarkOutcome>;
   /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
    *  waiting. Consulted by reattach(gameSlug) ONLY when run.ts's own reattach() says 'none' — see
@@ -508,7 +508,8 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
           };
         }
 
-        const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path });
+        const uncap = planLimiters(target.recipeBody, { os: baseCtx.os, session: baseCtx.session }).lift.length > 0;
+        const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path, uncap });
         // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
         // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
         // success path) tears down the renderer that issued this very IPC call, so the `{status:

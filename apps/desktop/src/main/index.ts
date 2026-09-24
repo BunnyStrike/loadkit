@@ -677,7 +677,7 @@ const benchmarkReveal = createRevealSlot();
 function runBenchmark(
   target: BenchmarkTarget,
   binaryPath: string,
-  materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+  materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
 ): Promise<BenchmarkOutcome> {
   // Both argv builders — measured and warm-up — come back already correctly paired, so this file
   // makes no measured-vs-warm-up decision it could get wrong (see buildRunArgv). Everything except
@@ -691,6 +691,7 @@ function runBenchmark(
     routesDir: materialized.routesDir,
     ladderPath: materialized.ladderPath,
     benchRootDir: benchRootDir(),
+    uncap: materialized.uncap,
   });
 
   const runDeps: RunDeps = {

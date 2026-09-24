@@ -31,6 +31,7 @@ export const FLAG_BUNDLES = '--bundles';
 export const FLAG_STORE = '--store';
 export const FLAG_CACHE_WARMED = '--cache-warmed';
 export const FLAG_PASSES = '--passes';
+export const FLAG_UNCAP = '--uncap';
 
 /** Flags that MUST appear in every argv this module produces.
  *
@@ -75,6 +76,9 @@ export interface GamerunArgsInput {
   /** How many passes to run, overriding the recipe's own count (rigbench's `--passes`, which
    *  applies to every recipe kind). Omitted: the recipe decides. A positive integer when given. */
   passes?: number;
+  /** Ask rigbench to lift the recipe's frame limiters for this run and put them back afterwards
+   *  (gamerun --uncap). */
+  uncap?: boolean;
 }
 
 /** Passes in the discarded warm-up. Its only job is to populate the shader cache before the
@@ -113,6 +117,7 @@ export function buildGamerunArgs(input: GamerunArgsInput): string[] {
     args.push(FLAG_ROUTES, input.routesDir);
   }
   if (input.cacheWarmed === true) args.push(FLAG_CACHE_WARMED);
+  if (input.uncap === true) args.push(FLAG_UNCAP);
   if (input.passes !== undefined) {
     if (!Number.isInteger(input.passes) || input.passes < 1) {
       throw new Error(`rigbench argv: ${FLAG_PASSES} must be a positive integer, got ${String(input.passes)}`);
@@ -201,6 +206,10 @@ export interface RunArgvInput {
   ladderPath: string;
   /** Loadkit's own `<userData>/loadkit/bench` — both evidence roots are derived from it. */
   benchRootDir: string;
+  /** Ask rigbench to lift the recipe's frame limiters for this run and put them back afterwards
+   *  (gamerun --uncap). Carried onto BOTH the measured and the warm-up argv: the warm-up must warm
+   *  the same uncapped pipeline the measured passes run on, not a capped one. */
+  uncap?: boolean;
 }
 
 /** Both argv builders for one run, correctly paired: the measured pass writing to the real
@@ -219,6 +228,7 @@ export function buildRunArgv(input: RunArgvInput): {
     recipesDir: input.recipesDir,
     routesDir: input.routesDir,
     ladderPath: input.ladderPath,
+    uncap: input.uncap === true,
   };
   const measured = evidencePaths(input.benchRootDir, 'measured');
   const warmup = evidencePaths(input.benchRootDir, 'warmup');
