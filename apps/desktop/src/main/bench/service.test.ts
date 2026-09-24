@@ -440,7 +440,7 @@ describe('createBenchmarkService', () => {
     });
 
     it('asks runBenchmark for an uncapped run when the plan lifts something', async () => {
-      const recipeBody = 'limiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+      const recipeBody = 'kind: standalone_benchmark\nlimiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
       const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) });
       await createBenchmarkService(deps).start('alien-isolation');
       expect(deps.runBenchmark).toHaveBeenCalledWith(expect.anything(), '/bin/rigbench', expect.objectContaining({ uncap: true }));
@@ -774,7 +774,7 @@ describe('createBenchmarkService > start > the run-time resolution ladder', () =
 // Press Play's confirm sheet asks check() what start() would decide, before anything runs.
 describe('createBenchmarkService > check', () => {
   it('is ready when every gate passes, and says what it checked', async () => {
-    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42', recipeBody: 'kind: standalone_benchmark\n' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
     expect(await svc.check('alien-isolation')).toEqual({
       status: 'ready',
       unverified: false,
@@ -818,7 +818,7 @@ describe('createBenchmarkService > check', () => {
   });
 
   it('carries the limiter plan when ready', async () => {
-    const recipeBody = 'limiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+    const recipeBody = 'kind: standalone_benchmark\nlimiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
     const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) }));
     const r = await svc.check('alien-isolation');
     expect(r.status === 'ready' && r.limiters.lift.map((l) => l.layer)).toEqual(['game', 'proton']);
