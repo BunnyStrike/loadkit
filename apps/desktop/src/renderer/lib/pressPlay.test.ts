@@ -73,6 +73,21 @@ describe('timelineFrom', () => {
     const failed = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [ev('limiter_restore_failed', '/g/dxvk.conf: EACCES')] });
     expect(failed.find((r) => r.label === 'A frame limit couldn’t be put back')).toMatchObject({ tone: 'bad' });
   });
+
+  // A skipped restore is deliberate (rigbench leaves a file that changed during the run alone and
+  // clears its journal), so nothing retries — unlike a failed restore, the copy must not say so.
+  it('tells the player to check a frame-limit file that changed during the run, not to expect a retry', () => {
+    const rows = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [
+      ev('limiter_lifted', 'dxvk: syncInterval'),
+      ev('limiter_restore_skipped', '/g/dxvk.conf changed since the run; left as is'),
+    ] });
+    const row = rows.find((r) => r.label === 'A frame-limit file changed during the run');
+    expect(row).toMatchObject({ tone: 'bad' });
+    expect(row?.detail).toContain('/g/dxvk.conf');
+    expect(row?.detail).toContain('check that file');
+    expect(row?.detail).not.toContain('retries');
+    expect(rows.map((r) => r.label)).not.toContain('Frame limits put back');
+  });
 });
 
 describe('revealHeadline / shortHash', () => {

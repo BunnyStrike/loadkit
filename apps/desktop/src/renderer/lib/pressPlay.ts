@@ -110,7 +110,7 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   const restoreFailed = events.filter((e) => e.kind === 'limiter_restore_failed');
   const restoreSkipped = events.filter((e) => e.kind === 'limiter_restore_skipped');
   for (const e of restoreFailed) rows.push({ at: clock(e.at), label: 'A frame limit couldn’t be put back', detail: `${e.detail ?? ''} · LoadKit retries on next launch`, tone: 'bad' });
-  for (const e of restoreSkipped) rows.push({ at: clock(e.at), label: 'A frame-limit file changed during the run', detail: e.detail, tone: 'bad' });
+  for (const e of restoreSkipped) rows.push({ at: clock(e.at), label: 'A frame-limit file changed during the run', detail: `${e.detail ?? ''} · check that file if the game’s frame rate or tearing looks wrong`, tone: 'bad' });
   if (lifted.length > 0 && restoreFailed.length === 0 && events.some((e) => e.kind === 'limiter_restored')) {
     rows.push({ at: null, label: 'Frame limits put back', tone: 'ok' });
   }
