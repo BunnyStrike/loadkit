@@ -176,8 +176,13 @@ function medianOrNull(xs: Array<number | null>): number | null {
   return xs.some((x) => x === null) ? null : median(xs as number[]);
 }
 
+/** A stable key for a settings map: sorted entries, so key order in the manifest can't split a group. */
+const settingsKey = (s: Record<string, string>) =>
+  JSON.stringify(Object.keys(s).sort().map((k) => [k, s[k]]));
+
 const sameGroup = (a: Manifest, b: Manifest) =>
-  a.deviceId === b.deviceId && a.settingsHash === b.settingsHash && a.steamBuildId === b.steamBuildId;
+  a.deviceId === b.deviceId && a.settingsHash === b.settingsHash && a.steamBuildId === b.steamBuildId
+  && settingsKey(a.settings) === settingsKey(b.settings);
 
 /**
  * Summarise the sealed bundles in `bundlesDir` whose workload is `recipeId`.

@@ -128,6 +128,15 @@ describe('readRigResults', () => {
     bundle('paired', { startedAt: '2026-09-18T10:00:00Z', metrics: { fps_avg: 140, fps_1pct_low: 60, paired_presents: true } });
     expect(await readRigResults(root, 'elden-ring')).toEqual({ status: 'none', rejected: 0 });
   });
+
+  // Bundles from capture_source "benchmark" carry an empty settings_hash, so the hash alone let a
+  // 60 Hz-capped run average with an uncapped one (and 1080p with 1440p).
+  it('never averages runs whose recorded settings differ, even with the same settings hash', async () => {
+    bundle('capped', { startedAt: '2026-09-23T10:00:00Z', settingsHash: '', settings: { resolution: '3440x1440' }, metrics: { fps_avg: 60, fps_1pct_low: 0, aggregate: true } });
+    bundle('uncapped', { startedAt: '2026-09-23T11:00:00Z', settingsHash: '', settings: { resolution: '3440x1440', vsync: 'off' }, metrics: { fps_avg: 138, fps_1pct_low: 0, aggregate: true } });
+    const res = await readRigResults(root, 'elden-ring');
+    expect(res.status === 'ok' && res.result).toMatchObject({ passes: 1, fpsAvg: 138, settings: { resolution: '3440x1440', vsync: 'off' } });
+  });
 });
 
 describe('readResultsForGame', () => {
