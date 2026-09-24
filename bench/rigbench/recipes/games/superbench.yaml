@@ -5,11 +5,11 @@
 # or the run exits 3 ("resolution not applied").
 id: superbench
 kind: standalone_benchmark
-requires_session: any            # confirmed on hardware in S4 (spec §11)
+requires_session: desktop        # decided on hardware in S4a; see superbench/VALIDATION.md
 result_format: superbench
 passes: 3
-expected_build: ""               # set to the build deployed to the devices (tools/export.sh prints it); mismatch -> WARN + recorded
-validated_builds: []             # spec §7.5 — append a build only when §8.4 hardware validation passes for it
+expected_build: "c200703"        # set to the build deployed to the devices (tools/export.sh prints it); mismatch -> WARN + recorded
+validated_builds: ["c200703"]    # spec §7.5 — appended only after §8.4 hardware validation passed (superbench/VALIDATION.md)
 launch_args: ["--", "--benchmark"]    # Godot 4 consumes a bare --benchmark as its own engine flag; "--" passes it to the harness
 settings_map:                    # ladder rung field -> superbench.cfg key
   resolution: resolution

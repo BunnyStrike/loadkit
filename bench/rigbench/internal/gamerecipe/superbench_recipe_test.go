@@ -31,7 +31,7 @@ func TestShippedSuperbenchRecipe(t *testing.T) {
 		p.ResultGlob != "superbench_*.csv" || p.ProcessName != "superbench.x86_64" || p.RunMode != "native" {
 		t.Errorf("linux platform = %+v", p)
 	}
-	if len(g.ValidatedBuilds) != 0 {
-		t.Errorf("validated_builds = %v; builds are added only after hardware validation (spec §8.4)", g.ValidatedBuilds)
+	if len(g.ValidatedBuilds) != 1 || len(g.ValidatedBuilds[0]) != 7 || g.ExpectedBuild != g.ValidatedBuilds[0] {
+		t.Errorf("validated_builds = %v, expected_build = %q; want exactly the one hardware-validated build (superbench/VALIDATION.md)", g.ValidatedBuilds, g.ExpectedBuild)
 	}
 }

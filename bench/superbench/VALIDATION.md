@@ -1080,22 +1080,54 @@ passes, each with the expected 6 zones and a `capture_tool` matching the candida
 
 ### Verdict
 
-All four spec §8.4 hardware checks now have a verdict for build `c200703` on the Steam
-Machine:
+**Build `c200703` validated on the Steam Machine (2026-09-23).** All four spec §8.4 hardware
+checks pass for this build; `expected_build` and `validated_builds` in
+`rigbench/recipes/games/superbench.yaml` are now both set to `c200703`.
 
-1. **MangoHud cross-check:** PASS (avg fps 0.07 % delta, p99 frametime 0.11 % delta, both
-   inside tolerance — Task 6).
-2. **Reproducibility:** PASS under the operator's per-zone CV bar (`drawcalls` < 5 %, every
-   other zone < 2 %); `drawcalls` measured at 3.07 % CV over 10 passes, all other zones and
-   the headline under 0.5 % — Task 7.
-3. **Zones do what they claim:** PASS — `drawcalls` leans CPU (lowest GPU share at `low`),
-   `gi`/`volumetrics` lean GPU (≥ 0.85 share at `high`) — Task 8.
+1. **MangoHud cross-check:** PASS — avg fps 0.07 % delta, p99 frametime 0.11 % delta, frame
+   count 0.08 % delta (all inside tolerance — Task 6). This MangoHud build
+   (`v0.8.3-rc1-24-g33c2c7dd+`) turns off logging entirely when `no_display` is set, so the HUD
+   is hidden with `toggle_hud=F13` plus an `xdotool` keypress instead.
+2. **Reproducibility:** PASS, but only under the operator's per-zone CV bar (`drawcalls`
+   < 5 %, every other zone < 2 %). Over 10 passes, `drawcalls` (CPU-bound) came in at 3.07 %
+   CV; every other zone and the headline stayed under 0.5 %. The original 5-pass measurement
+   FAILED the uniform 2 % bar (`drawcalls` at 2.31 % CV) — that failure is recorded, not
+   erased, above. Warm-up sufficiency: pass 1 vs. the mean of passes 2–5 = −0.06 %, well under
+   the 2 % threshold — one warm-up lap is sufficient (Task 7).
+3. **Zones do what they claim:** PASS — `drawcalls` has the lowest GPU share of all zones at
+   `low` (0.58), i.e. leans CPU as its content intends; `gi` (0.97) and `volumetrics` (0.96)
+   both clear GPU share ≥ 0.85 at `high`, i.e. lean GPU as their content intends (Task 8).
 4. **Scaling sanity / no frame cap:** PASS — fps falls monotonically `low → ultra` and with
-   resolution (1080p → 1440p → 2160p), and the sealed `metrics.json` from a real 3-pass
-   rigbench gamerun carries no `frame_cap_hz` on any pass — Task 8.
+   resolution (1080p → 1440p → 2160p); a 3-pass end-to-end rigbench gamerun (ladder
+   `primary-high.yaml`, `2560x1440` `high`, `requires_session: desktop`) sealed 3 bundles,
+   each with 6 zones, no `frame_cap_hz`, and `capture_tool: superbench/c200703` (Task 8).
+
+**Switch cost (informational — not a §8.4 gate).** The original hitch rule (every zone
+switch's worst transition frame ≤ 3× the lap's median frametime) FAILED on hardware at both
+`low` and `ultra` (worst offender `into particles`: 31.1× at `low`, 12.5× at `ultra` — Task
+5). The operator decided (Task 5b, rigbench `f578b5482`) that the headline counts zone frames
+only; transition frames carry the switch cost and are excluded from the headline exactly as
+they were already excluded from each zone's own statistics. The leak check (switch cost
+bleeding into the first 30 frames of the zone that follows) passed at both presets.
 
 Build `c200703` was not re-exported, re-deployed, or retuned at any point across Tasks 5–8;
-every check above was measured against the exact same candidate build. Flipping
-`validated_builds` in `rigbench/recipes/games/superbench.yaml` to include `c200703` is not
-done by this task (out of scope: this task's brief only calls for updating this file's
-sections 3–4) and is left for a follow-on task.
+every check above was measured against the exact same candidate build.
+
+**Open for S4b:**
+- Deck floor: the 1280x800 `low`/`medium` floor (spec §11), and whether any zone collapses
+  into single digits. The Deck itself is still unreachable (see below).
+- Deploying couchrig's `benchmarks.zones` migration via the DEPLOYING.md guard flow. PM action
+  1749ce12 (SSH brute-force throttling the production box) may need resolving first.
+- The couchrig Game record mapped to workload `superbench`.
+- The 800p resolution tier.
+- The first `rigbench push` of the validated build's sealed bundles, and couchrig approval.
+- rigbench prints a MULTI-REGIME warning on every superbench import, because zone fps differ
+  about 8× across zones (e.g. `particles` ~60 fps vs. `geometry` ~500–900 fps, per the Step 1
+  scaling table above). It is rigbench's generic multi-regime heuristic reacting to
+  superbench's own zone structure, not a defect in the capture — check whether users actually
+  see this warning and whether it needs suppressing or rewording for benchmark-mode captures.
+- A detached long gamerun (`systemd-run --user`, Task 8) has no explicit guard against idle
+  suspend now that `systemd-inhibit` was dropped (Task 4's operator decision) in favor of
+  disabling auto-suspend at the OS level on this specific device. A device without that
+  OS-level setting could suspend mid-run.
+- The Deck is still unreachable (probed 2026-09-23).
