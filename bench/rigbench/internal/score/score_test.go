@@ -149,6 +149,20 @@ func cappedRow(fps, capHz float64, primed, warmed bool, hash string) store.Row {
 	}
 }
 
+// aggregateRow creates an aggregate trace row (Aggregate=true), optionally with
+// a detected frame cap from detectAggregateCap.
+func aggregateRow(fps float64, capHz *float64, hash string) store.Row {
+	return store.Row{
+		Manifest: bundle.Manifest{BundleHash: hash, Primed: true, CacheWarmed: true, Workload: "alien"},
+		Metrics: metrics.Metrics{
+			Aggregate:        true,
+			FPSAvg:           fps,
+			FrameCapHz:       capHz,
+			FrameCapFraction: func() float64 { if capHz != nil { return 1.0 } ; return 0 }(),
+		},
+	}
+}
+
 // TestAggregateFlagsRasterUnusableButStaysValidWhenCapped is the score-side
 // half of plan A2's requirement: a capped run must be EXCLUDED from
 // throughput comparison but REMAIN valid for pacing/stutter, and the whole
@@ -435,5 +449,45 @@ func TestAggregateFirstGateFailureWins(t *testing.T) {
 	}
 	if strings.Contains(a.InvalidReason, "cache_warmed") {
 		t.Errorf("InvalidReason = %q, the second gate's failure must not appear - the first must win", a.InvalidReason)
+	}
+}
+
+// TestAggregateCapDetectionFlagsRasterUnusable tests that an aggregate trace
+// with FrameCapHz set (from detectAggregateCap) correctly marks the aggregate's
+// RasterUnusable as true, excluding it from throughput comparison while keeping
+// it valid for pacing/stutter.
+func TestAggregateCapDetectionFlagsRasterUnusable(t *testing.T) {
+	hz60 := 60.0
+	a := Aggregate_([]store.Row{
+		aggregateRow(60.0, &hz60, "h1"),
+		aggregateRow(59.5, &hz60, "h2"),
+	}, Options{MaxSpreadPct: 5})
+	if !a.Valid {
+		t.Fatalf("Valid = false (%s), want true - an aggregate cap must not invalidate", a.InvalidReason)
+	}
+	if !a.RasterUnusable {
+		t.Error("RasterUnusable = false, want true when aggregate FrameCapHz is set")
+	}
+	if a.FrameCapHz == nil || *a.FrameCapHz != 60.0 {
+		t.Errorf("FrameCapHz = %v, want 60.0", a.FrameCapHz)
+	}
+}
+
+// TestAggregateUncappedRemainsRasterUsable tests the complement: an aggregate
+// trace with Aggregate=true but FrameCapHz=nil is NOT marked RasterUnusable and
+// stays available for throughput comparison.
+func TestAggregateUncappedRemainsRasterUsable(t *testing.T) {
+	a := Aggregate_([]store.Row{
+		aggregateRow(60.0, nil, "h1"),
+		aggregateRow(59.5, nil, "h2"),
+	}, Options{MaxSpreadPct: 5})
+	if !a.Valid {
+		t.Fatalf("Valid = false (%s), want true", a.InvalidReason)
+	}
+	if a.RasterUnusable {
+		t.Error("RasterUnusable = true for uncapped aggregate, want false")
+	}
+	if a.FrameCapHz != nil {
+		t.Errorf("FrameCapHz = %v, want nil for uncapped", a.FrameCapHz)
 	}
 }

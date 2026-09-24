@@ -206,6 +206,11 @@ type GameRecipe struct {
 	// own config setting name (e.g. "RayTracing"). Every game names them
 	// differently; this is the per-game translation (Task 3 consumes it).
 	SettingsMap map[string]string `yaml:"settings_map"`
+	// Limiters declares how to lift the game's OWN frame limiters for an uncapped run
+	// (gamerun --uncap). GameSettings are trigger-file keys and their uncapped values, written
+	// on top of the template. The DXVK present-interval override needs no entry here: it
+	// follows from a platform's run_mode "proton". See internal/limiters.
+	Limiters Limiters `yaml:"limiters"`
 	// Kind selects the executor path. Empty = the menu-nav "game_benchmark"
 	// (launcher + route + in-game benchmark). "standalone_benchmark" = the
 	// trigger-file path (see KindStandalone).
@@ -234,6 +239,11 @@ type GameRecipe struct {
 	// recording needs a desktop session; playback runs anywhere"). Not consumed
 	// by the runner.
 	Notes string `yaml:"notes"`
+}
+
+// Limiters is a recipe's frame-limiter declaration (GameRecipe.Limiters).
+type Limiters struct {
+	GameSettings map[string]string `yaml:"game_settings"`
 }
 
 // PlatformFor returns the platform section for a GOOS. goos MUST be

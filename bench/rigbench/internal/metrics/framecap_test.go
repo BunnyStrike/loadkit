@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"math/rand"
 	"os"
 	"testing"
@@ -196,5 +197,49 @@ func TestFrameCapWarningFormatsOnlyWhenCapped(t *testing.T) {
 	}
 	if line == "" {
 		t.Error("FrameCapWarning line is empty for a capped Metrics")
+	}
+}
+
+// TestDetectAggregateCapAllScenesOnOneInterval tests that detectAggregateCap
+// recognises when all aggregate scenes (per-scene averages) sit on the same
+// frametime, indicating a cap.
+func TestDetectAggregateCapAllScenesOnOneInterval(t *testing.T) {
+	hz, frac := detectAggregateCap([]float64{16.67, 16.67, 16.67, 16.67, 16.67})
+	if hz == nil || math.Abs(*hz-59.99) > 0.05 || frac != 1 {
+		t.Fatalf("want ~60 Hz cap, got %v %v", hz, frac)
+	}
+	hz, _ = detectAggregateCap([]float64{8.33, 8.34, 8.33, 8.33})
+	if hz == nil || math.Abs(*hz-120) > 0.2 {
+		t.Fatalf("want ~120 Hz cap, got %v", hz)
+	}
+}
+
+// TestDetectAggregateCapIgnoresARealSpread tests that detectAggregateCap
+// correctly rejects a real, uncapped spread like the Steam Machine's Probe 2
+// (137, 122, 148, ... fps, which is 7.29, 8.16, 6.75, ... ms).
+func TestDetectAggregateCapIgnoresARealSpread(t *testing.T) {
+	if hz, _ := detectAggregateCap([]float64{7.29, 8.16, 6.75, 7.4, 7.9}); hz != nil {
+		t.Fatalf("flagged an uncapped spread as capped: %v", *hz)
+	}
+}
+
+// TestDetectAggregateCapNeedsThreeScenes tests that detectAggregateCap
+// requires at least 3 scenes to call a cap - fewer is not enough data.
+func TestDetectAggregateCapNeedsThreeScenes(t *testing.T) {
+	if hz, _ := detectAggregateCap([]float64{16.67, 16.67}); hz != nil {
+		t.Fatal("two scenes are not enough to call a cap")
+	}
+}
+
+// TestDetectAggregateCapBorderline tests the 0.5% threshold: within 0.5% is
+// capped, beyond 0.5% is not.
+func TestDetectAggregateCapBorderline(t *testing.T) {
+	// 0.4% from the mean: capped
+	if hz, _ := detectAggregateCap([]float64{16.60, 16.67, 16.73}); hz == nil {
+		t.Fatal("within 0.5% should be capped")
+	}
+	// 0.8%: not capped
+	if hz, _ := detectAggregateCap([]float64{16.50, 16.67, 16.84}); hz != nil {
+		t.Fatal("beyond 0.5% should not be capped")
 	}
 }

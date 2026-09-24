@@ -188,7 +188,17 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
               ) : null}
               <Check tone="ok" label="Render resolution known" detail="So the result can be sealed" />
               <Check tone="later" label="Benchmark runner" detail="Downloaded and checked after you press Start" />
+              {phase.check.limiters.lift.some((l) => l.layer === 'game') ? <Check tone="ok" label="Game vsync off for the run" /> : null}
+              {phase.check.limiters.lift.some((l) => l.layer === 'proton') ? <Check tone="ok" label="Proton vsync override for the run" /> : null}
+              {phase.check.limiters.cannot.length > 0 ? (
+                <Check tone="caveat" label="Results may cap at your display’s refresh rate"
+                  detail={`${[...new Set(phase.check.limiters.cannot.map((c) => c.reason))].join(' ')} Turn off vsync in the game’s own settings to measure uncapped.`} />
+              ) : null}
             </ul>
+          ) : null}
+
+          {phase.kind === 'ready' && phase.check.limiters.lift.length > 0 ? (
+            <p className="text-[0.82em] text-muted">{phase.check.limiters.lift.length > 1 ? 'Both are put back when the run ends.' : 'It’s put back when the run ends.'}</p>
           ) : null}
 
           {phase.kind === 'refused' ? (
@@ -221,7 +231,9 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
           {phase.kind === 'checking' || phase.kind === 'ready' ? (
             <div className="flex flex-wrap items-center gap-3">
               {phase.kind === 'ready' ? (
-                <PressPlayButton primary focusKey={SHEET_START_KEY} onPress={start}><PlayGlyph />Start benchmark</PressPlayButton>
+                <PressPlayButton primary focusKey={SHEET_START_KEY} onPress={start}>
+                  <PlayGlyph />{phase.check.limiters.cannot.length > 0 ? 'Run anyway' : 'Start benchmark'}
+                </PressPlayButton>
               ) : null}
               <PressPlayButton focusKey={SHEET_CANCEL_KEY} onPress={onClose}>Not now</PressPlayButton>
             </div>

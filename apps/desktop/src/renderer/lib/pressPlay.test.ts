@@ -60,6 +60,34 @@ describe('timelineFrom', () => {
     expect(timelineFrom({ kind: 'unknown' }).map((r) => r.label)).toEqual(['LoadKit closed', 'LoadKit reopened']);
     expect(timelineFrom({ kind: 'unknown' })[0].at).toBeNull();
   });
+
+  it('shows limiters lifted and put back, and a failed restore in red', () => {
+    const rows = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [
+      ev('limiter_lifted', 'game: Vertical Sync'), ev('limiter_lifted', 'dxvk: syncInterval'),
+      ev('pass_started', 'pass 1'), ev('bundle_sealed', 'h1'),
+      ev('limiter_restored', '/g/dxvk.conf'),
+    ] });
+    expect(rows.map((r) => r.label)).toContain('Frame limits lifted');
+    expect(rows.find((r) => r.label === 'Frame limits lifted')?.detail).toBe('Game vsync, Proton vsync');
+    expect(rows.map((r) => r.label)).toContain('Frame limits put back');
+    const failed = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [ev('limiter_restore_failed', '/g/dxvk.conf: EACCES')] });
+    expect(failed.find((r) => r.label === 'A frame limit couldn’t be put back')).toMatchObject({ tone: 'bad' });
+  });
+
+  // A skipped restore is deliberate (rigbench leaves a file that changed during the run alone and
+  // clears its journal), so nothing retries — unlike a failed restore, the copy must not say so.
+  it('tells the player to check a frame-limit file that changed during the run, not to expect a retry', () => {
+    const rows = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [
+      ev('limiter_lifted', 'dxvk: syncInterval'),
+      ev('limiter_restore_skipped', '/g/dxvk.conf changed since the run; left as is'),
+    ] });
+    const row = rows.find((r) => r.label === 'A frame-limit file changed during the run');
+    expect(row).toMatchObject({ tone: 'bad' });
+    expect(row?.detail).toContain('/g/dxvk.conf');
+    expect(row?.detail).toContain('check that file');
+    expect(row?.detail).not.toContain('retries');
+    expect(rows.map((r) => r.label)).not.toContain('Frame limits put back');
+  });
 });
 
 describe('revealHeadline / shortHash', () => {

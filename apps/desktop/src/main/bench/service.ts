@@ -1,6 +1,7 @@
 import type { BenchmarkCheckResult, BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
 import { preflight, type PreflightContext, type PreflightResult } from './preflight';
+import { planLimiters } from './recipe-limiters';
 import { findTargetForSlug } from './targets';
 // Type-only: a `type` import erases entirely at compile time, so this does NOT pull run.ts's
 // actual logic (or Electron) into this module's runtime/tests — only its shape. Importing the
@@ -103,7 +104,7 @@ export interface BenchmarkServiceDeps {
   runBenchmark: (
     target: BenchmarkTarget,
     binaryPath: string,
-    materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+    materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
   ) => Promise<BenchmarkOutcome>;
   /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
    *  waiting. Consulted by reattach(gameSlug) ONLY when run.ts's own reattach() says 'none' — see
@@ -434,6 +435,7 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
         unverified: g.unverified,
         session: g.target.requiresSession,
         buildChecked: Boolean(g.target.verifiedBuildId),
+        limiters: planLimiters(g.target.recipeBody, { os: g.baseCtx.os, session: g.baseCtx.session }),
       };
     },
 
@@ -506,7 +508,8 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
           };
         }
 
-        const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path });
+        const uncap = planLimiters(target.recipeBody, { os: baseCtx.os, session: baseCtx.session }).lift.length > 0;
+        const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path, uncap });
         // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
         // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
         // success path) tears down the renderer that issued this very IPC call, so the `{status:

@@ -80,6 +80,13 @@ describe('buildGamerunArgs — --cache-warmed is a claim, not a formatting detai
   });
 });
 
+describe('buildGamerunArgs — --uncap', () => {
+  it('asks rigbench to lift limiters only when told to', () => {
+    expect(buildGamerunArgs(BASE)).not.toContain('--uncap');
+    expect(buildGamerunArgs({ ...BASE, uncap: true })).toContain('--uncap');
+  });
+});
+
 describe('buildGamerunArgs — --passes', () => {
   it('leaves the pass count to the recipe unless one is given', () => {
     expect(buildGamerunArgs(BASE)).not.toContain('--passes');
@@ -240,5 +247,12 @@ describe('buildRunArgv — the wiring gets both builders already paired, so it c
     expect(argvFlagValue(warmup, '--game')).toBe(argvFlagValue(measured, '--game'));
     expect(argvFlagValue(warmup, '--ladder')).toBe(argvFlagValue(measured, '--ladder'));
     expect(argvFlagValue(warmup, '--recipes')).toBe(argvFlagValue(measured, '--recipes'));
+  });
+
+  // The warm-up must warm the same uncapped pipeline the measured passes run on.
+  it('carries --uncap on both the measured and the warm-up argv', () => {
+    const b = buildRunArgv({ recipeId: 'alien-isolation', recipesDir: '/r', ladderPath: '/l.yaml', benchRootDir: BENCH_ROOT, uncap: true });
+    expect(b.buildArgs('/s/m.json', { cacheWarmed: false })).toContain('--uncap');
+    expect(b.warmup.buildArgs('/s/w.json')).toContain('--uncap');
   });
 });

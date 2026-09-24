@@ -176,15 +176,22 @@ function medianOrNull(xs: Array<number | null>): number | null {
   return xs.some((x) => x === null) ? null : median(xs as number[]);
 }
 
+/** A stable key for a settings map: sorted entries, so key order in the manifest can't split a group. */
+const settingsKey = (s: Record<string, string>) =>
+  JSON.stringify(Object.keys(s).sort().map((k) => [k, s[k]]));
+
 const sameGroup = (a: Manifest, b: Manifest) =>
-  a.deviceId === b.deviceId && a.settingsHash === b.settingsHash && a.steamBuildId === b.steamBuildId;
+  a.deviceId === b.deviceId && a.settingsHash === b.settingsHash && a.steamBuildId === b.steamBuildId
+  && settingsKey(a.settings) === settingsKey(b.settings);
 
 /**
  * Summarise the sealed bundles in `bundlesDir` whose workload is `recipeId`.
  *
  * Bundles are walked newest first. The first one that verifies and has usable metrics sets the
- * group (device, settings hash, Steam build); after that only bundles in the same group are
- * verified, so a long history for other settings costs one small manifest read each. A bundle
+ * group: device, settings hash, Steam build, and the recorded settings map itself (so a
+ * `vsync: off` run never pools with a capped one under the same hash). After that only bundles in
+ * the same group are verified, so a long history for other settings costs one small manifest read
+ * each. A bundle
  * that fails verification counts toward `rejected`. One flagged `paired_presents` (fps_avg
  * roughly doubled, metrics.go) is dropped; rigbench refuses to seal those, so it shouldn't occur.
  */

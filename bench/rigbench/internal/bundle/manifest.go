@@ -29,9 +29,12 @@ type Manifest struct {
 	NativeScoreUnit string   `json:"native_score_unit,omitempty"`
 
 	// Validity gates (§E4). A scored run requires both true.
-	Primed           bool   `json:"primed"`
-	CacheWarmed      bool   `json:"cache_warmed"`
-	ShaderCacheState string `json:"shader_cache_state"` // cold | warmed | precompiled-present
+	Primed      bool `json:"primed"`
+	CacheWarmed bool `json:"cache_warmed"`
+	// LimitersLifted lists the frame limiters rigbench lifted for this pass (gamerun --uncap),
+	// e.g. ["game: Vertical Sync", "dxvk: syncInterval"]. Empty = none were lifted.
+	LimitersLifted   []string `json:"limiters_lifted,omitempty"`
+	ShaderCacheState string   `json:"shader_cache_state"` // cold | warmed | precompiled-present
 
 	// Provenance.
 	CaptureTool     string `json:"capture_tool"`

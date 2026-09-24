@@ -91,11 +91,15 @@ import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
-import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
+import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
+import {
+  restoreAfterRun, restoreLeftoverLimiters, runWithTimeout, LIMITER_RESTORE_TIMEOUT_MS,
+  type LimiterRestoreDeps, type ChildLike,
+} from './bench/limiter-restore';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
 import {
-  startBenchmark, reattach, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
+  startBenchmark, reattach, isRunInProgress, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
   type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
 } from './bench/run';
 import { readStatusFile } from './bench/status';
@@ -649,6 +653,41 @@ function reattachBenchmark() {
   });
 }
 
+/** The one wiring of bench/limiter-restore.ts, shared by the launch-time restore and the post-run
+ *  restore in runBenchmark so the two can't drift. The journal lives next to the measured store
+ *  (rigbench's limiters.JournalPath). The in-progress check is run.ts's read-only isRunInProgress,
+ *  the same rule the service's raw reattach() gate applies, but without reattach()'s side effect of
+ *  clearing a resolved run's intent (at launch that would lose a crash-recovered result before the
+ *  renderer could take it). */
+function limiterRestoreDeps(): LimiterRestoreDeps {
+  const measuredStorePath = evidencePaths(benchRootDir(), 'measured').storePath;
+  const journalPath = join(dirname(measuredStorePath), 'limiters-journal.json');
+  return {
+    journalPath,
+    journalExists: () => existsSync(journalPath),
+    runInProgress: async () => isRunInProgress({
+      readIntent: readIntentFile,
+      readStatus: (p) => readStatusFile(p, { readFile: (pp) => readFileSync(pp, 'utf8') }),
+      getProcessStartedAt,
+    }),
+    cachedRunner: () => {
+      const rel = readCachedRelease();
+      if (!rel) return null;
+      const p = runnerCachePath(rel.version, app.getPath('userData'));
+      return existsSync(p) ? p : null;
+    },
+    storePath: measuredStorePath,
+    // Bounded (bench/limiter-restore.ts, runWithTimeout): the check/start IPC handlers await the
+    // launch-time restore before touching the benchmark service, so a wedged `rigbench limiters
+    // restore` must not be able to hang Press Play for the rest of the app's life.
+    run: (bin, args) => runWithTimeout(
+      () => spawn(bin, args, { stdio: 'ignore' }) as unknown as ChildLike,
+      LIMITER_RESTORE_TIMEOUT_MS,
+    ),
+    log: (m) => console.warn(m),
+  };
+}
+
 /** Keeps the app alive while a run has deliberately destroyed every window (final review,
  *  Critical 1). Consulted by the `window-all-closed` handler at the bottom of this file and held
  *  for the whole of runBenchmark below — see bench/quit-guard.ts for the full reasoning, including
@@ -677,7 +716,7 @@ const benchmarkReveal = createRevealSlot();
 function runBenchmark(
   target: BenchmarkTarget,
   binaryPath: string,
-  materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+  materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
 ): Promise<BenchmarkOutcome> {
   // Both argv builders — measured and warm-up — come back already correctly paired, so this file
   // makes no measured-vs-warm-up decision it could get wrong (see buildRunArgv). Everything except
@@ -691,6 +730,7 @@ function runBenchmark(
     routesDir: materialized.routesDir,
     ladderPath: materialized.ladderPath,
     benchRootDir: benchRootDir(),
+    uncap: materialized.uncap,
   });
 
   const runDeps: RunDeps = {
@@ -715,7 +755,18 @@ function runBenchmark(
     // decides from whether it actually completed whether the measured run may claim --cache-warmed.
     warmup: argv.warmup,
   };
-  return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
+  // Once startBenchmark settles rigbench has exited, so nothing races this: put back anything a
+  // hard-killed rigbench (OOM, SIGKILL) left in the game folder now, not at LoadKit's next launch,
+  // which on a Steam Machine can be days away. A clean run already cleared its journal (no-op).
+  return benchmarkQuitGuard.guardRun(async () => {
+    const outcome = await startBenchmark(target, runDeps);
+    try {
+      return await restoreAfterRun(limiterRestoreDeps(), outcome, () => new Date().toISOString());
+    } catch (err) {
+      console.warn('[loadkit] post-run frame-limiter restore failed:', err); // never lose the outcome over it
+      return outcome;
+    }
+  });
 }
 
 function buildBenchmarkService() {
@@ -1348,8 +1399,16 @@ else {
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue();
     const benchmark = buildBenchmarkService();
+    // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
+    // put them back before anything else benchmark-related. See bench/limiter-restore.ts. It skips
+    // itself while a detached run is still alive, and check/start await it so an early Press Play
+    // can't race it. Never rejects, and never hangs those handlers forever either: the
+    // `rigbench limiters restore` child is bounded by LIMITER_RESTORE_TIMEOUT_MS (limiterRestoreDeps'
+    // `run`), so a wedged restore reads as a failed one and check/start proceed regardless.
+    const limiterRestoreDone = restoreLeftoverLimiters(limiterRestoreDeps());
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
+      await limiterRestoreDone;
       // Remember which recipe this game's bundles will be filed under, so its results stay
       // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
       const target = await benchmark.getTarget(gameSlug).catch(() => null);
@@ -1360,7 +1419,10 @@ else {
       benchmarkReveal.track(gameSlug, typeof gameName === 'string' && gameName ? gameName : gameSlug, run);
       return run;
     });
-    ipcMain.handle('loadkit:benchmark:check', (_e, gameSlug: string) => benchmark.check(gameSlug));
+    ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {
+      await limiterRestoreDone;
+      return benchmark.check(gameSlug);
+    });
     ipcMain.handle('loadkit:benchmark:takeReveal', () => benchmarkReveal.take());
     ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
     // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally

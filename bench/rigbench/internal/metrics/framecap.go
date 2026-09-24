@@ -235,3 +235,33 @@ func mad(vals []float64, center float64) float64 {
 	}
 	return median(devs)
 }
+
+// aggregateCapSpread is how tightly an aggregate run's per-scene averages must agree to call a
+// cap: every scene within 0.5% of the scenes' mean.
+const aggregateCapSpread = 0.005
+
+// detectAggregateCap recognises a cap in an AGGREGATE trace (per-scene averages, no frames).
+// It keeps to this file's rule of never matching a list of refresh rates: the signature is
+// agreement ACROSS scenes. Different scenes carry different load (uncapped, Alien: Isolation's
+// scenes spread 122-148 fps on the Steam Machine), so every scene landing on the same frame time
+// means something other than the scenes set the pace. At least 3 scenes are needed to say so.
+func detectAggregateCap(frametimes []float64) (hz *float64, fraction float64) {
+	if len(frametimes) < 3 {
+		return nil, 0
+	}
+	var mean float64
+	for _, f := range frametimes {
+		if f <= 0 {
+			return nil, 0
+		}
+		mean += f
+	}
+	mean /= float64(len(frametimes))
+	for _, f := range frametimes {
+		if math.Abs(f-mean)/mean > aggregateCapSpread {
+			return nil, 0
+		}
+	}
+	v := 1000 / mean
+	return &v, 1
+}

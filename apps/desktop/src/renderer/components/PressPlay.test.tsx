@@ -12,7 +12,10 @@ init({ debug: false, visualDebug: false });
 const win = window as unknown as { loadkit?: unknown };
 afterEach(() => { delete win.loadkit; });
 
-const READY: BenchmarkCheckResult = { status: 'ready', unverified: false, session: 'game', buildChecked: true };
+const READY: BenchmarkCheckResult = {
+  status: 'ready', unverified: false, session: 'game', buildChecked: true,
+  limiters: { lift: [{ layer: 'game', label: 'Vertical Sync' }, { layer: 'proton', label: 'Proton vsync override' }], cannot: [] },
+};
 const RESULT: RigResult = {
   passes: 3, fpsAvg: 74, fps1Low: 58, frametimeP50Ms: 13.5, frameCapHz: null,
   settings: { preset: 'High', resolution: '1280x800' }, measuredAt: '2026-09-22T21:17:00Z',
@@ -63,6 +66,47 @@ describe('PressPlaySheet', () => {
     sheet();
     expect(await screen.findByText('Game build not confirmed')).toBeInTheDocument();
     expect(screen.queryByText('Installed build matches')).toBeNull();
+  });
+
+  it('shows the frame limits it will lift and says they are put back', async () => {
+    mockApi();
+    sheet();
+    await screen.findByRole('button', { name: /start benchmark/i });
+    expect(screen.getByText('Game vsync off for the run')).toBeInTheDocument();
+    expect(screen.getByText('Proton vsync override for the run')).toBeInTheDocument();
+    expect(screen.getByText('Both are put back when the run ends.')).toBeInTheDocument();
+  });
+
+  it('offers Run anyway, with the reason, when a limiter can’t be lifted', async () => {
+    mockApi({ check: async () => ({ ...READY, limiters: { lift: [{ layer: 'proton', label: 'Proton vsync override' }], cannot: [{ layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' }] } }) });
+    const api = (window as unknown as { loadkit: { benchmark: { start: ReturnType<typeof vi.fn> } } }).loadkit.benchmark;
+    sheet();
+    const btn = await screen.findByRole('button', { name: /run anyway/i });
+    expect(screen.getByText(/Results may cap at your display’s refresh rate/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /start benchmark/i })).toBeNull();
+    fireEvent.click(btn);
+    expect(api.start).toHaveBeenCalled();
+  });
+
+  it('says the one lifted limit is put back, not "both", when only one is lifted', async () => {
+    mockApi({ check: async () => ({ ...READY, limiters: { lift: [{ layer: 'proton', label: 'Proton vsync override' }], cannot: [{ layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' }] } }) });
+    sheet();
+    await screen.findByRole('button', { name: /run anyway/i });
+    expect(screen.getByText('It’s put back when the run ends.')).toBeInTheDocument();
+    expect(screen.queryByText('Both are put back when the run ends.')).toBeNull();
+  });
+
+  // Controller decision: outside SteamOS Game Mode there are two `cannot` entries (game + proton)
+  // that share the same reason string. Rendering one <Check> per entry would show the same caveat
+  // label twice; exactly one caveat row is correct regardless of how many layers couldn't be lifted.
+  it('shows the caveat exactly once even when two layers share the same reason', async () => {
+    mockApi({ check: async () => ({ ...READY, limiters: { lift: [], cannot: [
+      { layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' },
+      { layer: 'proton', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' },
+    ] } }) });
+    sheet();
+    await screen.findByRole('button', { name: /run anyway/i });
+    expect(screen.getAllByText(/Results may cap at your display’s refresh rate/).length).toBe(1);
   });
 
   // Absent until it works: a refused check shows why, with OK, and no Start at all.

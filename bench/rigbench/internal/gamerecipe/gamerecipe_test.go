@@ -88,6 +88,20 @@ platforms:
 	}
 }
 
+func TestAlienIsolationDeclaresItsVsyncLimiter(t *testing.T) {
+	recipes, err := Load("../../recipes/games")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := recipes["alien-isolation"]
+	if !ok {
+		t.Fatal("alien-isolation recipe missing")
+	}
+	if got := r.Limiters.GameSettings["Vertical Sync"]; got != "Off" {
+		t.Fatalf("limiters.game_settings[\"Vertical Sync\"] = %q, want Off", got)
+	}
+}
+
 func TestPlatformForUnsupportedIsFalse(t *testing.T) {
 	g := GameRecipe{Platforms: map[string]Platform{"linux": {Route: "r"}}}
 	if _, ok := g.PlatformFor("darwin", ""); ok {
