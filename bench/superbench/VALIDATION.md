@@ -809,5 +809,261 @@ is an expected property of CPU-boost-clock behavior on this hardware, not a defe
 zone's content or the build.
 
 ### 3. Zones do what they claim
+
+**Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Build `c200703`
+(deployed by Task 3/4; not re-exported for this task). GPU share figures below come from
+Step 1's table under Section 4 (same runs; not re-measured separately).
+
+From Step 1's table (`2560x1440`, build `c200703`), GPU share (mean `gpu_ms` / mean
+`frametime_ms`) at `low` and `high`:
+
+| zone        | GPU share at `low` | GPU share at `high` |
+|-------------|---------------------|----------------------|
+| geometry    | 0.84                | 0.91                 |
+| lights      | 0.84                | 0.94                 |
+| gi          | 0.96                | 0.97                 |
+| volumetrics | 0.94                | 0.96                 |
+| particles   | 0.98                | 0.98                 |
+| drawcalls   | 0.58                | 0.72                 |
+
+**`drawcalls` has the lowest GPU share of all zones at `low`** (0.58, next-lowest `geometry`/
+`lights` at 0.84) — it leans CPU, as its content intends (many small draw calls stress the
+CPU-side submission path more than the GPU).
+
+**`gi` and `volumetrics` both clear GPU share ≥ 0.85 at `high`** (`gi` 0.97, `volumetrics`
+0.96) — both lean GPU, as global illumination and volumetric rendering content intends.
+
+**Verdict: PASS.** Both required conditions hold; no zone needed a retune.
+
 ### 4. Scaling + no frame cap
+
+**Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Build `c200703`
+(deployed by Task 3/4; not re-exported for this task).
+
+**Pre-flight:** `ssh steammachine "pgrep -fa 'rigbench|steamapps/common'"` printed nothing
+before Steps 1/2 and again before Step 4. Session was already Desktop Mode (`kwin_x11` pid
+`76568`, unchanged since Task 7).
+
+#### Step 1: presets at the primary resolution (`2560x1440`)
+
+Reused `hitch-low` (`low`) and `hitch-ultra` (`ultra`) from Task 5, and `repro-1` (`high`)
+from Task 7 — all confirmed individually as `build_id: c200703` at `2560x1440` (see those
+tasks' sections above / Task 8 report). Ran `medium` fresh:
+
+```
+$ superbench/tools/device_bench.sh steammachine 2560x1440 medium /tmp/sb-s4/medium
+session: adopted process=kwin_x11 pid=76568 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+```
+
+```
+$ python3 superbench/tools/zone_profile.py /tmp/sb-s4/hitch-low/superbench_*.csv /tmp/sb-s4/medium/superbench_*.csv /tmp/sb-s4/repro-1/superbench_*.csv /tmp/sb-s4/hitch-ultra/superbench_*.csv
+display 2560x1440, build c200703
+zone         | low 2560x1440           | medium 2560x1440        | high 2560x1440          | ultra 2560x1440
+geometry     |    895.2 fps  gpu 0.84  |    794.0 fps  gpu 0.86  |    497.8 fps  gpu 0.91  |    290.9 fps  gpu 0.95
+lights       |    430.1 fps  gpu 0.84  |    406.1 fps  gpu 0.85  |    330.7 fps  gpu 0.94  |    231.4 fps  gpu 0.96
+gi           |    246.5 fps  gpu 0.96  |    228.5 fps  gpu 0.96  |    179.8 fps  gpu 0.97  |    147.7 fps  gpu 0.97
+volumetrics  |    342.0 fps  gpu 0.94  |    322.1 fps  gpu 0.94  |    221.4 fps  gpu 0.96  |    154.7 fps  gpu 0.97
+particles    |     64.9 fps  gpu 0.98  |     64.8 fps  gpu 0.98  |     60.7 fps  gpu 0.98  |     43.3 fps  gpu 0.98
+drawcalls    |    243.8 fps  gpu 0.58  |    241.3 fps  gpu 0.57  |    237.6 fps  gpu 0.72  |    233.7 fps  gpu 0.75
+$ echo "EXIT=$?"
+EXIT=0
+```
+
+Exit 0, no `FAIL:` lines. Every zone clears the 10 fps floor at `low` (worst: `particles`
+64.9 fps). Every zone's fps falls monotonically low → medium → high → ultra, within the
+script's 3 % tolerance (no zone got more than 3 % faster moving to a higher preset).
+
+#### Step 2: resolutions at `high` (Desktop Mode)
+
+```
+$ superbench/tools/device_bench.sh steammachine 1920x1080 high /tmp/sb-s4/res-1080
+session: adopted process=kwin_x11 pid=76568 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+
+$ superbench/tools/device_bench.sh steammachine 3840x2160 high /tmp/sb-s4/res-2160
+session: adopted process=kwin_x11 pid=76568 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+```
+
+```
+$ python3 superbench/tools/zone_profile.py --min-fps 0 /tmp/sb-s4/res-1080/superbench_*.csv /tmp/sb-s4/repro-1/superbench_*.csv /tmp/sb-s4/res-2160/superbench_*.csv
+display 1920x1080, build c200703
+zone         | high 1920x1080          | high 2560x1440          | high 3840x2160
+geometry     |    809.3 fps  gpu 0.91  |    497.8 fps  gpu 0.91  |    234.2 fps  gpu 0.86
+lights       |    413.8 fps  gpu 0.88  |    330.7 fps  gpu 0.94  |    181.2 fps  gpu 0.89
+gi           |    265.0 fps  gpu 0.97  |    179.8 fps  gpu 0.97  |     90.0 fps  gpu 0.95
+volumetrics  |    373.6 fps  gpu 0.95  |    221.4 fps  gpu 0.96  |     98.6 fps  gpu 0.95
+particles    |    103.5 fps  gpu 0.97  |     60.7 fps  gpu 0.98  |     27.7 fps  gpu 0.98
+drawcalls    |    239.7 fps  gpu 0.54  |    237.6 fps  gpu 0.72  |    224.5 fps  gpu 0.85
+$ echo "EXIT=$?"
+EXIT=0
+```
+
+Exit 0, no `FAIL:` lines. Every zone's fps falls with pixel count (1080p → 1440p → 2160p);
+no zone got faster at a higher resolution.
+
+#### Step 4: no frame cap, end to end through rigbench (also exercises S2's direct-exec path)
+
+`~/superbench-run/ladders/primary-high.yaml` written on the device:
+```yaml
+game: superbench
+rungs:
+  - resolution: "2560x1440"
+    preset: high
+```
+
+**Detaching the gamerun (finding, not in the brief verbatim).** The brief's example launch
+command (`systemd-inhibit ... ./rigbench gamerun ...` over one held-open SSH session) is
+superseded by this task's controller resolutions: no `systemd-inhibit`, adopt
+`session-env.sh`, and — because a 3-pass gamerun can exceed a 10-minute foreground budget —
+launch detached and poll with short SSH calls. A plain `nohup CMD &` (even wrapped in
+`setsid`) does **not** survive the SSH session closing on this device: verified with a
+throwaway `nohup sleep 60 &`/`setsid nohup sleep 60 &`, both confirmed running via `ps` inside
+the same SSH call, then confirmed **gone** on the next, separate SSH call a few seconds
+later. Root cause: each SSH login gets its own systemd-logind session scope (for example
+`user-1000.slice/session-332.scope`, confirmed via `/proc/<pid>/cgroup` on a live test
+process) which is killed as a whole control group when that login session ends — independent
+of `nohup`/`disown`/`setsid`'s immunity to `SIGHUP` specifically. This is unrelated to
+`KillUserProcesses` (confirmed `no`/commented-out in `logind.conf`) — it is the session
+scope's own stop behavior. First real launch attempt hit exactly this: the gamerun logged
+`gamerun: session=desktop (required: any)` then immediately `rigbench: terminated received -
+stopping the game and recording the run as terminated` as soon as the launching SSH call
+returned — a signal, not a crash. Fixed by launching as a transient **user-scoped systemd
+unit** instead (`systemd-run --user --unit=NAME --collect -- CMD`, with `--setenv` carrying
+the adopted `DISPLAY`/`XAUTHORITY`/`XDG_RUNTIME_DIR`): this places the job under the
+already-running `user@1000.service` (kept alive by the device's own persistent desktop
+session, not by any SSH login), confirmed to survive multiple separate SSH connections
+opening and closing. This is a different systemd verb from `systemd-inhibit` — it does not
+request an idle/sleep inhibitor lock and triggered no polkit prompt — so it does not
+contradict the operator's `systemd-inhibit` ban.
+
+```
+$ ssh steammachine "pgrep -fa 'rigbench|steamapps/common'" | grep -v pgrep   # clean
+$ ssh steammachine '~/superbench-run/set-mode.sh 2560x1440'
+adopted process=kwin_x11 pid=76568 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+rc=0
+$ ssh steammachine 'xrandr --current' | grep -E 'connected|\*'
+HDMI-A-0 connected primary 2560x1440+0+0 ...
+   2560x1440    120.00*   59.95
+$ ssh steammachine 'mkdir -p ~/superbench-run/routes ~/superbench-work/t8/bundles'
+$ ssh steammachine "eval \"\$(~/superbench-run/session-env.sh)\"; systemd-run --user --unit=sb-t8-gamerun --collect \
+    --setenv=DISPLAY=\"\${DISPLAY}\" --setenv=XAUTHORITY=\"\${XAUTHORITY}\" --setenv=XDG_RUNTIME_DIR=\"\${XDG_RUNTIME_DIR}\" \
+    --working-directory=/home/deck/superbench-run -- /home/deck/superbench-run/rigbench gamerun \
+    --game superbench --recipes recipes/games --routes routes --ladder ladders/primary-high.yaml --passes 3 \
+    --bundles /home/deck/superbench-work/t8/bundles --store /home/deck/superbench-work/t8/index.sqlite"
+adopted process=kwin_x11 pid=76568 vars=XDG_RUNTIME_DIR,DISPLAY,XAUTHORITY
+Running as unit: sb-t8-gamerun.service; invocation ID: cc5247969d3240b88621eafce57a55b8
+```
+
+Polled every 15–90 s with short, separate `ssh steammachine "systemctl --user is-active
+sb-t8-gamerun"` calls until it left `active`. Total run time ≈ 4 min 34 s (started 20:02:14,
+last journal line 20:06:49 MDT). Journal (`journalctl --user -u sb-t8-gamerun`), tail:
+
+```
+gamerun: session=desktop (required: any)
+gamerun: verified superbench pass 1 ran at 2560x1440 (game's own readback)
+imported: superbench pass 1 (import-...-superbench-p1-5aa0ee54c993)
+  capture_source:  benchmark (the game's own benchmark-mode writer ...)
+  capture_tool:    superbench/c200703
+  build:           c200703
+  frames:          16829 valid, 0 corrupt
+  duration:        65.99s
+  fps_avg:         255.030
+  ...
+gamerun: verified superbench pass 2 ran at 2560x1440 (game's own readback)
+imported: superbench pass 2 (import-...-superbench-p2-11af974068b7)   fps_avg: 253.342 ...
+gamerun: verified superbench pass 3 ran at 2560x1440 (game's own readback)
+imported: superbench pass 3 (import-...-superbench-p3-cef9be828bb4)   fps_avg: 253.887 ...
+gamerun(standalone): superbench - 1 rung(s), 3 pass(es) imported
+sb-t8-gamerun.service: Consumed 2min 4.866s CPU time, 393.7M memory peak.
+```
+
+No error/panic/fatal lines anywhere in the journal. Because `--collect` unloads a
+transient unit's full state right after it stops, `systemctl --user status` returned "could
+not be found" moments later, but its cached D-Bus properties were still readable in the same
+window:
+
+```
+$ ssh steammachine "systemctl --user show sb-t8-gamerun -p ExecMainStatus -p Result -p ActiveState"
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+```
+
+**Exit 0, confirmed two ways:** `ExecMainStatus=0`/`Result=success`, and no failure anywhere
+in the journal or in the sealed bundles below.
+
+**Three bundles sealed** under the fresh `~/superbench-work/t8/bundles`:
+```
+$ ssh steammachine "ls ~/superbench-work/t8/bundles/"
+import-dd2893b5b4d4b3b8-244d77407844f673-superbench-p1-5aa0ee54c993
+import-dd2893b5b4d4b3b8-244d77407844f673-superbench-p2-11af974068b7
+import-dd2893b5b4d4b3b8-244d77407844f673-superbench-p3-cef9be828bb4
+```
+
+**No frame cap, 6 zones, per bundle:**
+```
+$ ssh steammachine 'for m in ~/superbench-work/t8/bundles/*/metrics.json; do python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print(sys.argv[1].split(\"/\")[-2], m[\"fps_avg\"], m.get(\"frame_cap_hz\"), len(m.get(\"zones\", [])))" "$m"; done'
+import-...-superbench-p1-5aa0ee54c993 255.02962163978665 None 6
+import-...-superbench-p2-11af974068b7 253.34229068104614 None 6
+import-...-superbench-p3-cef9be828bb4 253.88669683407068 None 6
+```
+
+Zone ids confirmed for all three (`geometry, lights, gi, volumetrics, particles, drawcalls`)
+— the real six, not placeholders.
+
+**`capture_tool` per bundle's `manifest.json`:**
+```
+$ ssh steammachine 'for m in ~/superbench-work/t8/bundles/*/manifest.json; do python3 -c "import json,sys; m=json.load(open(sys.argv[1])); print(m.get(\"capture_tool\"))" "$m"; done'
+superbench/c200703
+superbench/c200703
+superbench/c200703
+```
+Matches the candidate build `c200703`.
+
+**Observation (not a pass/fail criterion here):** every import logged a `MULTI-REGIME` note
+("this capture mixes 2 distinct performance regimes ... fps_avg averages them and is not a
+clean hardware number"). This is rigbench's generic per-capture regime detector — tuned for
+real games (menu + gameplay, or a capped cutscene) — reacting to superbench's own zone
+structure (each result mixes a fast warm-up-adjacent zone like `geometry` at ~500-900 fps
+with a GPU-heavy zone like `particles`/`gi` at 60-260 fps, per Step 1's table). Superbench's
+own `fps_avg` in `metrics.json` (255.0/253.3/253.9, matching `repro-1`'s ~253-256 fps from
+Task 7) is unaffected — it is rigbench's *generic* multi-regime heuristic flagging the
+zone-mix pattern it wasn't designed for, not a defect in the capture or the build. Left as a
+note for whoever next tunes that heuristic for benchmark-mode captures; out of scope to
+change here (frozen rigbench adapter/harness interfaces).
+
+**Pass:** all four hold — gamerun exited 0 with 3 bundles sealed; every bundle's
+`frame_cap_hz` is `None`; every bundle has 6 zones; every bundle's `capture_tool` is
+`superbench/c200703`.
+
+Afterwards, display restored: `ssh steammachine '~/superbench-run/set-mode.sh 3440x1440'` →
+`rc=0`; verified via `xrandr` showing `3440x1440 59.97*+`. Device left in Desktop Mode
+(X11, `kwin_x11`) for Task 9. `pgrep -fa 'rigbench|steamapps/common'` → nothing afterward.
+
+**Verdict: PASS.** Presets and resolutions both scale monotonically with headroom above the
+10 fps floor; the gamerun's sealed `metrics.json` shows no `frame_cap_hz` on any of the 3
+passes, each with the expected 6 zones and a `capture_tool` matching the candidate build.
+
 ### Verdict
+
+All four spec §8.4 hardware checks now have a verdict for build `c200703` on the Steam
+Machine:
+
+1. **MangoHud cross-check:** PASS (avg fps 0.07 % delta, p99 frametime 0.11 % delta, both
+   inside tolerance — Task 6).
+2. **Reproducibility:** PASS under the operator's per-zone CV bar (`drawcalls` < 5 %, every
+   other zone < 2 %); `drawcalls` measured at 3.07 % CV over 10 passes, all other zones and
+   the headline under 0.5 % — Task 7.
+3. **Zones do what they claim:** PASS — `drawcalls` leans CPU (lowest GPU share at `low`),
+   `gi`/`volumetrics` lean GPU (≥ 0.85 share at `high`) — Task 8.
+4. **Scaling sanity / no frame cap:** PASS — fps falls monotonically `low → ultra` and with
+   resolution (1080p → 1440p → 2160p), and the sealed `metrics.json` from a real 3-pass
+   rigbench gamerun carries no `frame_cap_hz` on any pass — Task 8.
+
+Build `c200703` was not re-exported, re-deployed, or retuned at any point across Tasks 5–8;
+every check above was measured against the exact same candidate build. Flipping
+`validated_builds` in `rigbench/recipes/games/superbench.yaml` to include `c200703` is not
+done by this task (out of scope: this task's brief only calls for updating this file's
+sections 3–4) and is left for a follow-on task.
