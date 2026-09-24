@@ -188,8 +188,10 @@ const sameGroup = (a: Manifest, b: Manifest) =>
  * Summarise the sealed bundles in `bundlesDir` whose workload is `recipeId`.
  *
  * Bundles are walked newest first. The first one that verifies and has usable metrics sets the
- * group (device, settings hash, Steam build); after that only bundles in the same group are
- * verified, so a long history for other settings costs one small manifest read each. A bundle
+ * group: device, settings hash, Steam build, and the recorded settings map itself (so a
+ * `vsync: off` run never pools with a capped one under the same hash). After that only bundles in
+ * the same group are verified, so a long history for other settings costs one small manifest read
+ * each. A bundle
  * that fails verification counts toward `rejected`. One flagged `paired_presents` (fps_avg
  * roughly doubled, metrics.go) is dropped; rigbench refuses to seal those, so it shouldn't occur.
  */

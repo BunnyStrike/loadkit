@@ -198,7 +198,7 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
           ) : null}
 
           {phase.kind === 'ready' && phase.check.limiters.lift.length > 0 ? (
-            <p className="text-[0.82em] text-muted">Both are put back when the run ends.</p>
+            <p className="text-[0.82em] text-muted">{phase.check.limiters.lift.length > 1 ? 'Both are put back when the run ends.' : 'It’s put back when the run ends.'}</p>
           ) : null}
 
           {phase.kind === 'refused' ? (

@@ -88,6 +88,14 @@ describe('PressPlaySheet', () => {
     expect(api.start).toHaveBeenCalled();
   });
 
+  it('says the one lifted limit is put back, not "both", when only one is lifted', async () => {
+    mockApi({ check: async () => ({ ...READY, limiters: { lift: [{ layer: 'proton', label: 'Proton vsync override' }], cannot: [{ layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' }] } }) });
+    sheet();
+    await screen.findByRole('button', { name: /run anyway/i });
+    expect(screen.getByText('It’s put back when the run ends.')).toBeInTheDocument();
+    expect(screen.queryByText('Both are put back when the run ends.')).toBeNull();
+  });
+
   // Controller decision: outside SteamOS Game Mode there are two `cannot` entries (game + proton)
   // that share the same reason string. Rendering one <Check> per entry would show the same caveat
   // label twice; exactly one caveat row is correct regardless of how many layers couldn't be lifted.
