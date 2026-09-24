@@ -401,19 +401,23 @@ func TestRunGamerunSessionGateRefusalWritesTerminalStatus(t *testing.T) {
 }
 
 // TestRunGamerunUnwritableStatusFileWarnsOnceAndRunsOn proves the second half
-// of the same fix: a --status-file pointing into a directory that does not
-// exist used to fail silently on every single write, forever, because every
-// Emit/Finish error is ignored by design. The eager first write surfaces it
-// ONCE on stderr - and, per the standing rule that a status-file problem must
-// never abort a benchmark, does not change what the command does (here: still
-// exits 1 for the unrelated "game not found" refusal).
+// of the same fix: a --status-file pointing into a path that cannot be created
+// fails on the eager first write, surfacing the error ONCE on stderr - and, per
+// the standing rule that a status-file problem must never abort a benchmark,
+// does not change what the command does (here: still exits 1 for the unrelated
+// "game not found" refusal). The status writer now creates missing directories,
+// so we block it with a parent that is a regular file, not a directory.
 func TestRunGamerunUnwritableStatusFileWarnsOnceAndRunsOn(t *testing.T) {
 	dir := t.TempDir()
 	recipeDir := filepath.Join(dir, "recipes")
 	if err := os.MkdirAll(recipeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	statusPath := filepath.Join(dir, "no-such-directory", "status.json")
+	blocker := filepath.Join(dir, "blocker")
+	if err := os.WriteFile(blocker, []byte("blocker"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(blocker, "status.json")
 
 	old := os.Stderr
 	r, w, err := os.Pipe()
