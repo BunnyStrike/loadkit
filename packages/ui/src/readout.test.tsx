@@ -54,9 +54,18 @@ describe("RigReadoutCard", () => {
 
   it("puts caveats next to the numbers", () => {
     const out = text(html({ frameCapHz: 60, passes: 1, rejected: 2 }));
-    expect(out).toContain("Capped at 60 Hz, so this measures the cap, not the rig.");
+    expect(out).toContain("Capped at 60 Hz: this measures the display, not the rig.");
     expect(out).toContain("1 pass. It takes 3 before a result counts as verified.");
     expect(out).toContain("2 runs failed an integrity check and were left out.");
+  });
+
+  it("labels a capped result: at least N, a neutral Capped chip, and the display caveat", () => {
+    const out = html({ fpsAvg: 59.99, frameCapHz: 59.99 });
+    expect(out).toContain("Capped");
+    expect(out).not.toContain("Great");
+    expect(out).not.toContain("Playable");
+    expect(text(out)).toContain("at least");
+    expect(out).toContain("Capped at 60 Hz: this measures the display, not the rig.");
   });
 
   it("links to the source when given one", () => {

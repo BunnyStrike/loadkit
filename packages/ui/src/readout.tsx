@@ -16,7 +16,7 @@ import type { ReactNode } from "react";
  * - every measured number carries a provenance line saying what produced it and when.
  */
 
-export type VerdictTone = "great" | "playable" | "rough" | "untested";
+export type VerdictTone = "great" | "playable" | "rough" | "untested" | "capped";
 export interface Verdict {
   label: string;
   tone: VerdictTone;
@@ -73,10 +73,13 @@ const TONE: Record<VerdictTone, { chip: string; dot: string; bar: string }> = {
   playable: { chip: "bg-rig-playable/12 text-rig-playable", dot: "bg-rig-playable", bar: "bg-rig-playable" },
   rough: { chip: "bg-rig-rough/12 text-rig-rough", dot: "bg-rig-rough", bar: "bg-rig-rough" },
   untested: { chip: "border border-dashed border-rig-line text-rig-muted", dot: "border border-rig-muted", bar: "" },
+  capped: { chip: "bg-rig-track text-rig-fg-2", dot: "bg-rig-muted", bar: "bg-rig-muted" },
 };
 
 const UNTESTED: Verdict = { label: "Untested", tone: "untested" };
 const UNKNOWN: Verdict = { label: "Unknown", tone: "untested" };
+/** A capped result measures the display, not the rig: neutral, never Great/Playable/Rough. */
+export const CAPPED: Verdict = { label: "Capped", tone: "capped" };
 
 export const formatFps = (n: number) => (n >= 100 ? Math.round(n).toString() : n.toFixed(n >= 10 ? 0 : 1));
 export const shortHash = (h: string) => (h.length > 12 ? `${h.slice(0, 4)}…${h.slice(-3)}` : h);
@@ -108,9 +111,10 @@ function Header({ title, verdict, level }: { title: string; verdict: Verdict; le
 
 type Fmt = (n: number) => string;
 
-function Stat({ value, label }: { value: string; label: string }) {
+function Stat({ value, label, prefix }: { value: string; label: string; prefix?: string }) {
   return (
     <div>
+      {prefix ? <div className="text-[0.72em] text-rig-muted">{prefix}</div> : null}
       <div className="font-mono text-[1.9em] font-medium leading-none text-rig-fg">{value}</div>
       <div className="mt-1.5 text-[0.72em] text-rig-muted">{label}</div>
     </div>
@@ -136,13 +140,14 @@ function ShieldIcon() {
 }
 
 function Measured({ m, title, level, fmt, compact }: { m: ReadoutMeasurement; title: string; level: 2 | 3; fmt: Fmt; compact: boolean }) {
-  const verdict = verdictFor(m.fpsAvg);
+  const capped = m.frameCapHz != null;
+  const verdict = capped ? CAPPED : verdictFor(m.fpsAvg);
   const hasFrametime = !compact && m.frametimeP50Ms !== undefined;
   return (
     <>
       <Header title={title} verdict={verdict} level={level} />
       <div className={`grid gap-3 ${hasFrametime ? "grid-cols-3" : "grid-cols-2"}`}>
-        <Stat value={fmt(m.fpsAvg)} label="avg fps" />
+        <Stat value={fmt(m.fpsAvg)} label={capped ? "fps" : "avg fps"} prefix={capped ? "at least" : undefined} />
         <Stat value={m.fps1Low === null ? "n/a" : fmt(m.fps1Low)} label="1% low" />
         {hasFrametime ? (
           <Stat value={m.frametimeP50Ms == null ? "n/a" : m.frametimeP50Ms.toFixed(1)} label="ms frametime" />
@@ -162,9 +167,9 @@ function Measured({ m, title, level, fmt, compact }: { m: ReadoutMeasurement; ti
           <span>0</span><span>30</span><span>60</span><span>90</span><span>120</span><span>{SCALE_FPS}</span>
         </div>
       </div>}
-      {m.frameCapHz != null ? (
+      {capped ? (
         <p className="text-[0.76em] text-rig-playable">
-          Capped at {Math.round(m.frameCapHz)} Hz, so this measures the cap, not the rig.
+          Capped at {Math.round(m.frameCapHz as number)} Hz: this measures the display, not the rig.
         </p>
       ) : null}
       {m.passes < AUTHORITATIVE_PASSES ? (

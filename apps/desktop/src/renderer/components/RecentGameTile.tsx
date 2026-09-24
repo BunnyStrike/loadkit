@@ -8,7 +8,7 @@ import { formatLastPlayed } from '../lib/lastPlayed';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
 import type { RecentGame } from '../lib/useHomeGames';
 
-const DOT = { great: 'bg-great', playable: 'bg-playable', rough: 'bg-rough', untested: '' } as const;
+const DOT = { great: 'bg-great', playable: 'bg-playable', rough: 'bg-rough', untested: '', capped: 'bg-muted' } as const;
 
 /** How the game runs here, on the tile: only when it has actually been measured. An untested
  *  game shows nothing (the detail page's readout says "Not benchmarked yet"), so the shelf isn't
