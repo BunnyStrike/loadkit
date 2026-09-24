@@ -35,6 +35,11 @@
 #   10 --mangohud: the HUD-hiding xdotool keypress failed to send; the
 #      harness is killed rather than left to produce a result with the HUD
 #      still visible, which would silently violate spec §8.4.1
+#   11 the harness itself succeeded (rc=0) but the local output directory
+#      couldn't be created, or the scp copy-back of the run dir failed or was
+#      incomplete -- a lap must not be reported as a pass with a missing or
+#      partial result. If the harness itself failed, its own code (0-7) is
+#      kept instead of 11 -- 11 only ever masks what would otherwise be 0.
 set -uo pipefail
 HOST="${1:?usage: tools/device_bench.sh <ssh-alias> <WxH> <preset> <local-out-dir> [--mangohud]}"
 RES="${2:?}"
@@ -133,6 +138,11 @@ echo "rc=${RC} $(grep '^superbench: ' "${DIR}/err.log" | tail -1)"
 exit "${RC}"
 REMOTE
 RC=$?
-mkdir -p "${OUT}"
-scp -q -r "${HOST}:${RUN}/." "${OUT}/"
+if ! mkdir -p "${OUT}"; then
+	echo "device_bench: mkdir -p ${OUT} failed" >&2
+	[[ ${RC} -eq 0 ]] && RC=11
+elif ! scp -q -r "${HOST}:${RUN}/." "${OUT}/"; then
+	echo "device_bench: copy-back of ${HOST}:${RUN} failed" >&2
+	[[ ${RC} -eq 0 ]] && RC=11
+fi
 exit "${RC}"

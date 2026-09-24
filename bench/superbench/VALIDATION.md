@@ -1099,8 +1099,13 @@ checks pass for this build; `expected_build` and `validated_builds` in
    both clear GPU share ≥ 0.85 at `high`, i.e. lean GPU as their content intends (Task 8).
 4. **Scaling sanity / no frame cap:** PASS — fps falls monotonically `low → ultra` and with
    resolution (1080p → 1440p → 2160p); a 3-pass end-to-end rigbench gamerun (ladder
-   `primary-high.yaml`, `2560x1440` `high`, `requires_session: desktop`) sealed 3 bundles,
-   each with 6 zones, no `frame_cap_hz`, and `capture_tool: superbench/c200703` (Task 8).
+   `primary-high.yaml`, `2560x1440` `high`) sealed 3 bundles, each with 6 zones, no
+   `frame_cap_hz`, and `capture_tool: superbench/c200703` (Task 8). The device ran the
+   pre-Task-9 recipe at c200703 (`requires_session: any`, `expected_build: ""`,
+   `validated_builds: []`) — the journal line reads `gamerun: session=desktop (required:
+   any)` — so this run did **not** exercise the committed recipe's `requires_session:
+   desktop` gate or its `expected_build`/`validated_builds` checks. Those are covered by
+   `SessionSatisfies` and the unit tests, not by this hardware run.
 
 **Switch cost (informational — not a §8.4 gate).** The original hitch rule (every zone
 switch's worst transition frame ≤ 3× the lap's median frametime) FAILED on hardware at both
@@ -1131,3 +1136,7 @@ every check above was measured against the exact same candidate build.
   disabling auto-suspend at the OS level on this specific device. A device without that
   OS-level setting could suspend mid-run.
 - The Deck is still unreachable (probed 2026-09-23).
+- Re-run one gamerun with the committed recipe deployed on the device (`expected_build` and
+  `validated_builds` set to `c200703`, `requires_session: desktop`) to exercise those gates
+  on hardware — the Task 8 gamerun above ran the pre-Task-9 recipe (`requires_session: any`),
+  so this has not yet happened.
