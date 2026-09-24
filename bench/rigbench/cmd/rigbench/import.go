@@ -275,9 +275,12 @@ type importOptions struct {
 	StorageSource string
 	Primed        bool
 	CacheWarmed   bool
-	BundleRoot    string
-	StorePath     string
-	Notes         string
+	// LimitersLifted lists the frame limiters gamerun --uncap lifted for this pass, e.g.
+	// ["game: Vertical Sync", "dxvk: syncInterval"]. Empty (the default) = none were lifted.
+	LimitersLifted []string
+	BundleRoot     string
+	StorePath      string
+	Notes          string
 	// AmbientC is the session's stated room temperature; nil = not stated.
 	AmbientC *float64
 }
@@ -531,6 +534,7 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		NativeScoreUnit: nativeScoreUnit,
 		Primed:          o.Primed,
 		CacheWarmed:     o.CacheWarmed,
+		LimitersLifted:  o.LimitersLifted,
 		// ShaderCacheState mirrors plan.shaderState's mapping so an imported
 		// bundle and a runner bundle report the same vocabulary for the same
 		// claim - "cache_warmed" is the operator-facing flag either way.

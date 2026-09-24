@@ -33,6 +33,7 @@ import (
 	"github.com/bunnystrike/rigbench/internal/capture"
 	"github.com/bunnystrike/rigbench/internal/gamerecipe"
 	"github.com/bunnystrike/rigbench/internal/gamerun"
+	"github.com/bunnystrike/rigbench/internal/limiters"
 	"github.com/bunnystrike/rigbench/internal/platform"
 	"github.com/bunnystrike/rigbench/internal/route"
 	"github.com/bunnystrike/rigbench/internal/screendetect"
@@ -136,6 +137,7 @@ func runGamerun(args []string) int {
 	// fixed_route flags (ignored by the other kinds).
 	buildID := fs.String("build-id", "", "steam build id (appmanifest \"buildid\") stamped as steam_build_id for provenance. REQUIRED for a couchrig row to be approved on formats that don't self-report a build (alien-isolation, source-timedemo, mangohud); --format cyberpunk reads its own and that wins.")
 	cacheWarmed := fs.Bool("cache-warmed", false, "affirm the shader cache was already populated before these passes (e.g. by a discarded warm-up run). Defaults FALSE, which marks the aggregate invalid - a cold-cache run under-reports. Only pass this when a warm-up actually happened; it is a claim, not a measurement.")
+	uncap := fs.Bool("uncap", false, "lift the recipe's frame limiters (game vsync from limiters.game_settings, and DXVK's present interval for proton games) for this run, and put them back afterwards")
 	settingsRaw := fs.String("settings", "", "graphics settings claim for fixed_route bundles, e.g. \"preset=high,resolution=1440p,upscaling=fsr-quality\"")
 	mangohudLogs := fs.String("mangohud-logs", "", "dir MangoHud writes logs to for fixed_route (default $HOME/rigbench-work/mangohud-logs)")
 	curatedIsMine := fs.Bool("curated-is-mine", false, "fixed_route cloud guard: affirm the curated save is YOUR Steam account's (a sync only re-uploads your own data)")
@@ -232,6 +234,15 @@ flags:
 				_ = sw.Finish(false, err.Error())
 			}
 		}()
+	}
+
+	// A previous run that died before restoring (power loss, SIGKILL) left its limiter
+	// overrides in place. Resolve them before anything else; refuse to stack a run on top of
+	// overrides that can't be put back.
+	if rerr := restoreLimiters(limiters.JournalPath(*storePath), sw); rerr != nil {
+		err = rerr
+		fmt.Fprintln(os.Stderr, "rigbench gamerun:", err)
+		return 1
 	}
 
 	if gameID == "" {
@@ -343,7 +354,7 @@ flags:
 	// Dispatch BEFORE the menu-nav path loads routes/builds a Driver below,
 	// so a standalone recipe never needs a route file or a running socket.
 	if recipe.IsStandalone() {
-		return runStandaloneGamerun(recipe, plat, ladder, *steamapps, devID, platID, *bundleRoot, *storePath, handOffStatus(&sw), *benchTimeout, *buildID, *cacheWarmed, ambientC, recorder)
+		return runStandaloneGamerun(recipe, plat, ladder, *steamapps, devID, platID, *bundleRoot, *storePath, handOffStatus(&sw), *benchTimeout, *buildID, *cacheWarmed, ambientC, recorder, *uncap)
 	}
 
 	// The fixed_route path (Kind == KindFixedRoute) benches a game with no
@@ -553,22 +564,13 @@ func expectedBuildWarning(recipe gamerecipe.GameRecipe, raw []byte) string {
 // consumer.
 func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform, ladder gamerun.Ladder,
 	steamapps, devID, platID, bundleRoot, storePath string, sw *gamerun.StatusWriter,
-	benchTimeout time.Duration, buildID string, cacheWarmed bool, ambientC *float64, recorder passRecorder) int {
+	benchTimeout time.Duration, buildID string, cacheWarmed bool, ambientC *float64, recorder passRecorder, uncap bool) int {
 	// Guarantee the terminal write on every exit path below, the same way the
 	// menu-nav tail of runGamerun does: a local `err`, assigned (never
 	// shadowed) at each early return, read by this defer at function-exit
 	// time. sw is nil-safe, so this is registered unconditionally.
 	var err error
 
-	// Defers do NOT run when the process is signalled, so the defer below is
-	// skipped entirely on a `systemctl stop` or a Ctrl-C. Without this handler
-	// a signalled run leaves the status file non-terminal AND the game process
-	// orphaned - both observed on hardware 2026-08-03, where the orphan then
-	// made every later run a no-op relaunch against a game already running.
-	stopSignals := gamerun.OnTerminate(sw, func() {
-		_ = steam.StopGame(recipe.AppID, plat.ProcessName)
-	})
-	defer stopSignals()
 	defer func() {
 		if err != nil {
 			_ = sw.Finish(false, err.Error())
@@ -599,6 +601,32 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 	// (superbench). Empty keeps the Steam path exactly as before.
 	execPath := gamerun.ExpandHome(plat.ExecPath, home)
 
+	var lifted liftedLimiters
+	restoreLim := func() {}
+	if uncap {
+		var lerr error
+		lifted, restoreLim, lerr = liftLimiters(recipe, plat, installDir, storePath, fmt.Sprintf("%s-%d", recipe.ID, time.Now().Unix()), sw)
+		if lerr != nil {
+			err = lerr
+			fmt.Fprintln(os.Stderr, "rigbench gamerun:", err)
+			return 1
+		}
+	}
+	defer restoreLim()
+
+	// Defers do NOT run when the process is signalled, so the defer below is
+	// skipped entirely on a `systemctl stop` or a Ctrl-C. Without this handler
+	// a signalled run leaves the status file non-terminal AND the game process
+	// orphaned - both observed on hardware 2026-08-03, where the orphan then
+	// made every later run a no-op relaunch against a game already running.
+	// Registered here, after lifted/restoreLim exist, so a signal during the
+	// run also puts the limiters back.
+	stopSignals := gamerun.OnTerminate(sw, func() {
+		_ = steam.StopGame(recipe.AppID, plat.ProcessName)
+		restoreLim()
+	})
+	defer stopSignals()
+
 	onPass := func(rungIdx, passNum int, resultFile string) error {
 		// Settings records the rung this pass ran under (converted from
 		// settings.Rung's map[string]interface{} to the map[string]string
@@ -609,6 +637,9 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 		settingsClaim := make(map[string]string, len(rung))
 		for k, v := range rung {
 			settingsClaim[k] = fmt.Sprint(v)
+		}
+		if lifted.GameLevel {
+			settingsClaim["vsync"] = "off"
 		}
 
 		raw, readErr := os.ReadFile(resultFile)
@@ -647,18 +678,19 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 			Settings: settingsClaim,
 			// alien-isolation/source-timedemo self-report no build id, so without
 			// this the row's gameBuildId is empty and couchrig can never approve it.
-			BuildID:       buildID,
-			Scenario:      "benchmark",
-			AmbientC:      ambientC,
-			Pass:          passNum,
-			DeviceID:      devID,
-			PlatformID:    platID,
-			StorageSource: "internal",
-			Primed:        true,
-			CacheWarmed:   cacheWarmed,
-			BundleRoot:    bundleRoot,
-			StorePath:     storePath,
-			Notes:         notes,
+			BuildID:        buildID,
+			Scenario:       "benchmark",
+			AmbientC:       ambientC,
+			Pass:           passNum,
+			DeviceID:       devID,
+			PlatformID:     platID,
+			StorageSource:  "internal",
+			Primed:         true,
+			CacheWarmed:    cacheWarmed,
+			LimitersLifted: lifted.Labels,
+			BundleRoot:     bundleRoot,
+			StorePath:      storePath,
+			Notes:          notes,
 		})
 		if err != nil {
 			return err
@@ -672,6 +704,7 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 
 	sum, err := gamerun.ExecuteStandalone(gamerun.StandalonePlan{
 		Game: recipe, Platform: plat, Ladder: ladder, InstallDir: installDir, ExecPath: execPath,
+		TriggerOverrides: lifted.TriggerOverrides,
 	}, gamerun.StandaloneOptions{
 		ExeName: plat.ProcessName, OnPass: onPass, Status: sw,
 		BenchTimeout: benchTimeout,

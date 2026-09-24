@@ -114,6 +114,8 @@ func main() {
 		runPush(args[1:])
 	case "gamerun":
 		os.Exit(runGamerun(args[1:]))
+	case "limiters":
+		os.Exit(runLimiters(args[1:]))
 	case "map":
 		os.Exit(runMap(args[1:]))
 	case "route":
