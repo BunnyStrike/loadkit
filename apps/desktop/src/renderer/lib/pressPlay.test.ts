@@ -60,6 +60,19 @@ describe('timelineFrom', () => {
     expect(timelineFrom({ kind: 'unknown' }).map((r) => r.label)).toEqual(['LoadKit closed', 'LoadKit reopened']);
     expect(timelineFrom({ kind: 'unknown' })[0].at).toBeNull();
   });
+
+  it('shows limiters lifted and put back, and a failed restore in red', () => {
+    const rows = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [
+      ev('limiter_lifted', 'game: Vertical Sync'), ev('limiter_lifted', 'dxvk: syncInterval'),
+      ev('pass_started', 'pass 1'), ev('bundle_sealed', 'h1'),
+      ev('limiter_restored', '/g/dxvk.conf'),
+    ] });
+    expect(rows.map((r) => r.label)).toContain('Frame limits lifted');
+    expect(rows.find((r) => r.label === 'Frame limits lifted')?.detail).toBe('Game vsync, Proton vsync');
+    expect(rows.map((r) => r.label)).toContain('Frame limits put back');
+    const failed = timelineFrom({ kind: 'success', runId: 'r', bundles: [], events: [ev('limiter_restore_failed', '/g/dxvk.conf: EACCES')] });
+    expect(failed.find((r) => r.label === 'A frame limit couldn’t be put back')).toMatchObject({ tone: 'bad' });
+  });
 });
 
 describe('revealHeadline / shortHash', () => {

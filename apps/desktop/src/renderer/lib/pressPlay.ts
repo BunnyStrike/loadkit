@@ -72,6 +72,15 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   // that finished but couldn't be counted, so the copy says only what is known.
   if (outcome.warmup === 'cold') rows.push({ at: null, label: 'Warm-up not counted', detail: 'The measured passes weren’t marked cache-warmed', tone: 'bad' });
 
+  // Frame limiters lifted for an uncapped run (Task 8's --uncap), reported before the pass rows so
+  // the reader sees what changed before what it changed. `label` maps rigbench's status details
+  // ("game: Vertical Sync", "dxvk: syncInterval") to the layer names Press Play's copy uses.
+  const lifted = events.filter((e) => e.kind === 'limiter_lifted' && e.detail).map((e) => e.detail as string);
+  if (lifted.length > 0) {
+    const names = lifted.map((l) => (l.startsWith('dxvk:') ? 'Proton vsync' : l.startsWith('game:') ? 'Game vsync' : l));
+    rows.push({ at: clock(events.find((e) => e.kind === 'limiter_lifted')!.at), label: 'Frame limits lifted', detail: [...new Set(names)].join(', '), tone: 'ok' });
+  }
+
   // Split the events into passes at each pass_started.
   const passes: StatusEvent[][] = [];
   for (const ev of events) {
@@ -96,6 +105,16 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   if (passes.length === 0 && outcome.kind === 'failed') {
     rows.push({ at: events.at(-1) ? clock(events.at(-1)!.at) : null, label: 'Stopped before a pass began', detail: outcome.error, tone: 'bad' });
   }
+  // Restoring the limiters lifted above, once the run is done. A failed or skipped restore is
+  // reported per-event (each names its own file/reason); a clean restore gets one summary row.
+  const restoreFailed = events.filter((e) => e.kind === 'limiter_restore_failed');
+  const restoreSkipped = events.filter((e) => e.kind === 'limiter_restore_skipped');
+  for (const e of restoreFailed) rows.push({ at: clock(e.at), label: 'A frame limit couldn’t be put back', detail: `${e.detail ?? ''} · LoadKit retries on next launch`, tone: 'bad' });
+  for (const e of restoreSkipped) rows.push({ at: clock(e.at), label: 'A frame-limit file changed during the run', detail: e.detail, tone: 'bad' });
+  if (lifted.length > 0 && restoreFailed.length === 0 && events.some((e) => e.kind === 'limiter_restored')) {
+    rows.push({ at: null, label: 'Frame limits put back', tone: 'ok' });
+  }
+
   rows.push({ at: null, label: 'LoadKit reopened', detail: 'Read the run’s own record', tone: 'info' });
   return rows;
 }
