@@ -91,7 +91,8 @@ import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
-import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
+import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
+import { restoreLeftoverLimiters } from './bench/limiter-restore';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
 import {
@@ -1349,6 +1350,28 @@ else {
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue();
     const benchmark = buildBenchmarkService();
+    // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
+    // put them back before anything else benchmark-related. See bench/limiter-restore.ts. The
+    // journal lives next to the measured store so the two can't drift apart.
+    {
+      const measuredStorePath = evidencePaths(benchRootDir(), 'measured').storePath;
+      void restoreLeftoverLimiters({
+        journalExists: () => existsSync(join(dirname(measuredStorePath), 'limiters-journal.json')),
+        cachedRunner: () => {
+          const rel = readCachedRelease();
+          if (!rel) return null;
+          const p = runnerCachePath(rel.version, app.getPath('userData'));
+          return existsSync(p) ? p : null;
+        },
+        storePath: measuredStorePath,
+        run: (bin, args) => new Promise((res) => {
+          const child = spawn(bin, args, { stdio: 'ignore' });
+          child.on('exit', (code) => res({ code }));
+          child.on('error', () => res({ code: null }));
+        }),
+        log: (m) => console.warn(m),
+      });
+    }
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
       // Remember which recipe this game's bundles will be filed under, so its results stay
