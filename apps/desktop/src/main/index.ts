@@ -92,7 +92,10 @@ import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
-import { restoreAfterRun, restoreLeftoverLimiters, type LimiterRestoreDeps } from './bench/limiter-restore';
+import {
+  restoreAfterRun, restoreLeftoverLimiters, runWithTimeout, LIMITER_RESTORE_TIMEOUT_MS,
+  type LimiterRestoreDeps, type ChildLike,
+} from './bench/limiter-restore';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
 import {
@@ -674,11 +677,13 @@ function limiterRestoreDeps(): LimiterRestoreDeps {
       return existsSync(p) ? p : null;
     },
     storePath: measuredStorePath,
-    run: (bin, args) => new Promise((res) => {
-      const child = spawn(bin, args, { stdio: 'ignore' });
-      child.on('exit', (code) => res({ code }));
-      child.on('error', () => res({ code: null }));
-    }),
+    // Bounded (bench/limiter-restore.ts, runWithTimeout): the check/start IPC handlers await the
+    // launch-time restore before touching the benchmark service, so a wedged `rigbench limiters
+    // restore` must not be able to hang Press Play for the rest of the app's life.
+    run: (bin, args) => runWithTimeout(
+      () => spawn(bin, args, { stdio: 'ignore' }) as unknown as ChildLike,
+      LIMITER_RESTORE_TIMEOUT_MS,
+    ),
     log: (m) => console.warn(m),
   };
 }
@@ -1397,7 +1402,9 @@ else {
     // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
     // put them back before anything else benchmark-related. See bench/limiter-restore.ts. It skips
     // itself while a detached run is still alive, and check/start await it so an early Press Play
-    // can't race it. Never rejects.
+    // can't race it. Never rejects, and never hangs those handlers forever either: the
+    // `rigbench limiters restore` child is bounded by LIMITER_RESTORE_TIMEOUT_MS (limiterRestoreDeps'
+    // `run`), so a wedged restore reads as a failed one and check/start proceed regardless.
     const limiterRestoreDone = restoreLeftoverLimiters(limiterRestoreDeps());
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {

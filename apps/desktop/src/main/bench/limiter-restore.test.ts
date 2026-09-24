@@ -1,6 +1,19 @@
-import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import type { BenchmarkOutcome } from '../../shared/bench-types';
-import { restoreAfterRun, restoreLeftoverLimiters, withLimiterRestore, type LimiterRestoreDeps } from './limiter-restore';
+import {
+  restoreAfterRun, restoreLeftoverLimiters, runWithTimeout, withLimiterRestore,
+  type ChildLike, type LimiterRestoreDeps,
+} from './limiter-restore';
+
+/** A fake child: an EventEmitter (so `.on('exit'|'error', cb)` behaves like a real ChildProcess,
+ *  and tests can `emit(...)` to drive it) plus a `kill` spy, matching the minimal ChildLike surface
+ *  runWithTimeout needs. */
+type FakeChild = EventEmitter & ChildLike & { kill: ReturnType<typeof vi.fn> };
+function fakeChild(): FakeChild {
+  const emitter = new EventEmitter();
+  return Object.assign(emitter, { kill: vi.fn() }) as FakeChild;
+}
 
 const deps = (over: Partial<LimiterRestoreDeps> = {}): LimiterRestoreDeps => ({
   journalPath: '/bench/limiters-journal.json',
@@ -46,6 +59,52 @@ describe('restoreLeftoverLimiters', () => {
     const d = deps({ runInProgress: async () => { throw new Error('boom'); } });
     expect(await restoreLeftoverLimiters(d)).toBe('run-in-progress');
     expect(d.run).not.toHaveBeenCalled();
+  });
+  it('logs "timed out" (not "exited null") when the run deps report a timeout', async () => {
+    const d = deps({ run: vi.fn(async () => ({ code: null, timedOut: true })) });
+    expect(await restoreLeftoverLimiters(d)).toBe('failed');
+    expect(d.log).toHaveBeenCalledWith(expect.stringContaining('timed out'));
+  });
+});
+
+describe('runWithTimeout', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('resolves with the exit code when the child exits before the timeout, and does not kill it', async () => {
+    const child = fakeChild();
+    const promise = runWithTimeout(() => child, 30_000);
+    child.emit('exit', 0, null);
+    await expect(promise).resolves.toEqual({ code: 0, timedOut: false });
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it('kills the child with SIGKILL and resolves timed out when it never exits', async () => {
+    const child = fakeChild();
+    const promise = runWithTimeout(() => child, 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(promise).resolves.toEqual({ code: null, timedOut: true });
+    expect(child.kill).toHaveBeenCalledWith('SIGKILL');
+  });
+
+  it('resolves { code: null, timedOut: false } on an error event, and does not kill the child', async () => {
+    const child = fakeChild();
+    const promise = runWithTimeout(() => child, 30_000);
+    child.emit('error', new Error('ENOENT'));
+    await expect(promise).resolves.toEqual({ code: null, timedOut: false });
+    expect(child.kill).not.toHaveBeenCalled();
+  });
+
+  it('never resolves twice: an exit that arrives after the timeout fired is ignored', async () => {
+    const child = fakeChild();
+    const promise = runWithTimeout(() => child, 30_000);
+    await vi.advanceTimersByTimeAsync(30_000);
+    child.emit('exit', 0, null);
+    await expect(promise).resolves.toEqual({ code: null, timedOut: true });
   });
 });
 
