@@ -333,8 +333,18 @@ func TestAlienIsolationRealFixtureMetrics(t *testing.T) {
 	if !closeTo(m.FPSAvg, 60.0, 0.5) {
 		t.Errorf("FPSAvg = %v, want ~60.0 (matches the fixture's own Summary Average FPS)", m.FPSAvg)
 	}
-	t.Logf("real fixture: frames=%d duration_ms=%.4f fps_avg=%.4f (60fps-capped scenes; cross-checked against the CSV's own Summary row)",
-		len(tr.Frames), m.DurationMs, m.FPSAvg)
+	// The real fixture is 60Hz-capped (all 5 scenes at 16.67ms average) - verify
+	// the real data path (parser → Compute → detectAggregateCap) correctly detects it.
+	if m.FrameCapHz == nil {
+		t.Error("FrameCapHz = nil, want non-nil for this 60Hz-capped aggregate fixture")
+	} else if math.Abs(*m.FrameCapHz-59.99) > 0.05 {
+		t.Errorf("FrameCapHz = %v, want ~59.99 (within 0.05)", *m.FrameCapHz)
+	}
+	if m.FrameCapFraction != 1 {
+		t.Errorf("FrameCapFraction = %v, want 1 (all 5 scenes at the cap)", m.FrameCapFraction)
+	}
+	t.Logf("real fixture: frames=%d duration_ms=%.4f fps_avg=%.4f frame_cap_hz=%v fraction=%.1f (60fps-capped scenes; cross-checked against the CSV's own Summary row)",
+		len(tr.Frames), m.DurationMs, m.FPSAvg, m.FrameCapHz, m.FrameCapFraction)
 }
 
 // TestSourceTimedemoMetrics runs Compute over a parsed Source-engine timedemo
