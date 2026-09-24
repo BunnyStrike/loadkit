@@ -285,6 +285,12 @@ flags:
 		return 1
 	}
 
+	// --uncap is applied only on the standalone path (liftLimiters writes the trigger-file
+	// overrides and dxvk.conf there). Say so rather than silently measuring a capped run.
+	if *uncap && !recipe.IsStandalone() {
+		fmt.Fprintln(os.Stderr, "rigbench gamerun: --uncap is only supported for standalone_benchmark recipes; running with limiters in place")
+	}
+
 	// The ladder is a settings sweep the menu-nav + standalone paths run; the
 	// fixed_route path takes settings as a claim (--settings), not a written
 	// file, so it needs no ladder.
@@ -513,6 +519,24 @@ func finishFromSummary(sw *gamerun.StatusWriter, sum gamerun.Summary) {
 	_ = sw.Finish(len(sum.Failures) == 0, strings.Join(sum.Failures, "; "))
 }
 
+// terminateCleanup is the signal-path cleanup for an uncapped run: it puts the limiters back
+// BEFORE stopping the game. DXVK reads dxvk.conf only at game start, so the order costs nothing,
+// while StopGame can block for 30s+ and a service manager's SIGKILL escalation would otherwise
+// skip the restore entirely.
+func terminateCleanup(restoreLim, stopGame func()) func() {
+	return func() {
+		restoreLim()
+		stopGame()
+	}
+}
+
+// finishStandalone restores the limiters (idempotent) and then writes the terminal verdict, so
+// the restore events are in the file before a reader sees it go terminal.
+func finishStandalone(sw *gamerun.StatusWriter, sum gamerun.Summary, restoreLim func()) {
+	restoreLim()
+	finishFromSummary(sw, sum)
+}
+
 // emitBundleEvents records one imported+sealed pass, carrying the sealed
 // bundle's own identity rather than a description of where the loop was.
 //
@@ -621,10 +645,9 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 	// made every later run a no-op relaunch against a game already running.
 	// Registered here, after lifted/restoreLim exist, so a signal during the
 	// run also puts the limiters back.
-	stopSignals := gamerun.OnTerminate(sw, func() {
+	stopSignals := gamerun.OnTerminate(sw, terminateCleanup(restoreLim, func() {
 		_ = steam.StopGame(recipe.AppID, plat.ProcessName)
-		restoreLim()
-	})
+	}))
 	defer stopSignals()
 
 	onPass := func(rungIdx, passNum int, resultFile string) error {
@@ -714,8 +737,9 @@ func runStandaloneGamerun(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform
 		return 1
 	}
 	// The executor loop itself completed without error; the verdict still comes
-	// from sum.Failures (see finishFromSummary).
-	finishFromSummary(sw, sum)
+	// from sum.Failures (see finishFromSummary). The limiters go back first so their
+	// events land before the terminal write; the defer above stays as a backstop.
+	finishStandalone(sw, sum, restoreLim)
 
 	fmt.Printf("gamerun(standalone): %s - %d rung(s), %d pass(es) imported\n", recipe.ID, sum.Rungs, sum.Passes)
 	for _, f := range sum.Failures {

@@ -564,3 +564,72 @@ func TestBuildModalSignatures(t *testing.T) {
 		t.Errorf("fields not copied through: %+v", sig)
 	}
 }
+
+// A leftover journal whose restore cannot complete must stop the run before anything else: exit 1
+// and a terminal ok:false status file, never a run stacked on overrides that can't be put back.
+func TestRunGamerunRefusesWhenALeftoverJournalCannotBeRestored(t *testing.T) {
+	dir := t.TempDir()
+	store := filepath.Join(dir, "index.sqlite")
+	target := filepath.Join(dir, "dxvk.conf")
+	if err := os.MkdirAll(target, 0o755); err != nil { // a directory: reading/writing it as a file fails
+		t.Fatal(err)
+	}
+	journal := fmt.Sprintf(`{"run_id":"crashed","entries":[{"path":%q,"written_sha256":"00"}]}`, target)
+	if err := os.WriteFile(filepath.Join(dir, "limiters-journal.json"), []byte(journal), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(dir, "status.json")
+	code := runGamerun([]string{
+		"--game", "anything",
+		"--store", store,
+		"--device", "test-device",
+		"--platform", "test-platform",
+		"--status-file", statusPath,
+	})
+	if code != 1 {
+		t.Fatalf("runGamerun() = %d, want 1", code)
+	}
+	s := readStatusFile(t, statusPath)
+	if !s.Terminal || s.OK {
+		t.Fatalf("want terminal ok:false, got %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "limiters-journal.json")); err != nil {
+		t.Fatal("the journal must be kept for a later retry")
+	}
+}
+
+// --uncap only does anything for standalone_benchmark recipes; for any other kind rigbench says so
+// once on stderr and runs with the limiters in place.
+func TestRunGamerunWarnsThatUncapIsStandaloneOnly(t *testing.T) {
+	orig := runFixedRouteGamerunFn
+	defer func() { runFixedRouteGamerunFn = orig }()
+	runFixedRouteGamerunFn = func(gamerecipe.GameRecipe, gamerecipe.Platform, fixedRouteCmdOpts) int { return 0 }
+
+	dir := t.TempDir()
+	recipeDir := filepath.Join(dir, "recipes")
+	if err := os.MkdirAll(recipeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	recipeYAML := fmt.Sprintf("id: testfixedroutegame\nappid: \"999999\"\nkind: fixed_route\nlimiters:\n  game_settings:\n    VSync: \"0\"\nplatforms:\n  %s:\n    route: some-route\n", runtime.GOOS)
+	if err := os.WriteFile(filepath.Join(recipeDir, "testfixedroutegame.yaml"), []byte(recipeYAML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var code int
+	_, stderr := captureOutput(t, func() {
+		code = runGamerun([]string{
+			"--game", "testfixedroutegame",
+			"--recipes", recipeDir,
+			"--store", filepath.Join(dir, "index.sqlite"),
+			"--device", "test-device",
+			"--platform", "test-platform",
+			"--uncap",
+		})
+	})
+	if code != 0 {
+		t.Fatalf("runGamerun() = %d, want 0 (the run continues)", code)
+	}
+	want := "rigbench gamerun: --uncap is only supported for standalone_benchmark recipes; running with limiters in place"
+	if strings.Count(stderr, want) != 1 {
+		t.Fatalf("want the warning once on stderr, got %q", stderr)
+	}
+}

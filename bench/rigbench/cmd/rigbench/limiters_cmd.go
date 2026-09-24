@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"sync"
 
 	"github.com/bunnystrike/rigbench/internal/gamerecipe"
 	"github.com/bunnystrike/rigbench/internal/gamerun"
@@ -50,21 +51,25 @@ func liftLimiters(recipe gamerecipe.GameRecipe, plat gamerecipe.Platform, instal
 	}
 	if len(overrides) > 0 {
 		if err := limiters.Apply(journal, runID, overrides); err != nil {
+			// The journal may already be on disk (a later override write failed): resolve it now so
+			// nothing is left half-applied for the next run to trip over.
+			if rerr := restoreLimiters(journal, sw); rerr != nil {
+				fmt.Fprintln(os.Stderr, "rigbench: WARNING -", rerr)
+			}
 			return liftedLimiters{}, func() {}, err
 		}
 	}
 	for _, l := range got.Labels {
 		sw.Emit("limiter_lifted", l)
 	}
-	done := false
+	// The signal handler and the normal exit path can both call restore, from different goroutines.
+	var once sync.Once
 	restore := func() {
-		if done {
-			return
-		}
-		done = true
-		if err := restoreLimiters(journal, sw); err != nil {
-			fmt.Fprintln(os.Stderr, "rigbench: WARNING -", err)
-		}
+		once.Do(func() {
+			if err := restoreLimiters(journal, sw); err != nil {
+				fmt.Fprintln(os.Stderr, "rigbench: WARNING -", err)
+			}
+		})
 	}
 	return got, restore, nil
 }
@@ -94,16 +99,30 @@ func restoreLimiters(journalPath string, sw *gamerun.StatusWriter) error {
 	return nil
 }
 
-// runLimiters implements `rigbench limiters restore --store <path>`.
+// runLimiters implements `rigbench limiters restore [--discard] --store <path>`.
 func runLimiters(args []string) int {
 	if len(args) == 0 || args[0] != "restore" {
-		fmt.Fprintln(os.Stderr, "usage: rigbench limiters restore --store <index.sqlite path>")
+		fmt.Fprintln(os.Stderr, "usage: rigbench limiters restore [--discard] --store <index.sqlite path>")
 		return 2
 	}
 	fs := flag.NewFlagSet("limiters restore", flag.ContinueOnError)
 	store := fs.String("store", "index.sqlite", "the store whose limiter journal to restore")
+	discard := fs.Bool("discard", false, "delete the journal WITHOUT restoring anything (for a journal that can't be read; check the game folder by hand first)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
+	}
+	if *discard {
+		journal := limiters.JournalPath(*store)
+		listed, err := limiters.Discard(journal)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "rigbench limiters restore:", err)
+			return 1
+		}
+		fmt.Printf("rigbench limiters restore: removed %s without restoring anything\n", journal)
+		for _, p := range listed {
+			fmt.Printf("  it listed %s - check it by hand\n", p)
+		}
+		return 0
 	}
 	if err := restoreLimiters(limiters.JournalPath(*store), nil); err != nil {
 		if errors.Is(err, os.ErrNotExist) {

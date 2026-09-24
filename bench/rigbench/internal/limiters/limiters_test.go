@@ -143,3 +143,99 @@ func TestJournalPathSitsNextToTheStore(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// A file that is gone when its original was also absent is already in the goal state: that is
+// "restored", not "skipped" (skipped means "the player changed it; left as is").
+func TestRestoreOfAMissingFileWhoseOriginalWasAbsentIsRestored(t *testing.T) {
+	dir := t.TempDir()
+	j := filepath.Join(dir, "limiters-journal.json")
+	p := filepath.Join(dir, "dxvk.conf")
+	if err := Apply(j, "run-1", []Override{{Label: "l", Path: p, Content: []byte("override")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	out, err := Restore(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Status != "restored" {
+		t.Fatalf("want restored, got %+v", out)
+	}
+	if _, err := os.Stat(j); !os.IsNotExist(err) {
+		t.Fatal("journal not cleared")
+	}
+}
+
+// A restore whose write fails reports "failed" and KEEPS the journal, so a later restore can retry.
+func TestRestoreWhoseWriteFailsKeepsTheJournal(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	dir := t.TempDir()
+	j := filepath.Join(dir, "limiters-journal.json")
+	p := filepath.Join(dir, "dxvk.conf")
+	write(t, p, "original")
+	if err := Apply(j, "run-1", []Override{{Label: "l", Path: p, Content: []byte("override")}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p, 0o644) })
+	out, err := Restore(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out) != 1 || out[0].Status != "failed" || out[0].Err == "" {
+		t.Fatalf("want one failed outcome with an error, got %+v", out)
+	}
+	if _, err := os.Stat(j); err != nil {
+		t.Fatalf("journal must be kept after a failed restore: %v", err)
+	}
+	if read(t, p) != "override" {
+		t.Fatalf("unexpected content %q", read(t, p))
+	}
+}
+
+// An unreadable journal can't be restored from; the error must name it and say how to recover.
+func TestRestoreOfACorruptJournalNamesItAndHowToRecover(t *testing.T) {
+	dir := t.TempDir()
+	j := filepath.Join(dir, "limiters-journal.json")
+	write(t, j, "{not json")
+	_, err := Restore(j)
+	if err == nil {
+		t.Fatal("want an error for a corrupt journal")
+	}
+	for _, want := range []string{j, "--discard"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q does not mention %q", err, want)
+		}
+	}
+	if _, serr := os.Stat(j); serr != nil {
+		t.Fatal("a corrupt journal must be kept until discarded by hand")
+	}
+}
+
+func TestDiscardRemovesTheJournalWithoutRestoring(t *testing.T) {
+	dir := t.TempDir()
+	j := filepath.Join(dir, "limiters-journal.json")
+	p := filepath.Join(dir, "dxvk.conf")
+	if err := Apply(j, "run-1", []Override{{Label: "l", Path: p, Content: []byte("override")}}); err != nil {
+		t.Fatal(err)
+	}
+	listed, err := Discard(j)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0] != p {
+		t.Fatalf("want the journal's one path listed, got %v", listed)
+	}
+	if _, err := os.Stat(j); !os.IsNotExist(err) {
+		t.Fatal("journal not removed")
+	}
+	if read(t, p) != "override" {
+		t.Fatal("discard must not restore")
+	}
+}
