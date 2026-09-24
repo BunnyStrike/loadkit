@@ -1,6 +1,7 @@
 import type { BenchmarkCheckResult, BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
 import { preflight, type PreflightContext, type PreflightResult } from './preflight';
+import { planLimiters } from './recipe-limiters';
 import { findTargetForSlug } from './targets';
 // Type-only: a `type` import erases entirely at compile time, so this does NOT pull run.ts's
 // actual logic (or Electron) into this module's runtime/tests — only its shape. Importing the
@@ -434,6 +435,7 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
         unverified: g.unverified,
         session: g.target.requiresSession,
         buildChecked: Boolean(g.target.verifiedBuildId),
+        limiters: planLimiters(g.target.recipeBody, { os: g.baseCtx.os, session: g.baseCtx.session }),
       };
     },
 

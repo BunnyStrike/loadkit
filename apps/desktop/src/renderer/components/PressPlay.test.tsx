@@ -12,7 +12,7 @@ init({ debug: false, visualDebug: false });
 const win = window as unknown as { loadkit?: unknown };
 afterEach(() => { delete win.loadkit; });
 
-const READY: BenchmarkCheckResult = { status: 'ready', unverified: false, session: 'game', buildChecked: true };
+const READY: BenchmarkCheckResult = { status: 'ready', unverified: false, session: 'game', buildChecked: true, limiters: { lift: [], cannot: [] } };
 const RESULT: RigResult = {
   passes: 3, fpsAvg: 74, fps1Low: 58, frametimeP50Ms: 13.5, frameCapHz: null,
   settings: { preset: 'High', resolution: '1280x800' }, measuredAt: '2026-09-22T21:17:00Z',

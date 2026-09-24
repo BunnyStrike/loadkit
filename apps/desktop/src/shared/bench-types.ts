@@ -186,6 +186,12 @@ export type BenchmarkStartResult =
   | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
   | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };
 
+/** What an uncapped run will lift, and what it can't (Press Play's confirm sheet). */
+export interface LimiterPlan {
+  lift: { layer: 'game' | 'proton'; label: string }[];
+  cannot: { layer: 'game' | 'proton'; reason: string }[];
+}
+
 /** window.loadkit.benchmark.check()'s result: start()'s own gate, run without starting anything,
  *  so Press Play's confirm sheet can show what was checked before the player commits. Every
  *  refusal start() can give before it touches the runner is given here too, with the same reason
@@ -205,6 +211,8 @@ export type BenchmarkCheckResult =
       session: 'game' | 'desktop' | 'any';
       /** Whether the target names a verified build at all (so there was a build to check). */
       buildChecked: boolean;
+      /** What an uncapped run would lift on this machine right now — see LimiterPlan. */
+      limiters: LimiterPlan;
     };
 
 /** A finished Press Play run, waiting for the window LoadKit recreated after it. A measured run

@@ -762,7 +762,13 @@ describe('createBenchmarkService > start > the run-time resolution ladder', () =
 describe('createBenchmarkService > check', () => {
   it('is ready when every gate passes, and says what it checked', async () => {
     const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
-    expect(await svc.check('alien-isolation')).toEqual({ status: 'ready', unverified: false, session: 'game', buildChecked: true });
+    expect(await svc.check('alien-isolation')).toEqual({
+      status: 'ready',
+      unverified: false,
+      session: 'game',
+      buildChecked: true,
+      limiters: { lift: [], cannot: [{ layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' }] },
+    });
   });
 
   it('never downloads the runner, runs doctor or starts a run', async () => {
@@ -796,6 +802,13 @@ describe('createBenchmarkService > check', () => {
     expect(await createBenchmarkService(baseDeps({ reattach: async () => ({ status: 'in-progress' }) })).check('alien-isolation')).toEqual({ status: 'in-progress' });
     expect(await createBenchmarkService(baseDeps()).check('balatro')).toEqual({ status: 'no-target' });
     expect(await createBenchmarkService(baseDeps({ checkPermitted: () => false })).check('alien-isolation')).toEqual({ status: 'not-permitted' });
+  });
+
+  it('carries the limiter plan when ready', async () => {
+    const recipeBody = 'limiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) }));
+    const r = await svc.check('alien-isolation');
+    expect(r.status === 'ready' && r.limiters.lift.map((l) => l.layer)).toEqual(['game', 'proton']);
   });
 });
 
