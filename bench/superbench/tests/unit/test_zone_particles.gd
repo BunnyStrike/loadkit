@@ -1,7 +1,7 @@
 extends RefCounted
 
 const Zone := preload("res://scenes/flythrough/zones/zone_particles.gd")
-const MIN_ASSERTIONS := 5
+const MIN_ASSERTIONS := 6
 
 func run(t) -> void:
 	var root: Window = (Engine.get_main_loop() as SceneTree).root
@@ -18,9 +18,17 @@ func run(t) -> void:
 		if c is GPUParticles3D:
 			c.emitting = false
 	z.activated()
+	z.set_time(1000.0)
+	var running := 0
+	for c in z.get_children():
+		if c is GPUParticles3D and c.emitting:
+			running += 1
+	t.eq(running, 1, "restarts are staggered: one emitter per frame")
+	for f in Zone.EMITTERS - 1:
+		z.set_time(1000.0 + float(f + 1))
 	var emitting := true
 	for c in z.get_children():
 		if c is GPUParticles3D:
 			emitting = emitting and c.emitting
-	t.ok(emitting, "activated() leaves every emitter running")
+	t.ok(emitting, "after EMITTERS frames every emitter is running")
 	z.free()

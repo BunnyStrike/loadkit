@@ -322,7 +322,8 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	case "superbench":
 		var run capture.SuperbenchRun
 		run, err = capture.ParseSuperbench(bytes.NewReader(raw))
-		tr, sb = run.Trace, &run
+		// The headline is zone frames only; zones use the full run (sb) below.
+		tr, sb = run.HeadlineTrace(), &run
 		adapterName = "a superbench result file"
 	case "mangohud", "":
 		tr, err = capture.NewMangoHud().Parse(bytes.NewReader(raw))

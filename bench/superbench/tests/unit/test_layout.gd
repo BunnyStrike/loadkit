@@ -14,9 +14,9 @@ func run(t) -> void:
 	t.almost_eq(Layout.lap_ms(), 76500.0, 0.001, "lap = lead-in + 6 x (zone + transition)")
 	t.eq(Timeline.validate(z, Layout.lap_ms()), "", "zones valid for the lap")
 
-	t.begin("layout: active zone switches at transition midpoints")
+	t.begin("layout: active zone switches at the START of each transition")
 	t.eq(Layout.active_index(0.0), 0, "lead-in shows zone 0")
-	t.eq([Layout.active_index(13249.0), Layout.active_index(13251.0)], [0, 1], "switch at 14000 - 750")
+	t.eq([Layout.active_index(12499.0), Layout.active_index(12500.0)], [0, 1], "switch at 14000 - 1500, the moment zone 0 ends")
 	t.eq(Layout.active_index(Layout.lap_ms()), 5, "tail shows the last zone")
 
 	t.begin("layout: isolation + script order")
