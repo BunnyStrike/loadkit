@@ -45,6 +45,7 @@ import {
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
+import { armSteamInputReleaseWatcher } from './steam/input-release-watcher';
 import { armExitWatchdog } from './exit-watchdog';
 import { spawnExitKiller } from './exit-killer';
 import { resolveOwnExe } from './steam/self';
@@ -1569,7 +1570,8 @@ else {
     });
     // Steam Input release (see src/main/steam/force-input.ts): give input control back to
     // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
-    // no-op off a real Steam-launched-us session).
+    // no-op off a real Steam-launched-us session). The fast path only: a death that skips
+    // before-quit is covered by the external release watcher armed below.
     app.on('before-quit', () => {
       if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
     });
@@ -1656,6 +1658,15 @@ else {
       try { appendFileSync(updateDebugLogPath, `${line}\n`); } catch { /* logging must never break a quit */ }
       console.warn(msg);
     };
+    // Steam Input release that does NOT depend on a graceful exit (see
+    // src/main/steam/input-release-watcher.ts): a watcher outside this process fires
+    // forceinputappid/0 once our pid is gone. Without it, a Loadkit that died without reaching
+    // before-quit (SIGBUS, 2026-09-24) left Steam pinned to our dead app id and the pad dead in
+    // Steam's own UI until a reboot. Same gate as the force itself.
+    if (steamForceInputPlanValue) {
+      const armed = armSteamInputReleaseWatcher({ log: updateLog });
+      updateLog(`[loadkit] steam input release watcher armed: ${String(armed)}`);
+    }
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
     // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
     // Machine the main process sits in Chromium's shutdown indefinitely after a quit (the evdev
