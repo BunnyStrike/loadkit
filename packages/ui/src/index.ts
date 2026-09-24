@@ -2,6 +2,7 @@ export {
   RigReadoutCard,
   VerdictChip,
   verdictFor,
+  CAPPED,
   formatFps,
   shortHash,
   AUTHORITATIVE_PASSES,

@@ -1,7 +1,9 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { CAPPED as CAPPED_FROM_INDEX } from "./index";
 import { RigReadoutCard, formatFps, shortHash, verdictFor, type ReadoutMeasurement } from "./readout";
 
+const CAPPED = CAPPED_FROM_INDEX;
 const M: ReadoutMeasurement = {
   fpsAvg: 74.2, fps1Low: 58.4, frametimeP50Ms: 13.46, frameCapHz: null, passes: 3,
   settings: "High · 2560×1440 · FSR Quality", date: "Sep 18, 2026", provenance: "Sealed rigbench run",
@@ -66,6 +68,17 @@ describe("RigReadoutCard", () => {
     expect(out).not.toContain("Playable");
     expect(text(out)).toContain("at least");
     expect(out).toContain("Capped at 60 Hz: this measures the display, not the rig.");
+  });
+
+  it("describes a capped result's bar as at least N, never an average", () => {
+    const out = html({ fpsAvg: 59.99, frameCapHz: 59.99 });
+    expect(out).toContain('aria-label="at least 60 fps (capped) on a scale to 144"');
+    expect(out).not.toContain("fps average");
+    expect(html()).toContain('aria-label="74 fps average on a scale to 144"');
+  });
+
+  it("exports the neutral Capped verdict for other surfaces to reuse", () => {
+    expect(CAPPED).toEqual({ label: "Capped", tone: "capped" });
   });
 
   it("links to the source when given one", () => {

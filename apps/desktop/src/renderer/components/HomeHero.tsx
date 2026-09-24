@@ -1,6 +1,6 @@
 import { useAtomValue } from 'jotai';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
-import { RigReadoutCard, VerdictChip, formatFps, verdictFor } from '@novalite/rig-ui';
+import { CAPPED, RigReadoutCard, VerdictChip, formatFps, verdictFor } from '@novalite/rig-ui';
 import { toReadoutState } from './RigReadout';
 import { MotionArt } from './MotionArt';
 import { heroArtKind } from './GameHero';
@@ -65,7 +65,12 @@ export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: R
             <div className="truncate font-mono text-[0.68em] uppercase tracking-[0.16em] text-fg-2">{eyebrow}</div>
             <h1 className="mt-1 truncate font-display text-[1.6em] font-bold leading-tight text-fg">{installed.name}</h1>
           </div>
-          {measured ? <VerdictChip verdict={{ ...verdictFor(measured.fpsAvg), label: `${formatFps(measured.fpsAvg)} fps` }} /> : null}
+          {measured ? (
+            // A capped result measures the display: rig-ui's neutral Capped tone and a floor, as on the card.
+            <VerdictChip verdict={measured.frameCapHz != null
+              ? { ...CAPPED, label: `at least ${formatFps(measured.fpsAvg)} fps` }
+              : { ...verdictFor(measured.fpsAvg), label: `${formatFps(measured.fpsAvg)} fps` }} />
+          ) : null}
           <ResumeButton onPress={resume} large={false} />
         </div>
       ) : (

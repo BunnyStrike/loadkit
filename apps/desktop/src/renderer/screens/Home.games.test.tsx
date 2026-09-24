@@ -125,6 +125,23 @@ describe('Home, games first', () => {
     expect(within(shelf).queryByText(/Untested/)).toBeNull();
   });
 
+  // A capped result measures the display, not the rig: no Great/Playable/Rough colour, and the
+  // number reads as a floor, the same as the readout card.
+  it('shows a capped result on a tile as at least N with the neutral dot', async () => {
+    mockBridge({
+      results: {
+        balatro: { status: 'ok', result: { passes: 3, fpsAvg: 59.9, fps1Low: 58, frametimeP50Ms: 16.7, frameCapHz: 60, settings: {}, measuredAt: '2026-09-18T10:00:00Z', runId: 'r', bundleHash: 'h', rejected: 0 } },
+      },
+    });
+    renderHome();
+    const shelf = (await screen.findByRole('heading', { name: 'Recently played' })).closest('section')!;
+    const pill = await within(shelf).findByTitle('at least 60 fps on this rig (capped at the display)');
+    expect(pill.textContent).toBe('≥60');
+    const dot = pill.querySelector('span')!;
+    expect(dot.className).toContain('bg-muted');
+    expect(dot.className).not.toMatch(/bg-(great|playable|rough)/);
+  });
+
   it('has no banner and focuses the first shelf when nothing has been played yet', async () => {
     mockBridge({ recents: [] });
     renderHome();
@@ -148,5 +165,34 @@ describe('Home, games first', () => {
     const hero = await screen.findByTestId('home-hero');
     expect(hero.getAttribute('style') ?? '').not.toContain('height');
     expect(within(hero).getByRole('button', { name: /Resume/ })).toBeInTheDocument();
+  });
+
+  it('shows a capped result in the slim bar as at least N fps with the neutral Capped chip', async () => {
+    mockBridge({
+      results: {
+        'hades-ii': { status: 'ok', result: { passes: 3, fpsAvg: 59.9, fps1Low: 58, frametimeP50Ms: 16.7, frameCapHz: 60, settings: {}, measuredAt: '2026-09-18T10:00:00Z', runId: 'r', bundleHash: 'h', rejected: 0 } },
+      },
+    });
+    const store = createStore();
+    store.set(manualModeAtom, 'handheld');
+    renderHome({}, store);
+    const hero = await screen.findByTestId('home-hero');
+    const chip = await within(hero).findByTestId('rig-verdict');
+    expect(chip.textContent).toBe('at least 60 fps');
+    expect(chip.className).toContain('bg-rig-track'); // rig-ui's neutral capped tone
+    expect(chip.className).not.toMatch(/great|playable|rough/);
+  });
+
+  it('keeps the verdict colour and plain N fps in the slim bar for an uncapped result', async () => {
+    mockBridge({
+      results: {
+        'hades-ii': { status: 'ok', result: { passes: 3, fpsAvg: 144, fps1Low: 120, frametimeP50Ms: 6.9, frameCapHz: null, settings: {}, measuredAt: '2026-09-18T10:00:00Z', runId: 'r', bundleHash: 'h', rejected: 0 } },
+      },
+    });
+    const store = createStore();
+    store.set(manualModeAtom, 'handheld');
+    renderHome({}, store);
+    const chip = await within(await screen.findByTestId('home-hero')).findByTestId('rig-verdict');
+    expect(chip.textContent).toBe('144 fps');
   });
 });

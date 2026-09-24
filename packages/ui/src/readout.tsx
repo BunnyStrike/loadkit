@@ -155,7 +155,7 @@ function Measured({ m, title, level, fmt, compact }: { m: ReadoutMeasurement; ti
       </div>
       {compact ? null : <div>
         <div className="relative h-2 rounded-full bg-rig-track" role="img"
-          aria-label={`${fmt(m.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
+          aria-label={capped ? `at least ${fmt(m.fpsAvg)} fps (capped) on a scale to ${SCALE_FPS}` : `${fmt(m.fpsAvg)} fps average on a scale to ${SCALE_FPS}`}>
           <div className={`absolute inset-y-0 left-0 rounded-full ${TONE[verdict.tone].bar}`}
             style={{ width: `${Math.min(m.fpsAvg / SCALE_FPS, 1) * 100}%` }} />
           {m.fps1Low !== null ? (

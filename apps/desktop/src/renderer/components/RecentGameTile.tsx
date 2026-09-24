@@ -17,11 +17,14 @@ function FpsPill({ gameSlug }: { gameSlug: string | undefined }) {
   const res = useRigResults(gameSlug);
   if (res?.status !== 'ok') return null;
   const fps = formatFps(res.result.fpsAvg);
+  // A capped result measures the display, not the rig: a floor ("≥N") with the neutral dot, never a
+  // Great/Playable/Rough colour, matching the readout card's "at least N" and Capped chip.
+  const capped = res.result.frameCapHz != null;
   return (
-    <span title={`${fps} fps average on this rig`}
+    <span title={capped ? `at least ${fps} fps on this rig (capped at the display)` : `${fps} fps average on this rig`}
       className="inline-flex items-center gap-1.5 rounded-full bg-[rgba(6,7,9,0.72)] px-2 py-0.5 font-mono text-[0.68em] text-fg backdrop-blur-xs">
-      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${DOT[verdictFor(res.result.fpsAvg).tone]}`} />
-      {fps}
+      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${DOT[capped ? 'capped' : verdictFor(res.result.fpsAvg).tone]}`} />
+      {capped ? `≥${fps}` : fps}
     </span>
   );
 }
