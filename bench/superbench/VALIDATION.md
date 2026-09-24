@@ -811,8 +811,10 @@ zone's content or the build.
 ### 3. Zones do what they claim
 
 **Device:** SteamOS 3.8.27, Desktop Mode (KDE Plasma, X11, `kwin_x11`). Build `c200703`
-(deployed by Task 3/4; not re-exported for this task). GPU share figures below come from
-Step 1's table under Section 4 (same runs; not re-measured separately).
+(deployed by Task 3/4; not re-exported for this task). GPU share figures below are read
+straight from the zone table in "4. Scaling + no frame cap" → Step 1 below (same runs; not
+re-measured separately; see that section's per-file `build_id` check for build identity of
+those runs).
 
 From Step 1's table (`2560x1440`, build `c200703`), GPU share (mean `gpu_ms` / mean
 `frametime_ms`) at `low` and `high`:
@@ -874,6 +876,23 @@ Exit 0, no `FAIL:` lines. Every zone clears the 10 fps floor at `low` (worst: `p
 64.9 fps). Every zone's fps falls monotonically low → medium → high → ultra, within the
 script's 3 % tolerance (no zone got more than 3 % faster moving to a higher preset).
 
+`zone_profile.py`'s header line only reflects the *first* input file's `build_id`
+(`superbench/tools/zone_profile.py`'s `load()` — `runs[0][0]["build_id"]`), so — per the
+precedent set in Tasks 5 and 7 — each file's meta line was checked independently, not just
+via that header, including the two files reused from earlier tasks and the one generated
+fresh here:
+```
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/hitch-low/superbench_*.csv
+"build_id":"c200703"
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/medium/superbench_*.csv
+"build_id":"c200703"
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/repro-1/superbench_*.csv
+"build_id":"c200703"
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/hitch-ultra/superbench_*.csv
+"build_id":"c200703"
+```
+All four confirmed `c200703`.
+
 #### Step 2: resolutions at `high` (Desktop Mode)
 
 ```
@@ -902,6 +921,19 @@ EXIT=0
 
 Exit 0, no `FAIL:` lines. Every zone's fps falls with pixel count (1080p → 1440p → 2160p);
 no zone got faster at a higher resolution.
+
+Per-file `build_id`, independently of `zone_profile.py`'s header (same reasoning as Step 1;
+`res-1080` and `res-2160` were both generated fresh in this task and had no independent
+confirmation before this fix round):
+```
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/res-1080/superbench_*.csv
+"build_id":"c200703"
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/repro-1/superbench_*.csv
+"build_id":"c200703"
+$ grep -o '"build_id":"[^"]*"' /tmp/sb-s4/res-2160/superbench_*.csv
+"build_id":"c200703"
+```
+All three confirmed `c200703`.
 
 #### Step 4: no frame cap, end to end through rigbench (also exercises S2's direct-exec path)
 
