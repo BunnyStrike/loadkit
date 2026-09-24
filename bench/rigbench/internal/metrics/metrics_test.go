@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"os"
 	"strings"
 	"testing"
@@ -245,8 +246,12 @@ func TestAggregateTraceSkipsDistributionFigures(t *testing.T) {
 	if m.StutterPct != 0 || m.LongestBadStreak != 0 || m.PacingMs != 0 {
 		t.Errorf("StutterPct/LongestBadStreak/PacingMs = %v/%v/%v, want 0/0/0", m.StutterPct, m.LongestBadStreak, m.PacingMs)
 	}
-	if m.FrameCapHz != nil {
-		t.Errorf("FrameCapHz = %v, want nil", *m.FrameCapHz)
+	// FrameCapHz IS set for aggregate traces when all scenes sit on one frame time (detectAggregateCap)
+	if m.FrameCapHz == nil || math.Abs(*m.FrameCapHz-60) > 0.1 {
+		t.Errorf("FrameCapHz = %v, want ~60 (steady 16.67ms aggregate is capped)", m.FrameCapHz)
+	}
+	if m.FrameCapFraction != 1 {
+		t.Errorf("FrameCapFraction = %v, want 1 (all scenes at the same frametime)", m.FrameCapFraction)
 	}
 	if m.MultiRegime || m.RegimeCount != 0 || m.RegimeModes != nil {
 		t.Errorf("MultiRegime/RegimeCount/RegimeModes = %v/%d/%v, want false/0/nil", m.MultiRegime, m.RegimeCount, m.RegimeModes)
@@ -416,5 +421,21 @@ func TestRealFixtures(t *testing.T) {
 				t.Errorf("FrameCount = %d, want %d (len(Frames)-CorruptFrames)", m.FrameCount, len(tr.Frames)-tr.CorruptFrames)
 			}
 		})
+	}
+}
+
+// TestComputeFlagsACappedAggregateRun tests that Compute calls
+// detectAggregateCap for aggregate traces and correctly flags a 60Hz-capped
+// aggregate run (per-scene averages all at 16.67ms).
+func TestComputeFlagsACappedAggregateRun(t *testing.T) {
+	tr := capture.Trace{Source: "alien-isolation", Aggregate: true}
+	var cum float64
+	for i := 0; i < 5; i++ {
+		cum += 16.67
+		tr.Frames = append(tr.Frames, capture.Frame{TimeMs: cum, FrametimeMs: 16.67})
+	}
+	m := Compute(tr)
+	if m.FrameCapHz == nil || math.Abs(*m.FrameCapHz-59.99) > 0.05 || m.FrameCapFraction != 1 {
+		t.Fatalf("aggregate run at 16.67 ms per scene not flagged: %+v", m)
 	}
 }
