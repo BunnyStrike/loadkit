@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectGameFolder } from '../game-storage';
 import { GOGDL_REVISION } from '../gog/preflight';
-import { openInstallJournal } from './journal';
+import { openInstallJournal, type InstallJob } from './journal';
 import { createManagedGogInstallService, createUnavailableManagedGogInstallService } from './service';
 import { NATIVE_RUNNER_RELEASE, UMU_RUNNER_RELEASE, RunnerRegistry } from '../runtime/registry';
 import { manifestDigest } from '../runtime/manifest';
@@ -280,4 +280,110 @@ it('installs verified native content through the real adapter and keeps spawn se
   expect(spawn).toHaveBeenCalledWith(job.launch!.executable, [], expect.objectContaining({ shell: false }));
   expect(f.journal.list()[0].launch?.confidence).toBe('not-launched');
   child.emit('exit', 0); await running.exited;
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function stoppedJob(f: Fixture, service = f.service) {
+  f.downloader.download.mockRejectedValueOnce(new Error('network dropped'));
+  await expect(service.start('123')).rejects.toThrow();
+  const job = f.journal.list()[0];
+  expect(job.state).toBe('failed');
+  return job;
+}
+function reconnectGog(f: Fixture, userId: string) {
+  f.local.getLibrary.mockResolvedValue({ available: true, connection: { userId, username: 'player', lastSyncedAt: null, status: 'ready' as const },
+    games: [{ appId: '123', name: 'Fixture Game' }], source: 'cache' as const });
+  f.local.acquireInstallLease.mockResolvedValue({ credentials: { accessToken: 'a', refreshToken: 'r', userId, expiresAt: Date.now() + 60_000 },
+    assertCurrent: () => {}, saveCredentials: async () => {}, release: f.release });
+}
+const markerOf = async (installDir: string) => JSON.parse(await readFile(join(installDir, '.loadkit-install.json'), 'utf8'));
+// The library folder now exists, so its storage anchor may tighten; the folder and drive must not move.
+const sameFolder = (identity: InstallJob['identity']) => ({ ...identity, storage: expect.objectContaining({ path: identity.storage.path, device: identity.storage.device }) });
+const samePin = (job: InstallJob) => expect.objectContaining({ installationId: job.id, releaseId: job.selection!.releaseId, manifestDigest: job.selection!.manifestDigest });
+
+it('re-plans a stopped job in place after GOG publishes a new build, keeping its id, folder and runner', async () => {
+  const f = await fixture(); const failed = await stoppedJob(f);
+  const build2 = { ...f.info, buildId: 'build-2' };
+  f.downloader.discover.mockResolvedValue(build2); f.downloader.info.mockResolvedValue(build2);
+  // The first retry discovers the build change before touching game files.
+  await expect(f.service.retry(failed.id)).rejects.toThrow('install plan');
+  expect(f.downloader.download).toHaveBeenCalledOnce();
+  expect(f.journal.list()).toEqual([expect.objectContaining({ id: failed.id, state: 'failed', identity: failed.identity })]);
+  expect((await f.service.start('123')).state).toBe('ready');
+  const [replanned] = f.journal.list();
+  expect(f.journal.list()).toHaveLength(1);
+  expect(replanned).toMatchObject({ id: failed.id, identity: sameFolder({ ...failed.identity, buildId: 'build-2' }), selection: samePin(failed) });
+  expect(replanned.attempt).toBeGreaterThan(failed.attempt);
+  expect(await markerOf(failed.identity.installDir)).toEqual({ id: failed.id, identity: replanned.identity });
+  expect(f.downloader.discover).toHaveBeenCalledTimes(2);
+});
+
+it('re-plans a stopped job for a reconnected GOG account when the user retries it', async () => {
+  const f = await fixture(); const failed = await stoppedJob(f);
+  reconnectGog(f, '43');
+  expect((await f.service.retry(failed.id)).state).toBe('ready');
+  expect(f.journal.list()).toEqual([expect.objectContaining({ id: failed.id, state: 'ready', identity: sameFolder({ ...failed.identity, storeAccountId: '43' }), selection: samePin(failed) })]);
+  expect(await markerOf(failed.identity.installDir)).toEqual({ id: failed.id, identity: f.journal.list()[0].identity });
+});
+
+it('re-plans a stopped job pinned to an older download backend revision', async () => {
+  const f = await fixture(); const failed = await stoppedJob(f);
+  await writeFile(join(f.dir, 'jobs.json'), JSON.stringify({ version: 2, jobs: [{ ...failed, identity: { ...failed.identity, backendRevision: 'older-revision' } }] }));
+  const journal = await openInstallJournal(join(f.dir, 'jobs.json'));
+  const service = createManagedGogInstallService({ ...f.dependencies, journal });
+  expect((await service.start('123')).state).toBe('ready');
+  expect(journal.list()).toEqual([expect.objectContaining({ id: failed.id, identity: sameFolder(failed.identity) })]);
+});
+
+it('never re-plans a running or ready job', async () => {
+  const f = await fixture();
+  let started!: () => void, finish!: () => void;
+  const downloading = new Promise<void>(resolve => { started = resolve; });
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  f.downloader.download.mockImplementationOnce(async () => { started(); await gate; });
+  const first = f.service.start('123');
+  await downloading;
+  const running = f.journal.list()[0];
+  reconnectGog(f, '43');
+  const second = f.service.start('123');
+  finish();
+  expect((await first).state).toBe('ready');
+  expect((await second).id).toBe(running.id);
+  expect((await f.service.start('123')).state).toBe('ready');
+  expect(f.journal.list()).toEqual([expect.objectContaining({ id: running.id, identity: running.identity })]);
+  expect(f.downloader.discover).toHaveBeenCalledOnce();
+});
+
+it('never re-plans or adopts another Loadkit user\'s stopped job', async () => {
+  const f = await fixture();
+  const theirs = await stoppedJob(f, createManagedGogInstallService({ ...f.dependencies, getSession: async () => ({ userId: 'other-user' }) }));
+  const marker = await markerOf(theirs.identity.installDir);
+  reconnectGog(f, '43');
+  await expect(f.service.retry(theirs.id)).rejects.toThrow('not found');
+  await expect(f.service.start('123')).rejects.toThrow('already belongs');
+  expect(f.journal.list()).toEqual([theirs]);
+  expect(await markerOf(theirs.identity.installDir)).toEqual(marker);
+});
+
+it('plans a new job when the fresh plan resolves to another folder, leaving the old job and files alone', async () => {
+  const f = await fixture(); const failed = await stoppedJob(f);
+  const marker = await markerOf(failed.identity.installDir);
+  const renamed = { ...f.info, folder_name: 'Renamed.app' };
+  f.downloader.discover.mockResolvedValue(renamed); f.downloader.info.mockResolvedValue(renamed);
+  reconnectGog(f, '43');
+  const started = await f.service.start('123');
+  expect(started).toMatchObject({ state: 'ready', installDir: join(f.root, 'Renamed.app') });
+  expect(started.id).not.toBe(failed.id);
+  expect(f.journal.list().find(job => job.id === failed.id)).toEqual(failed);
+  expect(await markerOf(failed.identity.installDir)).toEqual(marker);
+});
+
+it('refuses to re-plan into a folder whose marker belongs to another installation', async () => {
+  const f = await fixture(); const failed = await stoppedJob(f);
+  const foreign = { id: crypto.randomUUID(), identity: failed.identity };
+  await writeFile(join(failed.identity.installDir, '.loadkit-install.json'), JSON.stringify(foreign));
+  reconnectGog(f, '43');
+  await expect(f.service.start('123')).rejects.toThrow('another installation');
+  expect(f.journal.list()).toEqual([failed]);
+  expect(await markerOf(failed.identity.installDir)).toEqual(foreign);
 });

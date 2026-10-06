@@ -51,6 +51,8 @@ const jobSchema = z.object({
 export type InstallJob = z.infer<typeof jobSchema>;
 const envelopeSchema = z.object({ version: z.union([z.literal(1), z.literal(2)]), jobs: z.array(z.unknown()).max(1000) }).strict();
 const active = new Set<InstallJobState>(['preflight', 'downloading', 'verifying', 'configuring']);
+/** Stopped states only: a queued job may be about to start and an active or ready job is never re-planned. */
+export const replannable: ReadonlySet<InstallJobState> = new Set<InstallJobState>(['failed', 'canceled', 'interrupted']);
 const nextStates: Record<InstallJobState, InstallJobState[]> = {
   queued: ['preflight', 'canceled'], preflight: ['downloading', 'failed', 'canceled', 'interrupted'],
   downloading: ['verifying', 'failed', 'canceled', 'interrupted'],
@@ -185,6 +187,21 @@ export async function openInstallJournal(file: string) {
       }
       await save([...jobs, job]);
       return structuredClone(job);
+    }),
+    /** Replace a stopped job's identity after GOG, the account or the backend changed under it.
+     * Same job, folder, owner, game and runner selection; the attempt advances so stale workers stay rejected. */
+    replan: (id: string, attempt: number, input: InstallIdentity) => serialize(async () => {
+      const identity = installIdentitySchema.parse(input);
+      if (damaged.size) throw new Error('Install history has damaged records. Recover them before changing an installation.');
+      const job = current(id, attempt);
+      if (!replannable.has(job.state)) throw new Error('Install job changed. Reload its current state.');
+      if (job.recovery) throw new Error('Install job requires recovery.');
+      const i = job.identity;
+      if (identity.installDir !== i.installDir || identity.loadkitUserId !== i.loadkitUserId || identity.gameId !== i.gameId)
+        throw new Error('A new install plan cannot move an installation to another folder, account or game.');
+      if (jobs.some(value => value.id !== id && value.identity.installDir === identity.installDir))
+        throw new Error('This install folder already belongs to a job. Resume that job or choose another folder.');
+      return replace({ ...job, identity, state: 'queued', attempt: attempt + 1, updatedAt: new Date().toISOString() });
     }),
     /** Main-process verifier only: adopting the exact selection also clears a recovery hold. */
     adoptSelection: (id: string, attempt: number, input: InstallationSelection, options: { finalized?: boolean } = {}) => serialize(async () => {

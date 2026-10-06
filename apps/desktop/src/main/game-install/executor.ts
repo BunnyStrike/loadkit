@@ -1,11 +1,20 @@
-import { mkdir, lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, lstat, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
-import { openInstallJournal, type InstallJob, type ManagedLaunch } from './journal';
+import { installIdentitySchema, openInstallJournal, type InstallIdentity, type InstallJob, type ManagedLaunch } from './journal';
+
+/** The saved plan no longer matches GOG, the account or the backend. Safe to show: it carries no backend text. */
+export class InstallPlanChangedError extends Error {
+  constructor() {
+    super('This game or its GOG account changed since the install was planned. Start the installation again to update the install plan.');
+    this.name = 'InstallPlanChangedError';
+  }
+}
 
 const sizeSchema = z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
 /** Reserve download + installed bytes, plus 1 GiB staging overhead. Unknown language fails closed. */
@@ -18,11 +27,79 @@ export function gogRequiredBytes(info: unknown, language: string): number {
   return total;
 }
 
+const STAGING_OVERHEAD = 1024 ** 3;
+const MARKER = '.loadkit-install.json';
+const foreignFolder = () => new Error('This folder contains files from another installation. Choose a new folder.');
+
+/** The exact folder this job created: canonical, not a symlink, directly inside the bound library. */
+async function canonicalInstallDir(i: InstallIdentity) {
+  if (dirname(i.installDir) !== i.storage.path || await realpath(i.storage.path) !== i.storage.path) return false;
+  const st = await lstat(i.installDir);
+  return st.isDirectory() && !st.isSymbolicLink() && await realpath(i.installDir) === i.installDir;
+}
+async function readMarker(installDir: string) {
+  const path = join(installDir, MARKER), st = await lstat(path);
+  if (!st.isFile() || st.size > 64 * 1024) throw new Error('Invalid install marker.');
+  return { path, saved: JSON.parse(await readFile(path, 'utf8')) as { id?: unknown; identity?: Partial<InstallIdentity> } };
+}
+/** Exact owner check: the marker names this job and its complete current identity. */
+async function ownsFolder(job: InstallJob) {
+  const { saved } = await readMarker(job.identity.installDir);
+  return saved.id === job.id && JSON.stringify(saved.identity) === JSON.stringify(job.identity);
+}
+/** Bytes this job already wrote, so a resumed download is not charged for them twice.
+ * Zero unless the folder provably belongs to this exact job. Symlinks are never followed,
+ * hard links count once and sparse files count only their allocated blocks. */
+export async function ownedInstallBytes(job: InstallJob): Promise<number> {
+  try {
+    if (!await canonicalInstallDir(job.identity) || !await ownsFolder(job)) return 0;
+    let total = 0;
+    const pending = [job.identity.installDir], linked = new Set<string>();
+    while (pending.length) {
+      const directory = pending.pop()!;
+      for (const name of await readdir(directory)) {
+        const path = join(directory, name), st = await lstat(path);
+        if (st.isDirectory()) pending.push(path);
+        else if (st.isFile()) {
+          if (st.nlink > 1) { const key = `${st.dev}:${st.ino}`; if (linked.has(key)) continue; linked.add(key); }
+          total += Math.min(st.size, (st.blocks ?? 0) * 512);
+        }
+      }
+    }
+    return Number.isSafeInteger(total) ? total : 0;
+  } catch { return 0; }
+}
+/** Re-plan support: move this job's own folder marker to the new identity. A missing folder needs no
+ * marker yet; any marker naming another job, Loadkit user, game or folder is refused, never adopted. */
+export async function rewriteInstallMarker(job: InstallJob, input: InstallIdentity) {
+  const i = job.identity, identity = installIdentitySchema.parse(input);
+  if (identity.installDir !== i.installDir || identity.loadkitUserId !== i.loadkitUserId || identity.gameId !== i.gameId
+    || dirname(identity.installDir) !== identity.storage.path) throw new Error('The game folder does not match the selected library.');
+  try { await lstat(i.installDir); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  if (!await canonicalInstallDir(identity)) throw new Error('The game folder has changed.');
+  let path: string;
+  try {
+    const marker = await readMarker(i.installDir);
+    const saved = marker.saved.identity;
+    if (marker.saved.id !== job.id || saved?.loadkitUserId !== i.loadkitUserId || saved?.gameId !== i.gameId || saved?.installDir !== i.installDir) throw new Error();
+    path = marker.path;
+  } catch { throw foreignFolder(); }
+  // Rename replaces the marker entry itself; the checked folder is never written through a link.
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify({ id: job.id, identity }), { mode: 0o600, flag: 'wx' });
+    await rename(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
+}
+
 async function prepareFolder(job: InstallJob, requiredBytes: number) {
   const { identity: i } = job;
   const checked = await inspectGameFolder(i.storage.path, i.storage);
   if (checked.location.status !== 'available' || checked.location.freeBytes === null) throw new Error('The selected game drive is unavailable or has changed.');
-  if (checked.location.freeBytes < requiredBytes) throw new Error('Not enough free space on the selected game drive.');
+  // Ownership is proven before any credit; the staging overhead is always reserved in full.
+  const credit = Math.min(await ownedInstallBytes(job), Math.max(0, requiredBytes - STAGING_OVERHEAD));
+  if (checked.location.freeBytes < requiredBytes - credit) throw new Error('Not enough free space on the selected game drive.');
   if (dirname(i.installDir) !== i.storage.path) throw new Error('The game folder does not match the selected library.');
   await mkdir(i.storage.path, { recursive: true });
   if (await realpath(i.storage.path) !== i.storage.path) throw new Error('The game folder has changed.');
@@ -31,14 +108,12 @@ async function prepareFolder(job: InstallJob, requiredBytes: number) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
   const st = await lstat(i.installDir);
   if (!st.isDirectory() || st.isSymbolicLink() || await realpath(i.installDir) !== i.installDir) throw new Error('The game folder has changed.');
-  const marker = join(i.installDir, '.loadkit-install.json');
+  const marker = join(i.installDir, MARKER);
   if (created) await writeFile(marker, JSON.stringify({ id: job.id, identity: i }), { mode: 0o600, flag: 'wx' });
   else {
     // An existing folder must already belong to this exact job, never adopt Heroic files.
-    try {
-      const saved = JSON.parse(await readFile(marker, 'utf8'));
-      if (saved.id !== job.id || JSON.stringify(saved.identity) !== JSON.stringify(i)) throw new Error();
-    } catch { throw new Error('This folder contains files from another installation. Choose a new folder.'); }
+    try { if (!await ownsFolder(job)) throw new Error(); }
+    catch { throw foreignFolder(); }
   }
   // Catch a drive replacement during folder creation before the backend starts writing.
   const rechecked = await inspectGameFolder(i.storage.path, i.storage);
@@ -84,7 +159,7 @@ export function createGogInstallExecutor(d: Dependencies) {
       lease = acquired;
       const check = () => { combined.throwIfAborted(); acquired.assertCurrent(); };
       check();
-      if (acquired.credentials.userId !== job.identity.storeAccountId || job.identity.backendRevision !== GOGDL_REVISION || acquired.runtimeProfile !== job.identity.runtimeProfile) throw new Error('Install identity changed.');
+      if (acquired.credentials.userId !== job.identity.storeAccountId || job.identity.backendRevision !== GOGDL_REVISION || acquired.runtimeProfile !== job.identity.runtimeProfile) throw new InstallPlanChangedError();
       sessionTimer = setInterval(() => { try { acquired.assertCurrent(); } catch { guard.abort(); } }, 250);
       const command = () => ({ jobId: id, request: acquired.request, credentials: acquired.credentials, signal: combined,
         saveCredentials: async (credentials: GogCredentials) => { acquired.assertCurrent(); await acquired.saveCredentials(credentials); acquired.credentials = credentials; },
@@ -98,7 +173,7 @@ export function createGogInstallExecutor(d: Dependencies) {
       const i = job.identity, target = plan.target;
       if (plan.status !== 'ready' || !target || target.gameId !== i.gameId || target.buildId !== i.buildId
         || target.contentPlatform !== i.contentPlatform || target.installDir !== i.installDir || target.language !== i.language)
-        throw new Error('This game build or runtime needs a new install plan.');
+        throw new InstallPlanChangedError();
       await prepareFolder(job, gogRequiredBytes(info, i.language));
       check();
       driveTimer = setInterval(() => {
@@ -129,7 +204,7 @@ export function createGogInstallExecutor(d: Dependencies) {
       d.changed?.(job);
       if (combined.aborted) throw new GogDownloadError('cancelled');
       // Keep internal/backend exception text out of renderer-facing errors.
-      if (error instanceof GogDownloadError) throw error;
+      if (error instanceof GogDownloadError || error instanceof InstallPlanChangedError) throw error;
       throw new Error('The installation could not finish. Check the account, build and game folder before retrying.');
     } finally { if (sessionTimer) clearInterval(sessionTimer); if (driveTimer) clearInterval(driveTimer); lease?.release(); }
   }

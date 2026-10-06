@@ -1,14 +1,24 @@
 // @vitest-environment node
-import { mkdtemp, realpath, readFile, rm, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { mkdtemp, realpath, readFile, rm, writeFile, mkdir, readdir, symlink } from 'node:fs/promises';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createGogInstallExecutor, gogRequiredBytes } from './executor';
+const drive = vi.hoisted(() => ({ freeBytes: undefined as number | undefined }));
+vi.mock('../game-storage', async importOriginal => {
+  const actual = await importOriginal<typeof import('../game-storage')>();
+  return { ...actual, inspectGameFolder: async (...args: Parameters<typeof actual.inspectGameFolder>) => {
+    const result = await actual.inspectGameFolder(...args);
+    if (drive.freeBytes !== undefined && result.location.status === 'available') result.location.freeBytes = drive.freeBytes;
+    return result;
+  } };
+});
+import { createGogInstallExecutor, gogRequiredBytes, ownedInstallBytes, rewriteInstallMarker } from './executor';
 import { openInstallJournal, type InstallJob } from './journal';
 import { inspectGameFolder } from '../game-storage';
 import { GOGDL_REVISION } from '../gog/preflight';
 const dirs: string[] = [];
-afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
+afterEach(async () => { drive.freeBytes = undefined; await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 async function fixture() {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'gog-executor-'))); dirs.push(dir);
   const root = join(dir, 'My Games');
@@ -114,4 +124,85 @@ it('accepts cancellation while acquiring the shared mutation lease and retains i
   const wasHeld = held; unlock(); await canceled; const error = await outcome;
   expect(called).toBe(1); expect(wasHeld).toBe(true); expect(error).toMatchObject({ code: 'cancelled' });
   expect(held).toBe(false); expect(f.d.downloader.download).not.toHaveBeenCalled();
+});
+
+const markerPath = (job: InstallJob) => join(job.identity.installDir, '.loadkit-install.json');
+async function partialDownload(f: Awaited<ReturnType<typeof fixture>>, bytes: Buffer) {
+  f.d.downloader.download.mockImplementationOnce(async () => {
+    await writeFile(join(f.job.identity.installDir, 'part.bin'), bytes);
+    throw new Error('network dropped');
+  });
+  await expect(f.executor.start(f.job.id, 'owner')).rejects.toThrow('could not finish');
+  expect(f.d.journal.list()[0].state).toBe('failed');
+}
+it('credits bytes already written to its own folder when a resumed install rechecks free space', async () => {
+  const f = await fixture(), gib = 1024 ** 3;
+  const info = { ...f.info, size: { '*': { download_size: 40 * gib, disk_size: 40 * gib } } };
+  const required = gogRequiredBytes(info, 'en-US'), partial = randomBytes(256 * 1024);
+  f.d.downloader.info.mockResolvedValue(info);
+  drive.freeBytes = required;
+  await partialDownload(f, partial);
+  // The written bytes have left the drive's free space; the remaining requirement shrank with them.
+  drive.freeBytes = required - partial.length;
+  expect((await f.executor.start(f.job.id, 'owner')).state).toBe('ready');
+  expect(f.d.downloader.download).toHaveBeenCalledTimes(2);
+});
+it('never credits a resumed install below the staging overhead', async () => {
+  const f = await fixture(), required = gogRequiredBytes(f.info, 'en-US');
+  drive.freeBytes = required;
+  await partialDownload(f, randomBytes(256 * 1024));
+  drive.freeBytes = 1024 ** 3 - 1;
+  await expect(f.executor.start(f.job.id, 'owner')).rejects.toThrow('could not finish');
+  expect(f.d.downloader.download).toHaveBeenCalledOnce();
+  drive.freeBytes = 1024 ** 3;
+  expect((await f.executor.start(f.job.id, 'owner')).state).toBe('ready');
+});
+it('gives no free-space credit to a folder the job does not own', async () => {
+  const f = await fixture(), partial = randomBytes(256 * 1024), dir = f.job.identity.installDir;
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'part.bin'), partial);
+  drive.freeBytes = gogRequiredBytes(f.info, 'en-US') - partial.length;
+  await expect(f.executor.start(f.job.id, 'owner')).rejects.toThrow('could not finish');
+  expect(f.d.downloader.download).not.toHaveBeenCalled();
+  expect(await ownedInstallBytes(f.job)).toBe(0);
+  for (const foreign of [{ id: randomUUID(), identity: f.job.identity }, { id: f.job.id, identity: { ...f.job.identity, buildId: 'other' } }]) {
+    await writeFile(markerPath(f.job), JSON.stringify(foreign));
+    expect(await ownedInstallBytes(f.job)).toBe(0);
+  }
+  await writeFile(markerPath(f.job), JSON.stringify({ id: f.job.id, identity: f.job.identity }));
+  const owned = await ownedInstallBytes(f.job);
+  expect(owned).toBeGreaterThanOrEqual(partial.length);
+  // Symlinks are never followed, and a symlinked install folder earns nothing.
+  const outside = join(f.dir, 'outside.bin');
+  await writeFile(outside, randomBytes(512 * 1024));
+  await symlink(outside, join(dir, 'link.bin'));
+  expect(await ownedInstallBytes(f.job)).toBe(owned);
+  await rm(dir, { recursive: true });
+  await mkdir(join(f.dir, 'elsewhere'));
+  await writeFile(join(f.dir, 'elsewhere', '.loadkit-install.json'), JSON.stringify({ id: f.job.id, identity: f.job.identity }));
+  await writeFile(join(f.dir, 'elsewhere', 'part.bin'), partial);
+  await symlink(join(f.dir, 'elsewhere'), dir);
+  expect(await ownedInstallBytes(f.job)).toBe(0);
+});
+it('rewrites only its own job marker for a re-plan and never adopts another installation', async () => {
+  const f = await fixture(), dir = f.job.identity.installDir, next = { ...f.job.identity, buildId: 'build-2', storeAccountId: '43' };
+  await rewriteInstallMarker(f.job, next); // Nothing was written yet: nothing to rewrite.
+  await mkdir(dir, { recursive: true });
+  await expect(rewriteInstallMarker(f.job, next)).rejects.toThrow('another installation');
+  for (const foreign of [{ id: randomUUID(), identity: f.job.identity }, { id: f.job.id, identity: { ...f.job.identity, loadkitUserId: 'someone-else' } },
+    { id: f.job.id, identity: { ...f.job.identity, gameId: '999' } }]) {
+    await writeFile(markerPath(f.job), JSON.stringify(foreign));
+    await expect(rewriteInstallMarker(f.job, next)).rejects.toThrow('another installation');
+    expect(JSON.parse(await readFile(markerPath(f.job), 'utf8'))).toEqual(foreign);
+  }
+  const own = JSON.stringify({ id: f.job.id, identity: f.job.identity });
+  await writeFile(join(f.dir, 'own-marker.json'), own);
+  await rm(markerPath(f.job)); await symlink(join(f.dir, 'own-marker.json'), markerPath(f.job));
+  await expect(rewriteInstallMarker(f.job, next)).rejects.toThrow('another installation');
+  await rm(markerPath(f.job)); await writeFile(markerPath(f.job), own);
+  for (const moved of [{ gameId: '999' }, { loadkitUserId: 'someone-else' }, { installDir: join(f.root, 'Other.app') }])
+    await expect(rewriteInstallMarker(f.job, { ...next, ...moved })).rejects.toThrow();
+  await rewriteInstallMarker(f.job, next);
+  expect(JSON.parse(await readFile(markerPath(f.job), 'utf8'))).toEqual({ id: f.job.id, identity: next });
+  expect(await readdir(dir)).toEqual(['.loadkit-install.json']);
 });
