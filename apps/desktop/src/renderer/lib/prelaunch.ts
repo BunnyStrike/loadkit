@@ -135,12 +135,14 @@ export async function prepareRecipesForLaunch(
       continue;
     }
     // A recipe that needs a person prompts only while it is not known to be done: installed on
-    // disk, or applied by Loadkit per the journal (`canRevert`) with its files still in place. The
-    // journal covers what the disk cannot show: a drm-adjacent recipe never qualifies (unknown),
-    // and a step left to a person keeps a mixed recipe at partial even when it is finished. The
-    // old launch path skipped applied recipes too; without this a fix the user already applied
-    // asks "a fix you haven't applied" forever. Files removed since (Steam Verify) prompt again.
-    const done = status.installState === 'installed' || (status.canRevert === true && !status.removedSinceApplied);
+    // disk, or applied by Loadkit per the journal (`canRevert`) with its files read and still in
+    // place. The journal covers what the disk cannot show: a step left to a person keeps a mixed
+    // recipe at partial even when it is finished. The old launch path skipped applied recipes too;
+    // without this a fix the user already applied asks "a fix you haven't applied" forever.
+    // Files removed since (Steam Verify) prompt again, and so does `unknown`: the disk was never
+    // read (a game update that changed the executable also tends to reset the patched files).
+    const done = status.installState === 'installed'
+      || (status.canRevert === true && !status.removedSinceApplied && status.installState !== 'unknown');
     if (!done && !dismissed.has(recipe.id)) pending.push(recipe);
   }
   return { pending, failures };

@@ -381,16 +381,17 @@ describe('automatic recipe policy', () => {
     expect(result.pending).toEqual([]);
   });
 
-  // A drm-adjacent recipe never qualifies, so its disk state reads unknown; the journal still
-  // knows Loadkit applied it.
-  it('does not prompt for a non-automatic recipe the journal says was applied when its state is unknown', async () => {
-    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
-    const result = await prepareRecipesForLaunch([drm], {
+  // Unknown means the disk was never read: e.g. a game update changed the executable, so the
+  // recipe no longer qualifies, and that same update may have reset the patched files. The
+  // journal alone is not proof the fix is still there.
+  it('prompts for a recipe the journal says was applied when its disk state could not be read', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
       gameKey: 'steam:1', installDir: '/games/a',
       status: async () => ({ applied: false, canRevert: true, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
       apply: vi.fn(),
     });
-    expect(result.pending).toEqual([]);
+    expect(result.pending).toEqual([mixed]);
   });
 
   it('still prompts for a non-automatic recipe with no applied record and no known install', async () => {
