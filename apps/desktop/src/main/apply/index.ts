@@ -5,7 +5,7 @@ import { configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlan
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
 import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
-import type { AppliedOutput, FileBackup, MachineFacts, PlannedChange, RecipeEntry } from './types';
+import type { AppliedOutput, FileBackup, JournalRecord, MachineFacts, PlannedChange, RecipeEntry } from './types';
 
 /** Deps `planRecipe` needs — just the config-edit planner's read surface. `planArtifact` takes
  *  no deps at all (see artifact.ts), so this is the full plan-time surface for both kinds. */
@@ -69,7 +69,8 @@ export interface StatusDeps extends PlanRecipeDeps {
   facts: MachineFacts;
   readFileBytes: (p: string) => Buffer | null;
   sha256: (b: Buffer) => string;
-  /** A verified, cached archive manifest. Null means it could not be read safely. */
+  /** A verified archive manifest from the LOCAL cache. Null when none is cached or it could not be
+   *  read safely. Must never download: status runs on every Play press (see recipeApplyStatus). */
   archiveManifest: (change: Extract<PlannedChange, { kind: 'archive' }>) => Promise<AppliedOutput[] | null>;
 }
 
@@ -307,6 +308,33 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
   return { ok: true };
 }
 
+/** Paths a config-edit or artifact step owns. Both apply paths record every written file as an
+ *  output, so an archive's recorded footprint can include a config file a later step edited. The
+ *  game rewrites its own config, so that file's hash says nothing about the archive: archive state
+ *  comes only from the files the archive itself wrote, and the edit is judged by its own check. */
+function nonArchivePaths(changes: PlannedChange[]): Set<string> {
+  return new Set(changes.filter((change) => change.kind !== 'archive').map((change) => resolve(change.targetPath)));
+}
+
+function outputsUnder(outputs: AppliedOutput[] | undefined, targetDir: string, exclude: Set<string>): AppliedOutput[] {
+  const target = resolve(targetDir);
+  return (outputs ?? []).filter((output) => {
+    const path = resolve(output.path);
+    return (path === target || path.startsWith(target + sep)) && !exclude.has(path);
+  });
+}
+
+/** The files each archive in an applied record wrote, as recorded right after the apply. Main
+ *  caches these by artifact SHA so status can judge the archive from disk after a revert or a lost
+ *  journal without downloading it. */
+export function archiveFootprints(record: JournalRecord): { change: Extract<PlannedChange, { kind: 'archive' }>; outputs: AppliedOutput[] }[] {
+  const exclude = nonArchivePaths(record.changes);
+  return record.changes
+    .filter((change): change is Extract<PlannedChange, { kind: 'archive' }> => change.kind === 'archive')
+    .map((change) => ({ change, outputs: outputsUnder(record.outputs, change.targetPath, exclude) }))
+    .filter((footprint) => footprint.outputs.length > 0);
+}
+
 /** `updatedUpstream` compares ONLY `stepsHash` (see hashSteps — steps are the sole source of
  *  truth), so a recipe's prose (introText/caveatsText/problem/...) can change freely without ever
  *  flipping this flag; only a step's own action fields do. */
@@ -320,12 +348,7 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
   }
 
-  // Paths a config-edit or artifact step owns. Both apply paths record every written file as an
-  // output, so an archive's recorded footprint can include a config file a later step edited. The
-  // game rewrites its own config, so that file's hash says nothing about the archive: archive state
-  // comes only from the files the archive itself wrote, and the edit is judged by its own check.
-  const fileStepPaths = new Set([...planned, ...(record?.changes ?? [])]
-    .filter((change) => change.kind !== 'archive').map((change) => resolve(change.targetPath)));
+  const fileStepPaths = nonArchivePaths([...planned, ...(record?.changes ?? [])]);
   const checks: boolean[] = [];
   let unknown = false;
   for (const change of planned) {
@@ -335,14 +358,20 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
       const bytes = deps.readFileBytes(change.targetPath);
       checks.push(!!bytes && deps.sha256(bytes).toLowerCase() === change.artifact.sha256.toLowerCase());
     } else {
-      const target = resolve(change.targetPath);
-      const recorded = !updatedUpstream ? record?.outputs?.filter((output) => {
-        const path = resolve(output.path);
-        return (path === target || path.startsWith(target + sep)) && !fileStepPaths.has(path);
-      }) : undefined;
-      const manifest = (recorded?.length ? recorded : await deps.archiveManifest(change))
+      const recorded = !updatedUpstream ? outputsUnder(record?.outputs, change.targetPath, fileStepPaths) : [];
+      // `archiveManifest` is a local cache read. Status runs for every recipe on every Play press,
+      // so it NEVER downloads: an archive's footprint comes from the journal or that cache only.
+      const manifest = (recorded.length ? recorded : await deps.archiveManifest(change))
         ?.filter((output) => !fileStepPaths.has(resolve(output.path)));
-      if (!manifest || manifest.length === 0) { unknown = true; continue; }
+      if (!manifest || manifest.length === 0) {
+        // No footprint without downloading. With no journal record Loadkit has never installed this
+        // recipe here, so it is not installed by Loadkit: that lets the first automatic apply run,
+        // and apply backs up anything it overwrites, so even a hand-installed copy stays revertible.
+        // With a record (an archive that changed upstream, or a journal from before outputs were
+        // recorded) there is no honest answer, so unknown.
+        if (record) unknown = true; else checks.push(false);
+        continue;
+      }
       for (const output of manifest) {
         const bytes = deps.readFileBytes(output.path);
         checks.push(!!bytes && bytes.length === output.size &&

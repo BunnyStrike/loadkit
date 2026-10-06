@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, type ApplyDeps, pruneEmptyDirs } from './index';
-import { hashSteps } from './journal';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, pruneEmptyDirs } from './index';
+import { hashSteps, readJournal } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
 import type { AppliedOutput, MachineFacts, JournalRecord } from './types';
 
@@ -609,6 +609,43 @@ describe('applyRecipe — archive steps', () => {
     await expect(recipeApplyStatus(rec, { ...deps, facts, archiveManifest: async () => null })).resolves.toMatchObject({
       installState: 'installed', removedSinceApplied: false,
     });
+  });
+
+  // Status runs for every recipe on every Play press, so it must never download. With no cached
+  // footprint and no journal record Loadkit has never installed this archive: not-installed, which
+  // lets the first automatic apply run (it backs up anything it overwrites).
+  it('treats a never-applied archive with no cached footprint as not installed, without downloading', async () => {
+    const disk = archiveDisk();
+    const rec = recipe({ steps: [archiveStep()] });
+    await expect(recipeApplyStatus(rec, { ...makeDeps(disk), facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'not-installed', applied: false, removedSinceApplied: false,
+    });
+    expect(disk.fetch).not.toHaveBeenCalled();
+  });
+
+  // Applied before, but the catalog now points at a different archive whose files are unknown
+  // without downloading it: there is no honest answer, so unknown.
+  it('reports unknown when an applied archive changed upstream and its new footprint is not cached', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    disk.fetch.mockClear();
+    const updated = recipe({ steps: [archiveStep({ artifact: { name: 'MarkerPatch', originUrl: 'https://origin.example/mp2.zip', sha256: 'f'.repeat(64) } })] });
+    await expect(recipeApplyStatus(updated, { ...deps, facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'unknown', updatedUpstream: true,
+    });
+    expect(disk.fetch).not.toHaveBeenCalled();
+  });
+
+  it('archiveFootprints gives each archive the files it wrote, never a config file another step owns', async () => {
+    const disk = archiveDisk({ '/games/foo/options.ini': 'VSync=1\n' });
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep(), configStep()] }), facts, deps);
+    const [record] = readJournal(deps.journal);
+    const footprints = archiveFootprints(record);
+    expect(footprints).toHaveLength(1);
+    expect(footprints[0].change.artifact.sha256).toBe(MP_SHA);
+    expect(footprints[0].outputs.map((o) => o.path).sort()).toEqual(['/games/foo/MarkerPatch.ini', '/games/foo/dinput8.dll']);
   });
 
   it('revert removes every file the archive created', async () => {

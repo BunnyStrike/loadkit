@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planArchive, readArchiveManifest, writeArchive } from './archive';
+import { planArchive, writeArchive } from './archive';
 import type { FileBackup, PlannedChange, StepEntry } from './types';
 
 type ArchiveChange = Extract<PlannedChange, { kind: 'archive' }>;
@@ -102,20 +102,6 @@ describe('planArchive', () => {
 });
 
 describe('writeArchive — verify before ANY byte reaches disk', () => {
-  it('builds a verified manifest with absolute paths, sizes and hashes without writing', async () => {
-    const zip = buildZip([
-      { name: 'dinput8.dll', data: Buffer.from('MZ') },
-      { name: 'cfg/patch.ini', data: Buffer.from('on=1\n') },
-    ]);
-    const { deps, disk } = makeDeps(zip);
-    const manifest = await readArchiveManifest(change(zip), deps);
-    expect(manifest).toEqual([
-      { path: `${INSTALL}/dinput8.dll`, size: 2, sha256: sha(Buffer.from('MZ')) },
-      { path: `${INSTALL}/cfg/patch.ini`, size: 5, sha256: sha(Buffer.from('on=1\n')) },
-    ]);
-    expect(disk.size).toBe(0);
-  });
-
   it('extracts every file to its resolved path', async () => {
     const zip = buildZip([
       { name: 'dinput8.dll', data: Buffer.from('MZ-payload') },

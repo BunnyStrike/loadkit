@@ -101,6 +101,8 @@ export async function prepareRecipesForLaunch(
   for (const recipe of recipes) {
     const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
     const automaticShape = isAutomaticRecipe(recipe);
+    // Dismissed, and unable to auto-apply: every branch below skips it, so don't make Play wait.
+    if (dismissed.has(recipe.id) && (!automaticShape || !automaticOn || suppressed.has(recipe.id))) continue;
     let status: RecipeApplyStatus;
     try { status = await deps.status(input); }
     catch {

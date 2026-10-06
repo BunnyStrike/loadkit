@@ -274,6 +274,18 @@ describe('automatic recipe policy', () => {
     expect(isAutomaticRecipe(archiveRecipe('a', { steps: [{ kind: 'config-edit', configPathRoot: 'install-dir', configFile: 'a.xml', configKey: 'k', configValue: 'v', configFormat: 'xml' }] }))).toBe(false);
   });
 
+  // Nothing a status could say would change the outcome, so Play does not wait on it.
+  it('skips the status read for a dismissed recipe that cannot auto-apply', async () => {
+    const status = vi.fn(async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }));
+    dismissAll('steam:1', ['manual', 'auto']);
+    setAutoApply('steam:1', false);
+    const result = await prepareRecipesForLaunch([archiveRecipe('manual', { steps: [{ kind: 'manual' }] }), archiveRecipe('auto')], {
+      gameKey: 'steam:1', installDir: '/games/a', status, apply: vi.fn(),
+    });
+    expect(status).not.toHaveBeenCalled();
+    expect(result).toEqual({ pending: [], failures: [] });
+  });
+
   it('repairs a recipe whose journal exists but whose files were removed', async () => {
     const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
     await prepareRecipesForLaunch([archiveRecipe('a')], {
