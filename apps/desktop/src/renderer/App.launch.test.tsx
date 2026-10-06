@@ -1,0 +1,78 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { createStore, Provider } from 'jotai';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { LibraryGame } from '@shared/types';
+import { App } from './App';
+
+const h = vi.hoisted(() => {
+  const archive = { kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } };
+  const game = {
+    installed: { store: 'steam', appId: '47780', name: 'Dead Space 2', installDir: '/games/ds2' },
+    game: null,
+    applicableRecipes: [{ id: 'fix', title: 'Fix', category: 'fix', riskClass: 'standard', steps: [archive], appliesTo: [], provenance: [], verifiedOn: [] }],
+  };
+  return { game: game as unknown as LibraryGame, results: [] as unknown[] };
+});
+
+vi.mock('./input/useInput', () => ({ useInput: () => {} }));
+vi.mock('./components/TopBar', () => ({ TopBar: () => null }));
+vi.mock('./components/NoControllerHint', () => ({ NoControllerHint: () => null }));
+vi.mock('./components/ButtonHintBar', () => ({ ButtonHintBar: () => null }));
+// Home's Resume, reduced to the two presses this file is about.
+vi.mock('./screens/Library', () => ({
+  Library: ({ onLaunchGame }: { onLaunchGame: (g: LibraryGame) => Promise<unknown> }) => (
+    <>
+      <button onClick={() => { h.results.push(onLaunchGame(h.game)); }}>Resume</button>
+      <button onClick={() => { h.results.push(onLaunchGame(h.game), onLaunchGame(h.game)); }}>Resume twice</button>
+    </>
+  ),
+}));
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function setup() {
+  const apply = deferred<{ ok: boolean; appliedCount?: number; manualCount?: number; reason?: string }>();
+  const loadkit = {
+    getSession: vi.fn(async () => null), getLibrary: vi.fn(async () => ({ favorites: [], recent: [] })),
+    getCatalog: vi.fn(async () => []), getPlatformInfo: vi.fn(async () => ({ os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } })),
+    getPresentation: vi.fn(async () => 'desktop'), onUpdateStatus: vi.fn(() => () => {}), getUpdateStatus: vi.fn(async () => ({ kind: 'idle' })),
+    recipeApplyStatus: vi.fn(async () => ({ applied: false, canRevert: false, installState: 'not-installed', removedSinceApplied: false, updatedUpstream: false, automatable: true })),
+    applyRecipe: vi.fn(() => apply.promise),
+    launchGame: vi.fn(async () => ({ ok: true })),
+  };
+  (window as any).loadkit = loadkit;
+  render(<Provider store={createStore()}><App /></Provider>);
+  return { loadkit, apply };
+}
+
+beforeEach(() => { window.localStorage.clear(); h.results.length = 0; });
+
+describe('App launch requests', () => {
+  // Auto-apply can take a while (it may download), and nothing on the tile shows it is busy. A
+  // second press used to start a second apply and launch the game twice.
+  it('a second Play for the same game while the first is running does not launch it twice', async () => {
+    const { loadkit, apply } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume twice' }));
+    await waitFor(() => expect(loadkit.applyRecipe).toHaveBeenCalledTimes(1));
+    await act(async () => { apply.resolve({ ok: true, appliedCount: 1, manualCount: 0 }); });
+    await Promise.all(h.results);
+    expect(loadkit.applyRecipe).toHaveBeenCalledTimes(1);
+    expect(loadkit.launchGame).toHaveBeenCalledTimes(1);
+    // Both presses get the same answer, so neither shows a false "Couldn't launch".
+    expect(await h.results[1]).toEqual(await h.results[0]);
+  });
+
+  it('a press after the first launch finished launches again', async () => {
+    const { loadkit, apply } = setup();
+    apply.resolve({ ok: true, appliedCount: 1, manualCount: 0 });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    await act(async () => { await h.results[0]; });
+    fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    await act(async () => { await h.results[1]; });
+    expect(loadkit.launchGame).toHaveBeenCalledTimes(2);
+  });
+});

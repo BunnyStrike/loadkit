@@ -98,6 +98,10 @@ export function computeInputDiagnostics(input: {
   return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind, everInputSeen };
 }
 
+/** What a launch request resolves to. `notice` is the one line a launch surface shows when the game
+ *  launched but an automatic fix could not be applied. */
+type LaunchResult = { ok: boolean; reason?: string; notice?: string };
+
 type Route =
   | { name: 'library' }
   | { name: 'detail'; entry: AppEntry }
@@ -159,7 +163,7 @@ export function App() {
 
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
-  const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
+  const doLaunch = useCallback(async (entry: LibraryGame): Promise<LaunchResult> => {
     if (!isInstalledLibraryGame(entry)) return { ok: false };
     if (!window.loadkit?.launchGame) return { ok: false };
     try {
@@ -177,20 +181,30 @@ export function App() {
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
    *  not show its "Couldn't launch" hint. */
-  const requestLaunch = useCallback(async (entry: GameLibraryEntry, from: GameOrigin = 'games'): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
-    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return { ok: false }; }
+  // One launch request per game at a time. Auto-apply can take a while (it may download) and the
+  // tile shows nothing while it runs, so a second press used to start a second apply and launch
+  // the game twice. A press while one is in flight joins it and gets the same answer.
+  const launchesInFlight = useRef(new Map<string, Promise<LaunchResult>>());
+  const requestLaunch = useCallback((entry: GameLibraryEntry, from: GameOrigin = 'games'): Promise<LaunchResult> => {
+    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return Promise.resolve({ ok: false }); }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
-    const decision = await runLaunchPolicy(entry.applicableRecipes ?? [], {
-      gameKey, installDir: entry.installed.installDir,
-      status: window.loadkit.recipeApplyStatus,
-      apply: window.loadkit.applyRecipe,
-    }, () => doLaunch(entry)).catch(async () => ({ kind: 'launched' as const, launch: await doLaunch(entry), failures: [] }));
-    if (decision.kind === 'launched') return decision.failures.length > 0 && decision.launch.ok
-      ? { ...decision.launch, notice: 'A fix could not be applied - the game launched anyway.' }
-      : decision.launch;
-    setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
-      notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
-    return { ok: true };
+    const running = launchesInFlight.current.get(gameKey);
+    if (running) return running;
+    const request = (async (): Promise<LaunchResult> => {
+      const decision = await runLaunchPolicy(entry.applicableRecipes ?? [], {
+        gameKey, installDir: entry.installed.installDir,
+        status: window.loadkit.recipeApplyStatus,
+        apply: window.loadkit.applyRecipe,
+      }, () => doLaunch(entry)).catch(async () => ({ kind: 'launched' as const, launch: await doLaunch(entry), failures: [] }));
+      if (decision.kind === 'launched') return decision.failures.length > 0 && decision.launch.ok
+        ? { ...decision.launch, notice: 'A fix could not be applied - the game launched anyway.' }
+        : decision.launch;
+      setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
+        notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
+      return { ok: true };
+    })().finally(() => { launchesInFlight.current.delete(gameKey); });
+    launchesInFlight.current.set(gameKey, request);
+    return request;
   }, [doLaunch]);
 
   const refreshLibrary = useCallback(() => {
