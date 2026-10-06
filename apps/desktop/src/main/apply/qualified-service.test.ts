@@ -5,7 +5,7 @@ const p = { store: 'steam', appId: '123', os: 'windows', arch: 'x64', launcher: 
 const recipe: RecipeEntry = { id: 'fix', title: 'Fix', category: 'patch', provenance: [], verifiedOn: [], riskClass: 'standard', appliesTo: ['generic-desktop'], qualification: { version: 1, profiles: [p] }, steps: [{ kind: 'archive' }] };
 function setup() {
  const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
- const status = vi.fn(async () => ({ applied: false, canRevert: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false }));
+ const status = vi.fn(async () => ({ applied: false, canRevert: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }));
  const deps = { alreadyApplied: (() => false) as () => boolean, installed: () => [{ store: 'steam' as const, appId: '123', name: 'Game', installDir: '/games/a' }], games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [recipe] }], environment: () => ({ os: 'windows', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint: vi.fn(async () => 'a'.repeat(64)), plan: vi.fn(() => ({ planned: [], refused: [], manual: [] })), status, apply } satisfies QualifiedServiceDeps;
  return { deps, apply, service: createQualifiedRecipeService(deps) };
 }
@@ -67,4 +67,26 @@ it('rechecks the locked account after asynchronous qualification before applying
  }) });
  expect(await service.apply(request)).toMatchObject({ ok: false, reason: 'account changed' });
  expect(apply).not.toHaveBeenCalled();
+});
+
+it('refuses an automatic apply for a recipe that is not automatic or still needs a person', async () => {
+ const archive = { kind: 'archive', artifact: { name: 'p', originUrl: 'https://example.com/p.zip', sha256: 'b'.repeat(64) } };
+ const auto: RecipeEntry = { ...recipe, steps: [archive] };
+ const drm: RecipeEntry = { ...auto, id: 'drm', riskClass: 'drm-adjacent' };
+ const { deps, apply } = setup();
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto, drm] }];
+ const service = createQualifiedRecipeService(deps);
+ expect(await service.apply({ ...request, recipe: drm, automatic: true })).toMatchObject({ ok: false });
+ deps.plan.mockReturnValue({ planned: [], refused: [], manual: [{ stepIndex: 0, reason: 'xml' }] } as never);
+ expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false });
+ expect(apply).not.toHaveBeenCalled();
+ deps.plan.mockReturnValue({ planned: [{ kind: 'archive', stepIndex: 0, targetPath: '/games/a', artifact: archive.artifact, summary: '' }], refused: [], manual: [] } as never);
+ expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: true });
+ // The engine is told too, so a replan after downloading cannot slip a manual step through.
+ expect(apply).toHaveBeenCalledWith(auto, expect.anything(), 'steam:123', undefined, { automatic: true });
+ // A person pressing Apply in the recipe view is not an automatic request: the steps left to them
+ // stay on the checklist.
+ deps.plan.mockReturnValue({ planned: [], refused: [], manual: [{ stepIndex: 0, reason: 'xml' }] } as never);
+ expect(await service.apply({ ...request, recipe: auto })).toMatchObject({ ok: true });
+ expect(apply).toHaveBeenLastCalledWith(auto, expect.anything(), 'steam:123', undefined, { automatic: false });
 });

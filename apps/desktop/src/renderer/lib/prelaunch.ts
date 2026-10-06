@@ -1,4 +1,5 @@
 import type { ApplyRecipeResult, RecipeApplyRequest, RecipeApplyStatus, RecipeEntry } from '@shared/types';
+import { isAutomaticRecipe } from '@shared/recipe-automation';
 
 /** State and policy for the pre-launch interstitial.
  *
@@ -72,14 +73,10 @@ export function suppressAutoApply(gameKey: string, recipeId: string): void {
   } catch { /* preference storage is best-effort */ }
 }
 
-const AUTOMATIC_KINDS = new Set(['archive', 'artifact', 'config-edit']);
-
-/** This is deliberately narrower than the display vocabulary. A launch option or in-game
- * setting still needs a person today, so calling it automatic would hide unfinished work. */
-export function isAutomaticRecipe(recipe: RecipeEntry): boolean {
-  return recipe.riskClass === 'standard' && recipe.steps.length > 0 &&
-    recipe.steps.every((step) => AUTOMATIC_KINDS.has(step.kind));
-}
+/** Deliberately narrower than the display vocabulary, and shared with main so both judge a
+ *  recipe the same way: a launch option, in-game setting or XML config edit still needs a person
+ *  today, so calling it automatic would hide unfinished work. */
+export { isAutomaticRecipe };
 
 export interface PrepareLaunchDeps {
   gameKey: string;
@@ -103,16 +100,19 @@ export async function prepareRecipesForLaunch(
 
   for (const recipe of recipes) {
     const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
-    const automatic = isAutomaticRecipe(recipe);
+    const automaticShape = isAutomaticRecipe(recipe);
     let status: RecipeApplyStatus;
     try { status = await deps.status(input); }
     catch {
       // A missing read must never trigger a write. Surface the recipe for review unless the user
       // disabled or explicitly suppressed automatic fixes for it.
-      if (!dismissed.has(recipe.id) && (!automatic ||
+      if (!dismissed.has(recipe.id) && (!automaticShape ||
         (automaticOn && !suppressed.has(recipe.id)))) pending.push(recipe);
       continue;
     }
+    // The catalog shape is necessary but not sufficient: only main can see that, say, an existing
+    // JSON config does not parse, which leaves that edit to a person.
+    const automatic = automaticShape && status.automatable === true;
     if (automatic) {
       if (status.installState === 'installed') continue;
       if (!automaticOn || suppressed.has(recipe.id)) continue;
@@ -121,7 +121,7 @@ export async function prepareRecipesForLaunch(
         continue;
       }
       try {
-        const result = await deps.apply(input);
+        const result = await deps.apply({ ...input, automatic: true });
         if (!result.ok) {
           console.warn('[loadkit] automatic recipe apply failed', { gameKey: deps.gameKey, recipeId: recipe.id, reason: result.reason });
           failures.push({ recipeId: recipe.id, reason: result.reason });

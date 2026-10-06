@@ -25,6 +25,8 @@ export interface PlanRecipeResult {
  *  string writeFile vs. artifact.ts's Buffer writeFile. */
 export interface ApplyDeps extends PlanRecipeDeps {
   authority?: RecipeMutationContext;
+  /** The pre-launch auto-apply: refuse unless every step is executable (see applyRecipe). */
+  automatic?: boolean;
   removeDirIfEmpty?: (p: string) => void;
   readFileBytes: (p: string) => Buffer | null;
   writeFileBytes: (p: string, b: Buffer) => void;
@@ -78,6 +80,8 @@ export interface RecipeApplyStatus {
   installState: RecipeInstallState;
   removedSinceApplied: boolean;
   updatedUpstream: boolean;
+  /** Every step is executable by the engine on this disk right now: no manual, no refused step. */
+  automatable: boolean;
 }
 
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
@@ -142,8 +146,19 @@ function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes
  *  at all, never half-applied. A `refused` step aborts before any backup/write happens at all
  *  (we can't safely proceed when even one target is unresolvable). */
 export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: ApplyDeps): Promise<ApplyResult> {
-  if (deps.authority) return applyManagedRecipe(recipe, deps, () => planRecipe(recipe, facts, deps));
-  const { planned, manual, refused } = planRecipe(recipe, facts, deps);
+  // An automatic apply runs with nobody watching, so a step left to a person is a refusal, not a
+  // checklist item: writing the rest and reporting success would leave the recipe half-done with
+  // nothing prompting for the remainder. Both apply paths already abort on any refused step, and
+  // the managed path replans after downloading, so this also catches a config the game rewrote
+  // into an uneditable shape mid-download.
+  const plan = (): PlanRecipeResult => {
+    const result = planRecipe(recipe, facts, deps);
+    if (!deps.automatic || result.manual.length === 0) return result;
+    return { ...result, refused: [...result.refused, ...result.manual.map((m) => ({
+      stepIndex: m.stepIndex, reason: `needs a person, so it cannot apply automatically (${m.reason})` }))] };
+  };
+  if (deps.authority) return applyManagedRecipe(recipe, deps, plan);
+  const { planned, manual, refused } = plan();
 
   if (refused.length > 0) {
     return {
@@ -289,11 +304,12 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
  *  flipping this flag; only a step's own action fields do. */
 export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): Promise<RecipeApplyStatus> {
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
-  if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
+  if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
   const updatedUpstream = !!record && record.stepsHash !== hashSteps(recipe.steps);
-  const { planned, refused } = planRecipe(recipe, deps.facts, deps);
+  const { planned, manual, refused } = planRecipe(recipe, deps.facts, deps);
+  const automatable = planned.length > 0 && manual.length === 0 && refused.length === 0;
   if (refused.length > 0 || planned.length === 0) {
-    return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream };
+    return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
   }
 
   const checks: boolean[] = [];
@@ -320,11 +336,15 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     }
   }
 
-  let installState: RecipeInstallState;
-  if (checks.length === 0) installState = 'unknown';
-  else if (!unknown && checks.every(Boolean)) installState = 'installed';
-  else if (!unknown && checks.every((v) => !v)) installState = 'not-installed';
-  else installState = 'partial';
-  const removedSinceApplied = !!record && (installState === 'not-installed' || installState === 'partial');
-  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream };
+  // `filesState` is what the engine-executable steps left on disk; "removed since applied" is judged
+  // from that alone. The recipe as a whole is never `installed` while a step still needs a person:
+  // Loadkit cannot see whether that step was done, and reading "Installed" would stop it prompting.
+  let filesState: RecipeInstallState;
+  if (checks.length === 0) filesState = 'unknown';
+  else if (!unknown && checks.every(Boolean)) filesState = 'installed';
+  else if (!unknown && checks.every((v) => !v)) filesState = 'not-installed';
+  else filesState = 'partial';
+  const installState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial' : filesState;
+  const removedSinceApplied = !!record && (filesState === 'not-installed' || filesState === 'partial');
+  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable };
 }

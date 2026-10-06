@@ -55,7 +55,7 @@ function fixture(kind: 'artifact' | 'archive' = 'artifact', change: Change = 'no
     installed: () => [{ store: 'gog', appId: '123', name: 'Game', installDir: '/games/a' }], games: async () => [{ id: 'game', name: 'Game', art: {}, gogId: '123', recipes: [recipe] }],
     environment: () => ({ os: 'linux', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint,
     alreadyApplied: async () => false, plan: () => ({ planned: [], refused: [], manual: [] }),
-    status: async () => ({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false }),
+    status: async () => ({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: true }),
     apply: (recipe, install, gameKey, context) => applyRecipe(recipe, { installDir: install.installDir }, { ...deps, gameKey, authority: context }),
   });
   return { files, events, deps, journal, recipe, fingerprint, access, service,
@@ -169,6 +169,18 @@ it('preserves the first undo point through successful managed reapplication', as
   expect(record.backups).toEqual([{ path: '/games/a/patch.dll', base64: Buffer.from('original patch').toString('base64') }]);
   expect(await revertRecipe('fix', f.deps)).toMatchObject({ ok: true });
   expect(f.files.get('/games/a/patch.dll')?.toString()).toBe('original patch');
+});
+it('refuses an automatic apply when the replan after downloading leaves a step to a person', async () => {
+  const f = fixture();
+  f.files.set('/games/a/settings.json', Buffer.from('{"vsync":"1"}'));
+  f.recipe.steps.unshift({ kind: 'config-edit', configPathRoot: 'install-dir', configFile: 'settings.json', configKey: 'vsync', configValue: '0', configFormat: 'json' });
+  const fetch = f.deps.fetch;
+  // The game rewrites its config into something the engine cannot edit while the download runs.
+  f.deps.fetch = async url => { f.files.set('/games/a/settings.json', Buffer.from('{ broken')); return fetch(url); };
+  const authority = { journalKey: f.deps.gameKey, beforeWrite: async () => {}, assertCurrent: () => {} };
+  expect(await applyRecipe(f.recipe, { installDir: '/games/a' }, { ...f.deps, authority, automatic: true })).toMatchObject({ ok: false });
+  expect(f.events).toEqual([]);
+  expect(readJournal(f.journal)).toEqual([]);
 });
 it('refuses mutation if an existing target cannot be backed up', async () => {
   const f = fixture(); f.deps.readFileBytes = () => null;

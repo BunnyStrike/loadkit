@@ -193,6 +193,24 @@ describe('applyRecipe — mixed recipe (config-edit + manual)', () => {
   });
 });
 
+describe('applyRecipe — automatic request', () => {
+  // An automatic apply runs with nobody watching. If any step needs a person, writing the other
+  // steps and reporting success would leave the recipe half-done with nothing prompting for the rest.
+  it('refuses, writing nothing, when any step would be left to a person', async () => {
+    const disk = fakeDisk();
+    const deps = makeDeps(disk, { automatic: true });
+    const result = await applyRecipe(recipe({ steps: [configStep(), manualStep()] }), facts, deps);
+    expect(result.ok).toBe(false);
+    expect(disk.calls.writeFile).toEqual([]);
+  });
+
+  it('applies a recipe whose every step is executable', async () => {
+    const disk = fakeDisk();
+    const result = await applyRecipe(recipe(), facts, makeDeps(disk, { automatic: true }));
+    expect(result).toMatchObject({ ok: true, manualCount: 0 });
+  });
+});
+
 describe('applyRecipe — refused step', () => {
   it('applies nothing and returns ok:false when any step is refused', async () => {
     const disk = fakeDisk({ '/games/foo/options.ini': 'VSync=1\n' });
@@ -406,6 +424,32 @@ describe('recipeApplyStatus', () => {
       applied: false,
       installState: 'unknown',
       removedSinceApplied: false,
+    });
+  });
+
+  it('says a recipe is automatable only when the engine can execute every step', async () => {
+    const disk = fakeDisk();
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({ automatable: true });
+    await expect(recipeApplyStatus(recipe({ steps: [configStep(), manualStep()] }), statusDeps(disk)))
+      .resolves.toMatchObject({ automatable: false });
+    await expect(recipeApplyStatus(recipe({ steps: [configStep({ configFormat: 'xml' })] }), statusDeps(disk)))
+      .resolves.toMatchObject({ automatable: false });
+  });
+
+  // Whether a JSON edit is executable depends on the file on disk, so only main can answer it.
+  it('is not automatable when an existing JSON config cannot be parsed', async () => {
+    const disk = fakeDisk({ '/games/foo/settings.json': '{ not json' });
+    const rec = recipe({ steps: [configStep({ configFile: 'settings.json', configFormat: 'json' })] });
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({ automatable: false });
+  });
+
+  // An archive + XML recipe used to auto-apply, read "Installed", and never prompt for the XML step.
+  it('never reports installed while a step still needs a person', async () => {
+    const disk = fakeDisk();
+    const rec = recipe({ steps: [configStep(), configStep2({ configFormat: 'xml' })] });
+    await applyRecipe(rec, facts, makeDeps(disk));
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: false, installState: 'partial', removedSinceApplied: false, automatable: false,
     });
   });
 

@@ -2,8 +2,9 @@ import { resolve } from 'node:path';
 import type { GameEntry, InstalledGame, RecipeEntry } from '../../shared/types';
 import { hashSteps } from './journal';
 import { qualifyRecipe } from './qualification';
+import { isAutomaticRecipe } from '../../shared/recipe-automation';
 import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
-export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string }
+export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string; automatic?: boolean }
 export interface RecipeMutationContext {
   journalKey: string;
   beforeWrite(): Promise<void>;
@@ -21,7 +22,8 @@ export interface QualifiedServiceDeps {
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
-  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context?: RecipeMutationContext): Promise<ApplyResult>;
+  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context: RecipeMutationContext | undefined,
+    options: { automatic: boolean }): Promise<ApplyResult>;
 }
 const storeField = { steam: 'steamAppId', epic: 'epicId', gog: 'gogId', battlenet: 'battleNetId' } as const;
 const launchers = { steam: 'steam', epic: 'heroic', gog: 'loadkit', battlenet: 'battlenet' } as const;
@@ -77,6 +79,15 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
           const { recipe, install, journalKey, refreshQualification, refreshFingerprints } = await prepare(input);
           if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');
           if (await deps.alreadyApplied?.(recipe, install, journalKey)) return { ok: false as const, reason: 'This recipe is already installed.' };
+          // The renderer asks for an automatic apply only for recipes it judged automatic; main does
+          // not take its word. Drm-adjacent risk, or any step the engine would leave to a person,
+          // refuses here; the engine repeats the step check after downloading (applyRecipe).
+          const automatic = input.automatic === true;
+          if (automatic) {
+            const plan = deps.plan(recipe, install);
+            if (!isAutomaticRecipe(recipe) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
+              return { ok: false as const, reason: 'This fix needs a person to apply it, so it was not applied automatically.' };
+          }
           await context?.beforeWrite();
           await refreshQualification();
           context?.assertCurrent();
@@ -89,7 +100,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
               context.assertCurrent();
             },
             beforeRecovery: () => context.beforeWrite(),
-          });
+          }, { automatic });
         };
         return await (deps.withMutation ? deps.withMutation(input?.gameKey, operation) : operation());
       }
@@ -103,7 +114,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
         await refreshQualification();
         return status;
       } catch {
-        return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
+        return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
       }
     },
   };

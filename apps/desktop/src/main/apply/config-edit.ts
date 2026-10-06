@@ -1,5 +1,6 @@
 import { join, resolve, sep } from 'node:path';
 import type { StepEntry } from '../../shared/types';
+import { AUTOMATABLE_CONFIG_ROOT } from '../../shared/recipe-automation';
 import type { MachineFacts, PlanResult, PlannedChange } from './types';
 
 export interface ConfigEditPlanDeps {
@@ -18,7 +19,7 @@ type ConfigEditChange = Extract<PlannedChange, { kind: 'config-edit' }>;
 // doesn't have — guessing a path would risk writing the wrong file, so those render as manual
 // (see StepEntry.configPathRoot's comment in shared/types.ts for why install-dir alone isn't
 // enough in general; this planner just declines the ones it can't safely resolve).
-const SUPPORTED_ROOT = 'install-dir';
+const SUPPORTED_ROOT = AUTOMATABLE_CONFIG_ROOT;
 
 /** Resolve `configFile` under `installDir` and guard against it escaping that directory —
  *  mirrors installer/appimage.ts's appImagePath containment check (resolve + startsWith(base+sep)).

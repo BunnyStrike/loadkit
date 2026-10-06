@@ -1410,9 +1410,9 @@ else {
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
       plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
       status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
-      apply: (recipe, install, gameKey, context) => {
+      apply: (recipe, install, gameKey, context, { automatic }) => {
         const deps = applyEngineDeps(gameKey);
-        return applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context,
+        return applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context, automatic,
           removeDirIfEmpty: p => {
             try { rmdirSync(p); } catch (error) {
               if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
