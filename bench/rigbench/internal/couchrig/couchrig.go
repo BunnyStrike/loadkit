@@ -47,6 +47,21 @@ type Aggregate struct {
 	FPS1PctLow   *float64 `json:"fps_1pct_low,omitempty"`
 	BundleHashes []string `json:"bundle_hashes,omitempty"`
 	Valid        bool     `json:"valid"`
+	// Zones carries per-zone cross-pass aggregates for a zoned workload
+	// (superbench spec §7.3). Absent for other workloads.
+	Zones []Zone `json:"zones,omitempty"`
+}
+
+// Zone is one superbench zone's cross-pass figures (superbench spec §7.3),
+// pushed so couchrig can store per-zone results. Absent for other workloads.
+type Zone struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Frames         int      `json:"frames"`
+	AvgFPS         float64  `json:"avg_fps"`
+	Low1PctFPS     float64  `json:"low_1pct_fps"`
+	P99FrametimeMs float64  `json:"p99_frametime_ms"`
+	GPUShare       *float64 `json:"gpu_share"`
 }
 
 // Platform is the run environment. Every field is optional in couchrig's parser;

@@ -4,8 +4,9 @@
 # benchmark_<ts>.csv in the install dir (per-scene + Summary aggregates), and
 # AI.exe exits. The Windows exe under Proton honors -benchmark (the native Linux
 # port does not). GOTCHA: launch can block on a Steam Cloud "Unable to Sync"
-# dialog on a flaky network - disable Steam Cloud for unattended runs. The 60Hz
-# display caps fps at 60; use a >60Hz output for uncapped throughput.
+# dialog on a flaky network - disable Steam Cloud for unattended runs. Runs
+# uncapped with gamerun --uncap (see limiters below); without it a 60 Hz
+# display caps fps at 60.
 id: alien-isolation
 appid: "214490"
 requires_session: any
@@ -18,9 +19,17 @@ launch_args:
   - "-engine_settings=BENCHMARK.TXT"
 settings_map:
   # rung field -> BENCHMARK.TXT key (its own names; keys live in data/engine_settings.xml).
-  # resolution VERIFIED to apply (readback matched). vsync did NOT apply on-device
-  # (readback stayed On) - omitted until understood; the 60Hz display caps anyway.
+  # resolution VERIFIED to apply (readback matched). The CSV's "Engine Settings" block echoes
+  # the player's SAVED settings, not the ones the benchmark ran with, so it cannot confirm vsync:
+  # on 2026-09-23 a pass with Vertical Sync=Off in BENCHMARK.TXT ran at 122-148 fps while the
+  # CSV still said Vertical Sync=On.
   resolution: "FullScreen Resolution 30bpp"
+# Frame limiters lifted for an uncapped run (gamerun --uncap). Needs the DXVK override too,
+# which follows from run_mode: proton (verified on the Steam Machine 2026-09-23: game vsync off
+# alone stayed at 60; with DXVK syncInterval 0 as well it ran uncapped).
+limiters:
+  game_settings:
+    "Vertical Sync": "Off"
 platforms:
   linux:
     # VERIFIED on SteamOS/Proton (see the file header note above): the Windows

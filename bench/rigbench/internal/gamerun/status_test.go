@@ -103,3 +103,16 @@ func TestNilStatusWriterIsSafe(t *testing.T) {
 		t.Fatalf("nil Finish returned %v, want nil", err)
 	}
 }
+
+// LoadKit's first Steam Machine run named a status file in a directory that didn't exist yet;
+// every write failed silently and a good run read back as "no status".
+func TestStatusWriterCreatesItsDirectory(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "not", "yet", "there", "run.json")
+	w := NewStatusWriter(p, "run-1")
+	if err := w.Emit("started", ""); err != nil {
+		t.Fatal(err)
+	}
+	if s := readStatus(t, p); len(s.Events) != 1 || s.Events[0].Kind != "started" {
+		t.Fatalf("unexpected status: %+v", s)
+	}
+}

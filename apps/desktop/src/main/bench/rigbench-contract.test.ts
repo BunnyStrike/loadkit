@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, accessSync, constants } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildLadderYaml } from './ladder';
-import { buildGamerunArgs, FLAG_LADDER } from './rigbench-argv';
+import { buildGamerunArgs, buildRunArgv, FLAG_LADDER } from './rigbench-argv';
+import { limiterRestoreArgv } from './limiter-restore';
 
 // THE GUARD THAT WAS MISSING.
 //
@@ -130,6 +132,18 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     expect(r.status, `rigbench refused the argv:\n${stderr}`).not.toBe(2);
   });
 
+  // The warm-up's argv carries --passes, which the measured one doesn't: it must clear the same
+  // gates, or every warm-up would exit 2 and every run would be measured cold.
+  it('parses the warm-up argv too, --passes included', () => {
+    const warm = buildRunArgv({
+      recipeId: PROBE_RECIPE_ID, recipesDir: join(dir, 'recipes'), ladderPath: join(dir, 'ladder.yaml'), benchRootDir: dir,
+    }).warmup.buildArgs(join(dir, 'warm-status.json'));
+    const r = run([...warm, '--device', 'contract-probe-device', '--platform', 'contract-probe-platform']);
+    expect(r.stderr ?? '').not.toMatch(/flag provided but not defined/);
+    expect(r.status, `rigbench refused the warm-up argv:\n${r.stderr ?? ''}`).not.toBe(2);
+    expect(`${r.stdout ?? ''}${r.stderr ?? ''}`).toMatch(/must declare platform process_name/);
+  });
+
   it('reaches the standalone executor — i.e. it got past --ladder, the ladder/game match and the session gate', () => {
     // --device/--platform are supplied ONLY here, so this assertion holds on a machine rigbench
     // cannot identify (a Mac) as well as on real hardware. Everything before this point in
@@ -155,6 +169,12 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     expect(r.status).not.toBe(2);
   });
 
+  it('parses --uncap (the argv LoadKit builds for an uncapped run)', () => {
+    const r = run([...args, '--uncap', '--device', 'contract-probe-device', '--platform', 'contract-probe-platform']);
+    expect(r.stderr ?? '').not.toMatch(/flag provided but not defined/);
+    expect(r.status).not.toBe(2);
+  });
+
   // --- Negative controls: proof the assertions above can actually fail. ---------------------
 
   it('NEGATIVE CONTROL — the exact defect: dropping --ladder makes rigbench exit 2 immediately', () => {
@@ -167,6 +187,35 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     const r = run([...args, '--definitely-not-a-rigbench-flag', 'x']);
     expect(r.status).toBe(2);
     expect(r.stderr ?? '').toMatch(/flag provided but not defined/);
+  });
+});
+
+// The argv LoadKit's leftover-limiter restore runs (bench/limiter-restore.ts), against the real
+// binary: with no journal it is a clean no-op, and a leftover journal is resolved and cleared.
+describe.skipIf(RIGBENCH === null)('rigbench limiters restore accepts the argv LoadKit builds', () => {
+  let dir: string;
+  beforeAll(() => { dir = mkdtempSync(join(tmpdir(), 'loadkit-rigbench-limiters-')); });
+  afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
+  const run = (argv: string[]) => spawnSync(RIGBENCH as string, argv, { encoding: 'utf8', timeout: 60_000, cwd: dir });
+
+  it('exits 0 with no journal', () => {
+    const r = run(limiterRestoreArgv(join(dir, 'index.sqlite')));
+    expect(r.stderr ?? '').toBe('');
+    expect(r.status).toBe(0);
+  });
+
+  it('resolves and clears a leftover journal', () => {
+    const target = join(dir, 'dxvk.conf');
+    const written = 'dxgi.syncInterval = 0\n';
+    writeFileSync(target, written, 'utf8');
+    const journal = join(dir, 'limiters-journal.json');
+    writeFileSync(journal, JSON.stringify({
+      run_id: 'contract', entries: [{ path: target, written_sha256: createHash('sha256').update(written).digest('hex') }],
+    }), 'utf8');
+    const r = run(limiterRestoreArgv(join(dir, 'index.sqlite')));
+    expect(r.status).toBe(0);
+    expect(existsSync(target)).toBe(false); // it did not exist before the run
+    expect(existsSync(journal)).toBe(false);
   });
 });
 

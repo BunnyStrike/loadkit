@@ -68,8 +68,8 @@ const CubeIcon = (
 // + @tailwindcss/vite, no svgr/`?react` loader, so a bare `.svg` import would resolve to a URL
 // string, not a component. Both shapes use `stroke`/`fill="currentColor"` (unchanged from the
 // source asset) so the mark tints with whatever color the parent sets — here that's
-// `text-accent-ink` on the badge below, which is itself a per-theme token paired with `--accent`
-// (tokens.css), so the mark re-skins with every theme swap same as the rest of the chrome.
+// `text-accent-ink` on the badge below, which is itself a palette token paired with `--accent`
+// (tokens.css), so the mark re-skins with the palette same as the rest of the chrome.
 const BrandMark = (
   <svg viewBox="0 0 256 256" className="h-full w-full" fill="none" aria-hidden>
     <path d="M 44.9 164 L 44.9 68 L 128 20 L 211.1 68 L 211.1 164 L 128 212 Z"

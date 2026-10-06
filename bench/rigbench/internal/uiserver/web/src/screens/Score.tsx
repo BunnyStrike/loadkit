@@ -62,7 +62,7 @@ function AggregateRow({ name, agg }: { name: string; agg: Aggregate }) {
           // ("pass with cache_warmed=false (<hash>)", "spread 12.3% exceeds
           // 5.0% band", ...). It names the exact gate that fired, which is the
           // only actionable part - so it is shown as-is, not summarised.
-          <span className="text-xs text-accent">
+          <span className="text-xs text-danger">
             excluded — {agg.invalid_reason || 'no reason reported'}
           </span>
         )}
@@ -72,7 +72,7 @@ function AggregateRow({ name, agg }: { name: string; agg: Aggregate }) {
             badge sits with the row whose throughput it disqualifies. Honesty
             rule: "frame-cap prominent, not buried". */}
         {agg.raster_unusable && (
-          <span className="ml-2 rounded border border-accent px-1 text-xs text-accent">
+          <span className="ml-2 rounded-full border border-caveat/50 bg-caveat/10 px-2 py-0.5 text-xs text-caveat">
             raster unusable{agg.frame_cap_hz != null ? ` — capped ${agg.frame_cap_hz}Hz` : ''}
           </span>
         )}
@@ -90,7 +90,7 @@ function AggregateRow({ name, agg }: { name: string; agg: Aggregate }) {
             reason it did not contribute is the invalid_reason already
             printed beside this badge. */}
         {agg.multi_regime && (
-          <span className="ml-2 rounded border border-accent px-1 text-xs text-accent">
+          <span className="ml-2 rounded-full border border-caveat/50 bg-caveat/10 px-2 py-0.5 text-xs text-caveat">
             multi-regime capture{agg.valid ? ' — still counted' : ''}
           </span>
         )}
@@ -110,7 +110,7 @@ function AggregateRow({ name, agg }: { name: string; agg: Aggregate }) {
             trailing punctuation with nothing after it. The React key carries
             the index because nothing forbids the same hash appearing twice. */}
         {agg.excluded && agg.excluded.length > 0 && (
-          <ul data-testid={`excluded-${name}`} className="mt-1 space-y-0.5 text-xs text-accent">
+          <ul data-testid={`excluded-${name}`} className="mt-1 space-y-0.5 text-xs text-danger">
             {agg.excluded.map((e, i) => (
               <li key={`${e.bundle_hash}-${i}`}>
                 excluded by quarantine{e.source ? ` (${e.source})` : ''}:{' '}
@@ -234,7 +234,7 @@ export function Score() {
             onChange={(e) => setQ({ ...q, [k]: e.target.value })}
             className="rounded border border-line bg-surface px-2 py-1 text-sm" />
         ))}
-        <button onClick={load} className="rounded border border-line px-3 py-1 text-sm">Score</button>
+        <button onClick={load} className="rounded-md bg-accent px-4 py-1.5 text-sm font-semibold text-accent-ink hover:brightness-110">Score</button>
       </div>
 
       {error && (
@@ -270,17 +270,19 @@ export function Score() {
               the project's binding invariant is that the two are never
               separable on screen. A screenshot of this pane must always carry
               both. */}
-          <table className="w-full text-sm" data-testid="score-aggregates">
-            <caption className="pb-1 text-left text-xs text-muted">
-              per-workload aggregates — every pass that produced this index, with its sealed bundle
-            </caption>
-            <thead className="text-left text-muted">
-              <tr><th>Workload</th><th>Passes</th><th>Contribution</th><th>Bundles</th></tr>
-            </thead>
-            <tbody>
-              {scored.map((w) => <AggregateRow key={w} name={w} agg={aggregates[w]} />)}
-            </tbody>
-          </table>
+          <div className="relative overflow-x-auto rounded-xl border border-line bg-surface">
+            <table className="w-full text-sm" data-testid="score-aggregates">
+              <caption className="pb-1 text-left text-xs text-muted">
+                per-workload aggregates — every pass that produced this index, with its sealed bundle
+              </caption>
+              <thead className="text-left text-muted">
+                <tr><th>Workload</th><th>Passes</th><th>Contribution</th><th>Bundles</th></tr>
+              </thead>
+              <tbody>
+                {scored.map((w) => <AggregateRow key={w} name={w} agg={aggregates[w]} />)}
+              </tbody>
+            </table>
+          </div>
 
           <div className="text-xs text-muted" data-testid="score-requested">
             workloads requested (from the plan): {data.workloads.join(', ') || 'none'}
@@ -289,7 +291,7 @@ export function Score() {
             // Not an error - a plan legitimately names workloads this device
             // has not run yet. But it IS the difference between "scored five
             // workloads" and "scored one", so it is stated, not omitted.
-            <div className="text-xs text-accent" data-testid="score-unscored">
+            <div className="text-xs text-caveat" data-testid="score-unscored">
               requested but not scored (no indexed passes for this device+platform, contributed
               nothing to the index above): {unscored.join(', ')}
             </div>

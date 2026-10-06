@@ -96,12 +96,18 @@ export interface SealedBundle {
 // benchmark itself may have produced a perfectly good result — it is not a fifth outcome kind, just
 // a flag any of the four can carry. Absent (not merely `false`) means restoration succeeded or was
 // never needed to be reported as failed.
+//
+// `warmup` is additive in the same way. 'warm': the discarded warm-up completed and the measured
+// passes ran with `--cache-warmed`. 'cold': a warm-up was configured but the measured passes ran
+// without that claim (the warm-up didn't finish, or the claim couldn't be made), so rigbench marks
+// the aggregate invalid: a cold shader cache under-reports. Absent: not known (no warm-up was
+// configured, or the outcome came back through crash recovery, which never saw the warm-up).
 export type BenchmarkOutcome = (
   | { kind: 'unknown' }
   | { kind: 'abandoned' }
   | { kind: 'failed'; error: string; events: StatusEvent[] }
   | { kind: 'success'; runId: string; bundles: SealedBundle[]; events: StatusEvent[] }
-) & { windowRestoreFailed?: boolean };
+) & { windowRestoreFailed?: boolean; warmup?: 'warm' | 'cold' };
 
 // reattach()'s result (fix round 1 — Important 4). A bare `BenchmarkOutcome | null` return let a
 // caller's natural `if (!outcome) showNormalUI()` treat "still running" the same as "nothing to
@@ -180,6 +186,87 @@ export type BenchmarkStartResult =
   | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
   | { status: 'ran'; unverified: boolean; outcome: BenchmarkOutcome };
 
+/** What an uncapped run will lift, and what it can't (Press Play's confirm sheet). */
+export interface LimiterPlan {
+  lift: { layer: 'game' | 'proton'; label: string }[];
+  cannot: { layer: 'game' | 'proton'; reason: string }[];
+}
+
+/** window.loadkit.benchmark.check()'s result: start()'s own gate, run without starting anything,
+ *  so Press Play's confirm sheet can show what was checked before the player commits. Every
+ *  refusal start() can give before it touches the runner is given here too, with the same reason
+ *  and sentence. The runner download and `rigbench doctor` are NOT part of it: a check must stay
+ *  cheap (it writes only the resolution ladder start() would write anyway), and those two happen
+ *  after Start, while LoadKit's window is still up. */
+export type BenchmarkCheckResult =
+  | { status: 'no-target' }
+  | { status: 'not-permitted' }
+  | { status: 'in-progress' }
+  | { status: 'refused'; reason: BenchmarkRefusalReason; detail: string }
+  | {
+      status: 'ready';
+      /** The run would go ahead on a build the recipe was not verified against (a `warn` target). */
+      unverified: boolean;
+      /** The session the recipe requires, which this machine is in ('any' when it has no rule). */
+      session: 'game' | 'desktop' | 'any';
+      /** Whether the target names a verified build at all (so there was a build to check). */
+      buildChecked: boolean;
+      /** What an uncapped run would lift on this machine right now — see LimiterPlan. */
+      limiters: LimiterPlan;
+    };
+
+/** A finished Press Play run, waiting for the window LoadKit recreated after it. A measured run
+ *  destroys the window that pressed Start (Invariant P), so the answer to that press can only be
+ *  collected by the next renderer: window.loadkit.benchmark.takeReveal() hands it over once. */
+export interface BenchmarkReveal {
+  gameSlug: string;
+  gameName: string;
+  outcome: BenchmarkOutcome;
+  unverified: boolean;
+}
+
+// What the "On this rig" readout shows: this machine's own sealed rigbench evidence for one game,
+// read straight from the bundles on disk (main/bench/results.ts), never from the network.
+//
+// The summary covers the NEWEST settings group only: every bundle for the game's recipe whose
+// device, settings hash and Steam build match the newest bundle's. Mixing settings would average
+// numbers that aren't comparable. Figures are medians across that group's passes, and `passes`
+// is carried so the UI can say when there are too few to be authoritative ("one pass is not
+// three", Benchmark.tsx's AUTHORITATIVE_PASS_COUNT).
+export interface RigResult {
+  passes: number;
+  fpsAvg: number;
+  /** null when any pass is an aggregate-only capture (metrics.json `aggregate: true`), whose
+   *  lows and frametimes are zero-filled rather than measured. Never show those as 0. */
+  fps1Low: number | null;
+  frametimeP50Ms: number | null;
+  /** Hz of a hard frame cap detected in any pass. When set, the fps measures the cap, not the rig. */
+  frameCapHz: number | null;
+  /** The newest bundle's `settings` map (resolution, preset, upscaler … as the recipe wrote them). */
+  settings: Record<string, string>;
+  /** The newest bundle's `started_at` (RFC 3339). rigbench stamps this at seal time. */
+  measuredAt: string;
+  /** The newest bundle's run id and bundle hash, for the provenance line. */
+  runId: string;
+  bundleHash: string;
+  /** Bundles for this game that failed their integrity check (a file or the manifest no longer
+   *  matches its seal) and were left out. Surfaced so a dropped result is never silent. */
+  rejected: number;
+}
+
+export type RigResultsResponse =
+  /** The feed was reached and publishes no benchmark for this game. */
+  | { status: 'no-target' }
+  /** Couldn't tell: the feed was unreachable and this machine has never recorded which recipe
+   *  the game uses, or reading failed. Never presented as "can't benchmark". */
+  | { status: 'unavailable' }
+  /** No usable result on this machine. `runnable` is true only when a live target exists right
+   *  now, so the UI offers "Run a benchmark" only when pressing it can actually start one. */
+  | { status: 'none'; rejected: number; runnable: boolean }
+  /** `runnable`, as on 'none': a live target exists right now, so "Run again" can start a run.
+   *  Optional because a main process from before this field answered without it. */
+  | { status: 'ok'; result: RigResult; runnable?: boolean };
+
 // The one true shape of window.loadkit.benchmark (fix round 1, Minor). Previously hand-typed
 // identically in BOTH preload/index.ts (the runtime implementation) and renderer/window.d.ts (the
 // ambient declaration the renderer typechecks against), with nothing checking the two against each
@@ -195,8 +282,17 @@ export interface BenchmarkApi {
   getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
   /** Preflight + run a benchmark for the game's slug. See BenchmarkStartResult for the full
    *  discriminated result — in particular, 'in-progress' means a run is ALREADY driving the game
-   *  and no new one was started. */
-  start(gameSlug: string): Promise<BenchmarkStartResult>;
+   *  and no new one was started.
+   *
+   *  `gameName` is display-only: it names the game on the result reveal the recreated window
+   *  shows (see takeReveal). */
+  start(gameSlug: string, gameName?: string): Promise<BenchmarkStartResult>;
+  /** start()'s gate without starting anything — see BenchmarkCheckResult. Never rejects. */
+  check(gameSlug: string): Promise<BenchmarkCheckResult>;
+  /** The run this LoadKit process started and whose window it recreated, handed over ONCE (the
+   *  next call returns null). Waits for the run's outcome when the new window asks before the run
+   *  has finished being read. null when there is nothing to reveal. Never rejects. */
+  takeReveal(): Promise<BenchmarkReveal | null>;
   /** Whether a benchmark left running (or just-finished-but-undelivered — see ReattachResult's
    *  own comment) by a previous renderer is still in flight or has a result waiting FOR THIS
    *  GAME. Call this before ever offering to start a new run — see ReattachResult's doc comment
@@ -225,4 +321,8 @@ export interface BenchmarkApi {
    *  DIFFERENT game's waiting evidence. A no-op when the slot is empty or holds another game's
    *  result. Never rejects. */
   dismissResult(gameSlug: string): Promise<void>;
+  /** This machine's sealed results for the game's benchmark recipe, summarised for the "On this
+   *  rig" readout. 'no-target' when no benchmark is published for the game. Never rejects: any
+   *  failure reads as 'none'. */
+  results(gameSlug: string): Promise<RigResultsResponse>;
 }

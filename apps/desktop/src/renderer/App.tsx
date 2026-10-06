@@ -13,7 +13,7 @@ import {
   pointerIsDriving,
 } from './input/inputMode';
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
-import { themeAtom } from './theme';
+import { backFromRecipe, originRoute, type GameOrigin } from './lib/gameOrigin';
 import { sessionAtom } from './lib/session';
 import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
@@ -38,6 +38,7 @@ import { MinecraftRoute } from './screens/Minecraft';
 import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
+import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
@@ -107,9 +108,13 @@ type Route =
   // `fromGame` carries the game-details screen this recipe was opened from, so Back can return
   // there. Carried ON THE ROUTE rather than held in a ref: a ref would survive navigating away
   // and send Back to a stale screen.
-  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame }
-  | { name: 'game-details'; entry: GameLibraryEntry }
-  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string }
+  // `gameFrom` is that game-details screen's own origin, so backing out twice still ends where
+  // the player started.
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin }
+  // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
+  // only the Games tab. Absent means the Games tab, as before Home showed games.
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin }
+  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' };
 
@@ -138,7 +143,6 @@ export function App() {
   const mode = useAtomValue(displayModeAtom);
   // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
   const manual = useAtomValue(manualModeAtom);
-  const theme = useAtomValue(themeAtom);
   const [session, setSession] = useAtom(sessionAtom);
   const sessionRevision = useRef(0);
   const acceptSession = useCallback((next: Session | null) => {
@@ -173,8 +177,8 @@ export function App() {
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
    *  not show its "Couldn't launch" hint. */
-  const requestLaunch = useCallback(async (entry: GameLibraryEntry): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
-    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry }); return { ok: false }; }
+  const requestLaunch = useCallback(async (entry: GameLibraryEntry, from: GameOrigin = 'games'): Promise<{ ok: boolean; reason?: string; notice?: string }> => {
+    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return { ok: false }; }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
     const decision = await runLaunchPolicy(entry.applicableRecipes ?? [], {
       gameKey, installDir: entry.installed.installDir,
@@ -184,7 +188,7 @@ export function App() {
     if (decision.kind === 'launched') return decision.failures.length > 0 && decision.launch.ok
       ? { ...decision.launch, notice: 'A fix could not be applied - the game launched anyway.' }
       : decision.launch;
-    setRoute({ name: 'pre-launch', entry, pending: decision.pending,
+    setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
       notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
     return { ok: true };
   }, [doLaunch]);
@@ -249,7 +253,6 @@ export function App() {
       modality, sawNonGamepadInput, expectsController: expectsController(platform),
     }));
   }, [modality, mode, sawNonGamepadInput, platform]);
-  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
   // useLayoutEffect (not useEffect): the initial applyScale() must run BEFORE the browser
   // paints, or a 4K/TV panel flashes at scale=1 (tiny) for one frame and then snaps to ~2x.
   useLayoutEffect(() => {
@@ -382,9 +385,8 @@ export function App() {
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
-        if (r.name === 'recipe') return r.fromGame
-          ? { name: 'game-details', entry: r.fromGame } : { name: 'games' };
-        if (r.name === 'game-details') return { name: 'games' };
+        if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
+        if (r.name === 'game-details') return originRoute(r.from);
         if (
           r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
           r.name === 'account' || r.name === 'games' || r.name === 'minecraft'
@@ -487,7 +489,9 @@ export function App() {
             )}
             {route.name === 'library' && (
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
-                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
+                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
+                onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
+                onLaunchGame={(e) => { void requestLaunch(e, 'library'); }} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC
@@ -505,25 +509,23 @@ export function App() {
             )}
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry}
-                onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry }); }}
-                onLaunch={(entry) => { void requestLaunch(entry); }}
-                onBack={() => setRoute({ name: 'games' })} />
+                onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from }); }}
+                onLaunch={(entry) => { void requestLaunch(entry, route.from); }}
+                onBack={() => setRoute(originRoute(route.from))} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
               <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice}
-                onPlay={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
-                onDismissed={() => { const e = route.entry; setRoute({ name: 'games' }); void doLaunch(e); }}
-                onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry })} />
+                onPlay={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
+                onDismissed={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
+                onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from })} />
             )}
             {route.name === 'recipe' && (
               // Back returns where the user actually came from. Always routing to `games` would
               // silently discard the game-details screen they opened this recipe from, which reads
               // as the app losing their place.
               <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-                onBack={() => setRoute(route.fromGame
-                  ? { name: 'game-details', entry: route.fromGame }
-                  : { name: 'games' })} />
+                onBack={() => setRoute(backFromRecipe(route.fromGame, route.gameFrom))} />
             )}
             {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
@@ -541,6 +543,8 @@ export function App() {
           </main>
           <ButtonHintBar family={family}
             hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+          {/* Press Play's confirm sheet and result reveal, over whatever route is showing. */}
+          <PressPlayLayer />
         </>
       )}
     </div>

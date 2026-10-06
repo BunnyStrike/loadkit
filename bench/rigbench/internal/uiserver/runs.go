@@ -40,6 +40,14 @@ type RunSummary struct {
 	// a frame cap to be prominent, and a badge only on a detail page is
 	// buried by any reasonable reading of that word.
 	FrameCapHz *float64 `json:"frame_cap_hz,omitempty"`
+	// Aggregate is metrics.Metrics.Aggregate: the capture source only
+	// reported a run-level average, so FPSAvg is real but FPS1PercentLow is
+	// zero-FILLED, not measured. It is emitted even when false (no
+	// omitempty) so a current server always states which of the two a
+	// run's 1% low is; the console has to treat a missing field (an older
+	// server) as unknown rather than as "measured", and it can only tell
+	// those apart if a new server never omits it.
+	Aggregate bool `json:"aggregate"`
 }
 
 // openStore opens the index per request rather than holding it open, so an
@@ -96,7 +104,7 @@ func rowToSummary(row store.Row) RunSummary {
 		Pass: row.Manifest.Pass, BundleHash: row.Manifest.BundleHash,
 		CaptureSource: row.Manifest.CaptureSource,
 		FPSAvg:        row.Metrics.FPSAvg, FPS1PercentLow: row.Metrics.FPS1PercentLow,
-		FrameCapHz: row.Metrics.FrameCapHz,
+		FrameCapHz: row.Metrics.FrameCapHz, Aggregate: row.Metrics.Aggregate,
 	}
 }
 

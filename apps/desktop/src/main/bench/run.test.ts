@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import {
   startBenchmark, reattach, intentFilePath, uniqueStatusPath, toRunIntent, isPersistableIntent,
-  lastResultFilePath, toPersistedResult, isPersistableResult,
+  lastResultFilePath, toPersistedResult, isPersistableResult, isRunInProgress,
 } from './run';
 import type { RunDeps, ReattachDeps, RigbenchChild, RunIntent, PersistedResult } from './run';
 import type { BenchmarkTarget, BenchmarkOutcome } from '../../shared/bench-types';
@@ -105,6 +105,7 @@ function fakeDeps(over: Partial<RunDeps> = {}): RunDeps {
     command: '/home/deck/loadkit/bench/rigbench-0.4.2',
     buildArgs: vi.fn((statusPath: string) => argv(statusPath)),
     statusDir: STATUS_DIR,
+    ensureDir: vi.fn(),
     ...over,
   };
 }
@@ -425,11 +426,19 @@ describe('PersistedResult — the write door a real destroy/recreate cycle depen
       { gameSlug: 'alien-isolation', outcome: success, unverified: true },
       // windowRestoreFailed must survive too — the whole point of Task 7's own "never swallow it" rule.
       { gameSlug: 'alien-isolation', outcome: { ...success, windowRestoreFailed: true }, unverified: false },
+      // ...and whether the measured passes ran warm, which the reveal caveats the number with.
+      { gameSlug: 'alien-isolation', outcome: { ...success, warmup: 'warm' }, unverified: false },
+      { gameSlug: 'alien-isolation', outcome: { kind: 'failed', error: 'boom', events: [], warmup: 'cold' }, unverified: false },
     ];
     for (const c of cases) {
       const roundTripped = toPersistedResult(JSON.parse(JSON.stringify(c)));
       expect(roundTripped).toEqual(c);
     }
+  });
+
+  it('drops a warm-up value it never writes rather than guessing at it', () => {
+    const r = toPersistedResult({ gameSlug: 'alien-isolation', outcome: { ...success, warmup: 'lukewarm' }, unverified: false });
+    expect(r?.outcome).toEqual(success);
   });
 
   it('THE END-TO-END PROOF: a result survives a full destroy/recreate cycle — write via JSON.stringify, "restart" (a brand-new read with no shared state), read back exactly, including which game it belongs to', () => {
@@ -918,6 +927,35 @@ const STALE_INTENT: RunIntent = {
   startedAt: NOW_MS,
 };
 
+// The launch-time limiter restore needs to know whether a detached rigbench is still alive WITHOUT
+// consuming anything: reattach() clears the intent on 'resolved', which at launch would lose a
+// crash-recovered result before the renderer could take it.
+describe('isRunInProgress', () => {
+  it('is true for a live recorded process with a non-terminal status, and writes nothing', () => {
+    const writeIntent = vi.fn();
+    const clearStatus = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => NON_TERMINAL_THIS_RUN, getProcessStartedAt: () => NOW_MS, writeIntent, clearStatus });
+    expect(isRunInProgress(d)).toBe(true);
+    expect(writeIntent).not.toHaveBeenCalled();
+    expect(clearStatus).not.toHaveBeenCalled();
+  });
+  it('is false with no intent', () => {
+    expect(isRunInProgress(fakeReattachDeps())).toBe(false);
+  });
+  it('is false once the run wrote a terminal status, and leaves the intent for reattach to resolve', () => {
+    const writeIntent = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => TERMINAL_SUCCESS, getProcessStartedAt: () => NOW_MS, writeIntent });
+    expect(isRunInProgress(d)).toBe(false);
+    expect(writeIntent).not.toHaveBeenCalled();
+  });
+  it('is false when the recorded process is gone, and leaves the intent for reattach to resolve', () => {
+    const writeIntent = vi.fn();
+    const d = fakeReattachDeps({ readIntent: () => STALE_INTENT, readStatus: () => NON_TERMINAL_THIS_RUN, getProcessStartedAt: () => null, writeIntent });
+    expect(isRunInProgress(d)).toBe(false);
+    expect(writeIntent).not.toHaveBeenCalled();
+  });
+});
+
 describe('reattach', () => {
   it('returns {status: "none"} when there is no in-progress run', async () => {
     const out = await reattach(fakeReattachDeps());
@@ -1275,19 +1313,47 @@ function warmupDeps(over: Partial<RunDeps> = {}, warmupStatus: StatusSnapshot | 
   });
 }
 
+// Steam Machine, 2026-09-23: nothing created <bench>/status, rigbench's status writes all failed
+// silently, and a run that captured three good passes read back as 'unknown' with a cold warm-up.
+describe('startBenchmark — the status directory', () => {
+  it('creates the status directory before anything is spawned', async () => {
+    const order: string[] = [];
+    const ensureDir = vi.fn((d: string) => { order.push(`ensureDir ${d}`); });
+    const spawn = autoSpawn([0]);
+    const wrapped = vi.fn((...a: Parameters<typeof spawn>) => { order.push('spawn'); return spawn(...a); });
+    await startBenchmark(target, fakeDeps({ ensureDir, spawn: wrapped }));
+    expect(ensureDir).toHaveBeenCalledWith(STATUS_DIR);
+    expect(order[0]).toBe(`ensureDir ${STATUS_DIR}`);
+  });
+
+  it('fails the run, spawning nothing, when the directory cannot be created', async () => {
+    const spawn = autoSpawn([0]);
+    const destroyWindow = vi.fn();
+    const out = await startBenchmark(target, fakeDeps({ ensureDir: () => { throw new Error('EACCES'); }, spawn, destroyWindow }));
+    expect(out).toMatchObject({ kind: 'failed' });
+    if (out.kind === 'failed') expect(out.error).toMatch(/status file path.*EACCES/);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(destroyWindow).not.toHaveBeenCalled();
+  });
+});
+
 describe('startBenchmark — the discarded warm-up pass', () => {
   it('runs NO warm-up and claims no warm cache when none is configured — the pre-existing behaviour, unchanged', async () => {
     const buildArgs = vi.fn((statusPath: string) => argv(statusPath));
     const spawn = autoSpawn([0]);
-    await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
+    const out = await startBenchmark(target, fakeDeps({ buildArgs, spawn }));
     expect(spawn).toHaveBeenCalledTimes(1);
     expect(buildArgs).toHaveBeenCalledWith(STATUS_PATH, { cacheWarmed: false });
+    // No warm-up configured: nothing to say about one, rather than a claim it ran cold.
+    expect(out.warmup).toBeUndefined();
   });
 
   it('runs the warm-up FIRST, then the measured pass, and only then claims --cache-warmed', async () => {
     const buildArgs = vi.fn((statusPath: string, o: { cacheWarmed: boolean }) => argv(statusPath, { cacheWarmed: o.cacheWarmed }));
     const spawn = autoSpawn([0, 0]);
-    await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
+    const out = await startBenchmark(target, warmupDeps({ buildArgs, spawn }));
+    // The reveal's timeline reads this: the measured passes really did run warm.
+    expect(out.warmup).toBe('warm');
 
     expect(spawn).toHaveBeenCalledTimes(2);
     // First spawn is the warm-up, at its OWN status path; second is the measured run.
@@ -1371,6 +1437,8 @@ describe('startBenchmark — every way a warm-up can fail answers "not warmed", 
     expect(measured).not.toContain('--cache-warmed');
     // ...and the run itself still produced a result — a failed warm-up costs a claim, not a run.
     expect(out.kind).toBe('success');
+    // ...and says so, read off the argv actually spawned, so the reveal can caveat the number.
+    expect(out.warmup).toBe('cold');
   });
 });
 

@@ -64,6 +64,7 @@ import {
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
+import { armSteamInputReleaseWatcher } from './steam/input-release-watcher';
 import { armExitWatchdog } from './exit-watchdog';
 import { spawnExitKiller } from './exit-killer';
 import { resolveOwnExe } from './steam/self';
@@ -109,16 +110,23 @@ import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
-import { loadBenchmarkTargets } from './bench/targets';
-import { ensureRunner, fetchRunnerRelease, type RunnerDeps } from './bench/runner';
+import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
+import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
+import {
+  restoreAfterRun, restoreLeftoverLimiters, runWithTimeout, LIMITER_RESTORE_TIMEOUT_MS,
+  type LimiterRestoreDeps, type ChildLike,
+} from './bench/limiter-restore';
 import { readInstalledBuildId } from './bench/steam-build';
 import { checkBenchmarkPermitted } from './bench/license';
 import {
-  startBenchmark, reattach, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
+  startBenchmark, reattach, isRunInProgress, intentFilePath, lastResultFilePath, toPersistedResult, isPersistableResult,
   type RunDeps, type RunIntent, type RigbenchChild, type PersistedResult,
 } from './bench/run';
 import { readStatusFile } from './bench/status';
-import { buildRunArgv } from './bench/rigbench-argv';
+import { buildRunArgv, evidencePaths } from './bench/rigbench-argv';
+import { readResultsForGame } from './bench/results';
+import { readRecipeIndex, rememberRecipe } from './bench/recipe-index';
+import { readGameRecents, recordGamePlayed } from './game-recents';
 import {
   buildLadderYaml, findGameResolutionGlobal, resolveRenderResolution,
   type DisplayMode, type SteamSession,
@@ -126,6 +134,7 @@ import {
 import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
+import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
 import type { QueuedWrite } from './library';
@@ -236,6 +245,16 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
 // plus bench/service.ts's orchestration into window.loadkit.benchmark. Everything Electron/
 // fs/process-coupled lives here, exactly like buildSteamService/buildInstaller above; the
 // decision logic itself lives in the already-tested bench/*.ts modules and bench/service.ts.
+
+/** When each game was last launched from LoadKit (game-recents.ts). */
+function gameRecentsPath(): string {
+  return join(app.getPath('userData'), 'loadkit', 'game-recents.json');
+}
+
+/** gameSlug -> recipe id, for reading results offline (bench/recipe-index.ts). */
+function recipeIndexPath(): string {
+  return join(benchRootDir(), 'recipe-index.json');
+}
 
 function benchRootDir(): string {
   return join(app.getPath('userData'), 'loadkit', 'bench');
@@ -624,6 +643,41 @@ function reattachBenchmark() {
   });
 }
 
+/** The one wiring of bench/limiter-restore.ts, shared by the launch-time restore and the post-run
+ *  restore in runBenchmark so the two can't drift. The journal lives next to the measured store
+ *  (rigbench's limiters.JournalPath). The in-progress check is run.ts's read-only isRunInProgress,
+ *  the same rule the service's raw reattach() gate applies, but without reattach()'s side effect of
+ *  clearing a resolved run's intent (at launch that would lose a crash-recovered result before the
+ *  renderer could take it). */
+function limiterRestoreDeps(): LimiterRestoreDeps {
+  const measuredStorePath = evidencePaths(benchRootDir(), 'measured').storePath;
+  const journalPath = join(dirname(measuredStorePath), 'limiters-journal.json');
+  return {
+    journalPath,
+    journalExists: () => existsSync(journalPath),
+    runInProgress: async () => isRunInProgress({
+      readIntent: readIntentFile,
+      readStatus: (p) => readStatusFile(p, { readFile: (pp) => readFileSync(pp, 'utf8') }),
+      getProcessStartedAt,
+    }),
+    cachedRunner: () => {
+      const rel = readCachedRelease();
+      if (!rel) return null;
+      const p = runnerCachePath(rel.version, app.getPath('userData'));
+      return existsSync(p) ? p : null;
+    },
+    storePath: measuredStorePath,
+    // Bounded (bench/limiter-restore.ts, runWithTimeout): the check/start IPC handlers await the
+    // launch-time restore before touching the benchmark service, so a wedged `rigbench limiters
+    // restore` must not be able to hang Press Play for the rest of the app's life.
+    run: (bin, args) => runWithTimeout(
+      () => spawn(bin, args, { stdio: 'ignore' }) as unknown as ChildLike,
+      LIMITER_RESTORE_TIMEOUT_MS,
+    ),
+    log: (m) => console.warn(m),
+  };
+}
+
 /** Keeps the app alive while a run has deliberately destroyed every window (final review,
  *  Critical 1). Consulted by the `window-all-closed` handler at the bottom of this file and held
  *  for the whole of runBenchmark below — see bench/quit-guard.ts for the full reasoning, including
@@ -633,6 +687,9 @@ const benchmarkQuitGuard = createBenchmarkQuitGuard({
   getWindowCount: () => BrowserWindow.getAllWindows().length,
   quit: () => app.quit(),
 });
+
+/** Press Play's result, carried from the window a run destroys to the one it recreates. */
+const benchmarkReveal = createRevealSlot();
 
 /** run.ts's startBenchmark, fully wired: destroying/recreating the ACTUAL BrowserWindow (never
  *  hide/minimize — see run.ts's module header for why), spawning the ACTUAL rigbench binary
@@ -649,7 +706,7 @@ const benchmarkQuitGuard = createBenchmarkQuitGuard({
 function runBenchmark(
   target: BenchmarkTarget,
   binaryPath: string,
-  materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+  materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
 ): Promise<BenchmarkOutcome> {
   // Both argv builders — measured and warm-up — come back already correctly paired, so this file
   // makes no measured-vs-warm-up decision it could get wrong (see buildRunArgv). Everything except
@@ -663,6 +720,7 @@ function runBenchmark(
     routesDir: materialized.routesDir,
     ladderPath: materialized.ladderPath,
     benchRootDir: benchRootDir(),
+    uncap: materialized.uncap,
   });
 
   const runDeps: RunDeps = {
@@ -681,12 +739,24 @@ function runBenchmark(
     command: binaryPath,
     buildArgs: argv.buildArgs,
     statusDir: join(benchRootDir(), 'status'),
+    ensureDir: (dir) => { mkdirSync(dir, { recursive: true }); },
     // The discarded warm-up pass — see run.ts's WarmupDeps. run.ts owns its status path, refuses to
     // spawn it at all unless its --bundles/--store genuinely differ from the measured run's, and
     // decides from whether it actually completed whether the measured run may claim --cache-warmed.
     warmup: argv.warmup,
   };
-  return benchmarkQuitGuard.guardRun(() => startBenchmark(target, runDeps));
+  // Once startBenchmark settles rigbench has exited, so nothing races this: put back anything a
+  // hard-killed rigbench (OOM, SIGKILL) left in the game folder now, not at LoadKit's next launch,
+  // which on a Steam Machine can be days away. A clean run already cleared its journal (no-op).
+  return benchmarkQuitGuard.guardRun(async () => {
+    const outcome = await startBenchmark(target, runDeps);
+    try {
+      return await restoreAfterRun(limiterRestoreDeps(), outcome, () => new Date().toISOString());
+    } catch (err) {
+      console.warn('[loadkit] post-run frame-limiter restore failed:', err); // never lose the outcome over it
+      return outcome;
+    }
+  });
 }
 
 function buildBenchmarkService() {
@@ -1380,6 +1450,14 @@ else {
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
     ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password); });
     ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name); });
+    ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
+    ipcMain.handle('loadkit:pollDeviceLogin', async () => {
+      const res = await auth.pollDeviceLogin();
+      // Same account reset a password sign-in does — a different user may now be signed in.
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      return res;
+    });
+    ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
     ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); } } });
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
@@ -1409,14 +1487,54 @@ else {
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue();
     const benchmark = buildBenchmarkService();
+    // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
+    // put them back before anything else benchmark-related. See bench/limiter-restore.ts. It skips
+    // itself while a detached run is still alive, and check/start await it so an early Press Play
+    // can't race it. Never rejects, and never hangs those handlers forever either: the
+    // `rigbench limiters restore` child is bounded by LIMITER_RESTORE_TIMEOUT_MS (limiterRestoreDeps'
+    // `run`), so a wedged restore reads as a failed one and check/start proceed regardless.
+    const limiterRestoreDone = restoreLeftoverLimiters(limiterRestoreDeps());
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
-    ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string) => benchmark.start(gameSlug));
+    ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
+      await limiterRestoreDone;
+      // Remember which recipe this game's bundles will be filed under, so its results stay
+      // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
+      const target = await benchmark.getTarget(gameSlug).catch(() => null);
+      if (target) rememberRecipe(recipeIndexPath(), gameSlug, target.rigbenchRecipeId);
+      const run = benchmark.start(gameSlug);
+      // A run destroys the window that asked, so its answer goes to the one recreated after it
+      // (bench/reveal.ts). The name is display-only; a missing one falls back to the slug.
+      benchmarkReveal.track(gameSlug, typeof gameName === 'string' && gameName ? gameName : gameSlug, run);
+      return run;
+    });
+    ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {
+      await limiterRestoreDone;
+      return benchmark.check(gameSlug);
+    });
+    ipcMain.handle('loadkit:benchmark:takeReveal', () => benchmarkReveal.take());
     ipcMain.handle('loadkit:benchmark:reattach', (_e, gameSlug: string) => benchmark.reattach(gameSlug));
     // Final review, Critical 2: the "Run again" affordance's counterpart. This is what finally
     // makes writeLastResultFile's `result === null` branch (above) live code rather than a dead
     // one — nothing in the app had ever cleared the mailbox, which is exactly why a served result
     // was permanent.
     ipcMain.handle('loadkit:benchmark:dismissResult', (_e, gameSlug: string) => benchmark.dismissResult(gameSlug));
+    // The "On this rig" readout: this machine's own sealed bundles for the game's recipe, read
+    // from the measured-evidence directory rigbench was pointed at (never the warm-up one, whose
+    // passes are thrown away by design). Never rejects: a failure reads as 'unavailable', which
+    // the UI shows as "couldn't check", never as "no result" or "can't benchmark".
+    ipcMain.handle('loadkit:benchmark:results', async (_e, gameSlug: string) => {
+      try {
+        return await readResultsForGame(gameSlug, {
+          loadTargets: () => loadBenchmarkTargetsStatus(),
+          knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
+          remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
+          bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
+        });
+      } catch (err) {
+        console.warn('[loadkit] reading benchmark results failed:', err);
+        return { status: 'unavailable' };
+      }
+    });
     createWindow();
     // Diagnostics. Inert unless a device token is present, so a non-operator install
     // never constructs a request. Wrapped, matching the updater block below: "nothing here
@@ -1539,7 +1657,8 @@ else {
     });
     // Steam Input release (see src/main/steam/force-input.ts): give input control back to
     // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
-    // no-op off a real Steam-launched-us session).
+    // no-op off a real Steam-launched-us session). The fast path only: a death that skips
+    // before-quit is covered by the external release watcher armed below.
     app.on('before-quit', () => {
       if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
     });
@@ -1626,6 +1745,15 @@ else {
       try { appendFileSync(updateDebugLogPath, `${line}\n`); } catch { /* logging must never break a quit */ }
       console.warn(msg);
     };
+    // Steam Input release that does NOT depend on a graceful exit (see
+    // src/main/steam/input-release-watcher.ts): a watcher outside this process fires
+    // forceinputappid/0 once our pid is gone. Without it, a Loadkit that died without reaching
+    // before-quit (SIGBUS, 2026-09-24) left Steam pinned to our dead app id and the pad dead in
+    // Steam's own UI until a reboot. Same gate as the force itself.
+    if (steamForceInputPlanValue) {
+      const armed = armSteamInputReleaseWatcher({ log: updateLog });
+      updateLog(`[loadkit] steam input release watcher armed: ${String(armed)}`);
+    }
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
     // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
     // Machine the main process sits in Chromium's shutdown indefinitely after a quit (the evdev
@@ -1764,6 +1892,16 @@ else {
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
       guardGameRequest(_e);
+      const result = await launchInstalledGame(installed);
+      // Home's "Continue playing" reads this. Only a launch that actually went out counts.
+      if (result?.ok && installed?.store && installed?.appId) {
+        recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
+      }
+      return result;
+    });
+    ipcMain.handle('loadkit:getGameRecents', () => readGameRecents(gameRecentsPath()));
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- same untyped IPC payload as before this wrapper existed
+    async function launchInstalledGame(installed: any) {
       if (installed?.store === 'gog') {
         const session = await auth.getSession();
         const job = managedGog.readyJob(installed.appId, session?.userId);
@@ -1784,7 +1922,7 @@ else {
         });
       }
       return launchGame(installed, shell.openExternal);
-    });
+    }
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it

@@ -25,9 +25,9 @@ built below already make this substitution for you.
 ## Colour
 
 `loadkit-mark*.svg`, `loadkit-wordmark.svg` and `loadkit-lockup.svg` use `currentColor`, so
-they inherit the surrounding element's `color`. Set it to `var(--accent)` and they re-tint with
-the active theme — lime, revealed, ember, cobalt, crate. That is deliberate: the app ships five
-palettes and a mark with lime baked in clashes on the other four.
+they inherit the surrounding element's `color`. Set it to `var(--accent)` and they follow the
+palette in `tokens.css`. The app ships one palette now (the user-selectable themes were
+retired), but keeping the marks on `currentColor` means a palette change never needs new art.
 
 The `loadkit-icon*` and `loadkit-og` files are the exception — an OS-level icon or a social card
 can't inherit anything, so they lock to lime (`#c6ff3a`) on `#0b0d11`. Contrast is 16.45:1.

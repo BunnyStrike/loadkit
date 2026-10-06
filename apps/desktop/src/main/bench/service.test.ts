@@ -436,7 +436,20 @@ describe('createBenchmarkService', () => {
       // ladderPath rides alongside the materialized dirs rather than being fetched separately by
       // the runner: `rigbench gamerun` refuses to start without --ladder, so a run assembled
       // without it is not a degraded run, it is exit 2 before anything launches.
-      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', { ...materialized, ladderPath: '/tmp/ladders/x.yaml' });
+      expect(runBenchmark).toHaveBeenCalledWith(TARGET, '/opt/rigbench', { ...materialized, ladderPath: '/tmp/ladders/x.yaml', uncap: false });
+    });
+
+    it('asks runBenchmark for an uncapped run when the plan lifts something', async () => {
+      const recipeBody = 'kind: standalone_benchmark\nlimiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+      const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) });
+      await createBenchmarkService(deps).start('alien-isolation');
+      expect(deps.runBenchmark).toHaveBeenCalledWith(expect.anything(), '/bin/rigbench', expect.objectContaining({ uncap: true }));
+    });
+
+    it('does not ask for uncapped outside SteamOS Game Mode', async () => {
+      const deps = baseDeps();
+      await createBenchmarkService(deps).start('alien-isolation');
+      expect(deps.runBenchmark).toHaveBeenCalledWith(expect.anything(), '/bin/rigbench', expect.objectContaining({ uncap: false }));
     });
 
     it('reports a failed outcome (never a rejected call) when materializeRecipe throws', async () => {
@@ -755,5 +768,78 @@ describe('createBenchmarkService > start > the run-time resolution ladder', () =
     expect(result).toMatchObject({ status: 'refused' });
     if (result.status === 'refused') expect(result.reason).not.toBe('display-resolution');
     expect(prepareLadder).not.toHaveBeenCalled();
+  });
+});
+
+// Press Play's confirm sheet asks check() what start() would decide, before anything runs.
+describe('createBenchmarkService > check', () => {
+  it('is ready when every gate passes, and says what it checked', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game', verifiedBuildId: '42', recipeBody: 'kind: standalone_benchmark\n' }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }), getInstalledBuildId: () => '42' }));
+    expect(await svc.check('alien-isolation')).toEqual({
+      status: 'ready',
+      unverified: false,
+      session: 'game',
+      buildChecked: true,
+      limiters: { lift: [], cannot: [{ layer: 'game', reason: 'This benchmark doesn’t say how to turn off the game’s own frame limit.' }] },
+    });
+  });
+
+  it('never downloads the runner, runs doctor or starts a run', async () => {
+    const deps = baseDeps();
+    await createBenchmarkService(deps).check('alien-isolation');
+    expect(deps.ensureRunner).not.toHaveBeenCalled();
+    expect(deps.runDoctor).not.toHaveBeenCalled();
+    expect(deps.runBenchmark).not.toHaveBeenCalled();
+    expect(deps.writeLastResult).not.toHaveBeenCalled();
+  });
+
+  it('carries a warn-policy build it could not confirm as unverified', async () => {
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, verifiedBuildId: '42' }], getInstalledBuildId: () => '41' }));
+    expect(await svc.check('alien-isolation')).toMatchObject({ status: 'ready', unverified: true, buildChecked: true });
+  });
+
+  it('gives the same refusal start() would, for the same reason', async () => {
+    const deps = baseDeps({ loadTargets: async () => [{ ...TARGET, requiresSession: 'game' }] });
+    const svc = createBenchmarkService(deps);
+    const checked = await svc.check('alien-isolation');
+    expect(checked).toEqual({ status: 'refused', reason: 'session-mode', detail: 'switch to Game Mode to run this benchmark' });
+    expect(await svc.start('alien-isolation')).toEqual(checked);
+  });
+
+  it('refuses on an unreadable display, like start()', async () => {
+    const svc = createBenchmarkService(baseDeps({ prepareLadder: () => ({ ok: false, error: 'set a game resolution' }) }));
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'refused', reason: 'display-resolution', detail: 'set a game resolution' });
+  });
+
+  it('reports a run already in progress, no target, and no permission', async () => {
+    expect(await createBenchmarkService(baseDeps({ reattach: async () => ({ status: 'in-progress' }) })).check('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await createBenchmarkService(baseDeps()).check('balatro')).toEqual({ status: 'no-target' });
+    expect(await createBenchmarkService(baseDeps({ checkPermitted: () => false })).check('alien-isolation')).toEqual({ status: 'not-permitted' });
+  });
+
+  it('carries the limiter plan when ready', async () => {
+    const recipeBody = 'kind: standalone_benchmark\nlimiters:\n  game_settings:\n    "Vertical Sync": "Off"\nplatforms:\n  linux:\n    run_mode: "proton"\n';
+    const svc = createBenchmarkService(baseDeps({ loadTargets: async () => [{ ...TARGET, recipeBody }], getPlatform: async () => ({ ...PLATFORM, session: 'game' }) }));
+    const r = await svc.check('alien-isolation');
+    expect(r.status === 'ready' && r.limiters.lift.map((l) => l.layer)).toEqual(['game', 'proton']);
+  });
+});
+
+// Review finding: run.ts writes its intent only after the runner is ready, so the reattach()
+// gate alone let a second press during the runner download start a second rigbench.
+describe('createBenchmarkService > one start at a time', () => {
+  it('answers in-progress to a start or check while another start is still going', async () => {
+    let release!: (v: { ok: true; path: string }) => void;
+    const deps = baseDeps({ ensureRunner: vi.fn(() => new Promise<{ ok: true; path: string }>((r) => { release = r; })) });
+    const svc = createBenchmarkService(deps);
+    const first = svc.start('alien-isolation');
+    await vi.waitFor(() => expect(deps.ensureRunner).toHaveBeenCalledOnce());
+    expect(await svc.start('alien-isolation')).toEqual({ status: 'in-progress' });
+    expect(await svc.check('alien-isolation')).toEqual({ status: 'in-progress' });
+    release({ ok: true, path: '/bin/rigbench' });
+    expect((await first).status).toBe('ran');
+    expect(deps.runBenchmark).toHaveBeenCalledOnce();
+    // ...and it lets go afterwards, refusal or not.
+    expect((await svc.check('alien-isolation')).status).toBe('ready');
   });
 });

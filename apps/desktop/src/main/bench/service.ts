@@ -1,6 +1,7 @@
-import type { BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
+import type { BenchmarkCheckResult, BenchmarkOutcome, BenchmarkStartResult, BenchmarkTarget, ReattachResult } from '../../shared/bench-types';
 import type { DeviceClassSlug, OSPlatform } from '../../shared/types';
 import { preflight, type PreflightContext, type PreflightResult } from './preflight';
+import { planLimiters } from './recipe-limiters';
 import { findTargetForSlug } from './targets';
 // Type-only: a `type` import erases entirely at compile time, so this does NOT pull run.ts's
 // actual logic (or Electron) into this module's runtime/tests — only its shape. Importing the
@@ -103,7 +104,7 @@ export interface BenchmarkServiceDeps {
   runBenchmark: (
     target: BenchmarkTarget,
     binaryPath: string,
-    materialized: { recipesDir: string; routesDir?: string; ladderPath: string },
+    materialized: { recipesDir: string; routesDir?: string; ladderPath: string; uncap: boolean },
   ) => Promise<BenchmarkOutcome>;
   /** Reads the last completed run's outcome (run.ts's PersistedResult), or null if none is
    *  waiting. Consulted by reattach(gameSlug) ONLY when run.ts's own reattach() says 'none' — see
@@ -125,6 +126,9 @@ export interface BenchmarkServiceDeps {
 export interface BenchmarkService {
   getTarget(gameSlug: string): Promise<BenchmarkTarget | null>;
   start(gameSlug: string): Promise<BenchmarkStartResult>;
+  /** start()'s gate (permission, a live run, the target, preflight's cheap checks, the resolution
+   *  ladder) without starting anything. See BenchmarkCheckResult. */
+  check(gameSlug: string): Promise<BenchmarkCheckResult>;
   /** `gameSlug` (fix round 2, Critical) scopes the 'resolved' case: this module claims a pending
    *  result — from either run.ts's own crash-recovery reattach() or the persisted-result
    *  fallback — ONLY when it belongs to the game being asked about. See reattachWithLastResult's
@@ -356,6 +360,56 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
     };
   }
 
+  /** A start() is between its first check and its outcome. See start(). */
+  let starting = false;
+
+  /** Everything start() checks before it touches the runner, shared with check() so the confirm
+   *  sheet and the run can never disagree about whether a game may run. Ordered cheapest first. */
+  async function gate(gameSlug: string): Promise<
+    | { ok: false; result: Exclude<BenchmarkCheckResult, { status: 'ready' }> }
+    | { ok: true; target: BenchmarkTarget; baseCtx: PreflightContext; ladder: { ok: true; path: string }; unverified: boolean }
+  > {
+    // license.ts is the single permission check-point every run entry point passes through
+    // (see that file's header comment) — checked first, before anything else does any work.
+    if (!deps.checkPermitted()) return { ok: false, result: { status: 'not-permitted' } };
+
+    // Re-checked here, not merely trusted from whatever the renderer last saw on mount: the
+    // renderer's own guard (Task 7's UI) can be stale by the time the user presses Start, and
+    // two rigbench processes driving the same game at once produces bogus timeouts and phantom
+    // bundles (see ReattachResult's doc comment). This is the trust boundary; validate at it.
+    // Deliberately the RAW, unscoped deps.reattach() — see that field's own doc comment for why
+    // 'in-progress' must block a new start regardless of which game either run is for.
+    const reattachResult = await deps.reattach();
+    if (reattachResult.status === 'in-progress') return { ok: false, result: { status: 'in-progress' } };
+
+    const target = await getTarget(gameSlug);
+    if (!target) return { ok: false, result: { status: 'no-target' } };
+
+    const platform = await deps.getPlatform();
+    const installedBuildId = deps.getInstalledBuildId(target.steamAppId);
+    const baseCtx = toPreflightContext(platform, installedBuildId);
+
+    // Cheapest checks first (OS, device class, session, build), exactly as preflight.ts's own
+    // doc comment prescribes — runnerAvailable/doctorOk are left unset (they default to
+    // "passing", see PreflightContext's comment), so a refusal on any of these five reasons is
+    // caught BEFORE ensureRunner potentially downloads a multi-hundred-MB binary for a game
+    // that was never going to run here anyway (e.g. the wrong device class).
+    const cheapCheck = safePreflight(target, baseCtx);
+    if (!cheapCheck.ok) return { ok: false, result: { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail } };
+
+    // The resolution ladder is resolved HERE — after the cheap, more fundamental refusals (a run
+    // that can never happen on this OS/device/session is not a resolution problem), but BEFORE
+    // ensureRunner, for the same reason those five checks are: a machine whose render resolution
+    // cannot be established can never produce a sealable bundle, so refusing now costs the user a
+    // sentence, while refusing after ensureRunner can cost a multi-hundred-MB download — and
+    // refusing after the RUN, which is where rigbench's own import gate catches it, costs a full
+    // multi-minute capture. See the dep's doc comment for the hazard itself.
+    const ladder = await safePrepareLadder(deps, target, platform.session);
+    if (!ladder.ok) return { ok: false, result: { status: 'refused', reason: 'display-resolution', detail: ladder.error } };
+
+    return { ok: true, target, baseCtx, ladder, unverified: cheapCheck.unverified };
+  }
+
   return {
     getTarget,
     reattach: reattachWithLastResult,
@@ -372,112 +426,102 @@ export function createBenchmarkService(deps: BenchmarkServiceDeps): BenchmarkSer
       safeWriteLastResult(deps, null);
     },
 
+    async check(gameSlug: string): Promise<BenchmarkCheckResult> {
+      if (starting) return { status: 'in-progress' };
+      const g = await gate(gameSlug);
+      if (!g.ok) return g.result;
+      return {
+        status: 'ready',
+        unverified: g.unverified,
+        session: g.target.requiresSession,
+        buildChecked: Boolean(g.target.verifiedBuildId),
+        limiters: planLimiters(g.target.recipeBody, { os: g.baseCtx.os, session: g.baseCtx.session }),
+      };
+    },
+
     async start(gameSlug: string): Promise<BenchmarkStartResult> {
-      // license.ts is the single permission check-point every run entry point passes through
-      // (see that file's header comment) — checked first, before anything else does any work.
-      if (!deps.checkPermitted()) return { status: 'not-permitted' };
-
-      // Re-checked here, not merely trusted from whatever the renderer last saw on mount: the
-      // renderer's own guard (Task 7's UI) can be stale by the time the user presses Start, and
-      // two rigbench processes driving the same game at once produces bogus timeouts and phantom
-      // bundles (see ReattachResult's doc comment). This is the trust boundary; validate at it.
-      // Deliberately the RAW, unscoped deps.reattach() — see that field's own doc comment for why
-      // 'in-progress' must block a new start regardless of which game either run is for.
-      const reattachResult = await deps.reattach();
-      if (reattachResult.status === 'in-progress') return { status: 'in-progress' };
-
-      const target = await getTarget(gameSlug);
-      if (!target) return { status: 'no-target' };
-
-      const platform = await deps.getPlatform();
-      const installedBuildId = deps.getInstalledBuildId(target.steamAppId);
-      const baseCtx = toPreflightContext(platform, installedBuildId);
-
-      // Cheapest checks first (OS, device class, session, build), exactly as preflight.ts's own
-      // doc comment prescribes — runnerAvailable/doctorOk are left unset (they default to
-      // "passing", see PreflightContext's comment), so a refusal on any of these five reasons is
-      // caught BEFORE ensureRunner potentially downloads a multi-hundred-MB binary for a game
-      // that was never going to run here anyway (e.g. the wrong device class).
-      const cheapCheck = safePreflight(target, baseCtx);
-      if (!cheapCheck.ok) return { status: 'refused', reason: cheapCheck.reason, detail: cheapCheck.detail };
-
-      // The resolution ladder is resolved HERE — after the cheap, more fundamental refusals (a run
-      // that can never happen on this OS/device/session is not a resolution problem), but BEFORE
-      // ensureRunner, for the same reason those five checks are: a machine whose render resolution
-      // cannot be established can never produce a sealable bundle, so refusing now costs the user a
-      // sentence, while refusing after ensureRunner can cost a multi-hundred-MB download — and
-      // refusing after the RUN, which is where rigbench's own import gate catches it, costs a full
-      // multi-minute capture. See the dep's doc comment for the hazard itself.
-      const ladder = await safePrepareLadder(deps, target, platform.session);
-      if (!ladder.ok) return { status: 'refused', reason: 'display-resolution', detail: ladder.error };
-
-      // ensureRunner documents that it never rejects, and goes to real lengths to keep that
-      // promise — but it is an INJECTED dependency here, and this module has already learned once
-      // (fix round 2, Important 1) that "never rejects" has to be a promise this layer keeps for
-      // itself, not one it borrows from the layer below. A rejection escaping here reaches the
-      // renderer as a generic "Something went wrong" instead of the runner-unavailable refusal
-      // preflight would have produced from the same fact (final review, Important 4).
-      let ensureResult: { ok: true; path: string } | { ok: false; error: string };
+      // One start at a time, held from the first check to the outcome (review finding). The
+      // in-progress gate below reads run.ts's intent file, which is only written once the runner
+      // is ready, so a second press during the runner download (a held A button repeats) would
+      // pass it and put two rigbench processes on one game.
+      if (starting) return { status: 'in-progress' };
+      starting = true;
       try {
-        ensureResult = await deps.ensureRunner();
-      } catch (err) {
-        return {
-          status: 'refused',
-          reason: 'runner-unavailable',
-          detail: `the rigbench runner could not be downloaded or verified: ${describeError(err)}`,
-        };
-      }
+        const g = await gate(gameSlug);
+        if (!g.ok) return g.result;
+        const { target, baseCtx, ladder } = g;
 
-      // `undefined` is doctorOk's documented "couldn't check at all" value (see the dep's own
-      // comment), which preflight treats as passing — so a throwing runDoctor degrading to
-      // undefined is exactly right: it must never be reported as a FAILING check, which is a
-      // stronger claim than "we couldn't check".
-      let doctorOk: boolean | undefined;
-      try {
-        doctorOk = ensureResult.ok ? deps.runDoctor(ensureResult.path) : undefined;
-      } catch (err) {
-        console.warn('[loadkit] rigbench doctor could not be run:', describeError(err));
-        doctorOk = undefined;
-      }
+        // ensureRunner documents that it never rejects, and goes to real lengths to keep that
+        // promise — but it is an INJECTED dependency here, and this module has already learned once
+        // (fix round 2, Important 1) that "never rejects" has to be a promise this layer keeps for
+        // itself, not one it borrows from the layer below. A rejection escaping here reaches the
+        // renderer as a generic "Something went wrong" instead of the runner-unavailable refusal
+        // preflight would have produced from the same fact (final review, Important 4).
+        let ensureResult: { ok: true; path: string } | { ok: false; error: string };
+        try {
+          ensureResult = await deps.ensureRunner();
+        } catch (err) {
+          return {
+            status: 'refused',
+            reason: 'runner-unavailable',
+            detail: `the rigbench runner could not be downloaded or verified: ${describeError(err)}`,
+          };
+        }
 
-      const pf = safePreflight(target, { ...baseCtx, runnerAvailable: ensureResult.ok, doctorOk });
-      if (!pf.ok) return { status: 'refused', reason: pf.reason, detail: pf.detail };
-      if (!ensureResult.ok) {
-        // Structurally unreachable: preflight's own runner-unavailable check (above) already
-        // catches ensureResult.ok === false. Kept as a fail-closed guard rather than a
-        // non-null assertion, so a future change to preflight's check order can't silently turn
-        // this into a crash on `ensureResult.path` below.
-        return { status: 'refused', reason: 'runner-unavailable', detail: ensureResult.error };
-      }
+        // `undefined` is doctorOk's documented "couldn't check at all" value (see the dep's own
+        // comment), which preflight treats as passing — so a throwing runDoctor degrading to
+        // undefined is exactly right: it must never be reported as a FAILING check, which is a
+        // stronger claim than "we couldn't check".
+        let doctorOk: boolean | undefined;
+        try {
+          doctorOk = ensureResult.ok ? deps.runDoctor(ensureResult.path) : undefined;
+        } catch (err) {
+          console.warn('[loadkit] rigbench doctor could not be run:', describeError(err));
+          doctorOk = undefined;
+        }
 
-      let materialized: { recipesDir: string; routesDir?: string };
-      try {
-        materialized = deps.materializeRecipe(target);
-      } catch (err) {
-        // Fails toward "no number", not toward a rejected IPC call — a malformed
-        // rigbenchRecipeId (targets.ts blind-casts the HTTP feed) must render as a benchmark
-        // that failed, exactly like any other run failure, not crash the start() call.
-        return {
-          status: 'ran',
-          unverified: pf.unverified,
-          // describeError, not String(err) (final review, Important 4): `err` here can be an
-          // arbitrary value from an injected dep, and String() on an object with a throwing
-          // toString() would turn this very guard into the unhandled rejection it exists to
-          // prevent.
-          outcome: { kind: 'failed', error: `could not prepare the recipe: ${describeError(err)}`, events: [] },
-        };
-      }
+        const pf = safePreflight(target, { ...baseCtx, runnerAvailable: ensureResult.ok, doctorOk });
+        if (!pf.ok) return { status: 'refused', reason: pf.reason, detail: pf.detail };
+        if (!ensureResult.ok) {
+          // Structurally unreachable: preflight's own runner-unavailable check (above) already
+          // catches ensureResult.ok === false. Kept as a fail-closed guard rather than a
+          // non-null assertion, so a future change to preflight's check order can't silently turn
+          // this into a crash on `ensureResult.path` below.
+          return { status: 'refused', reason: 'runner-unavailable', detail: ensureResult.error };
+        }
 
-      const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path });
-      // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
-      // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
-      // success path) tears down the renderer that issued this very IPC call, so the `{status:
-      // 'ran', ...}` below has nowhere reliable to go. Stamped with `target.gameSlug` (fix round
-      // 2, Critical) so only THIS game's own future reattach(gameSlug) call can ever claim it.
-      // Guarded (fix round 2, Important 1): a write failure here must degrade to "the result
-      // wasn't persisted", never reject this whole call and lose the outcome a second way.
-      safeWriteLastResult(deps, { gameSlug: target.gameSlug, outcome, unverified: pf.unverified });
-      return { status: 'ran', unverified: pf.unverified, outcome };
+        let materialized: { recipesDir: string; routesDir?: string };
+        try {
+          materialized = deps.materializeRecipe(target);
+        } catch (err) {
+          // Fails toward "no number", not toward a rejected IPC call — a malformed
+          // rigbenchRecipeId (targets.ts blind-casts the HTTP feed) must render as a benchmark
+          // that failed, exactly like any other run failure, not crash the start() call.
+          return {
+            status: 'ran',
+            unverified: pf.unverified,
+            // describeError, not String(err) (final review, Important 4): `err` here can be an
+            // arbitrary value from an injected dep, and String() on an object with a throwing
+            // toString() would turn this very guard into the unhandled rejection it exists to
+            // prevent.
+            outcome: { kind: 'failed', error: `could not prepare the recipe: ${describeError(err)}`, events: [] },
+          };
+        }
+
+        const uncap = planLimiters(target.recipeBody, { os: baseCtx.os, session: baseCtx.session }).lift.length > 0;
+        const outcome = await deps.runBenchmark(target, ensureResult.path, { ...materialized, ladderPath: ladder.path, uncap });
+        // Persisted UNCONDITIONALLY, before returning — see runBenchmark's own doc comment for why
+        // this return value is best-effort-only: destroyWindow() (inside runBenchmark, on the
+        // success path) tears down the renderer that issued this very IPC call, so the `{status:
+        // 'ran', ...}` below has nowhere reliable to go. Stamped with `target.gameSlug` (fix round
+        // 2, Critical) so only THIS game's own future reattach(gameSlug) call can ever claim it.
+        // Guarded (fix round 2, Important 1): a write failure here must degrade to "the result
+        // wasn't persisted", never reject this whole call and lose the outcome a second way.
+        safeWriteLastResult(deps, { gameSlug: target.gameSlug, outcome, unverified: pf.unverified });
+        return { status: 'ran', unverified: pf.unverified, outcome };
+      } finally {
+        starting = false;
+      }
     },
   };
 }

@@ -19,22 +19,24 @@ export function Devices() {
   }
 
   return (
-    <table className="w-full text-sm">
-      <thead className="text-left text-muted">
-        <tr><th>Alias</th><th>Host</th><th>Board</th><th>OS</th><th>Session</th><th>Device id</th></tr>
-      </thead>
-      <tbody>
-        {devices.map((d) => (
-          <tr key={d.alias} className="border-t border-line">
-            <td className="py-2">{d.alias}</td>
-            <td><code className="text-xs">{d.host}</code></td>
-            <td>{d.board}</td>
-            <td>{d.os}</td>
-            <td>{d.session}</td>
-            <td><code className="text-xs">{d.device_id}</code></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="relative overflow-x-auto rounded-xl border border-line bg-surface">
+      <table className="w-full text-sm">
+        <thead className="text-left text-muted">
+          <tr><th>Alias</th><th>Host</th><th>Board</th><th>OS</th><th>Session</th><th>Device id</th></tr>
+        </thead>
+        <tbody>
+          {devices.map((d) => (
+            <tr key={d.alias} className="border-t border-line">
+              <td className="py-2">{d.alias}</td>
+              <td><code className="text-xs">{d.host}</code></td>
+              <td>{d.board}</td>
+              <td>{d.os}</td>
+              <td>{d.session}</td>
+              <td><code className="text-xs">{d.device_id}</code></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

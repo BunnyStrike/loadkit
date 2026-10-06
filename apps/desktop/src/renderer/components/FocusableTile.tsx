@@ -1,6 +1,7 @@
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { FocusableComponentLayout } from '@noriginmedia/norigin-spatial-navigation';
 import type { AppEntry } from '@shared/types';
+import { GameTileFace } from '@novalite/rig-ui';
 import { MotionArt } from './MotionArt';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
@@ -33,37 +34,33 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited, showCategor
       className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: featured ? 'calc(var(--tile) * 2 + var(--gap))' : 'var(--tile)' }}>
-      <div className="relative transition duration-200 group-hover:brightness-[1.08]">
-        {/* `active={focused}` is what makes "one decoder at a time" true: Norigin's
-            SpatialNavigation core tracks a single global current focus key (getCurrentFocusKey),
-            so at most one FocusableTile across the whole app — any grid, any screen — ever has
-            `focused === true` at once. This isn't "each tile usually only has one focused" by
-            convention; it's the one thing Norigin itself guarantees. */}
-        <MotionArt name={entry.name} art={entry.art} kind={artKind} active={focused}
-          className={featured ? 'aspect-video w-full' : 'aspect-[2/3] w-full'} />
-        {favorited && (
-          <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
-            className="absolute right-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-xs">
-            ★
-          </span>
-        )}
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-2/3
-          bg-gradient-to-t from-[rgba(8,9,12,0.94)] via-[rgba(8,9,12,0.35)] to-transparent" />
-        {showCategory && (
-          <span className="absolute left-2 top-2 rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
+      {/* The face (art, scrim, title, corner slots) is the design system's GameTileFace, the
+          same one CouchRig's game library uses; the button, focus glow and controller wiring
+          around it are LoadKit's. */}
+      <GameTileFace
+        className="transition duration-200 group-hover:brightness-[1.08]"
+        shape={featured ? 'wide' : 'portrait'}
+        title={entry.name}
+        subtitle={entry.subCategory}
+        // `active={focused}` is what makes "one decoder at a time" true: Norigin's
+        // SpatialNavigation core tracks a single global current focus key (getCurrentFocusKey),
+        // so at most one FocusableTile across the whole app — any grid, any screen — ever has
+        // `focused === true` at once. This isn't "each tile usually only has one focused" by
+        // convention; it's the one thing Norigin itself guarantees.
+        art={<MotionArt name={entry.name} art={entry.art} kind={artKind} active={focused} className="h-full w-full" />}
+        topLeft={showCategory ? (
+          <span className="rounded-full border border-white/10 bg-[rgba(8,9,12,0.55)]
             px-2 py-0.5 text-[0.6em] font-medium uppercase tracking-wider text-white/70 backdrop-blur-xs">
             {entry.category}
           </span>
-        )}
-        <div className={`absolute inset-x-0 bottom-0 ${featured ? 'p-4' : 'p-2.5'}`}>
-          <div className={`truncate font-display font-semibold leading-tight text-fg ${featured ? 'text-[1.35em]' : 'text-[0.92em]'}`}>
-            {entry.name}
-          </div>
-          {entry.subCategory && (
-            <div className={`truncate text-muted ${featured ? 'text-[0.85em]' : 'text-[0.72em]'}`}>{entry.subCategory}</div>
-          )}
-        </div>
-      </div>
+        ) : undefined}
+        topRight={favorited ? (
+          <span data-testid={`tile-fav-${entry.id}`} aria-label="Favorited"
+            className="rounded-full border border-white/10 bg-[rgba(8,9,12,0.6)] px-1.5 py-0.5 text-[0.7em] text-accent backdrop-blur-xs">
+            ★
+          </span>
+        ) : undefined}
+      />
     </button>
   );
 }

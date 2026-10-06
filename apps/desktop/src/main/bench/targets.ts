@@ -112,24 +112,35 @@ export function __resetTargetsCache(): void {
  *  correct. A stale bundled benchmark recipe is not — it would silently measure the wrong thing
  *  on a game that has since patched, which is worse than offering no benchmark at all. So on any
  *  failure this fails open to [] and caches nothing, letting the next call retry live. */
-export async function loadBenchmarkTargets(
-  deps: {
-    fetchImpl?: typeof fetch;
-    url?: string;
-    now?: () => number;
-  } = {},
-): Promise<BenchmarkTarget[]> {
+export async function loadBenchmarkTargets(deps: TargetsLoadDeps = {}): Promise<BenchmarkTarget[]> {
+  const loaded = await loadBenchmarkTargetsStatus(deps);
+  return loaded.ok ? loaded.targets : [];
+}
+
+export interface TargetsLoadDeps {
+  fetchImpl?: typeof fetch;
+  url?: string;
+  now?: () => number;
+}
+
+/** The same load, but saying whether it actually reached the feed. `[]` from
+ *  loadBenchmarkTargets means either "nothing is published" or "couldn't ask"; a caller that
+ *  must not confuse the two (the "On this rig" readout, which would otherwise tell an offline
+ *  user their game can't be benchmarked) uses this instead. Same TTL cache, same fail-open. */
+export async function loadBenchmarkTargetsStatus(
+  deps: TargetsLoadDeps = {},
+): Promise<{ ok: true; targets: BenchmarkTarget[] } | { ok: false }> {
   const now = deps.now ?? Date.now;
-  if (cache && now() - cache.at < TTL_MS) return cache.targets;
+  if (cache && now() - cache.at < TTL_MS) return { ok: true, targets: cache.targets };
 
   const url = deps.url ?? DEFAULT_URL;
   try {
     const targets = await fetchLiveTargets(url, { fetchImpl: deps.fetchImpl });
     cache = { at: now(), targets };
-    return targets;
+    return { ok: true, targets };
   } catch (err) {
     console.warn('[loadkit] live benchmark-targets fetch failed, benchmarking unavailable:', err);
-    return [];
+    return { ok: false };
   }
 }
 

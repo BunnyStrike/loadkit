@@ -48,7 +48,7 @@ import (
 
 func runImport(args []string) int {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
-	format := fs.String("format", "mangohud", "capture log format: mangohud|cyberpunk|alien-isolation|source-timedemo|metro-exodus|sottr")
+	format := fs.String("format", "mangohud", "capture log format: mangohud|cyberpunk|alien-isolation|source-timedemo|metro-exodus|sottr|superbench")
 	logPath := fs.String("log", "", "path to a capture log (required) - a MangoHud CSV for --format mangohud, "+
 		"or a Cyberpunk benchmarkResults/*/frames.csv for --format cyberpunk")
 	summaryPath := fs.String("summary", "", "path to the sibling summary.json (--format cyberpunk only; optional "+
@@ -160,8 +160,8 @@ flags:
 		return 2
 	}
 
-	if *format != "mangohud" && *format != "cyberpunk" && *format != "alien-isolation" && *format != "source-timedemo" && *format != "metro-exodus" && *format != "sottr" {
-		fmt.Fprintln(os.Stderr, `rigbench import: --format must be "mangohud", "cyberpunk", "alien-isolation", "source-timedemo", "metro-exodus", or "sottr"`)
+	if *format != "mangohud" && *format != "cyberpunk" && *format != "alien-isolation" && *format != "source-timedemo" && *format != "metro-exodus" && *format != "sottr" && *format != "superbench" {
+		fmt.Fprintln(os.Stderr, `rigbench import: --format must be "mangohud", "cyberpunk", "alien-isolation", "source-timedemo", "metro-exodus", "sottr", or "superbench"`)
 		return 2
 	}
 	if strings.TrimSpace(*logPath) == "" {
@@ -176,10 +176,10 @@ flags:
 		fmt.Fprintln(os.Stderr, "rigbench import: --summary is only valid with --format cyberpunk")
 		return 2
 	}
-	summaryGiven := *format == "cyberpunk" && strings.TrimSpace(*summaryPath) != ""
-	if strings.TrimSpace(*settingsRaw) == "" && !summaryGiven {
+	if strings.TrimSpace(*settingsRaw) == "" && !settingsSelfReported(*format, *summaryPath) {
 		fmt.Fprintln(os.Stderr, "rigbench import: --settings is required (unless --format cyberpunk --summary is "+
-			"given, which supplies its own) - a bundle with no recorded settings can never be compared against anything")
+			"given, or --format superbench, both of which supply their own readback) - a bundle with no recorded "+
+			"settings can never be compared against anything")
 		return 2
 	}
 	if *storageSource != "internal" && *storageSource != "external" {
@@ -257,7 +257,7 @@ flags:
 // import logic itself is testable without going through flag parsing or
 // os.DirFS("/").
 type importOptions struct {
-	Format      string // "mangohud" (default) | "cyberpunk" | "alien-isolation" | "source-timedemo" | "metro-exodus" | "sottr"
+	Format      string // "mangohud" (default) | "cyberpunk" | "alien-isolation" | "source-timedemo" | "metro-exodus" | "sottr" | "superbench"
 	LogPath     string
 	SummaryPath string // cyberpunk only; optional
 	Workload    string
@@ -275,9 +275,12 @@ type importOptions struct {
 	StorageSource string
 	Primed        bool
 	CacheWarmed   bool
-	BundleRoot    string
-	StorePath     string
-	Notes         string
+	// LimitersLifted lists the frame limiters gamerun --uncap lifted for this pass, e.g.
+	// ["game: Vertical Sync", "dxvk: syncInterval"]. Empty (the default) = none were lifted.
+	LimitersLifted []string
+	BundleRoot     string
+	StorePath      string
+	Notes          string
 	// AmbientC is the session's stated room temperature; nil = not stated.
 	AmbientC *float64
 }
@@ -301,6 +304,7 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	var (
 		tr          capture.Trace
 		adapterName string
+		sb          *capture.SuperbenchRun
 	)
 	switch o.Format {
 	case "cyberpunk":
@@ -318,6 +322,12 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	case "sottr":
 		tr, err = capture.NewSOTTR().Parse(bytes.NewReader(raw))
 		adapterName = "a Shadow of the Tomb Raider benchmark frametimes log"
+	case "superbench":
+		var run capture.SuperbenchRun
+		run, err = capture.ParseSuperbench(bytes.NewReader(raw))
+		// The headline is zone frames only; zones use the full run (sb) below.
+		tr, sb = run.HeadlineTrace(), &run
+		adapterName = "a superbench result file"
 	case "mangohud", "":
 		tr, err = capture.NewMangoHud().Parse(bytes.NewReader(raw))
 		adapterName = "a MangoHud log"
@@ -332,11 +342,16 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		// directly (as it is here, and in tests) without going through that
 		// gate, so it must not trust its own caller.
 		return bundle.Manifest{}, metrics.Metrics{}, fmt.Errorf(
-			"rigbench import: unknown --format %q (want mangohud, cyberpunk, alien-isolation, source-timedemo, metro-exodus, or sottr)", o.Format)
+			"rigbench import: unknown --format %q (want mangohud, cyberpunk, alien-isolation, source-timedemo, metro-exodus, sottr, or superbench)", o.Format)
 	}
 	if err != nil {
 		return bundle.Manifest{}, metrics.Metrics{}, fmt.Errorf(
 			"refusing to import %s: it did not parse as %s: %w", o.LogPath, adapterName, err)
+	}
+	if sb != nil {
+		for _, w := range sb.Warnings {
+			fmt.Fprintln(os.Stderr, "rigbench import: WARNING -", w)
+		}
 	}
 
 	devID, err := resolveDeviceID(root, o.DeviceID)
@@ -349,6 +364,13 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	}
 
 	mt := metrics.Compute(tr)
+	if sb != nil {
+		spans := make([]metrics.ZoneSpan, len(sb.Meta.Zones))
+		for i, z := range sb.Meta.Zones {
+			spans[i] = metrics.ZoneSpan{ID: z.ID, Name: z.Name, TStartMs: z.TStartMs, TEndMs: z.TEndMs}
+		}
+		mt.Zones = metrics.ComputeZones(sb.Trace.Frames, sb.Zone, sb.GPUMs, spans)
+	}
 
 	// REFUSE a capture that emitted more than one present per displayed frame
 	// (metrics/pairedpresent.go). This is deliberately stricter than the
@@ -434,6 +456,26 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		settingsHash = sha256Hex(summaryRaw)
 	}
 
+	// superbench's meta line is the harness's own readback of what it ran
+	// (applied resolution, preset, build): it outranks the operator's claim
+	// exactly like cyberpunk's summary.json above, and is hashed as the
+	// settings readback for the same reason.
+	if sb != nil {
+		merged := make(map[string]string, len(settings)+3)
+		for k, v := range settings {
+			merged[k] = v
+		}
+		merged["resolution"] = sb.Meta.ResolutionApplied
+		merged["preset"] = sb.Meta.Preset
+		// The build is part of what was measured: store.SettingsKey groups by
+		// settings, so without this, different superbench builds would pool
+		// into one aggregate (steam_build_id is not part of the grouping).
+		merged["superbench_build"] = sb.Meta.BuildID
+		settings = merged
+		settingsHash = sha256Hex([]byte(sb.MetaLine))
+		steamBuildID = sb.Meta.BuildID
+	}
+
 	// A format that self-reports a build (cyberpunk's summary above) wins;
 	// otherwise take the operator-supplied --build-id so non-self-reporting
 	// formats (alien-isolation, source-timedemo, mangohud) still carry the
@@ -476,7 +518,7 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 	// case), and Primed/CacheWarmed default false because a human cannot
 	// prove either the way an unattended run can.
 	captureSource := "imported"
-	if o.Format == "cyberpunk" || o.Format == "alien-isolation" || o.Format == "source-timedemo" || o.Format == "metro-exodus" || o.Format == "sottr" {
+	if o.Format == "cyberpunk" || o.Format == "alien-isolation" || o.Format == "source-timedemo" || o.Format == "metro-exodus" || o.Format == "sottr" || o.Format == "superbench" {
 		captureSource = "benchmark"
 	}
 
@@ -493,6 +535,7 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		NativeScoreUnit: nativeScoreUnit,
 		Primed:          o.Primed,
 		CacheWarmed:     o.CacheWarmed,
+		LimitersLifted:  o.LimitersLifted,
 		// ShaderCacheState mirrors plan.shaderState's mapping so an imported
 		// bundle and a runner bundle report the same vocabulary for the same
 		// claim - "cache_warmed" is the operator-facing flag either way.
@@ -605,6 +648,17 @@ func resolvePlatformID(root fs.FS, override string) (string, error) {
 	return plat.ID, nil
 }
 
+// settingsSelfReported reports whether the capture itself supplies settings
+// strong enough to make the operator's --settings flag optional: --format
+// cyberpunk with a --summary (the game's own summary.json settings block) or
+// --format superbench (the harness's own meta-line readback - see the sb
+// block in doImport). Every other format has no such readback, so --settings
+// stays required for them - a bundle with no recorded settings can never be
+// compared against anything.
+func settingsSelfReported(format, summaryPath string) bool {
+	return (format == "cyberpunk" && strings.TrimSpace(summaryPath) != "") || format == "superbench"
+}
+
 // parseSettings parses "key=value,key=value" into a map, rejecting anything
 // ambiguous outright rather than dropping it: a silently missing or
 // silently-overwritten setting makes a bundle claim less than it should, or
@@ -685,8 +739,12 @@ func printImportSummary(m bundle.Manifest, mt metrics.Metrics) {
 			"independently computed from the per-frame trace)\n", *m.NativeScore, m.NativeScoreUnit)
 	}
 	if m.SettingsHash != "" {
-		fmt.Printf("  settings_hash:   %s (hash of the summary.json this import read - settings below are read "+
-			"back from the game, not the operator's claim)\n", m.SettingsHash)
+		readback := "summary.json"
+		if strings.HasPrefix(m.CaptureTool, "superbench/") {
+			readback = "superbench meta line"
+		}
+		fmt.Printf("  settings_hash:   %s (hash of the %s this import read - settings below are read "+
+			"back from the game, not the operator's claim)\n", m.SettingsHash, readback)
 	}
 	if len(m.Settings) > 0 {
 		keys := make([]string, 0, len(m.Settings))

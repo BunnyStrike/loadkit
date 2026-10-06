@@ -18,9 +18,12 @@ import type { SubmissionApi } from '../shared/submission';
 // shared/types.ts, which lane/loadkit-assets owns concurrently.
 const benchmarkApi: BenchmarkApi = {
   getTarget: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:getTarget', gameSlug),
-  start: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug),
+  start: (gameSlug, gameName) => ipcRenderer.invoke('loadkit:benchmark:start', gameSlug, gameName),
+  check: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:check', gameSlug),
+  takeReveal: () => ipcRenderer.invoke('loadkit:benchmark:takeReveal'),
   reattach: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:reattach', gameSlug),
   dismissResult: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:dismissResult', gameSlug),
+  results: (gameSlug) => ipcRenderer.invoke('loadkit:benchmark:results', gameSlug),
 };
 
 // window.loadkit.submission.{context, send} (Task 10, LOAD user-submissions). Kept as a SEPARATE
@@ -68,6 +71,7 @@ const baseApi: LoadkitApi = {
   openBattleNet: () => ipcRenderer.invoke('loadkit:openBattleNet'),
   getBattleNet: () => ipcRenderer.invoke('loadkit:getBattleNet'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
+  getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
   writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),
@@ -99,6 +103,9 @@ const baseApi: LoadkitApi = {
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
   signOut: () => ipcRenderer.invoke('loadkit:signOut'),
   getSession: () => ipcRenderer.invoke('loadkit:getSession'),
+  startDeviceLogin: () => ipcRenderer.invoke('loadkit:startDeviceLogin'),
+  pollDeviceLogin: () => ipcRenderer.invoke('loadkit:pollDeviceLogin'),
+  cancelDeviceLogin: () => ipcRenderer.invoke('loadkit:cancelDeviceLogin'),
   accountSync: {
     get: () => ipcRenderer.invoke('loadkit:accountSync:get'),
     set: (store, enabled) => ipcRenderer.invoke('loadkit:accountSync:set', store, enabled),

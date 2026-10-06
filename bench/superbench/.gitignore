@@ -1,0 +1,6 @@
+.godot/
+build/
+build_id.txt
+tests/.last_run.log
+tests/.last_import.log
+tests/.last_smoke.log

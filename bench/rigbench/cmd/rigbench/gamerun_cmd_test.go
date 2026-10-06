@@ -401,8 +401,7 @@ func TestRunGamerunSessionGateRefusalWritesTerminalStatus(t *testing.T) {
 }
 
 // TestRunGamerunUnwritableStatusFileWarnsOnceAndRunsOn proves the second half
-// of the same fix: a --status-file pointing into a directory that does not
-// exist used to fail silently on every single write, forever, because every
+// of the same fix: an unwritable --status-file used to fail silently on every single write, forever, because every
 // Emit/Finish error is ignored by design. The eager first write surfaces it
 // ONCE on stderr - and, per the standing rule that a status-file problem must
 // never abort a benchmark, does not change what the command does (here: still
@@ -413,7 +412,14 @@ func TestRunGamerunUnwritableStatusFileWarnsOnceAndRunsOn(t *testing.T) {
 	if err := os.MkdirAll(recipeDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	statusPath := filepath.Join(dir, "no-such-directory", "status.json")
+	// The status writer creates a missing directory itself (a173af375), so a
+	// missing directory is no longer unwritable. A regular file in the parent's
+	// place is: MkdirAll fails with ENOTDIR.
+	blocker := filepath.Join(dir, "not-a-directory")
+	if err := os.WriteFile(blocker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	statusPath := filepath.Join(blocker, "status.json")
 
 	old := os.Stderr
 	r, w, err := os.Pipe()

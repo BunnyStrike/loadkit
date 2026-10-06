@@ -179,7 +179,7 @@ export interface RenderResolutionInput {
  *  user's fix is always "make these two agree" and they cannot do that without being told which two.
  *
  *  Game mode is the strict case: `GameResolutionGlobal` must be SET and must AGREE with the display
- *  mode. "Unset" is refused rather than treated as "native" specifically because unset is the state
+ *  mode ("Native" agrees by definition: it IS the display mode). "Unset" is refused rather than treated as "native" specifically because unset is the state
  *  that produced the ~75% render inset on hardware — it does not mean "no clamp", it means "a clamp
  *  we cannot predict". Desktop mode ignores `GameResolutionGlobal` entirely (it is a game-mode
  *  setting) and uses the display mode alone. */
@@ -228,6 +228,19 @@ export function resolveRenderResolution(input: RenderResolutionInput): LadderRes
   }
 
   const raw = values[0];
+  // "Native" is Steam's explicit "render at the display's own resolution" (the Display settings
+  // dropdown's "Native (WxH)"), so it names the display mode we already read. That makes it
+  // agreement rather than a guess, unlike unset, which clamps unpredictably (above). Seen on the
+  // Steam Machine on 2026-09-23, where it refused a correctly configured 3440x1440 machine. If the
+  // game still renders at something else, rigbench's import gate refuses to seal the bundle, so a
+  // wrong reading here costs a run, never a mislabelled result.
+  if (raw.trim().toLowerCase() === 'native') {
+    return {
+      ok: true,
+      resolution: displayText,
+      detail: `game session; GameResolutionGlobal is "${raw}" (the display's own resolution), display mode ${displayText}`,
+    };
+  }
   const clamp = parseResolution(raw);
   if (!clamp) {
     return {

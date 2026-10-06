@@ -89,17 +89,22 @@ type Metrics struct {
 	// gave per-scene/per-run AGGREGATE values (e.g. Alien: Isolation's
 	// benchmark CSV), not per-frame samples. When true, the DISTRIBUTION
 	// figures above - FPS1PercentLow, FPS01PercentLow, FrametimeP50/95/99,
-	// StutterPct, LongestBadStreak, PacingMs, FrameCapHz/FrameCapFraction,
-	// MultiRegime/RegimeCount/RegimeModes - are NOT populated and stay at
-	// their zero values: there is no per-frame data to derive them from, and
-	// fabricating one would violate this project's no-fake-numbers rule. Only
-	// FrameCount, DurationMs, and FPSAvg are meaningful for an aggregate trace
-	// - and both of those are derived DIFFERENTLY than for a non-aggregate
+	// StutterPct, LongestBadStreak, PacingMs, MultiRegime/RegimeCount/RegimeModes
+	// - are NOT populated and stay at their zero values: there is no per-frame data
+	// to derive them from, and fabricating one would violate this project's
+	// no-fake-numbers rule. FrameCapHz/FrameCapFraction ARE set for an aggregate
+	// trace when every scene sits on one frame time (detectAggregateCap).
+	// Only FrameCount, DurationMs, and FPSAvg are meaningful for an aggregate
+	// trace - and both of those are derived DIFFERENTLY than for a non-aggregate
 	// trace: DurationMs is the sum of the per-scene average frametimes (this
 	// format gives no real wall-clock), not tr.DurationMs()'s last-minus-first
 	// span, and FPSAvg is 1000/mean(those same frametimes) rather than
 	// len(Frames)/(DurationMs/1000) - see the Compute doc comment.
 	Aggregate bool `json:"aggregate"`
+
+	// Zones is present only for zoned workloads (superbench): per-zone figures,
+	// transitions excluded. See zones.go.
+	Zones []Zone `json:"zones,omitempty"`
 }
 
 // Compute derives Metrics from a trace.
@@ -165,6 +170,11 @@ func Compute(tr capture.Trace) Metrics {
 		if m.DurationMs > 0 {
 			m.FPSAvg = 1000 * float64(m.FrameCount) / m.DurationMs
 		}
+		fts := make([]float64, 0, len(valid))
+		for _, f := range valid {
+			fts = append(fts, f.FrametimeMs)
+		}
+		m.FrameCapHz, m.FrameCapFraction = detectAggregateCap(fts)
 		return m
 	}
 

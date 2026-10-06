@@ -1,13 +1,95 @@
 @import "tailwindcss";
+/* Night type, bundled into the build (and so into the rigbench binary via go:embed) rather than
+   fetched from a font CDN: the console is a loopback-only tool that must work offline on a bench
+   box and must not report its use to a third party. Archivo's `wdth` file carries the width axis
+   the wordmark uses. */
+@import "@fontsource-variable/archivo/wdth.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
 
+/* The Rig design language's Night face, the same palette as LoadKit (see the rig repo's
+   packages/rig-ui and apps/loadkit-desktop/src/renderer/styles/tokens.css). Copied here on
+   purpose rather than imported: rigbench stays buildable on its own (it came into the monorepo
+   as a subtree), and the migration plan keeps cross-project wires to network contracts, never
+   shared imports. If Night changes, update this block by hand.
+
+   Meanings, not just colours:
+   - accent (lime) is for focus, the active tab and the primary action only;
+   - success / caveat / danger are the shared verdict colours (Great / Playable / Rough), used
+     here for "completed", "a caveat that qualifies a number" and "excluded / failed". */
 @theme {
-  --color-bg: #0f1115;
-  --color-surface: #171a21;
-  --color-fg: #e6e8eb;
-  --color-muted: #9aa4b2;
-  --color-line: #2a2f3a;
-  --color-accent: #e5534b;  /* failure / refusal */
-  --color-info: #3fb950;    /* success */
+  --color-ink: #060709;
+  --color-bg: #0a0c0f;
+  --color-surface: #111419;
+  --color-surface-2: #171b22;
+  --color-fg: #eef1f5;
+  --color-fg-2: #b8c0cc;
+  --color-muted: #8a93a3;
+  --color-faint: #5a6270;
+  /* Night's line-strong (0.14), not its hairline (0.07): the console is dense tables read at a
+     desk, where row rules need to show. */
+  --color-line: rgba(238, 241, 245, 0.14);
+  --color-accent: #c6ff3a;
+  --color-accent-ink: #0b0f02;
+  --color-info: #5cc8ff;
+  --color-success: #3ddc97;
+  --color-caveat: #f2c14e;
+  --color-danger: #ff6b5e;
+
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: "Archivo Variable", "Geist Variable", ui-sans-serif, system-ui, sans-serif;
 }
 
-body { background: var(--color-bg); color: var(--color-fg); }
+@layer base {
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  code {
+    font-family: var(--font-mono);
+  }
+
+  /* The console is tables of evidence. One treatment for all of them: mono, upper-case column
+     labels; tabular figures so fps columns line up; room to breathe on every cell. Utilities
+     on a cell still win (they sit in a later layer). */
+  table {
+    border-collapse: collapse;
+    font-variant-numeric: tabular-nums;
+  }
+  th {
+    padding: 0.6rem 0.75rem;
+    font-family: var(--font-mono);
+    font-size: 0.68rem;
+    font-weight: 500;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--color-muted);
+    text-align: left;
+  }
+  td {
+    padding: 0.6rem 0.75rem;
+    vertical-align: top;
+  }
+
+  input,
+  select,
+  textarea {
+    color: var(--color-fg);
+  }
+
+  a {
+    text-underline-offset: 2px;
+  }
+
+  /* Keyboard focus: the Night gap ring (a band of background, then the accent), visible on any
+     surface. Mouse clicks don't show it. */
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}

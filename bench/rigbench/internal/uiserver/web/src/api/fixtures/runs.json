@@ -1,5 +1,6 @@
 [
   {
+    "aggregate": true,
     "bundle_hash": "abc123def456",
     "capture_source": "benchmark",
     "device_id": "devA",
@@ -11,6 +12,7 @@
     "workload": "alien-isolation"
   },
   {
+    "aggregate": true,
     "bundle_hash": "bcd234efa567",
     "capture_source": "benchmark",
     "device_id": "devA",
@@ -22,6 +24,7 @@
     "workload": "alien-isolation"
   },
   {
+    "aggregate": true,
     "bundle_hash": "cde345fab678",
     "capture_source": "benchmark",
     "device_id": "devA",
@@ -33,6 +36,7 @@
     "workload": "alien-isolation"
   },
   {
+    "aggregate": false,
     "bundle_hash": "def789abc012",
     "capture_source": "benchmark",
     "device_id": "devB",

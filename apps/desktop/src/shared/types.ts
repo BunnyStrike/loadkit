@@ -73,6 +73,28 @@ export interface AuthResult {
   session?: Session;
 }
 
+export interface DeviceLoginStart {
+  userCode: string;
+  verificationUriComplete: string;
+  /** ISO timestamp */
+  expiresAt: string;
+  /** seconds between polls */
+  interval: number;
+}
+
+export type DeviceLoginPoll =
+  | { status: 'pending'; interval: number }
+  | { status: 'approved'; session: Session }
+  | { status: 'denied' }
+  | { status: 'expired' }
+  | { status: 'error' }
+  /** The server confirmed the device code and a token was stored, but getSession could not
+   *  confirm a session for it after a few retries (see main/auth.ts's pollDeviceLogin). This is
+   *  terminal like 'approved', WITHOUT a Session to hand back — the renderer must stop polling
+   *  and show "signed in" rather than rolling a fresh code over a token that is, in fact,
+   *  already stored. */
+  | { status: 'unconfirmed' };
+
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];
@@ -93,6 +115,9 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** When each installed game was last launched from LoadKit, newest first, keyed by
+   *  libraryGameKey (`store:appId`). Local only (main/game-recents.ts). */
+  getGameRecents(): Promise<{ key: string; at: string }[]>;
   /** Version + update health, for the About section in Settings. Deliberately a separate call
    *  from the TopBar's status subscription: the TopBar stays quiet about failures (an offline
    *  device must look normal), while Settings tells the truth to someone who went looking. */
@@ -125,6 +150,11 @@ export interface LoadkitApi {
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
+  /** "Sign in with your phone": begin an RFC 8628 device-code sign-in. null = unavailable. */
+  startDeviceLogin(): Promise<DeviceLoginStart | null>;
+  /** One poll of the pending phone sign-in. On `approved` the session is already stored. */
+  pollDeviceLogin(): Promise<DeviceLoginPoll>;
+  cancelDeviceLogin(): Promise<void>;
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
@@ -272,6 +302,10 @@ export interface InstalledGame {
   installDir: string;
   store: 'steam' | 'epic' | 'gog' | 'battlenet' | 'manual';
   libraryPath?: string;
+  /** When the store last saw this game played (ISO), from the store's own record: Steam's
+   *  appmanifest `LastPlayed`. Absent when the store doesn't say or it was never played. Home
+   *  merges it with LoadKit's own launch log, so games played from Steam count as recent too. */
+  lastPlayedAt?: string;
 }
 
 /** A game the user pointed us at directly (Task 1 of the manual add-a-game feature), rather than

@@ -39,6 +39,19 @@ describe('CoverArt', () => {
     expect(screen.getByText('Z')).toBeInTheDocument();
   });
 
+  // The generated cover is only useful as a way to recognise a game if a title always lands on
+  // the same colour, across renders and across screens.
+  it('gives a title the same generated colour every time', () => {
+    const bg = (name: string) => {
+      const { container, unmount } = render(<CoverArt name={name} kind="cover-2:3" art={{}} />);
+      const value = (container.firstChild as HTMLElement).style.background;
+      unmount();
+      return value;
+    };
+    expect(bg('Hades II')).toBe(bg('Hades II'));
+    expect(bg('Hades II')).not.toBe(bg('Balatro'));
+  });
+
   it('falls back to ? for an empty title', () => {
     render(<CoverArt name="" kind="cover-2:3" art={{}} />);
     expect(screen.getByText('?')).toBeInTheDocument();

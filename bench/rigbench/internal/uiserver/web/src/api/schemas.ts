@@ -17,6 +17,11 @@ export const RunSummary = z.object({
   fps_avg: z.number(),
   fps_1pct_low: z.number(),
   frame_cap_hz: z.number().optional(),
+  // true when the capture source only reported a run-level average: fps_avg
+  // is real, fps_1pct_low is zero-filled rather than measured. OPTIONAL so a
+  // server from before the field existed still parses; a missing flag means
+  // "unknown", never "measured" (see lowCell in screens/Results.tsx).
+  aggregate: z.boolean().optional(),
 });
 export type RunSummary = z.infer<typeof RunSummary>;
 

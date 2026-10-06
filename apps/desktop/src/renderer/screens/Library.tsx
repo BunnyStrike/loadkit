@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry } from '@shared/types';
+import type { AppEntry, LibraryGame } from '@shared/types';
 import { Grid } from '../components/Grid';
 import { FocusProvider } from '../lib/FocusProvider';
 import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
@@ -51,7 +51,7 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source }: {
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source, onOpenGame, onLaunchGame }: {
   entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
   /** Where `entries` came from. `seed` means the live fetch failed and these are the bundled
    *  offline list, which the screen must SAY rather than presenting as the live catalog — a
@@ -60,6 +60,8 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
    *  Undefined = unknown; the notice stays hidden rather than guessing. */
   source?: 'live' | 'seed';
   onOpen: (e: AppEntry) => void; favorites?: string[];
+  /** Passed through to Home's Recently played shelf and Continue-playing banner. */
+  onOpenGame?: (g: LibraryGame) => void; onLaunchGame?: (g: LibraryGame) => void;
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
    *  through to Home's Recent shelf. Not used on the search-results path. */
   recent?: { slug: string; at: string }[];
@@ -175,7 +177,8 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
             <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
           )
         ) : (
-          <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen} />
+          <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
+            onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
         )}
       </Screen>
     </FocusProvider>

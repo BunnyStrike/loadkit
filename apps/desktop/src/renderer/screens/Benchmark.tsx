@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useSetAtom } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { BenchmarkOutcome, BenchmarkTarget, StatusEvent } from '@shared/bench-types';
 import type { OSPlatform } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { Screen } from '../components/Screen';
+import { pressPlayAtom } from '../lib/pressPlay';
 
 // Same "no themed token for this" idiom RecipeView.tsx already uses.
 const WARN = 'text-[color:var(--danger,#ff5f6d)]';
@@ -92,18 +94,12 @@ export function BenchmarkAffordance({
 type Phase =
   | { kind: 'checking' }
   | { kind: 'in-progress' }
-  | { kind: 'not-permitted' }
-  | { kind: 'no-target' }
   | { kind: 'idle' }
-  | { kind: 'starting' }
-  | { kind: 'refused'; detail: string }
   | { kind: 'error'; message: string }
   | { kind: 'result'; outcome: BenchmarkOutcome; unverified?: boolean };
 
-/** One actionable sentence per PreflightReason (preflight.ts already produces exactly this text —
- *  session-mode's own detail literally says "switch to ... Mode", build-mismatch's says "verified
- *  against a different build" in different words). Rendering `detail` directly is deliberate: it
- *  is already the actionable sentence the brief requires, never a stack trace. */
+/** A problem this screen hit, in the warning colour. Refusals from the checks themselves are
+ *  shown by Press Play's confirm sheet, which is where every run now starts. */
 function RefusedView({ detail }: { detail: string }) {
   return (
     <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
@@ -282,23 +278,10 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
     setPhase({ kind: 'idle' });
   }
 
-  function start() {
-    if (!window.loadkit?.benchmark) return;
-    setPhase({ kind: 'starting' });
-    window.loadkit.benchmark.start(target.gameSlug).then((r) => {
-      if (r.status === 'no-target') setPhase({ kind: 'no-target' });
-      else if (r.status === 'not-permitted') setPhase({ kind: 'not-permitted' });
-      else if (r.status === 'in-progress') setPhase({ kind: 'in-progress' });
-      else if (r.status === 'refused') setPhase({ kind: 'refused', detail: r.detail });
-      else setPhase({ kind: 'result', outcome: r.outcome, unverified: r.unverified });
-    }).catch(() => {
-      // A real run destroys and recreates Loadkit's own window mid-flight (see run.ts's module
-      // header) — THIS renderer instance is torn down before the IPC promise could ever settle,
-      // so a rejection here only happens for a genuinely unexpected failure, never for the
-      // ordinary "the benchmark is running" case.
-      setPhase({ kind: 'error', message: 'Something went wrong starting the benchmark.' });
-    });
-  }
+  // Every run starts from Press Play's confirm sheet (components/PressPlaySheet.tsx), which runs
+  // the same checks start() will and says what is about to happen. Its result comes back through
+  // the reveal, and through reattach() on this screen's next mount.
+  const openPressPlay = useSetAtom(pressPlayAtom);
 
   return (
     <FocusProvider value={focusKey}>
@@ -315,17 +298,7 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
             </p>
           ) : null}
 
-          {phase.kind === 'not-permitted' ? (
-            <RefusedView detail="Benchmarking is not permitted on this account." />
-          ) : null}
-
-          {phase.kind === 'no-target' ? (
-            <RefusedView detail="No benchmark is published for this game anymore." />
-          ) : null}
-
           {phase.kind === 'error' ? <RefusedView detail={phase.message} /> : null}
-
-          {phase.kind === 'refused' ? <RefusedView detail={phase.detail} /> : null}
 
           {phase.kind === 'idle' ? (
             <>
@@ -335,16 +308,10 @@ export function Benchmark({ target, gameName, onBack }: { target: BenchmarkTarge
                 being measured. Loadkit reopens automatically once the run finishes.
               </p>
               <div className="mt-5">
-                <StartButton label="Start Benchmark" onPress={start} />
+                <StartButton label="Start Benchmark"
+                  onPress={() => openPressPlay({ kind: 'sheet', gameSlug: target.gameSlug, gameName })} />
               </div>
             </>
-          ) : null}
-
-          {phase.kind === 'starting' ? (
-            <p className="text-[0.9em] text-muted">
-              Starting the benchmark — your screen will go dark for a few minutes while it
-              captures. Do not close Loadkit.
-            </p>
           ) : null}
 
           {phase.kind === 'result' ? (
