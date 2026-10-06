@@ -330,16 +330,40 @@ describe('automatic recipe policy', () => {
     expect(result.pending.map((r) => r.id)).toEqual(['manual', 'drm']);
   });
 
-  it('still prompts for hand-required steps when the file portion is already installed', async () => {
-    const mixed = archiveRecipe('mixed', { steps: [
-      { kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } },
-      { kind: 'manual', manualText: 'Choose the renderer in game.' },
-    ] });
+  const mixedRecipe = () => archiveRecipe('mixed', { steps: [
+    { kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } },
+    { kind: 'manual', manualText: 'Choose the renderer in game.' },
+  ] });
+
+  // Main never reports a recipe with a step left to a person as installed, so a mixed recipe reads
+  // partial even when it is fully done. Applied through Loadkit means the user went through the
+  // recipe screen, hand step included; asking "a fix you haven't applied" after that is nagging.
+  it('does not prompt for a mixed recipe Loadkit applied whose files are still in place', async () => {
+    const mixed = mixedRecipe();
     const result = await prepareRecipesForLaunch([mixed], {
       gameKey: 'steam:1', installDir: '/games/a',
-      // Main never reports a recipe with a step left to a person as installed: the files are in,
-      // so it reads partial, and the hand step keeps prompting until dismissed.
       status: async () => ({ applied: false, canRevert: true, installState: 'partial' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([]);
+  });
+
+  it('prompts again for a recipe Loadkit applied whose files were removed since (Steam Verify)', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: true, installState: 'not-installed' as const, removedSinceApplied: true, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([mixed]);
+  });
+
+  it('still prompts for hand-required steps when the files were put in place outside Loadkit', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      // No journal record: nothing says the hand step was ever seen.
+      status: async () => ({ applied: false, canRevert: false, installState: 'partial' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
       apply: vi.fn(),
     });
     expect(result.pending).toEqual([mixed]);
