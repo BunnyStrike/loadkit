@@ -281,6 +281,14 @@ export function pruneEmptyDirs(
   }
 }
 
+/** Whether `revertRecipe` has an undo point to restore: a completed record (not a managed apply
+ *  still holding recovery state, which revert refuses). Read from the journal alone, so it stays
+ *  true when the game updates and the recipe no longer qualifies. */
+export function hasRevertRecord(journal: JournalDeps, recipeId: string, gameKey: string): boolean {
+  const record = readJournal(journal).find((r) => r.recipeId === recipeId && r.gameKey === gameKey);
+  return !!record && !record.recovery;
+}
+
 /** No record for `recipeId` → nothing to revert → `{ok:false}` (a no-op success would hide the
  *  caller asking to revert something that was never applied, e.g. after the journal was cleared
  *  out from under it). */

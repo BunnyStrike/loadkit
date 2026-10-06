@@ -22,6 +22,8 @@ export interface QualifiedServiceDeps {
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
+  /** A completed journal entry with backups exists for this recipe under this journal key. */
+  hasRevertRecord?(recipeId: string, journalKey: string): boolean;
   apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context: RecipeMutationContext | undefined,
     options: { automatic: boolean }): Promise<ApplyResult>;
 }
@@ -29,12 +31,27 @@ const storeField = { steam: 'steamAppId', epic: 'epicId', gog: 'gogId', battlene
 const launchers = { steam: 'steam', epic: 'heroic', gog: 'loadkit', battlenet: 'battlenet' } as const;
 export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
   let applying = false;
-  async function prepare(input: QualifiedRequest) {
+  /** The scanned install this request names. No catalog, device or qualification check. */
+  async function locate(input: QualifiedRequest) {
     if (!input || typeof input.gameKey !== 'string' || typeof input.installDir !== 'string' || typeof input.recipe?.id !== 'string')
       throw new Error('Choose an installed game before applying a recipe.');
     const install = (await deps.installed()).find(g => `${g.store}:${g.appId}` === input.gameKey);
     if (!install || install.store === 'manual' || resolve(install.installDir) !== resolve(input.installDir))
       throw new Error('This installation could not be confirmed. Refresh Games and open its details again.');
+    return install as InstalledGame & { store: Exclude<InstalledGame['store'], 'manual'> };
+  }
+  /** Whether Revert has something to restore. Comes from the journal alone: a game update changes
+   *  the executable and fails qualification, but the undo point is still valid, and revert only
+   *  restores backups. Hiding it then would strand the user with a fix they can no longer remove. */
+  async function revertible(input: QualifiedRequest): Promise<boolean> {
+    try {
+      const install = await locate(input);
+      const journalKey = await deps.journalKey?.(input.gameKey, install) ?? input.gameKey;
+      return deps.hasRevertRecord?.(input.recipe.id, journalKey) ?? false;
+    } catch { return false; }
+  }
+  async function prepare(input: QualifiedRequest) {
+    const install = await locate(input);
     const field = storeField[install.store];
     const game = (await deps.games()).find(g => g[field] === install.appId);
     const recipe = game?.recipes.find(r => r.id === input.recipe.id);
@@ -114,7 +131,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
         await refreshQualification();
         return status;
       } catch {
-        return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
+        return { applied: false, canRevert: await revertible(input), installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
       }
     },
   };

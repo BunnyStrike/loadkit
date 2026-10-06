@@ -309,6 +309,19 @@ describe('RecipeView', () => {
       await waitFor(() => expect(window.loadkit.recipeApplyStatus).toHaveBeenCalledWith({ recipe, gameKey, installDir }));
     });
 
+    // After a game update the executable no longer matches a tested build, so the plan is refused
+    // and the install state is unknown. The undo point is still in the journal and must stay usable.
+    it('still offers Revert when the plan is refused but a revert record exists', async () => {
+      (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({
+        applied: false, canRevert: true, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false,
+      }));
+      (window as any).loadkit.planRecipeApply = vi.fn(async () => ({
+        planned: [], manual: [], refused: [{ stepIndex: -1, reason: 'The installed executable does not match a tested build.' }],
+      }));
+      render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
+      expect(await screen.findByTestId('recipe-revert-button')).toBeTruthy();
+    });
+
     it('does not offer Revert before the recipe has ever been applied', async () => {
       render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
       await waitFor(() => expect(screen.getByTestId('recipe-apply-status')).toBeTruthy());

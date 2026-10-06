@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, pruneEmptyDirs } from './index';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, type ApplyDeps, pruneEmptyDirs } from './index';
 import { hashSteps } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
 import type { AppliedOutput, MachineFacts, JournalRecord } from './types';
@@ -329,6 +329,17 @@ describe('revertRecipe', () => {
     await revertRecipe('r1', deps);
 
     expect(disk.map.get('/games/foo/options.ini')!.toString()).toBe('VSync=1\n');
+  });
+
+  it('hasRevertRecord follows the journal: true once applied, false once reverted', async () => {
+    const disk = fakeDisk();
+    const deps = makeDeps(disk);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
+    await applyRecipe(recipe(), facts, deps);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(true);
+    expect(hasRevertRecord(deps.journal, 'r1', 'other-game')).toBe(false);
+    await revertRecipe('r1', deps);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
   });
 
   it('returns ok:false and touches nothing when there is no journal record for that recipeId', async () => {

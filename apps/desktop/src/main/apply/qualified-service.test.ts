@@ -48,6 +48,21 @@ it('resolves status through the same canonical install and qualification boundar
  expect(deps.status).toHaveBeenCalledTimes(1);
 });
 
+// A game update changes the executable, so qualification fails. The journal still holds the undo
+// point, and Revert must stay available: it restores backups and needs no qualification.
+it('reports canRevert from the journal even when qualification fails', async () => {
+ const { deps } = setup();
+ const hasRevertRecord = vi.fn((recipeId: string, journalKey: string) => recipeId === 'fix' && journalKey === 'steam:123');
+ const service = createQualifiedRecipeService({ ...deps, hasRevertRecord });
+ deps.fingerprint.mockResolvedValue('b'.repeat(64));
+ await expect(service.status(request)).resolves.toMatchObject({ installState: 'unknown', canRevert: true, applied: false });
+ expect(deps.status).not.toHaveBeenCalled();
+ // A copy that cannot be confirmed at all is not this journal entry's install.
+ await expect(service.status({ ...request, installDir: '/forged' })).resolves.toMatchObject({ canRevert: false });
+ hasRevertRecord.mockReturnValue(false);
+ await expect(service.status(request)).resolves.toMatchObject({ canRevert: false });
+});
+
 it('uses trusted runner facts for exact Proton qualification and refuses unknown observations', async () => {
  const { deps, apply } = setup();
  const exact = { ...recipe, qualification: { version: 1, profiles: [{ ...p, runner: 'proton', runnerVersion: '10.0-4' }] } };
