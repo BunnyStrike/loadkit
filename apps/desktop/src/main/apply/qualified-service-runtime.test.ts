@@ -32,7 +32,7 @@ function fixture(profile: 'proton' | 'independent', changed: 'drifted' | 'unreso
     environment: () => ({ os: 'linux', arch: 'x64', deviceClass: 'generic-desktop' }), fingerprint,
     alreadyApplied: async () => { await changeDuring('alreadyApplied'); return false; },
     plan: () => ({ planned: [], refused: [], manual: [] }),
-    status: async () => { await changeDuring('status'); return { applied: true, canRevert: true, installState: 'installed' as const, removedSinceApplied: false, updatedUpstream: false }; },
+    status: async () => { await changeDuring('status'); return { applied: true, canRevert: true, installState: 'installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }; },
     apply,
   });
   return { service, apply, fingerprint, inspectInstallation, request: { recipe, gameKey: 'gog:123', installDir: '/games/a' } };

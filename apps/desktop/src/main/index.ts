@@ -1,7 +1,7 @@
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
-import { readArchiveManifest } from './apply/archive';
+import { createRecipeFetch } from './apply/recipe-fetch';
 import { readArchiveManifestCache, writeArchiveManifestCache } from './apply/archive-manifest-cache';
 import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } from './battlenet';
 import { createGameMetadata } from './game-metadata';
@@ -135,7 +135,7 @@ import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
@@ -1369,37 +1369,27 @@ else {
     // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
     // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
     const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
-    // Status may need to inspect a verified archive once to learn its file footprint. Reuse the
-    // bytes when Apply follows immediately, while the manifest itself persists by artifact SHA.
-    const recipeArtifactBytes = new Map<string, { url: string; status: number; bytes: Buffer }>();
-    const recipeFetch = async (url: string) => {
-      const cached = recipeArtifactBytes.get(url);
-      if (cached) return { ok: true, status: cached.status, url: cached.url,
-        arrayBuffer: async () => cached.bytes.buffer.slice(cached.bytes.byteOffset, cached.bytes.byteOffset + cached.bytes.byteLength) as ArrayBuffer };
-      const response = await fetch(url);
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (response.ok) recipeArtifactBytes.set(url, { url: response.url, status: response.status, bytes });
-      return { ok: response.ok, status: response.status, url: response.url,
-        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer };
-    };
+    // Only apply downloads (status never does — see recipeApplyStatus), each one bounded by
+    // RECIPE_DOWNLOAD_TIMEOUT_MS so Play can never hang on a stalled CDN.
+    const recipeFetch = createRecipeFetch((url, init) => fetch(url, init));
     const manifestCacheDeps = () => ({ userDataDir: app.getPath('userData'), fs: { existsSync, readFileSync, writeFileSync, mkdirSync } });
     const applyStatusDeps = (gameKey: string, installDir: string): StatusDeps => ({
       ...applyPlanDeps(), gameKey, journal: applyJournalDeps(), facts: machineFacts(installDir),
       readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
       sha256: (b) => createHash('sha256').update(b).digest('hex'),
-      archiveManifest: async (change) => {
-        const cached = readArchiveManifestCache(change.artifact.sha256, change.targetPath, manifestCacheDeps());
-        if (cached) return cached;
-        try {
-          const manifest = await readArchiveManifest(change, {
-            fetch: recipeFetch,
-            sha256: (b) => createHash('sha256').update(b).digest('hex'),
-          });
-          writeArchiveManifestCache(change.artifact.sha256, change.targetPath, manifest, manifestCacheDeps());
-          return manifest;
-        } catch { return null; }
-      },
+      // Cache only. A miss is answered from the journal (see recipeApplyStatus), never by download.
+      archiveManifest: async (change) => readArchiveManifestCache(change.artifact.sha256, change.targetPath, manifestCacheDeps()),
     });
+    // After a successful apply, remember each archive's footprint by artifact SHA so status can still
+    // judge it from disk once the journal record is gone (Revert) without downloading it again.
+    const rememberArchiveFootprints = (recipeId: string, journalKey: string) => {
+      try {
+        const record = readJournal(applyJournalDeps()).find((r) => r.recipeId === recipeId && r.gameKey === journalKey);
+        if (!record || record.recovery) return;
+        for (const { change, outputs } of archiveFootprints(record))
+          writeArchiveManifestCache(change.artifact.sha256, change.targetPath, outputs, manifestCacheDeps());
+      } catch { /* A cache miss only makes a later status less certain. */ }
+    };
     const qualifiedRecipes = createQualifiedRecipeService({
       runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
       installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
@@ -1410,15 +1400,18 @@ else {
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
       plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
       status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
-      apply: (recipe, install, gameKey, context) => {
+      hasRevertRecord: (recipeId, gameKey) => hasRevertRecord(applyJournalDeps(), recipeId, gameKey),
+      apply: async (recipe, install, gameKey, context, { automatic }) => {
         const deps = applyEngineDeps(gameKey);
-        return applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context,
+        const result = await applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context, automatic,
           removeDirIfEmpty: p => {
             try { rmdirSync(p); } catch (error) {
               if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
             }
           },
         });
+        if (result.ok) rememberArchiveFootprints(recipe.id, gameKey);
+        return result;
       },
     });
     ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });

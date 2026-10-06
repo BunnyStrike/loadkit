@@ -458,7 +458,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
   const [applyResult, setApplyResult] = useState<ApplyRecipeResult | null>(null);
 
   const refreshStatus = () => {
-    window.loadkit.recipeApplyStatus({ recipe, gameKey, installDir }).then(setStatus).catch(() => setStatus({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false }));
+    window.loadkit.recipeApplyStatus({ recipe, gameKey, installDir }).then(setStatus).catch(() => setStatus({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false }));
   };
   const refreshPlan = () => {
     window.loadkit.planRecipeApply({ recipe, installDir, gameKey })

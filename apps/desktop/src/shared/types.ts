@@ -208,7 +208,7 @@ export interface LoadkitApi {
   // comes from the caller's LibraryGame.installed.installDir — the apply engine itself never
   // scans disk to find it.
   planRecipeApply(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<PlanRecipeApplyResult>;
-  applyRecipe(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<ApplyRecipeResult>;
+  applyRecipe(input: RecipeApplyRequest): Promise<ApplyRecipeResult>;
   revertRecipe(recipeId: string, gameKey: string): Promise<{ ok: boolean }>;
   recipeApplyStatus(input: RecipeApplyRequest): Promise<RecipeApplyStatus>;
 }
@@ -235,7 +235,12 @@ export type AppliedChange =
       summary: string;
     };
 
-export interface RecipeApplyRequest { recipe: RecipeEntry; installDir: string; gameKey: string }
+export interface RecipeApplyRequest {
+  recipe: RecipeEntry; installDir: string; gameKey: string;
+  /** Set only by the pre-launch auto-apply. Main then refuses any recipe that is not automatic
+   *  (see shared/recipe-automation.ts) or whose plan leaves any step to a person. */
+  automatic?: boolean;
+}
 export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
 export interface RecipeApplyStatus {
   applied: boolean;
@@ -243,6 +248,9 @@ export interface RecipeApplyStatus {
   installState: RecipeInstallState;
   removedSinceApplied: boolean;
   updatedUpstream: boolean;
+  /** True only when the engine can execute every step on this disk right now (a real plan with no
+   *  manual or refused step). A recipe that is not automatable never reports `installed`. */
+  automatable: boolean;
 }
 
 export interface PlanRecipeApplyResult {

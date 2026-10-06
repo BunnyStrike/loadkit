@@ -223,6 +223,15 @@ describe('GameDetails', () => {
     expect(onLaunch).toHaveBeenCalledWith(entry);
   });
 
+  // The Games tile showed "A fix could not be applied - the game launched anyway."; this Play
+  // discarded the result, so the same failure was silent here.
+  it('shows the one-line notice when the game launched but a fix could not be applied', async () => {
+    const onLaunch = vi.fn(async () => ({ ok: true, notice: 'A fix could not be applied - the game launched anyway.' }));
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
+    fireEvent.click(screen.getByText('Play'));
+    expect(await screen.findByText('A fix could not be applied - the game launched anyway.')).toBeInTheDocument();
+  });
+
   it('calls onBack from the Back control', () => {
     const onBack = vi.fn();
     render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={onBack} />);

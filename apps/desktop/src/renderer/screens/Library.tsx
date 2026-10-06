@@ -7,6 +7,7 @@ import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as S
   from '../lib/focusKeys';
 import { Home } from './Home';
 import { Screen } from '../components/Screen';
+import type { LaunchOutcome } from '../lib/useLaunchHint';
 
 const RETRY_FOCUS_KEY = 'library-retry';
 
@@ -61,7 +62,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   source?: 'live' | 'seed';
   onOpen: (e: AppEntry) => void; favorites?: string[];
   /** Passed through to Home's Recently played shelf and Continue-playing banner. */
-  onOpenGame?: (g: LibraryGame) => void; onLaunchGame?: (g: LibraryGame) => void;
+  onOpenGame?: (g: LibraryGame) => void; onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
    *  through to Home's Recent shelf. Not used on the search-results path. */
   recent?: { slug: string; at: string }[];

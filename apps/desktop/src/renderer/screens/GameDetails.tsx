@@ -21,6 +21,7 @@ import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
+import { useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -190,7 +191,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void;
-  onLaunch?: (entry: LibraryGame) => void;
+  onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void;
   // Which presentation Loadkit is currently running in - forwarded to TipPanel so its send form
   // (this task) and the later big-picture QR handoff (Task 11) render the right branch. Optional
   // and defaulting to 'desktop' so every EXISTING caller/test (none of which pass this) keeps
@@ -254,7 +255,10 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     // every library refresh, which would otherwise re-run this on every parent render.
   }, [recipes.map((r) => r.id).join(','), ctx.gameKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const launch = useCallback(() => onLaunch?.(entry), [onLaunch, entry]);
+  // The same one line the Games tile shows under a launch: "Couldn't launch", or that an
+  // automatic fix could not be applied and the game launched anyway.
+  const { hint: launchHint, run: runLaunch } = useLaunchHint();
+  const launch = useCallback(() => runLaunch(() => onLaunch?.(entry)), [runLaunch, onLaunch, entry]);
   const { ref: backRef, focused: backFocused } = useFocusable({
     focusKey: 'game-details::back',
     onEnterPress: onBack,
@@ -331,6 +335,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
               {TIP_PANEL_TITLE}
             </button>
           </div>
+          {launchHint && <p role="status" className="mt-2 truncate text-[0.8em] text-muted">{launchHint}</p>}
         </GameHero>
 
         <div className={game
@@ -425,7 +430,7 @@ function CancelInstallButton({ onPress }: { onPress: () => void }) {
 }
 
 function GogInstallControls({ entry, onLaunch, onHint }: {
-  entry: OwnedLibraryGame; onLaunch?: (entry: LibraryGame) => void; onHint: (value: string | null) => void;
+  entry: OwnedLibraryGame; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; onHint: (value: string | null) => void;
 }) {
   const [job, setJob] = useState<ManagedGameInstall | null>(null);
   const [preparing, setPreparing] = useState(false);
@@ -483,7 +488,7 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
 }
 
 /** Owned titles keep recipe and benchmark actions inert until an installation is verified. */
-function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame; onBack: () => void; onLaunch?: (entry: LibraryGame) => void }) {
+function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame; onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void }) {
   const store = entry.owned.store ?? 'steam';
   const storeName = store === 'gog' ? 'GOG' : store === 'epic' ? 'Epic' : 'Steam';
   const platform = useAtomValue(platformAtom);
@@ -554,7 +559,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
 
 export function GameDetails(props: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  onBack: () => void; onLaunch?: (entry: LibraryGame) => void; mode?: 'desktop' | 'big-picture';
+  onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; mode?: 'desktop' | 'big-picture';
 }) {
   return isInstalledLibraryGame(props.entry)
     ? <InstalledGameDetails {...props} entry={props.entry} />

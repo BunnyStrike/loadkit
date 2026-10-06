@@ -1,6 +1,6 @@
 import { dirname, join, resolve, sep } from 'node:path';
 import type { StepEntry } from '../../shared/types';
-import type { AppliedOutput, FileBackup, MachineFacts, PlanResult, PlannedChange } from './types';
+import type { FileBackup, MachineFacts, PlanResult, PlannedChange } from './types';
 import { readZip, ZipRefused, DEFAULT_ZIP_LIMITS, type ZipLimits } from './zip';
 import type { ArtifactFetchResponse } from './artifact';
 
@@ -143,14 +143,6 @@ export async function verifiedArchiveFiles(change: ArchiveChange, deps: ArchiveR
     seen.add(r.path);
   }
   return resolved;
-}
-
-/** Read-only archive footprint used by install-state detection. The exact same download, hash,
- * zip limits, traversal guards and duplicate-path guards as extraction run before a manifest is
- * trusted. Callers cache this by artifact SHA so normal status checks stay offline. */
-export async function readArchiveManifest(change: ArchiveChange, deps: ArchiveReadDeps): Promise<AppliedOutput[]> {
-  const resolved = await verifiedArchiveFiles(change, deps);
-  return resolved.map(({ path, data }) => ({ path, size: data.length, sha256: deps.sha256(data) }));
 }
 
 export async function writeArchive(

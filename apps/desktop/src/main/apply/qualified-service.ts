@@ -2,8 +2,9 @@ import { resolve } from 'node:path';
 import type { GameEntry, InstalledGame, RecipeEntry } from '../../shared/types';
 import { hashSteps } from './journal';
 import { qualifyRecipe } from './qualification';
+import { isAutomaticRecipe } from '../../shared/recipe-automation';
 import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
-export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string }
+export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string; automatic?: boolean }
 export interface RecipeMutationContext {
   journalKey: string;
   beforeWrite(): Promise<void>;
@@ -21,18 +22,36 @@ export interface QualifiedServiceDeps {
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
-  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context?: RecipeMutationContext): Promise<ApplyResult>;
+  /** A completed journal entry with backups exists for this recipe under this journal key. */
+  hasRevertRecord?(recipeId: string, journalKey: string): boolean;
+  apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context: RecipeMutationContext | undefined,
+    options: { automatic: boolean }): Promise<ApplyResult>;
 }
 const storeField = { steam: 'steamAppId', epic: 'epicId', gog: 'gogId', battlenet: 'battleNetId' } as const;
 const launchers = { steam: 'steam', epic: 'heroic', gog: 'loadkit', battlenet: 'battlenet' } as const;
 export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
   let applying = false;
-  async function prepare(input: QualifiedRequest) {
+  /** The scanned install this request names. No catalog, device or qualification check. */
+  async function locate(input: QualifiedRequest) {
     if (!input || typeof input.gameKey !== 'string' || typeof input.installDir !== 'string' || typeof input.recipe?.id !== 'string')
       throw new Error('Choose an installed game before applying a recipe.');
     const install = (await deps.installed()).find(g => `${g.store}:${g.appId}` === input.gameKey);
     if (!install || install.store === 'manual' || resolve(install.installDir) !== resolve(input.installDir))
       throw new Error('This installation could not be confirmed. Refresh Games and open its details again.');
+    return install as InstalledGame & { store: Exclude<InstalledGame['store'], 'manual'> };
+  }
+  /** Whether Revert has something to restore. Comes from the journal alone: a game update changes
+   *  the executable and fails qualification, but the undo point is still valid, and revert only
+   *  restores backups. Hiding it then would strand the user with a fix they can no longer remove. */
+  async function revertible(input: QualifiedRequest): Promise<boolean> {
+    try {
+      const install = await locate(input);
+      const journalKey = await deps.journalKey?.(input.gameKey, install) ?? input.gameKey;
+      return deps.hasRevertRecord?.(input.recipe.id, journalKey) ?? false;
+    } catch { return false; }
+  }
+  async function prepare(input: QualifiedRequest) {
+    const install = await locate(input);
     const field = storeField[install.store];
     const game = (await deps.games()).find(g => g[field] === install.appId);
     const recipe = game?.recipes.find(r => r.id === input.recipe.id);
@@ -77,6 +96,15 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
           const { recipe, install, journalKey, refreshQualification, refreshFingerprints } = await prepare(input);
           if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');
           if (await deps.alreadyApplied?.(recipe, install, journalKey)) return { ok: false as const, reason: 'This recipe is already installed.' };
+          // The renderer asks for an automatic apply only for recipes it judged automatic; main does
+          // not take its word. Drm-adjacent risk, or any step the engine would leave to a person,
+          // refuses here; the engine repeats the step check after downloading (applyRecipe).
+          const automatic = input.automatic === true;
+          if (automatic) {
+            const plan = deps.plan(recipe, install);
+            if (!isAutomaticRecipe(recipe) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
+              return { ok: false as const, reason: 'This fix needs a person to apply it, so it was not applied automatically.' };
+          }
           await context?.beforeWrite();
           await refreshQualification();
           context?.assertCurrent();
@@ -89,7 +117,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
               context.assertCurrent();
             },
             beforeRecovery: () => context.beforeWrite(),
-          });
+          }, { automatic });
         };
         return await (deps.withMutation ? deps.withMutation(input?.gameKey, operation) : operation());
       }
@@ -103,7 +131,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
         await refreshQualification();
         return status;
       } catch {
-        return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false };
+        return { applied: false, canRevert: await revertible(input), installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
       }
     },
   };
