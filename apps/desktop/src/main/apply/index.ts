@@ -1,7 +1,7 @@
 import { applyManagedRecipe } from './managed-apply';
 import type { RecipeMutationContext } from './qualified-service';
 import { dirname, resolve, sep } from 'node:path';
-import { planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
+import { configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
 import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
@@ -322,7 +322,7 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   let unknown = false;
   for (const change of planned) {
     if (change.kind === 'config-edit') {
-      checks.push(deps.readFile(change.targetPath) === change.after);
+      checks.push(configEditPresent(recipe.steps[change.stepIndex], deps.readFile(change.targetPath)));
     } else if (change.kind === 'artifact') {
       const bytes = deps.readFileBytes(change.targetPath);
       checks.push(!!bytes && deps.sha256(bytes).toLowerCase() === change.artifact.sha256.toLowerCase());

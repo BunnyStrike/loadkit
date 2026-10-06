@@ -381,6 +381,21 @@ describe('recipeApplyStatus', () => {
     });
   });
 
+  // The game owns its config and rewrites it in its own formatting. Comparing text against the
+  // engine's own rendering read "not installed" and rewrote the file on every launch.
+  it('recognizes a JSON edit by its value, whatever the file formatting', async () => {
+    const rec = recipe({ steps: [configStep({ configFile: 'settings.json', configFormat: 'json', configKey: 'video.vsync', configValue: '0' })] });
+    const compact = fakeDisk({ '/games/foo/settings.json': '{"audio":{"volume":3},"video":{"fov":90,"vsync":"0"}}' });
+    await expect(recipeApplyStatus(rec, statusDeps(compact))).resolves.toMatchObject({ installState: 'installed' });
+    const wrong = fakeDisk({ '/games/foo/settings.json': '{"video":{"vsync":"1"}}' });
+    await expect(recipeApplyStatus(rec, statusDeps(wrong))).resolves.toMatchObject({ installState: 'not-installed' });
+  });
+
+  it('recognizes an INI edit by its value, whatever the spacing or final newline', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'Resolution=1280x800\nVSync = 0' });
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({ installState: 'installed' });
+  });
+
   it('reports installed right after apply', async () => {
     const disk = fakeDisk();
     const deps = makeDeps(disk);

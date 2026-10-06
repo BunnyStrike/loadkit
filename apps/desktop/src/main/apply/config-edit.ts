@@ -32,6 +32,9 @@ function resolveInstallDirTarget(installDir: string, configFile: string): string
   return full;
 }
 
+/** A line that sets `key`, as both the writer and the presence check read it. */
+const iniKeyPattern = (key: string) => new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`);
+
 function setIniLikeKey(content: string | null, key: string, value: string): string {
   const line = `${key}=${value}`;
   if (content === null || content === '') return `${line}\n`;
@@ -39,7 +42,7 @@ function setIniLikeKey(content: string | null, key: string, value: string): stri
   // Trailing '' from a final newline must not become a stray blank line if we append below.
   const hadTrailingNewline = lines[lines.length - 1] === '';
   const body = hadTrailingNewline ? lines.slice(0, -1) : lines;
-  const pattern = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*=`);
+  const pattern = iniKeyPattern(key);
   let found = false;
   const next = body.map((l) => {
     if (pattern.test(l)) {
@@ -155,6 +158,37 @@ export function planConfigEdit(
     summary: `Set ${configKey}=${configValue} in ${configFile}`,
   };
   return { status: 'planned', change };
+}
+
+/** Whether `content` already holds the value this step sets, judged by MEANING, not text. The game
+ *  owns its config and rewrites it in its own formatting (compact JSON, `key = value` spacing, no
+ *  final newline); comparing against the engine's own rendering read every such file as "not
+ *  installed" and rewrote it on every launch. Only the key this step sets is compared, using the
+ *  same key/path rules the writer uses (setIniLikeKey / setJsonKeyOnObject). */
+export function configEditPresent(step: StepEntry, content: string | null): boolean {
+  const { configKey, configValue, configFormat } = step;
+  if (content === null || !configKey || configValue === undefined) return false;
+  if (configFormat === 'ini' || configFormat === 'cfg') {
+    const pattern = iniKeyPattern(configKey);
+    const values = content.split('\n').filter((line) => pattern.test(line))
+      .map((line) => line.slice(line.indexOf('=') + 1).trim());
+    // The writer rewrites EVERY matching line, so every one must already hold the value.
+    return values.length > 0 && values.every((value) => value === configValue);
+  }
+  if (configFormat === 'json') {
+    const parsed = parseJsonObject(content);
+    if (!parsed) return false;
+    const parts = configKey.split('.').filter(Boolean);
+    const path = parts.length <= 1 ? [configKey] : parts;
+    let cursor: unknown = parsed;
+    for (const segment of path) {
+      if (!cursor || typeof cursor !== 'object' || Array.isArray(cursor) || !Object.hasOwn(cursor, segment)) return false;
+      cursor = (cursor as Record<string, unknown>)[segment];
+    }
+    // The writer always stores the catalog's string value, so a string equal to it is the edit.
+    return cursor === configValue;
+  }
+  return false;
 }
 
 export function writeConfigEdit(change: ConfigEditChange, deps: ConfigEditWriteDeps): void {
