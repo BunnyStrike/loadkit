@@ -571,6 +571,20 @@ describe('applyRecipe — archive steps', () => {
     expect(archiveManifest).not.toHaveBeenCalled();
   });
 
+  // The journal records the config file's hash as an output too. When the game rewrote its own
+  // config, the archive check used to count that file, flip to "Removed since applied", and prompt
+  // on every launch even though both the archive and the edit were still in place.
+  it('judges an archive only by the files it wrote, not a config edit in the same folder', async () => {
+    const disk = archiveDisk({ '/games/foo/options.ini': 'VSync=1\n' });
+    const deps = makeDeps(disk);
+    const rec = recipe({ steps: [archiveStep(), configStep()] });
+    expect((await applyRecipe(rec, facts, deps)).ok).toBe(true);
+    disk.map.set('/games/foo/options.ini', Buffer.from('Resolution=1280x800\nVSync=0\n'));
+    await expect(recipeApplyStatus(rec, { ...deps, facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'installed', removedSinceApplied: false,
+    });
+  });
+
   it('revert removes every file the archive created', async () => {
     const disk = archiveDisk();
     const deps = makeDeps(disk);

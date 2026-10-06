@@ -312,6 +312,12 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
   }
 
+  // Paths a config-edit or artifact step owns. Both apply paths record every written file as an
+  // output, so an archive's recorded footprint can include a config file a later step edited. The
+  // game rewrites its own config, so that file's hash says nothing about the archive: archive state
+  // comes only from the files the archive itself wrote, and the edit is judged by its own check.
+  const fileStepPaths = new Set([...planned, ...(record?.changes ?? [])]
+    .filter((change) => change.kind !== 'archive').map((change) => resolve(change.targetPath)));
   const checks: boolean[] = [];
   let unknown = false;
   for (const change of planned) {
@@ -324,9 +330,10 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
       const target = resolve(change.targetPath);
       const recorded = !updatedUpstream ? record?.outputs?.filter((output) => {
         const path = resolve(output.path);
-        return path === target || path.startsWith(target + sep);
+        return (path === target || path.startsWith(target + sep)) && !fileStepPaths.has(path);
       }) : undefined;
-      const manifest = recorded?.length ? recorded : await deps.archiveManifest(change);
+      const manifest = (recorded?.length ? recorded : await deps.archiveManifest(change))
+        ?.filter((output) => !fileStepPaths.has(resolve(output.path)));
       if (!manifest || manifest.length === 0) { unknown = true; continue; }
       for (const output of manifest) {
         const bytes = deps.readFileBytes(output.path);
