@@ -45,6 +45,17 @@ const baseApi: LoadkitApi = {
     select: (id) => ipcRenderer.invoke('loadkit:gameStorage:select', id),
     browse: () => ipcRenderer.invoke('loadkit:gameStorage:browse'),
   },
+  gameInstall: {
+    get: (gameId) => ipcRenderer.invoke('loadkit:gameInstall:get', gameId),
+    start: (gameId) => ipcRenderer.invoke('loadkit:gameInstall:start', gameId),
+    retry: (jobId) => ipcRenderer.invoke('loadkit:gameInstall:retry', jobId),
+    cancel: (jobId) => ipcRenderer.invoke('loadkit:gameInstall:cancel', jobId),
+    onChanged: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, job: Parameters<typeof cb>[0]) => cb(job);
+      ipcRenderer.on('loadkit:gameInstall:changed', listener);
+      return () => ipcRenderer.removeListener('loadkit:gameInstall:changed', listener);
+    },
+  },
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
   getGuides: () => ipcRenderer.invoke('loadkit:getGuides'),
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),
@@ -54,7 +65,7 @@ const baseApi: LoadkitApi = {
   planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
   applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
-  recipeApplyStatus: (recipe, gameKey) => ipcRenderer.invoke('loadkit:recipeApplyStatus', recipe, gameKey),
+  recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
   battleNetStatus: () => ipcRenderer.invoke('loadkit:battleNetStatus'),
   openBattleNet: () => ipcRenderer.invoke('loadkit:openBattleNet'),

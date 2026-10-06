@@ -1,4 +1,5 @@
-import type { RecipeEntry } from '@shared/types';
+import type { ApplyRecipeResult, RecipeApplyRequest, RecipeApplyStatus, RecipeEntry } from '@shared/types';
+import { isAutomaticRecipe } from '@shared/recipe-automation';
 
 /** State and policy for the pre-launch interstitial.
  *
@@ -15,6 +16,8 @@ import type { RecipeEntry } from '@shared/types';
  *  downside, and it is smaller than two new IPCs, a preload entry and a main-process store. */
 
 const KEY_PREFIX = 'loadkit:prelaunch-dismissed:';
+const AUTO_KEY_PREFIX = 'loadkit:auto-apply:';
+const SUPPRESSED_KEY_PREFIX = 'loadkit:auto-apply-suppressed:';
 
 /** Guarded because localStorage can throw in a locked-down webview. Losing dismissals means one
  *  extra prompt; crashing the launch path is not acceptable. */
@@ -41,6 +44,121 @@ export function writeDismissed(gameKey: string, recipeIds: string[]): void {
  *  silently un-dismisses something dismissed last week. */
 export function dismissAll(gameKey: string, recipeIds: string[]): void {
   writeDismissed(gameKey, [...readDismissed(gameKey), ...recipeIds]);
+}
+
+export function readAutoApply(gameKey: string): boolean {
+  try { return window.localStorage.getItem(AUTO_KEY_PREFIX + gameKey) !== 'off'; }
+  catch { return true; }
+}
+
+function readSuppressed(gameKey: string): string[] {
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(SUPPRESSED_KEY_PREFIX + gameKey) ?? '[]');
+    return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+  } catch { return []; }
+}
+
+export function setAutoApply(gameKey: string, enabled: boolean): void {
+  try {
+    window.localStorage.setItem(AUTO_KEY_PREFIX + gameKey, enabled ? 'on' : 'off');
+    // Re-enabling is the explicit recovery path after Revert suppresses one recipe.
+    if (enabled) window.localStorage.removeItem(SUPPRESSED_KEY_PREFIX + gameKey);
+  } catch { /* preference storage is best-effort */ }
+}
+
+export function suppressAutoApply(gameKey: string, recipeId: string): void {
+  try {
+    window.localStorage.setItem(SUPPRESSED_KEY_PREFIX + gameKey,
+      JSON.stringify([...new Set([...readSuppressed(gameKey), recipeId])]));
+  } catch { /* preference storage is best-effort */ }
+}
+
+/** Deliberately narrower than the display vocabulary, and shared with main so both judge a
+ *  recipe the same way: a launch option, in-game setting or XML config edit still needs a person
+ *  today, so calling it automatic would hide unfinished work. */
+export { isAutomaticRecipe };
+
+export interface PrepareLaunchDeps {
+  gameKey: string;
+  installDir: string;
+  status(input: RecipeApplyRequest): Promise<RecipeApplyStatus>;
+  apply(input: RecipeApplyRequest): Promise<ApplyRecipeResult>;
+}
+
+/** Apply file-only, standard-risk recipes before launch. Status and apply run sequentially because
+ * the main process intentionally permits only one recipe write at a time. Every error is returned
+ * as a notice and omitted from the interstitial so a repair can never prevent the game launching. */
+export async function prepareRecipesForLaunch(
+  recipes: RecipeEntry[],
+  deps: PrepareLaunchDeps,
+): Promise<{ pending: RecipeEntry[]; failures: { recipeId: string; reason: string }[] }> {
+  const pending: RecipeEntry[] = [];
+  const failures: { recipeId: string; reason: string }[] = [];
+  const dismissed = new Set(readDismissed(deps.gameKey));
+  const suppressed = new Set(readSuppressed(deps.gameKey));
+  const automaticOn = readAutoApply(deps.gameKey);
+
+  for (const recipe of recipes) {
+    const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
+    const automaticShape = isAutomaticRecipe(recipe);
+    // Dismissed, and unable to auto-apply: every branch below skips it, so don't make Play wait.
+    if (dismissed.has(recipe.id) && (!automaticShape || !automaticOn || suppressed.has(recipe.id))) continue;
+    let status: RecipeApplyStatus;
+    try { status = await deps.status(input); }
+    catch {
+      // A missing read must never trigger a write. Surface the recipe for review unless the user
+      // disabled or explicitly suppressed automatic fixes for it.
+      if (!dismissed.has(recipe.id) && (!automaticShape ||
+        (automaticOn && !suppressed.has(recipe.id)))) pending.push(recipe);
+      continue;
+    }
+    // The catalog shape is necessary but not sufficient: only main can see that, say, an existing
+    // JSON config does not parse, which leaves that edit to a person.
+    const automatic = automaticShape && status.automatable === true;
+    if (automatic) {
+      if (status.installState === 'installed') continue;
+      if (!automaticOn || suppressed.has(recipe.id)) continue;
+      if (status.installState !== 'not-installed') {
+        if (!dismissed.has(recipe.id)) pending.push(recipe);
+        continue;
+      }
+      try {
+        const result = await deps.apply({ ...input, automatic: true });
+        if (!result.ok) {
+          console.warn('[loadkit] automatic recipe apply failed', { gameKey: deps.gameKey, recipeId: recipe.id, reason: result.reason });
+          failures.push({ recipeId: recipe.id, reason: result.reason });
+        }
+      } catch {
+        console.warn('[loadkit] automatic recipe apply failed', { gameKey: deps.gameKey, recipeId: recipe.id });
+        failures.push({ recipeId: recipe.id, reason: 'The fix could not be applied.' });
+      }
+      continue;
+    }
+    // A recipe that needs a person prompts only while it is not known to be done: installed on
+    // disk, or applied by Loadkit per the journal (`canRevert`) with its files read and still in
+    // place. The journal covers what the disk cannot show: a step left to a person keeps a mixed
+    // recipe at partial even when it is finished. The old launch path skipped applied recipes too;
+    // without this a fix the user already applied asks "a fix you haven't applied" forever.
+    // Files removed since (Steam Verify) prompt again, and so does `unknown`: the disk was never
+    // read (a game update that changed the executable also tends to reset the patched files).
+    const done = status.installState === 'installed'
+      || (status.canRevert === true && !status.removedSinceApplied && status.installState !== 'unknown');
+    if (!done && !dismissed.has(recipe.id)) pending.push(recipe);
+  }
+  return { pending, failures };
+}
+
+export async function runLaunchPolicy<T extends { ok: boolean }>(
+  recipes: RecipeEntry[],
+  deps: PrepareLaunchDeps,
+  launch: () => Promise<T>,
+): Promise<
+  | { kind: 'prompt'; pending: RecipeEntry[]; failures: { recipeId: string; reason: string }[] }
+  | { kind: 'launched'; launch: T; failures: { recipeId: string; reason: string }[] }
+> {
+  const prepared = await prepareRecipesForLaunch(recipes, deps);
+  if (prepared.pending.length > 0) return { kind: 'prompt', ...prepared };
+  return { kind: 'launched', launch: await launch(), failures: prepared.failures };
 }
 
 /** THE POLICY, kept pure so it can be tested without a renderer, a journal or a clock.

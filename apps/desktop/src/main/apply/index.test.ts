@@ -1,10 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, pruneEmptyDirs } from './index';
-import { hashSteps } from './journal';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, pruneEmptyDirs } from './index';
+import { hashSteps, readJournal } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
-import type { MachineFacts, JournalRecord } from './types';
+import type { AppliedOutput, MachineFacts, JournalRecord } from './types';
 
 const facts: MachineFacts = { installDir: '/games/foo' };
 
@@ -193,6 +193,24 @@ describe('applyRecipe — mixed recipe (config-edit + manual)', () => {
   });
 });
 
+describe('applyRecipe — automatic request', () => {
+  // An automatic apply runs with nobody watching. If any step needs a person, writing the other
+  // steps and reporting success would leave the recipe half-done with nothing prompting for the rest.
+  it('refuses, writing nothing, when any step would be left to a person', async () => {
+    const disk = fakeDisk();
+    const deps = makeDeps(disk, { automatic: true });
+    const result = await applyRecipe(recipe({ steps: [configStep(), manualStep()] }), facts, deps);
+    expect(result.ok).toBe(false);
+    expect(disk.calls.writeFile).toEqual([]);
+  });
+
+  it('applies a recipe whose every step is executable', async () => {
+    const disk = fakeDisk();
+    const result = await applyRecipe(recipe(), facts, makeDeps(disk, { automatic: true }));
+    expect(result).toMatchObject({ ok: true, manualCount: 0 });
+  });
+});
+
 describe('applyRecipe — refused step', () => {
   it('applies nothing and returns ok:false when any step is refused', async () => {
     const disk = fakeDisk({ '/games/foo/options.ini': 'VSync=1\n' });
@@ -313,6 +331,17 @@ describe('revertRecipe', () => {
     expect(disk.map.get('/games/foo/options.ini')!.toString()).toBe('VSync=1\n');
   });
 
+  it('hasRevertRecord follows the journal: true once applied, false once reverted', async () => {
+    const disk = fakeDisk();
+    const deps = makeDeps(disk);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
+    await applyRecipe(recipe(), facts, deps);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(true);
+    expect(hasRevertRecord(deps.journal, 'r1', 'other-game')).toBe(false);
+    await revertRecipe('r1', deps);
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
+  });
+
   it('returns ok:false and touches nothing when there is no journal record for that recipeId', async () => {
     const disk = fakeDisk();
     const deps = makeDeps(disk);
@@ -321,22 +350,133 @@ describe('revertRecipe', () => {
     expect(disk.calls.writeFile).toHaveLength(0);
     expect(disk.calls.deleteFile).toHaveLength(0);
   });
+
+  it('keeps the original undo point and adds backups for new outputs when a repaired recipe changed upstream', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'VSync=1\n' });
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [configStep()] }), facts, deps);
+    // Simulate Steam Verify, then an upstream recipe revision that writes one additional file.
+    disk.map.set('/games/foo/options.ini', Buffer.from('VSync=1\n'));
+    await applyRecipe(recipe({ steps: [configStep(), configStep2()] }), facts, deps);
+    await revertRecipe('r1', deps);
+    expect(disk.map.get('/games/foo/options.ini')?.toString()).toBe('VSync=1\n');
+    expect(disk.map.has('/games/foo/other.ini')).toBe(false);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------
 describe('recipeApplyStatus', () => {
-  it('reports not applied for a fresh recipe with no journal record', () => {
-    const disk = fakeDisk();
-    const deps = makeDeps(disk);
-    expect(recipeApplyStatus(recipe(), deps)).toEqual({ applied: false, updatedUpstream: false });
+  const statusDeps = (disk: ReturnType<typeof fakeDisk>, overrides: Record<string, unknown> = {}) => ({
+    ...makeDeps(disk),
+    facts,
+    archiveManifest: async () => null,
+    ...overrides,
   });
 
-  it('reports applied:true, updatedUpstream:false right after apply', async () => {
+  it('reports not installed for a fresh config recipe whose desired edit is absent', async () => {
+    const disk = fakeDisk();
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({
+      applied: false,
+      installState: 'not-installed',
+      removedSinceApplied: false,
+      updatedUpstream: false,
+    });
+  });
+
+  it('recognizes the desired config edit from disk even without a journal record', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'VSync=0\n' });
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({
+      applied: true,
+      installState: 'installed',
+      removedSinceApplied: false,
+    });
+  });
+
+  // The game owns its config and rewrites it in its own formatting. Comparing text against the
+  // engine's own rendering read "not installed" and rewrote the file on every launch.
+  it('recognizes a JSON edit by its value, whatever the file formatting', async () => {
+    const rec = recipe({ steps: [configStep({ configFile: 'settings.json', configFormat: 'json', configKey: 'video.vsync', configValue: '0' })] });
+    const compact = fakeDisk({ '/games/foo/settings.json': '{"audio":{"volume":3},"video":{"fov":90,"vsync":"0"}}' });
+    await expect(recipeApplyStatus(rec, statusDeps(compact))).resolves.toMatchObject({ installState: 'installed' });
+    const wrong = fakeDisk({ '/games/foo/settings.json': '{"video":{"vsync":"1"}}' });
+    await expect(recipeApplyStatus(rec, statusDeps(wrong))).resolves.toMatchObject({ installState: 'not-installed' });
+  });
+
+  it('recognizes an INI edit by its value, whatever the spacing or final newline', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'Resolution=1280x800\nVSync = 0' });
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({ installState: 'installed' });
+  });
+
+  it('reports installed right after apply', async () => {
     const disk = fakeDisk();
     const deps = makeDeps(disk);
     const rec = recipe();
     await applyRecipe(rec, facts, deps);
-    expect(recipeApplyStatus(rec, deps)).toEqual({ applied: true, updatedUpstream: false });
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: true,
+      installState: 'installed',
+      removedSinceApplied: false,
+      updatedUpstream: false,
+    });
+  });
+
+  it('reports removed since applied when Steam Verify removes an applied file', async () => {
+    const disk = fakeDisk();
+    const deps = makeDeps(disk);
+    const rec = recipe();
+    await applyRecipe(rec, facts, deps);
+    disk.map.delete('/games/foo/options.ini');
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: false,
+      installState: 'not-installed',
+      removedSinceApplied: true,
+    });
+  });
+
+  it('reports a partly installed multi-file recipe', async () => {
+    const disk = fakeDisk({ '/games/foo/options.ini': 'VSync=0\n' });
+    const rec = recipe({ steps: [configStep(), configStep2()] });
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: false,
+      installState: 'partial',
+      removedSinceApplied: false,
+    });
+  });
+
+  it('reports unknown when a recipe has only hand-applied steps', async () => {
+    const disk = fakeDisk();
+    const rec = recipe({ steps: [manualStep()] });
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: false,
+      installState: 'unknown',
+      removedSinceApplied: false,
+    });
+  });
+
+  it('says a recipe is automatable only when the engine can execute every step', async () => {
+    const disk = fakeDisk();
+    await expect(recipeApplyStatus(recipe(), statusDeps(disk))).resolves.toMatchObject({ automatable: true });
+    await expect(recipeApplyStatus(recipe({ steps: [configStep(), manualStep()] }), statusDeps(disk)))
+      .resolves.toMatchObject({ automatable: false });
+    await expect(recipeApplyStatus(recipe({ steps: [configStep({ configFormat: 'xml' })] }), statusDeps(disk)))
+      .resolves.toMatchObject({ automatable: false });
+  });
+
+  // Whether a JSON edit is executable depends on the file on disk, so only main can answer it.
+  it('is not automatable when an existing JSON config cannot be parsed', async () => {
+    const disk = fakeDisk({ '/games/foo/settings.json': '{ not json' });
+    const rec = recipe({ steps: [configStep({ configFile: 'settings.json', configFormat: 'json' })] });
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({ automatable: false });
+  });
+
+  // An archive + XML recipe used to auto-apply, read "Installed", and never prompt for the XML step.
+  it('never reports installed while a step still needs a person', async () => {
+    const disk = fakeDisk();
+    const rec = recipe({ steps: [configStep(), configStep2({ configFormat: 'xml' })] });
+    await applyRecipe(rec, facts, makeDeps(disk));
+    await expect(recipeApplyStatus(rec, statusDeps(disk))).resolves.toMatchObject({
+      applied: false, installState: 'partial', removedSinceApplied: false, automatable: false,
+    });
   });
 
   it('reports updatedUpstream:true when a step action field changes after apply', async () => {
@@ -346,7 +486,7 @@ describe('recipeApplyStatus', () => {
     await applyRecipe(rec, facts, deps);
 
     const changedRec = recipe({ steps: [configStep({ configValue: '1' })] });
-    expect(recipeApplyStatus(changedRec, deps)).toEqual({ applied: true, updatedUpstream: true });
+    await expect(recipeApplyStatus(changedRec, statusDeps(disk))).resolves.toMatchObject({ updatedUpstream: true });
   });
 
   it('reports updatedUpstream:false when only prose (introText) changes, steps untouched', async () => {
@@ -356,7 +496,27 @@ describe('recipeApplyStatus', () => {
     await applyRecipe(rec, facts, deps);
 
     const proseChangedRec = recipe({ introText: 'Totally different prose, same steps.' });
-    expect(recipeApplyStatus(proseChangedRec, deps)).toEqual({ applied: true, updatedUpstream: false });
+    await expect(recipeApplyStatus(proseChangedRec, statusDeps(disk))).resolves.toMatchObject({ updatedUpstream: false });
+  });
+
+  it('checks an artifact by its expected sha rather than journal presence', async () => {
+    const disk = fakeDisk({ '/games/foo/plugins/fixup.dll': 'verified-bytes' });
+    const rec = recipe({ steps: [artifactStep()] });
+    const deps = statusDeps(disk, { sha256: () => 'abcdef01' });
+    await expect(recipeApplyStatus(rec, deps)).resolves.toMatchObject({ installState: 'installed', applied: true });
+  });
+
+  it('checks every archive file supplied by the cached verified manifest', async () => {
+    const disk = fakeDisk({ '/games/foo/a.dll': 'a', '/games/foo/b.ini': 'wrong' });
+    const manifest: AppliedOutput[] = [
+      { path: '/games/foo/a.dll', size: 1, sha256: createHash('sha256').update('a').digest('hex') },
+      { path: '/games/foo/b.ini', size: 1, sha256: createHash('sha256').update('b').digest('hex') },
+    ];
+    const rec = recipe({ steps: [archiveStep()] });
+    await expect(recipeApplyStatus(rec, statusDeps(disk, {
+      sha256: (b: Buffer) => createHash('sha256').update(b).digest('hex'),
+      archiveManifest: async () => manifest,
+    }))).resolves.toMatchObject({ installState: 'partial', applied: false });
   });
 });
 
@@ -423,6 +583,69 @@ describe('applyRecipe — archive steps', () => {
     expect(result.ok).toBe(true);
     expect(disk.map.get('/games/foo/dinput8.dll')!.toString()).toBe('MZ-marker');
     expect(disk.map.get('/games/foo/MarkerPatch.ini')!.toString()).toBe('CheckLAAPatch = 0\n');
+  });
+
+  it('uses the journaled output manifest after apply instead of downloading the archive again', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    const rec = recipe({ steps: [archiveStep()] });
+    await applyRecipe(rec, facts, deps);
+    const archiveManifest = vi.fn(async () => { throw new Error('offline'); });
+    await expect(recipeApplyStatus(rec, { ...deps, facts, archiveManifest })).resolves.toMatchObject({
+      installState: 'installed', applied: true,
+    });
+    expect(archiveManifest).not.toHaveBeenCalled();
+  });
+
+  // The journal records the config file's hash as an output too. When the game rewrote its own
+  // config, the archive check used to count that file, flip to "Removed since applied", and prompt
+  // on every launch even though both the archive and the edit were still in place.
+  it('judges an archive only by the files it wrote, not a config edit in the same folder', async () => {
+    const disk = archiveDisk({ '/games/foo/options.ini': 'VSync=1\n' });
+    const deps = makeDeps(disk);
+    const rec = recipe({ steps: [archiveStep(), configStep()] });
+    expect((await applyRecipe(rec, facts, deps)).ok).toBe(true);
+    disk.map.set('/games/foo/options.ini', Buffer.from('Resolution=1280x800\nVSync=0\n'));
+    await expect(recipeApplyStatus(rec, { ...deps, facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'installed', removedSinceApplied: false,
+    });
+  });
+
+  // Status runs for every recipe on every Play press, so it must never download. With no cached
+  // footprint and no journal record Loadkit has never installed this archive: not-installed, which
+  // lets the first automatic apply run (it backs up anything it overwrites).
+  it('treats a never-applied archive with no cached footprint as not installed, without downloading', async () => {
+    const disk = archiveDisk();
+    const rec = recipe({ steps: [archiveStep()] });
+    await expect(recipeApplyStatus(rec, { ...makeDeps(disk), facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'not-installed', applied: false, removedSinceApplied: false,
+    });
+    expect(disk.fetch).not.toHaveBeenCalled();
+  });
+
+  // Applied before, but the catalog now points at a different archive whose files are unknown
+  // without downloading it: there is no honest answer, so unknown.
+  it('reports unknown when an applied archive changed upstream and its new footprint is not cached', async () => {
+    const disk = archiveDisk();
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep()] }), facts, deps);
+    disk.fetch.mockClear();
+    const updated = recipe({ steps: [archiveStep({ artifact: { name: 'MarkerPatch', originUrl: 'https://origin.example/mp2.zip', sha256: 'f'.repeat(64) } })] });
+    await expect(recipeApplyStatus(updated, { ...deps, facts, archiveManifest: async () => null })).resolves.toMatchObject({
+      installState: 'unknown', updatedUpstream: true,
+    });
+    expect(disk.fetch).not.toHaveBeenCalled();
+  });
+
+  it('archiveFootprints gives each archive the files it wrote, never a config file another step owns', async () => {
+    const disk = archiveDisk({ '/games/foo/options.ini': 'VSync=1\n' });
+    const deps = makeDeps(disk);
+    await applyRecipe(recipe({ steps: [archiveStep(), configStep()] }), facts, deps);
+    const [record] = readJournal(deps.journal);
+    const footprints = archiveFootprints(record);
+    expect(footprints).toHaveLength(1);
+    expect(footprints[0].change.artifact.sha256).toBe(MP_SHA);
+    expect(footprints[0].outputs.map((o) => o.path).sort()).toEqual(['/games/foo/MarkerPatch.ini', '/games/foo/dinput8.dll']);
   });
 
   it('revert removes every file the archive created', async () => {
@@ -554,14 +777,14 @@ it('status and revert target only the selected store copy', async () => {
   disk.map.set('/games/steam/options.ini', Buffer.from('VSync=1\n'));
   disk.map.set('/games/epic/options.ini', Buffer.from('VSync=2\n'));
   await applyRecipe(rec, { installDir: '/games/steam' }, steam);
-  expect(recipeApplyStatus(rec, epic).applied).toBe(false);
+  expect((await recipeApplyStatus(rec, { ...epic, facts: { installDir: '/games/epic' }, archiveManifest: async () => null })).applied).toBe(false);
   expect(await revertRecipe(rec.id, epic)).toEqual({ ok: false });
   await applyRecipe(rec, { installDir: '/games/epic' }, epic);
-  expect(recipeApplyStatus(rec, steam).applied).toBe(true);
+  expect((await recipeApplyStatus(rec, { ...steam, facts: { installDir: '/games/steam' }, archiveManifest: async () => null })).applied).toBe(true);
   await revertRecipe(rec.id, steam);
   expect(disk.map.get('/games/steam/options.ini')?.toString()).toBe('VSync=1\n');
   expect(disk.map.get('/games/epic/options.ini')?.toString()).toContain('VSync=0');
-  expect(recipeApplyStatus(rec, epic).applied).toBe(true);
+  expect((await recipeApplyStatus(rec, { ...epic, facts: { installDir: '/games/epic' }, archiveManifest: async () => null })).applied).toBe(true);
   await revertRecipe(rec.id, epic);
   expect(disk.map.get('/games/epic/options.ini')?.toString()).toBe('VSync=2\n');
 });

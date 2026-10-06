@@ -33,7 +33,7 @@ import { RecipeView } from './screens/RecipeView';
 import { GameDetails } from './screens/GameDetails';
 import { PreLaunch } from './screens/PreLaunch';
 import { UsageReport } from './screens/UsageReport';
-import { resolvePendingForLaunch } from './lib/prelaunch';
+import { runLaunchPolicy } from './lib/prelaunch';
 import { MinecraftRoute } from './screens/Minecraft';
 import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
@@ -98,6 +98,10 @@ export function computeInputDiagnostics(input: {
   return { modality, gamepads, hasFocus, padCount: gamepads.length, hintKind, everInputSeen };
 }
 
+/** What a launch request resolves to. `notice` is the one line a launch surface shows when the game
+ *  launched but an automatic fix could not be applied. */
+type LaunchResult = { ok: boolean; reason?: string; notice?: string };
+
 type Route =
   | { name: 'library' }
   | { name: 'detail'; entry: AppEntry }
@@ -114,7 +118,7 @@ type Route =
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
   | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin }
-  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; from?: GameOrigin }
+  | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' };
 
@@ -159,7 +163,7 @@ export function App() {
 
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
-  const doLaunch = useCallback(async (entry: LibraryGame): Promise<{ ok: boolean }> => {
+  const doLaunch = useCallback(async (entry: LibraryGame): Promise<LaunchResult> => {
     if (!isInstalledLibraryGame(entry)) return { ok: false };
     if (!window.loadkit?.launchGame) return { ok: false };
     try {
@@ -171,22 +175,41 @@ export function App() {
 
   /** THE PRE-LAUNCH POLICY, deliberately in one place rather than duplicated at each call site.
    *
-   *  Shows the interstitial only when Loadkit knows about applicable fixes the user has neither
-   *  applied nor dismissed. EVERY failure path launches: a missing IPC, a throwing journal read,
-   *  a rejected status call. The interstitial is a courtesy and must never be able to stop
-   *  someone playing a game they own.
+   *  Applies qualified standard-risk file fixes first, then shows the interstitial only for work
+   *  that needs a person or could not be verified safely. Apply failures are notices and the game
+   *  still launches. The interstitial is a courtesy with Play Anyway focused, never a gate.
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
-   *  not show its "Couldn't launch" hint. */
-  const requestLaunch = useCallback(async (entry: GameLibraryEntry, from: GameOrigin = 'games'): Promise<{ ok: boolean }> => {
-    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return { ok: false }; }
+   *  not show its "Couldn't launch" hint. `prompt: false` (Game Details) still auto-applies but
+   *  launches instead of opening the interstitial. */
+  // One launch request per game at a time. Auto-apply can take a while (it may download) and the
+  // tile shows nothing while it runs, so a second press used to start a second apply and launch
+  // the game twice. A press while one is in flight joins it and gets the same answer.
+  const launchesInFlight = useRef(new Map<string, Promise<LaunchResult>>());
+  const requestLaunch = useCallback((entry: GameLibraryEntry, from: GameOrigin = 'games',
+    { prompt = true }: { prompt?: boolean } = {}): Promise<LaunchResult> => {
+    if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return Promise.resolve({ ok: false }); }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
-    const pending = await resolvePendingForLaunch(
-      entry.applicableRecipes ?? [], gameKey, window.loadkit?.recipeApplyStatus,
-    );
-    if (pending.length === 0) return doLaunch(entry);
-    setRoute({ name: 'pre-launch', entry, pending, from });
-    return { ok: true };
+    const running = launchesInFlight.current.get(gameKey);
+    if (running) return running;
+    const request = (async (): Promise<LaunchResult> => {
+      const decision = await runLaunchPolicy(entry.applicableRecipes ?? [], {
+        gameKey, installDir: entry.installed.installDir,
+        status: window.loadkit.recipeApplyStatus,
+        apply: window.loadkit.applyRecipe,
+      }, () => doLaunch(entry)).catch(async () => ({ kind: 'launched' as const, launch: await doLaunch(entry), failures: [] }));
+      if (decision.kind === 'prompt' && prompt) {
+        setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
+          notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
+        return { ok: true };
+      }
+      const launched = decision.kind === 'launched' ? decision.launch : await doLaunch(entry);
+      return decision.failures.length > 0 && launched.ok
+        ? { ...launched, notice: 'A fix could not be applied - the game launched anyway.' }
+        : launched;
+    })().finally(() => { launchesInFlight.current.delete(gameKey); });
+    launchesInFlight.current.set(gameKey, request);
+    return request;
   }, [doLaunch]);
 
   const refreshLibrary = useCallback(() => {
@@ -487,7 +510,7 @@ export function App() {
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
                 onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
-                onLaunchGame={(e) => { void requestLaunch(e, 'library'); }} />
+                onLaunchGame={(e) => requestLaunch(e, 'library')} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC
@@ -506,15 +529,16 @@ export function App() {
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from }); }}
-                // Deliberately doLaunch, NOT requestLaunch: the interstitial exists to say "you
-                // might not know these fixes exist", and on this screen the user is looking straight
-                // at them. Prompting here would be nagging, not helping.
-                onLaunch={(entry) => { void doLaunch(entry); }}
+                // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
+                // interstitial exists to say "you might not know these fixes exist", and this screen
+                // lists them. Prompting here would be nagging, not helping (its "View fixes" would
+                // just return to this page). Apply failures still come back as the one-line notice.
+                onLaunch={(entry) => requestLaunch(entry, route.from, { prompt: false })}
                 onBack={() => setRoute(originRoute(route.from))} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
-              <PreLaunch entry={route.entry} pending={route.pending}
+              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice}
                 onPlay={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onDismissed={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from })} />

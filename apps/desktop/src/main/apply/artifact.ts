@@ -120,7 +120,7 @@ function assertHttps(url: string, context: string): void {
  *  the disposable `.tmp` file is ever at risk), same atomic rename to publish. Unlike an
  *  AppImage, an artifact dropped into a game's install dir is not expected to be independently
  *  executable, so this never chmods it. */
-export async function writeArtifact(change: ArtifactChange, deps: ArtifactWriteDeps): Promise<void> {
+export async function prepareArtifact(change: ArtifactChange, deps: Pick<ArtifactWriteDeps, 'fetch' | 'sha256'>): Promise<Buffer> {
   const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
   assertHttps(url, 'artifact download URL');
 
@@ -138,6 +138,11 @@ export async function writeArtifact(change: ArtifactChange, deps: ArtifactWriteD
     throw new Error('artifact sha256 mismatch');
   }
 
+  return bytes;
+}
+
+export async function writeArtifact(change: ArtifactChange, deps: ArtifactWriteDeps): Promise<void> {
+  const bytes = await prepareArtifact(change, deps);
   deps.mkdirSync(dirname(change.targetPath), { recursive: true });
   const tmpPath = tempPathFor(change.targetPath);
   deps.writeFile(tmpPath, bytes);

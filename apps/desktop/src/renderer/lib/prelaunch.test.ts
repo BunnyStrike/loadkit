@@ -1,6 +1,10 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { RecipeEntry } from '@shared/types';
-import { readDismissed, writeDismissed, dismissAll, pendingRecipes, pendingSummary, resolvePendingForLaunch } from './prelaunch';
+import {
+  readDismissed, writeDismissed, dismissAll, pendingRecipes, pendingSummary, resolvePendingForLaunch,
+  isAutomaticRecipe, prepareRecipesForLaunch, readAutoApply, setAutoApply, suppressAutoApply,
+  runLaunchPolicy,
+} from './prelaunch';
 
 const recipe = (id: string): RecipeEntry => ({
   id, title: `Recipe ${id}`, category: 'fix', riskClass: 'standard',
@@ -206,5 +210,248 @@ describe('resolvePendingForLaunch', () => {
     vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => { throw new Error('denied'); });
     await expect(resolvePendingForLaunch(rs, 'steam:1', allUnapplied)).resolves.toBeInstanceOf(Array);
     vi.restoreAllMocks();
+  });
+});
+
+describe('automatic recipe policy', () => {
+  const archiveRecipe = (id: string, over: Partial<RecipeEntry> = {}) => recipe(id) && ({
+    ...recipe(id), qualification: { version: 1, profiles: [] },
+    steps: [{ kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } }],
+    ...over,
+  });
+
+  it('only treats standard recipes made entirely of implemented file steps as automatic', () => {
+    expect(isAutomaticRecipe(archiveRecipe('a'))).toBe(true);
+    expect(isAutomaticRecipe(archiveRecipe('a', { riskClass: 'drm-adjacent' }))).toBe(false);
+    expect(isAutomaticRecipe(archiveRecipe('a', { steps: [{ kind: 'manual' }] }))).toBe(false);
+    expect(isAutomaticRecipe(archiveRecipe('a', { steps: [{ kind: 'prefix-exec' }] }))).toBe(false);
+    expect(isAutomaticRecipe(archiveRecipe('a', { steps: [{ kind: 'launch-option' }] }))).toBe(false);
+  });
+
+  it('defaults auto apply on per game and persists an explicit off choice', () => {
+    expect(readAutoApply('steam:1')).toBe(true);
+    setAutoApply('steam:1', false);
+    expect(readAutoApply('steam:1')).toBe(false);
+    expect(readAutoApply('steam:2')).toBe(true);
+  });
+
+  it('applies an eligible not-installed recipe once and leaves no prompt', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    const result = await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: vi.fn(async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true })),
+      apply,
+    });
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(result).toEqual({ pending: [], failures: [] });
+  });
+
+  it('marks its apply request as automatic so main can refuse anything that needs a person', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply,
+    });
+    expect(apply).toHaveBeenCalledWith(expect.objectContaining({ automatic: true }));
+  });
+
+  // Kind alone cannot tell: an existing JSON file that does not parse leaves the edit to a person,
+  // and only main can see the file.
+  it('does not auto-apply when main says a step still needs a person, and prompts instead', async () => {
+    const apply = vi.fn();
+    const item = archiveRecipe('a');
+    const result = await prepareRecipesForLaunch([item], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply,
+    });
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.pending).toEqual([item]);
+  });
+
+  it('does not treat an XML config edit as automatic', () => {
+    expect(isAutomaticRecipe(archiveRecipe('a', { steps: [{ kind: 'config-edit', configPathRoot: 'install-dir', configFile: 'a.xml', configKey: 'k', configValue: 'v', configFormat: 'xml' }] }))).toBe(false);
+  });
+
+  // Nothing a status could say would change the outcome, so Play does not wait on it.
+  it('skips the status read for a dismissed recipe that cannot auto-apply', async () => {
+    const status = vi.fn(async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }));
+    dismissAll('steam:1', ['manual', 'auto']);
+    setAutoApply('steam:1', false);
+    const result = await prepareRecipesForLaunch([archiveRecipe('manual', { steps: [{ kind: 'manual' }] }), archiveRecipe('auto')], {
+      gameKey: 'steam:1', installDir: '/games/a', status, apply: vi.fn(),
+    });
+    expect(status).not.toHaveBeenCalled();
+    expect(result).toEqual({ pending: [], failures: [] });
+  });
+
+  it('repairs a recipe whose journal exists but whose files were removed', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: true, updatedUpstream: false, automatable: true }),
+      apply,
+    });
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('never blocks launch or opens a prompt when automatic apply fails', async () => {
+    const result = await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: async () => ({ ok: false as const, reason: 'hash mismatch' }),
+    });
+    expect(result.pending).toEqual([]);
+    expect(result.failures).toEqual([{ recipeId: 'a', reason: 'hash mismatch' }]);
+  });
+
+  it('prompts instead of writing when an automatic-shaped recipe is not qualified on this copy', async () => {
+    const apply = vi.fn();
+    const item = archiveRecipe('a');
+    const result = await prepareRecipesForLaunch([item], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply,
+    });
+    expect(apply).not.toHaveBeenCalled();
+    expect(result.pending).toEqual([item]);
+  });
+
+  it('only prompts for a recipe that needs a person or manual risk review', async () => {
+    const automatic = archiveRecipe('auto');
+    const manual = archiveRecipe('manual', { steps: [{ kind: 'manual' }] });
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([automatic, manual, drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async (input) => ({ applied: input.recipe.id === 'auto', installState: input.recipe.id === 'auto' ? 'installed' as const : 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: vi.fn(),
+    });
+    expect(result.pending.map((r) => r.id)).toEqual(['manual', 'drm']);
+  });
+
+  const mixedRecipe = () => archiveRecipe('mixed', { steps: [
+    { kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } },
+    { kind: 'manual', manualText: 'Choose the renderer in game.' },
+  ] });
+
+  // Main never reports a recipe with a step left to a person as installed, so a mixed recipe reads
+  // partial even when it is fully done. Applied through Loadkit means the user went through the
+  // recipe screen, hand step included; asking "a fix you haven't applied" after that is nagging.
+  it('does not prompt for a mixed recipe Loadkit applied whose files are still in place', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: true, installState: 'partial' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([]);
+  });
+
+  it('prompts again for a recipe Loadkit applied whose files were removed since (Steam Verify)', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: true, installState: 'not-installed' as const, removedSinceApplied: true, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([mixed]);
+  });
+
+  it('still prompts for hand-required steps when the files were put in place outside Loadkit', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      // No journal record: nothing says the hand step was ever seen.
+      status: async () => ({ applied: false, canRevert: false, installState: 'partial' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([mixed]);
+  });
+
+  // REGRESSION vs the pre-auto-apply launch path, which skipped applied recipes. A drm-adjacent
+  // recipe the user applied themselves must not ask "a fix you haven't applied" on every launch.
+  it('does not prompt for a non-automatic recipe that is already installed', async () => {
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: true, canRevert: false, installState: 'installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([]);
+  });
+
+  // Unknown means the disk was never read: e.g. a game update changed the executable, so the
+  // recipe no longer qualifies, and that same update may have reset the patched files. The
+  // journal alone is not proof the fix is still there.
+  it('prompts for a recipe the journal says was applied when its disk state could not be read', async () => {
+    const mixed = mixedRecipe();
+    const result = await prepareRecipesForLaunch([mixed], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: true, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([mixed]);
+  });
+
+  it('still prompts for a non-automatic recipe with no applied record and no known install', async () => {
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: false, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([drm]);
+  });
+
+  it('honors the per-game switch and a per-recipe suppression created by Revert', async () => {
+    const apply = vi.fn();
+    setAutoApply('steam:1', false);
+    await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a', status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }), apply,
+    });
+    expect(apply).not.toHaveBeenCalled();
+    setAutoApply('steam:1', true);
+    suppressAutoApply('steam:1', 'a');
+    await prepareRecipesForLaunch([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a', status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }), apply,
+    });
+    expect(apply).not.toHaveBeenCalled();
+  });
+
+  it('applies once and then launches when no hand-required work remains', async () => {
+    const launch = vi.fn(async () => ({ ok: true }));
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    const result = await runLaunchPolicy([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply,
+    }, launch);
+    expect(apply).toHaveBeenCalledOnce();
+    expect(launch).toHaveBeenCalledOnce();
+    expect(result.kind).toBe('launched');
+  });
+
+  it('still launches when automatic apply fails', async () => {
+    const launch = vi.fn(async () => ({ ok: true }));
+    const result = await runLaunchPolicy([archiveRecipe('a')], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'not-installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: async () => ({ ok: false as const, reason: 'disk full' }),
+    }, launch);
+    expect(launch).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ kind: 'launched', failures: [{ recipeId: 'a', reason: 'disk full' }] });
+  });
+
+  it('returns a prompt without launching when hand-required work remains', async () => {
+    const launch = vi.fn(async () => ({ ok: true }));
+    const manual = archiveRecipe('manual', { steps: [{ kind: 'manual' }] });
+    const result = await runLaunchPolicy([manual], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: vi.fn(),
+    }, launch);
+    expect(result).toMatchObject({ kind: 'prompt', pending: [manual] });
+    expect(launch).not.toHaveBeenCalled();
   });
 });

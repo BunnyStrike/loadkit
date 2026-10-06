@@ -10,6 +10,12 @@ const requestSchema = gameInstallRequestSchema.extend({
   language: z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/),
 });
 type GogRequest = z.infer<typeof requestSchema>;
+const discoveryRequestSchema = z.object({
+  gameId: z.string().regex(/^\d+$/),
+  host: z.object({ os: z.enum(['macos', 'windows', 'linux']) }).strict(),
+  contentOs: z.enum(['macos', 'windows', 'linux']),
+  libraryRoot: z.string().min(1).max(4096),
+}).strict();
 const platform = { macos: 'osx', windows: 'windows', linux: 'linux' } as const;
 
 // Treat backend metadata as untrusted path input on every host. This is deliberately
@@ -31,8 +37,12 @@ export type GogInstallPlan = Omit<GameInstallPlan, 'reason'> & {
 };
 
 function paths(r: GogRequest) { return r.host.os === 'windows' ? win32 : posix; }
+function validAbsoluteForHost(value: string, os: GogRequest['host']['os']): boolean {
+  const pathApi = os === 'windows' ? win32 : posix;
+  return !/[\x00-\x1f\x7f]/.test(value) && pathApi.isAbsolute(value);
+}
 function validAbsolute(value: string, r: GogRequest): boolean {
-  return !/[\x00-\x1f\x7f]/.test(value) && paths(r).isAbsolute(value);
+  return validAbsoluteForHost(value, r.host.os);
 }
 function parseRequest(input: unknown): GogRequest | null {
   const parsed = requestSchema.safeParse(input);
@@ -88,4 +98,20 @@ export function gogInfoArgs(request: unknown, authConfigPath: string): string[] 
 }
 export function gogDownloadArgs(request: unknown, authConfigPath: string): string[] {
   return args(request, authConfigPath, 'download');
+}
+
+/** Resolve GOG's current public build before creating an install identity. Deliberately omits
+ * `--build`: gogdl returns the selected current build in its bounded JSON response. The result
+ * is then pinned into the journal and every later info/download call includes that exact id.
+ */
+export function gogDiscoveryArgs(input: unknown, authConfigPath: string): string[] {
+  const parsed = discoveryRequestSchema.safeParse(input);
+  if (!parsed.success) throw new Error('Invalid GOG discovery request');
+  const request = parsed.data;
+  const pathApi = request.host.os === 'windows' ? win32 : posix;
+  if (!validAbsoluteForHost(request.libraryRoot, request.host.os) || !validAbsoluteForHost(authConfigPath, request.host.os)
+    || pathApi.normalize(request.libraryRoot) === pathApi.parse(pathApi.normalize(request.libraryRoot)).root)
+    throw new Error('Invalid GOG discovery request');
+  return ['--auth-config-path', authConfigPath, 'info', request.gameId,
+    '--platform', platform[request.contentOs], '--skip-dlcs'];
 }

@@ -28,6 +28,8 @@ export interface ArchiveWriteDeps {
   limits?: ZipLimits;
 }
 
+type ArchiveReadDeps = Pick<ArchiveWriteDeps, 'fetch' | 'sha256' | 'limits'>;
+
 /** Same containment check as artifact.ts's resolveArtifactTarget and config-edit.ts's
  *  resolveInstallDirTarget: catalog data comes from an independently-deployed service and cannot
  *  be trusted to stay inside the install directory on its own. */
@@ -90,11 +92,7 @@ function assertHttps(url: string, context: string): void {
  *
  *  Files that did NOT exist are reported as `{base64: null}` backups, which revert deletes — that
  *  is how the engine already represents "this file was created by the apply". */
-export async function writeArchive(
-  change: ArchiveChange,
-  deps: ArchiveWriteDeps,
-  onBackup: (b: FileBackup) => void,
-): Promise<string[]> {
+export async function verifiedArchiveFiles(change: ArchiveChange, deps: ArchiveReadDeps): Promise<{ path: string; data: Buffer }[]> {
   const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
   assertHttps(url, 'archive download URL');
 
@@ -144,6 +142,15 @@ export async function writeArchive(
     if (seen.has(r.path)) throw new Error(`archive refused: two entries write to "${r.path}"`);
     seen.add(r.path);
   }
+  return resolved;
+}
+
+export async function writeArchive(
+  change: ArchiveChange,
+  deps: ArchiveWriteDeps,
+  onBackup: (b: FileBackup) => void,
+): Promise<string[]> {
+  const resolved = await verifiedArchiveFiles(change, deps);
 
   // Back up everything first, then write. Within this one step that keeps a mid-extraction
   // failure recoverable; across steps, the caller's restore loop uses the same records.

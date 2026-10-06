@@ -1,8 +1,27 @@
+import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
+import { createRecipeFetch } from './apply/recipe-fetch';
+import { readArchiveManifestCache, writeArchiveManifestCache } from './apply/archive-manifest-cache';
 import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } from './battlenet';
 import { createGameMetadata } from './game-metadata';
 import { registerGameStorageIpc } from './game-storage/ipc';
+import { inspectGameFolder } from './game-storage';
+import { openInstallJournal } from './game-install/journal';
+import { createManagedGogInstallService, createUnavailableManagedGogInstallService,
+  type ManagedGogInstallService } from './game-install/service';
+import { registerManagedGameInstallIpc } from './game-install/ipc';
+import { launchManagedGogGame } from './game-install/launch';
+import { ensureGogBackend } from './gog/backend-provision';
+import { gogBackendArtifact } from './gog/backend-artifact';
+import { createGogDownloader } from './gog/downloader';
+import { verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './gog/verify-install';
+import { createRunnerService } from './runtime/service';
+import type { RunnerPlatform } from './runtime/manifest';
+import { runnerHost } from './game-install/route';
+import { migrateLegacyInstallJobs } from './runtime/migration';
+import { createManagedAccess, LEGACY_RECIPE_RECOVERY_MESSAGE } from './game-install/access';
+import { fetchHttpsOnly } from './fetch-https';
 import { createEpicAccountStore, createEpicLocalService, createEpicSyncService } from './epic/account';
 import { createEpicProvider } from './epic/provider';
 import { createEpicCloudClient } from './epic/cloud';
@@ -116,8 +135,8 @@ import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
-import type { InstallProgress, LibraryData, Presentation, RecipeEntry } from '../shared/types';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
+import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -140,36 +159,6 @@ async function fetchBuf(url: string): Promise<Buffer> {
     return Buffer.from(await res.arrayBuffer());
   }
   return readFileSync(rendererAssetPath(url));
-}
-
-const MAX_REDIRECT_HOPS = 5;
-
-/** Fetch `url`, refusing plain-http at EVERY hop of a redirect chain, not just the final one.
- *  Both downloadAppImage (appimage.ts) and ensureRunner (bench/runner.ts) already re-check the
- *  FINAL response's `res.url` protocol before trusting the body — but that alone lets
- *  `https -> http -> https` through with one plaintext hop in the middle, trivially MITM'able even
- *  though the URL you started AND ended with were both https. `redirect: 'manual'` stops fetch
- *  from silently following anything; this walks the chain itself, verifying `https:` before each
- *  hop is even requested, and bounds the hop count so a malicious/misconfigured server can't hang
- *  this in a redirect loop. Used for the two binary-download call sites Task 7's brief flags —
- *  buildInstaller's AppImage fetch and buildBenchRunnerDeps' rigbench fetch — not for the small
- *  JSON feeds (catalog/games/benchmark-targets/runner-release), which already use plain `fetch`
- *  with default (safe-by-construction, since nothing there is executed) redirect following. */
-async function fetchHttpsOnly(url: string, timeoutMs: number): Promise<Response> {
-  let current = url;
-  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop++) {
-    const parsed = new URL(current);
-    if (parsed.protocol !== 'https:') throw new Error(`refusing a non-https hop: ${current}`);
-    const res = await fetch(current, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location) throw new Error(`redirect response (${res.status}) had no Location header`);
-      current = new URL(location, current).toString();
-      continue;
-    }
-    return res;
-  }
-  throw new Error('too many redirects');
 }
 
 function buildSteamService() {
@@ -835,7 +824,7 @@ function buildAuthAndLibrary() {
   const epicCachePath = join(dir, 'epic-cloud-cache.json');
   const epicCache = createJsonFileStore<GogCloudCache>({ path: epicCachePath, fs });
   const epicAccount = createEpicSyncService({ getToken: auth.getToken, getSession: auth.getSession, local: epicLocal, store: epicStore, cloud: createEpicCloudClient(), syncEnabled: () => accountSync.enabled('epic'), readCache: epicCache.read, writeCache: epicCache.write, clearCache: () => { rmSync(epicCachePath, { force: true }); } });
-  return { auth, library, steamAccount, gogAccount, epicAccount, accountSync };
+  return { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync };
 }
 
 /** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
@@ -1117,7 +1106,7 @@ registerArtProtocolScheme();
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
     // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
     // entirely (not just autoHideMenuBar, which still renders it on some platforms/inputs).
@@ -1196,8 +1185,59 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
-    const { auth, library, steamAccount, gogAccount, epicAccount, accountSync } = buildAuthAndLibrary();
-    registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
+    const { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync } = buildAuthAndLibrary();
+    const gameStorage = registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
+    const installStateRoot = join(app.getPath('userData'), 'loadkit', 'game-installs');
+    const runner = createRunnerService({
+      root: join(app.getPath('userData'), 'loadkit', 'runtimes'),
+      // Preserve unsupported host values: they cannot match any registry-authorized route.
+      host: runnerHost(process.platform, process.arch) ?? { os: process.platform, arch: process.arch } as RunnerPlatform,
+      clientVersion: app.getVersion(), env: process.env,
+      fetch: async (url, signal) => {
+        const response = await fetchHttpsOnly(url, 3_600_000, signal);
+        return { ok: response.ok, status: response.status, contentLength: Number(response.headers.get('content-length')) || null,
+          body: response.body as unknown as AsyncIterable<Uint8Array> | null, url: response.url };
+      },
+      spawn: (command, args, options) => spawn(command, args, options),
+    });
+    let managedGog: ManagedGogInstallService;
+    try {
+      const installJournal = await openInstallJournal(join(installStateRoot, 'jobs.json'));
+      await migrateLegacyInstallJobs(installJournal, { verifyReady: runner.verifyLegacy });
+      managedGog = createManagedGogInstallService({
+        runner, platform: process.platform, arch: process.arch, locale: app.getLocale(), journal: installJournal, local: gogLocal,
+        getSession: auth.getSession, getStorage: gameStorage.get,
+        inspectStorage: (path, expected) => inspectGameFolder(path, expected),
+        ensureBackend: async () => {
+          const artifact = gogBackendArtifact(process.platform, process.arch);
+          if (!artifact) throw new Error('No managed GOG download backend is available for this system.');
+          return ensureGogBackend(join(app.getPath('userData'), 'loadkit', 'backends'), artifact, async url => {
+            const response = await fetchHttpsOnly(url, 600_000);
+            return { ok: response.ok, arrayBuffer: () => response.arrayBuffer() };
+          });
+        },
+        createDownloader: artifact => createGogDownloader(artifact, installStateRoot),
+        stateRoot: installStateRoot,
+        verifyInstall: (job, downloader, options) => job.identity.contentPlatform === 'osx'
+          ? verifyNativeMacGogInstall(job, installStateRoot, downloader, options)
+          : verifyLinuxProtonGogInstall(job, installStateRoot, downloader, options),
+        onChanged: job => {
+          for (const window of BrowserWindow.getAllWindows())
+            if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
+        },
+      });
+    } catch (error) {
+      // A damaged journal must not make the rest of Loadkit unusable. Leave it untouched so it
+      // can be inspected or recovered, hide its unverified launch routes, and fail install
+      // mutations with a stable user-facing explanation.
+      console.error('[loadkit] managed install history unavailable', error);
+      managedGog = createUnavailableManagedGogInstallService();
+    }
+    const managedAccess = createManagedAccess({ auth, local: gogLocal, readyJob: managedGog.readyJob, runner,
+      // Invoked by later recipe requests after applyJournalDeps has been initialized.
+      hasUnscopedRecipeHistory: gameKey => readJournal(applyJournalDeps()).some(record => record.gameKey === gameKey),
+    });
+    registerManagedGameInstallIpc(ipcMain, managedGog, sender => loadkitWindows.has(sender.id));
     registerGogIpc(ipcMain, gogAccount, sender => loadkitWindows.has(sender.id));
     registerGogIpc(ipcMain, epicAccount, sender => loadkitWindows.has(sender.id), 'epic');
     const battleNetDeps = (): BattleNetDeps => ({
@@ -1214,7 +1254,7 @@ else {
     ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
     ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
-    const scanRecipeInstalls = () => {
+    const scanRecipeInstalls = (managedUserId?: string) => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
         ? scanInstalledGames(root, {
@@ -1236,17 +1276,18 @@ else {
       // — the seam loadkit:launchGame's store==='manual' branch resolves back by id. No
       // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
-      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...manual] };
+      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...manual] };
     };
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
       const accountRevision = steamAccount.getEpoch();
       const gogRevision = gogAccount.getEpoch();
       const epicRevision = epicAccount.getEpoch();
-      const { root, installed } = scanRecipeInstalls();
-      const games = await loadGames();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      const [owned, gogOwned, epicOwned] = await Promise.all([steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary()]);
+      const [games, session, owned, gogOwned, epicOwned] = await Promise.all([
+        loadGames(), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
+      ]);
+      const { root, installed } = scanRecipeInstalls(session?.userId);
       const joined = joinLibrary(installed, games, deviceClass, owned.games, gogOwned.games, epicOwned.games).map(entry => {
         if (!entry.owned) return entry;
         if (entry.owned.store === 'epic') return { ...entry, owned: { ...entry.owned, source: epicOwned.source, lastSyncedAt: epicOwned.connection?.lastSyncedAt ?? null, status: epicOwned.connection?.status } };
@@ -1262,7 +1303,7 @@ else {
       const enriched = await gameMetadata.enrich(result);
       // Scanning and artwork can finish after disconnect/account switching too.
       return accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
-        ? enriched : joinLibrary(installed, games, deviceClass);
+        ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
     });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
@@ -1307,7 +1348,7 @@ else {
       // actually happened can't throw.
       deleteFile: (p) => rmSync(p, { force: true }),
       writeFile: (p, s) => writeFileSync(p, s),
-      fetch: (url) => fetch(url),
+      fetch: (url) => recipeFetch(url),
       sha256: (b) => createHash('sha256').update(b).digest('hex'),
       mkdirSync: (p, o) => mkdirSync(p, o),
       rename: (from, to) => renameSync(from, to),
@@ -1325,27 +1366,66 @@ else {
       removeDirIfEmpty: (p) => { try { rmdirSync(p); } catch { /* not empty, or already gone */ } },
       journal: applyJournalDeps(),
     });
-    const applyStatusDeps = (gameKey: string): StatusDeps => ({ gameKey, journal: applyJournalDeps() });
-
     // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
     // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
     const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
+    // Only apply downloads (status never does — see recipeApplyStatus), each one bounded by
+    // RECIPE_DOWNLOAD_TIMEOUT_MS so Play can never hang on a stalled CDN.
+    const recipeFetch = createRecipeFetch((url, init) => fetch(url, init));
+    const manifestCacheDeps = () => ({ userDataDir: app.getPath('userData'), fs: { existsSync, readFileSync, writeFileSync, mkdirSync } });
+    const applyStatusDeps = (gameKey: string, installDir: string): StatusDeps => ({
+      ...applyPlanDeps(), gameKey, journal: applyJournalDeps(), facts: machineFacts(installDir),
+      readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
+      sha256: (b) => createHash('sha256').update(b).digest('hex'),
+      // Cache only. A miss is answered from the journal (see recipeApplyStatus), never by download.
+      archiveManifest: async (change) => readArchiveManifestCache(change.artifact.sha256, change.targetPath, manifestCacheDeps()),
+    });
+    // After a successful apply, remember each archive's footprint by artifact SHA so status can still
+    // judge it from disk once the journal record is gone (Revert) without downloading it again.
+    const rememberArchiveFootprints = (recipeId: string, journalKey: string) => {
+      try {
+        const record = readJournal(applyJournalDeps()).find((r) => r.recipeId === recipeId && r.gameKey === journalKey);
+        if (!record || record.recovery) return;
+        for (const { change, outputs } of archiveFootprints(record))
+          writeArchiveManifestCache(change.artifact.sha256, change.targetPath, outputs, manifestCacheDeps());
+      } catch { /* A cache miss only makes a later status less certain. */ }
+    };
     const qualifiedRecipes = createQualifiedRecipeService({
-      installed: () => scanRecipeInstalls().installed,
-      alreadyApplied: (recipe, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey)).applied,
+      runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
+      installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
+      alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
         deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
       plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
-      apply: (recipe, install, gameKey) => applyRecipe(recipe, machineFacts(install.installDir), applyEngineDeps(gameKey)),
+      status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
+      hasRevertRecord: (recipeId, gameKey) => hasRevertRecord(applyJournalDeps(), recipeId, gameKey),
+      apply: async (recipe, install, gameKey, context, { automatic }) => {
+        const deps = applyEngineDeps(gameKey);
+        const result = await applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context, automatic,
+          removeDirIfEmpty: p => {
+            try { rmdirSync(p); } catch (error) {
+              if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+            }
+          },
+        });
+        if (result.ok) rememberArchiveFootprints(recipe.id, gameKey);
+        return result;
+      },
     });
     ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });
     ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
-    ipcMain.handle('loadkit:revertRecipe', (_e, recipeId: string, gameKey: string) => revertRecipe(recipeId, applyRevertDeps(gameKey)));
-    ipcMain.handle('loadkit:recipeApplyStatus', (_e, recipe: RecipeEntry, gameKey: string) =>
-      recipeApplyStatus(recipe, applyStatusDeps(gameKey))
-    );
+    ipcMain.handle('loadkit:revertRecipe', async (event, recipeId: string, gameKey: string) => {
+      guardGameRequest(event);
+      try { return await managedAccess.withMutation(gameKey, async context => {
+        await context?.beforeWrite(); context?.assertCurrent();
+        return revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
+      }); }
+      catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE
+        ? LEGACY_RECIPE_RECOVERY_MESSAGE : 'The installation could not be confirmed for recovery. Refresh your account and game folder.' }; }
+    });
+    ipcMain.handle('loadkit:recipeApplyStatus', (event, input) => { guardGameRequest(event); return qualifiedRecipes.status(input); });
 
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
@@ -1804,7 +1884,8 @@ else {
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
-      const result = await launchInstalledGame(_e, installed);
+      guardGameRequest(_e);
+      const result = await launchInstalledGame(installed);
       // Home's "Continue playing" reads this. Only a launch that actually went out counts.
       if (result?.ok && installed?.store && installed?.appId) {
         recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
@@ -1813,9 +1894,13 @@ else {
     });
     ipcMain.handle('loadkit:getGameRecents', () => readGameRecents(gameRecentsPath()));
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- same untyped IPC payload as before this wrapper existed
-    function launchInstalledGame(_e: Electron.IpcMainInvokeEvent, installed: any) {
+    async function launchInstalledGame(installed: any) {
+      if (installed?.store === 'gog') {
+        const session = await auth.getSession();
+        const job = managedGog.readyJob(installed.appId, session?.userId);
+        return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined });
+      }
       if (installed?.store === 'battlenet') {
-        guardGameRequest(_e);
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
         return openBattleNet(battleNetDeps(), shell.openPath);
       }

@@ -48,6 +48,15 @@ export interface FileBackup {
   base64: string | null;
 }
 
+/** Expected bytes left by a successful apply. Unlike a backup, this describes the post-apply
+ * disk state and is safe to discard/rebuild. It lets status detect Steam Verify, a manual file
+ * deletion, or a half-restored archive without treating the journal as proof. */
+export interface AppliedOutput {
+  path: string;
+  size: number;
+  sha256: string;
+}
+
 /** One applied recipe, persisted to `userData/loadkit/apply-journal.json`. `stepsHash` is the
  *  upstream-update detector — see hashSteps in journal.ts: STEPS ARE THE SOLE SOURCE OF TRUTH,
  *  so a recipe whose prose changed (but not its steps) must NOT look "updated" here. */
@@ -58,6 +67,10 @@ export interface JournalRecord {
   appliedAt: string;
   changes: PlannedChange[];
   backups: FileBackup[];
+  /** Optional for journals written before disk-state tracking shipped. */
+  outputs?: AppliedOutput[];
+  /** Managed write-ahead record. Never automatically apply/revert while this is present. */
+  recovery?: { temporaryPaths: string[]; directoryPaths: string[]; attemptBackups: FileBackup[] };
 }
 
 /** Facts about the local install the planners need, resolved by the CALLER from the

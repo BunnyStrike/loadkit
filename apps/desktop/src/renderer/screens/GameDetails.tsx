@@ -2,7 +2,7 @@ import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeEntry } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
@@ -19,6 +19,9 @@ import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
+import { readAutoApply, setAutoApply } from '../lib/prelaunch';
+import type { ManagedGameInstall } from '@shared/game-install';
+import { useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -71,7 +74,7 @@ function RecipeRow({
 }: {
   recipe: RecipeEntry; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  applied?: { applied: boolean; updatedUpstream: boolean };
+  applied?: RecipeApplyStatus;
 }) {
   const centerOnFocus = useFocusScroll();
   // An earlier version passed `autoRestoreFocus: autoFocus` here believing it meant "focus me
@@ -100,7 +103,10 @@ function RecipeRow({
               around a copy-protection mechanism, and that should be legible before they open
               it, not after. */}
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
-          {applied?.applied ? <Badge tone="ok">Applied</Badge> : null}
+          {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
+          {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
+          {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
+          {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
         {recipe.problem ? (
@@ -119,7 +125,7 @@ function Section({
 }: {
   title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  status: Record<string, { applied: boolean; updatedUpstream: boolean }>;
+  status: Record<string, RecipeApplyStatus>;
 }) {
   if (recipes.length === 0) return null;
   return (
@@ -170,11 +176,22 @@ function PlayButton({ onPress }: { onPress: () => void }) {
   );
 }
 
+function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::automatic-fixes', onEnterPress: () => onChange(!enabled) });
+  return (
+    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true"
+      aria-pressed={enabled} onClick={() => onChange(!enabled)}
+      className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}>
+      Automatic fixes: {enabled ? 'On' : 'Off'}
+    </button>
+  );
+}
+
 function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void;
-  onLaunch?: (entry: LibraryGame) => void;
+  onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void;
   // Which presentation Loadkit is currently running in - forwarded to TipPanel so its send form
   // (this task) and the later big-picture QR handoff (Task 11) render the right branch. Optional
   // and defaulting to 'desktop' so every EXISTING caller/test (none of which pass this) keeps
@@ -209,7 +226,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
   // badge off rather than blanking the screen — the list of what's available is useful even
   // when we cannot say what has been applied.
-  const [status, setStatus] = useState<Record<string, { applied: boolean; updatedUpstream: boolean }>>({});
+  const [status, setStatus] = useState<Record<string, RecipeApplyStatus>>({});
+  const [automaticFixes, setAutomaticFixesState] = useState(() => readAutoApply(ctx.gameKey));
+  const changeAutomaticFixes = (enabled: boolean) => {
+    setAutoApply(ctx.gameKey, enabled);
+    setAutomaticFixesState(enabled);
+  };
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -220,10 +242,10 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     if (!api) return;
     let cancelled = false;
     Promise.all(recipes.map((r) =>
-      api(r, ctx.gameKey).then((s) => [r.id, s] as const).catch(() => null)))
+      api({ recipe: r, ...ctx }).then((s) => [r.id, s] as const).catch(() => null)))
       .then((pairs) => {
         if (cancelled || !alive.current) return;
-        const next: Record<string, { applied: boolean; updatedUpstream: boolean }> = {};
+        const next: Record<string, RecipeApplyStatus> = {};
         for (const pair of pairs) if (pair) next[pair[0]] = pair[1];
         setStatus(next);
       })
@@ -233,7 +255,10 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     // every library refresh, which would otherwise re-run this on every parent render.
   }, [recipes.map((r) => r.id).join(','), ctx.gameKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const launch = useCallback(() => onLaunch?.(entry), [onLaunch, entry]);
+  // The same one line the Games tile shows under a launch: "Couldn't launch", or that an
+  // automatic fix could not be applied and the game launched anyway.
+  const { hint: launchHint, run: runLaunch } = useLaunchHint();
+  const launch = useCallback(() => runLaunch(() => onLaunch?.(entry)), [runLaunch, onLaunch, entry]);
   const { ref: backRef, focused: backFocused } = useFocusable({
     focusKey: 'game-details::back',
     onEnterPress: onBack,
@@ -297,6 +322,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
           <div className="mt-4 flex items-center gap-2">
             {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
+            {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <button
               ref={tipRef as React.RefObject<HTMLButtonElement>}
@@ -309,6 +335,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
               {TIP_PANEL_TITLE}
             </button>
           </div>
+          {launchHint && <p role="status" className="mt-2 truncate text-[0.8em] text-muted">{launchHint}</p>}
         </GameHero>
 
         <div className={game
@@ -390,10 +417,81 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 export { sectionFor, KNOWN_RECIPE_CATEGORIES };
 
 
-/** Owned titles have their own read-only surface: no install context can reach recipe or bench APIs. */
-function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: () => void }) {
+function SteamInstallButton({ busy, install }: { busy: boolean; install: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
+  return <button ref={ref} data-focusable="true" onClick={install} aria-busy={busy}
+    className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>Install in Steam</button>;
+}
+
+function CancelInstallButton({ onPress }: { onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::cancel-install', onEnterPress: onPress });
+  return <button ref={ref} data-focusable="true" onClick={onPress}
+    className={`focus-ring rounded-sm2 border border-line px-4 py-2 text-muted ${focused ? 'is-focused' : ''}`}>Cancel installation</button>;
+}
+
+function GogInstallControls({ entry, onLaunch, onHint }: {
+  entry: OwnedLibraryGame; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; onHint: (value: string | null) => void;
+}) {
+  const [job, setJob] = useState<ManagedGameInstall | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const active = !!job && ['queued', 'preflight', 'downloading', 'verifying', 'configuring'].includes(job.state);
+  const press = useCallback(async () => {
+    if (preparing || active || job?.state === 'recovery-needed') return;
+    if (job?.state === 'ready') {
+      onLaunch?.({ ...entry, installed: { appId: entry.owned.appId, name: entry.owned.name,
+        installDir: job.installDir, store: 'gog' } });
+      return;
+    }
+    setPreparing(true); onHint(null);
+    try {
+      const next = job ? await window.loadkit.gameInstall.retry(job.id)
+        : await window.loadkit.gameInstall.start(entry.owned.appId);
+      setJob(next);
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : '';
+      const message = raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+      onHint(message || 'The installation could not start. Check your GOG connection and game folder.');
+    } finally { setPreparing(false); }
+  }, [active, entry, job, onHint, onLaunch, preparing]);
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: press });
+  const cancel = useCallback(async () => {
+    if (!job || !active) return;
+    try { await window.loadkit.gameInstall.cancel(job.id); }
+    catch { onHint('The installation could not be stopped. It may already have finished.'); }
+  }, [active, job, onHint]);
+  useEffect(() => {
+    let live = true;
+    void window.loadkit.gameInstall.get(entry.owned.appId).then(value => { if (live) setJob(value); }).catch(() => {});
+    const unsubscribe = window.loadkit.gameInstall.onChanged(value => {
+      if (value.gameId === entry.owned.appId) setJob(value);
+    });
+    return () => { live = false; unsubscribe(); };
+  }, [entry.owned.appId]);
+  const label = job?.state === 'recovery-needed' ? 'Recovery required' : job?.state === 'ready' ? 'Play'
+    : job && ['failed', 'interrupted', 'canceled'].includes(job.state) ? 'Retry installation'
+      : preparing ? 'Preparing installer…' : active ? `Installing${job?.progress ? ` ${job.progress.percent}%` : '…'}` : 'Install with Loadkit';
+  return <div className="mt-3">
+    <div className="flex flex-wrap gap-2">
+      <button ref={ref} data-focusable="true" onClick={press} aria-busy={preparing || active} aria-disabled={preparing || active || job?.state === 'recovery-needed' || undefined}
+        className={`focus-ring rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>{label}</button>
+      {active && <CancelInstallButton onPress={cancel} />}
+    </div>
+    {job?.progress && active && <div role="progressbar" aria-label={`Installing ${entry.owned.name}`} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
+      <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
+    </div>}
+    {job && <p role="status" className="mt-2 text-muted">{{ 'recovery-needed': job.message ?? 'Restore this installation before using it.', queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
+      downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
+      configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
+      failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}
+  </div>;
+}
+
+/** Owned titles keep recipe and benchmark actions inert until an installation is verified. */
+function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame; onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void }) {
   const store = entry.owned.store ?? 'steam';
   const storeName = store === 'gog' ? 'GOG' : store === 'epic' ? 'Epic' : 'Steam';
+  const platform = useAtomValue(platformAtom);
   const [tab, setTab] = useState('fixes');
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -410,8 +508,10 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
-  const { ref: installRef, focused: installFocused } = useFocusable({ focusKey: 'game-details::install', onEnterPress: install });
-  useEffect(() => { setFocus(store === 'steam' ? 'game-details::install' : 'game-details::back'); }, [store]);
+  const platforms = entry.storeMetadata?.platforms ?? [];
+  const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
+    || (platform.os === 'linux' && platforms.includes('windows')));
+  useEffect(() => { setFocus(store === 'steam' || canInstallGog ? 'game-details::install' : 'game-details::back'); }, [canInstallGog, store]);
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="w-full">
@@ -426,8 +526,12 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
             {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
             {` Refresh your ${storeName} connection in Account to check again.`}
           </p>}
-          {store === 'steam' ? <button ref={installRef} data-focusable="true" onClick={install} aria-busy={busy}
-            className={`focus-ring mt-3 rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${installFocused ? 'is-focused' : ''}`}>Install in Steam</button> : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.' : 'GOG installation through Loadkit is coming next.'} Compatibility for this copy has not been checked on your machine.</p>}
+          {store === 'steam' ? <SteamInstallButton busy={busy} install={install} />
+            : canInstallGog ? <GogInstallControls entry={entry} onLaunch={onLaunch} onHint={setHint} />
+              : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.'
+                : platform.os === 'macos' ? 'This GOG copy has no native Mac build listed, so Loadkit cannot install it on this Mac yet.'
+                  : platform.os === 'linux' ? 'This GOG copy has no Windows build listed, so Loadkit cannot install it with the managed Proton runner.'
+                    : 'Managed GOG installation currently supports Apple Silicon Mac and x64 Linux.'} Compatibility for this copy has not been checked on your machine.</p>}
           {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
         </GameHero>
 
@@ -455,9 +559,9 @@ function OwnedGameDetails({ entry, onBack }: { entry: OwnedLibraryGame; onBack: 
 
 export function GameDetails(props: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  onBack: () => void; onLaunch?: (entry: LibraryGame) => void; mode?: 'desktop' | 'big-picture';
+  onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; mode?: 'desktop' | 'big-picture';
 }) {
   return isInstalledLibraryGame(props.entry)
     ? <InstalledGameDetails {...props} entry={props.entry} />
-    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} />;
+    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

@@ -13,13 +13,11 @@ const PLAY_FOCUS_KEY = 'pre-launch::play';
  *  THE DESIGN CONSTRAINT: this is a courtesy, never a gate. On a couch/TV device an interstitial
  *  that can wedge is worse than no interstitial at all, so **Play Anyway holds default focus** —
  *  the default action of a screen the user did not ask for must be "carry on with what I pressed".
- *  Everything that decides whether to show this at all fails toward launching (see App.tsx).
- *
- *  It is deliberately NOT shown when Play is pressed on the game's own details screen: the whole
- *  point is "you might not know these exist", and there the user is looking straight at them. */
-export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: {
+ *  Any automatic apply failure is shown as a notice, while Play remains available (see App.tsx). */
+export function PreLaunch({ entry, pending, notice, onPlay, onViewFixes, onDismissed }: {
   entry: LibraryGame;
   pending: RecipeEntry[];
+  notice?: string;
   onPlay: () => void;
   onViewFixes: () => void;
   /** Called after the dismissal is persisted, so the caller can proceed to launch. */
@@ -63,6 +61,7 @@ export function PreLaunch({ entry, pending, onPlay, onViewFixes, onDismissed }: 
         <h1 className="font-display text-[1.15em] font-semibold leading-tight text-fg">
           {pendingSummary(entry.installed.name, pending.length)}
         </h1>
+        {notice ? <p role="status" className="mt-2 text-[0.82em] text-muted">{notice}</p> : null}
         <ul className="mt-3 space-y-1">
           {pending.slice(0, 3).map((r) => (
             <li key={r.id} className="truncate text-[0.85em] text-muted">• {r.title}</li>

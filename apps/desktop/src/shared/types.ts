@@ -102,6 +102,9 @@ export interface LibraryData {
 
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
+  gameInstall: import('./game-install').ManagedGameInstallApi & {
+    onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
+  };
   accountSync: import('./account-sync').AccountSyncApi;
   steam: import('./steam').SteamAccountApi;
   gog: import('./gog').GogAccountApi;
@@ -205,9 +208,9 @@ export interface LoadkitApi {
   // comes from the caller's LibraryGame.installed.installDir — the apply engine itself never
   // scans disk to find it.
   planRecipeApply(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<PlanRecipeApplyResult>;
-  applyRecipe(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<ApplyRecipeResult>;
+  applyRecipe(input: RecipeApplyRequest): Promise<ApplyRecipeResult>;
   revertRecipe(recipeId: string, gameKey: string): Promise<{ ok: boolean }>;
-  recipeApplyStatus(recipe: RecipeEntry, gameKey: string): Promise<{ applied: boolean; updatedUpstream: boolean }>;
+  recipeApplyStatus(input: RecipeApplyRequest): Promise<RecipeApplyStatus>;
 }
 
 // Wire-shape mirrors of main/apply/types.ts's PlannedChange/PlanRecipeResult/ApplyResult.
@@ -223,7 +226,32 @@ export type AppliedChange =
       targetPath: string;
       artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
       summary: string;
+    }
+  | {
+      kind: 'archive';
+      stepIndex: number;
+      targetPath: string;
+      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      summary: string;
     };
+
+export interface RecipeApplyRequest {
+  recipe: RecipeEntry; installDir: string; gameKey: string;
+  /** Set only by the pre-launch auto-apply. Main then refuses any recipe that is not automatic
+   *  (see shared/recipe-automation.ts) or whose plan leaves any step to a person. */
+  automatic?: boolean;
+}
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export interface RecipeApplyStatus {
+  applied: boolean;
+  canRevert?: boolean;
+  installState: RecipeInstallState;
+  removedSinceApplied: boolean;
+  updatedUpstream: boolean;
+  /** True only when the engine can execute every step on this disk right now (a real plan with no
+   *  manual or refused step). A recipe that is not automatable never reports `installed`. */
+  automatable: boolean;
+}
 
 export interface PlanRecipeApplyResult {
   planned: AppliedChange[];
@@ -233,7 +261,7 @@ export interface PlanRecipeApplyResult {
 
 export type ApplyRecipeResult =
   | { ok: true; appliedCount: number; manualCount: number }
-  | { ok: false; reason: string };
+  | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 /** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can
  *  import it without reaching into a main-only module. */

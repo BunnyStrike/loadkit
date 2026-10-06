@@ -14,6 +14,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { Screen } from '../components/Screen';
+import { useLaunchHint } from '../lib/useLaunchHint';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -47,7 +48,7 @@ const compositeId = libraryGameKey;
 function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
-  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
@@ -70,13 +71,10 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   };
 
   // Quick launch still uses the app's pre-launch policy and shows failures on the card.
-  const [launchHint, setLaunchHint] = useState<string | null>(null);
+  const { hint: launchHint, run: runLaunch } = useLaunchHint();
   const launch = () => {
     if (!isInstalledLibraryGame(entry)) { onOpenGameDetails(entry); return; }
-    setLaunchHint(null);
-    onLaunch(entry)
-      .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); })
-      .catch(() => setLaunchHint("Couldn't launch"));
+    runLaunch(() => onLaunch(entry));
   };
 
   const centerOnFocus = useFocusScroll();
@@ -169,7 +167,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
 function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   games: GameLibraryEntry[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
-  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
+  onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
   const { ref, focusKey } = useFocusable({

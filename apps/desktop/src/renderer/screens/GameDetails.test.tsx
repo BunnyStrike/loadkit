@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { createStore, Provider } from 'jotai';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
+import { platformAtom } from '../input/inputMode';
 
 // Real focus system, same as every other screen test in this suite — useFocusable() throws if
 // init() hasn't run.
@@ -30,8 +32,10 @@ const game = (recipes: RecipeEntry[]): LibraryGame => ({
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
   (window as any).loadkit = {
-    recipeApplyStatus: vi.fn(async () => ({ applied: false, updatedUpstream: false })),
+    recipeApplyStatus: vi.fn(async () => ({ applied: false, installState: 'not-installed', removedSinceApplied: false, updatedUpstream: false })),
+    gameInstall: { get: vi.fn(async () => null), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) },
   };
 });
 
@@ -158,15 +162,15 @@ describe('GameDetails', () => {
   describe('applied state', () => {
     it('badges a recipe the journal reports as applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
-        vi.fn(async () => ({ applied: true, updatedUpstream: false }));
+        vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: false }));
       render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-      expect(await screen.findByText('Applied')).toBeTruthy();
+      expect(await screen.findByText('Installed')).toBeTruthy();
     });
 
     it('warns when the recipe changed upstream after it was applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
-        vi.fn(async () => ({ applied: true, updatedUpstream: true }));
+        vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: true }));
       render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(await screen.findByText(/Updated since you applied it/i)).toBeTruthy();
@@ -188,6 +192,27 @@ describe('GameDetails', () => {
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(screen.getByText('Still here')).toBeTruthy();
     });
+
+    it.each([
+      ['not-installed', false, 'Not installed'],
+      ['partial', false, 'Partly installed'],
+      ['not-installed', true, 'Removed since applied'],
+    ] as const)('shows %s disk state as %s', async (installState, removedSinceApplied, label) => {
+      (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({
+        applied: false, installState, removedSinceApplied, updatedUpstream: false,
+      }));
+      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+        onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(await screen.findByText(label)).toBeTruthy();
+    });
+  });
+
+  it('shows per-game automatic fixes on by default and persists turning it off', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    const toggle = screen.getByRole('button', { name: /automatic fixes: on/i });
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: /automatic fixes: off/i })).toBeTruthy();
+    expect(window.localStorage.getItem('loadkit:auto-apply:steam:47780')).toBe('off');
   });
 
   it('calls onLaunch with the entry when Play is pressed', () => {
@@ -196,6 +221,15 @@ describe('GameDetails', () => {
     render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
     fireEvent.click(screen.getByText('Play'));
     expect(onLaunch).toHaveBeenCalledWith(entry);
+  });
+
+  // The Games tile showed "A fix could not be applied - the game launched anyway."; this Play
+  // discarded the result, so the same failure was silent here.
+  it('shows the one-line notice when the game launched but a fix could not be applied', async () => {
+    const onLaunch = vi.fn(async () => ({ ok: true, notice: 'A fix could not be applied - the game launched anyway.' }));
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
+    fireEvent.click(screen.getByText('Play'));
+    expect(await screen.findByText('A fix could not be applied - the game launched anyway.')).toBeInTheDocument();
   });
 
   it('calls onBack from the Back control', () => {
@@ -379,9 +413,71 @@ it('keeps owned GOG details and guides available without offering Steam installa
   expect(install).not.toHaveBeenCalled();
 });
 
+it('does not offer the native Mac installer on another operating system', () => {
+  render(<GameDetails entry={{ ...game([]), installed: null,
+    owned: { store: 'gog', appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['macos'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.queryByRole('button', { name: 'Install with Loadkit' })).not.toBeInTheDocument();
+  expect(screen.getByText(/no Windows build listed/i)).toBeInTheDocument();
+});
+
+it('offers the managed Proton installer for a Windows GOG build on Linux', async () => {
+  render(<GameDetails entry={{ ...game([]), installed: null,
+    owned: { store: 'gog', appId: '123', name: 'GOG Windows Fixture' },
+    storeMetadata: { platforms: ['windows'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Install with Loadkit' })).toHaveClass('is-focused'));
+  expect(screen.getByText(/Native versions: Windows/i)).toBeInTheDocument();
+});
+
+it('installs a native Mac GOG game in Loadkit, reports progress, and becomes Play', async () => {
+  let changed: ((job: any) => void) | undefined;
+  const ready = { id: crypto.randomUUID(), store: 'gog' as const, gameId: '123', name: 'GOG Fixture', state: 'ready' as const,
+    installDir: '/Users/player/Games/Loadkit/Fixture.app', progress: { writtenBytes: 10, totalBytes: 10, percent: 100 } };
+  let finishStart!: (job: typeof ready) => void;
+  const active = { ...ready, state: 'downloading' as const, progress: { writtenBytes: 5, totalBytes: 10, percent: 50 } };
+  window.loadkit.gameInstall = {
+    get: vi.fn(async () => null),
+    start: vi.fn(() => new Promise<typeof ready>(resolve => { finishStart = resolve; })), retry: vi.fn(async () => ready), cancel: vi.fn(async () => {}),
+    onChanged: vi.fn((cb) => { changed = cb; return () => {}; }),
+  };
+  const onLaunch = vi.fn();
+  const entry = { ...game([]), installed: null, owned: { store: 'gog' as const, appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['macos' as const] } };
+  const store = createStore();
+  store.set(platformAtom, { os: 'macos', nodePlatform: 'darwin', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1440, height: 900 } });
+  render(<Provider store={store}><GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} /></Provider>);
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Install with Loadkit' })).toHaveClass('is-focused'));
+  fireEvent.click(screen.getByRole('button', { name: 'Install with Loadkit' }));
+  expect(window.loadkit.gameInstall.start).toHaveBeenCalledWith('123');
+  act(() => changed!(active));
+  expect(await screen.findByRole('progressbar')).toHaveAttribute('aria-valuenow', '50');
+  expect(screen.getByRole('button', { name: 'Cancel installation' })).toBeInTheDocument();
+  expect(nodelessFocusableKeys()).toEqual([]);
+  await act(async () => { changed!(ready); finishStart(ready); });
+  fireEvent.click(await screen.findByRole('button', { name: 'Play' }));
+  expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+    installed: { appId: '123', name: 'GOG Fixture', installDir: ready.installDir, store: 'gog' },
+  }));
+});
+
 it('shows owned Epic games without offering a Steam install', () => {
   render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'epic', appId: 'EpicGame', name: 'Epic Fixture', source: 'cloud' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
   expect(screen.getByText(/Epic · Saved ownership/)).toBeInTheDocument();
   expect(screen.getByText(/Install this game with Heroic/)).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: 'Install in Steam' })).not.toBeInTheDocument();
+});
+
+it('shows recovery history with no Play or retry action', async () => {
+  const recovery = { id: '', store: 'gog' as const, gameId: '123', name: 'GOG Fixture', state: 'recovery-needed' as const,
+    installDir: '', progress: null, message: 'Restore the original runner before using this game.' };
+  window.loadkit.gameInstall = { get: vi.fn(async () => recovery), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) };
+  const onLaunch = vi.fn();
+  render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'gog', appId: '123', name: 'GOG Fixture' },
+    storeMetadata: { platforms: ['windows'] } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} />);
+  expect(await screen.findByText(recovery.message)).toBeInTheDocument();
+  const button = screen.getByRole('button', { name: 'Recovery required' });
+  expect(button).toHaveAttribute('aria-disabled', 'true'); fireEvent.click(button);
+  expect(onLaunch).not.toHaveBeenCalled(); expect(window.loadkit.gameInstall.retry).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
 });
