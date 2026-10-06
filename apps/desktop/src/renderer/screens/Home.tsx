@@ -8,6 +8,7 @@ import { Shelf, ShelfRow } from '../components/Shelf';
 import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
 import { useHomeGames } from '../lib/useHomeGames';
+import type { LaunchOutcome } from '../lib/useLaunchHint';
 
 /** How long initial focus waits for the game library before settling on the app shelves. The
  *  scan is usually quick; this only bounds a slow or stuck one, since nothing focused leaves a
@@ -40,7 +41,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenGame, onLaunchG
   favorites: string[];
   onOpen: (e: AppEntry) => void;
   onOpenGame?: (g: LibraryGame) => void;
-  onLaunchGame?: (g: LibraryGame) => void;
+  onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
 }) {
   const games = useHomeGames();
   const recentGames = onOpenGame ? games.recent : [];

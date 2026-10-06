@@ -14,6 +14,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { Screen } from '../components/Screen';
+import { useLaunchHint } from '../lib/useLaunchHint';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -70,13 +71,10 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   };
 
   // Quick launch still uses the app's pre-launch policy and shows failures on the card.
-  const [launchHint, setLaunchHint] = useState<string | null>(null);
+  const { hint: launchHint, run: runLaunch } = useLaunchHint();
   const launch = () => {
     if (!isInstalledLibraryGame(entry)) { onOpenGameDetails(entry); return; }
-    setLaunchHint(null);
-    onLaunch(entry)
-      .then((result) => { if (!result.ok) setLaunchHint("Couldn't launch"); else if (result.notice) setLaunchHint(result.notice); })
-      .catch(() => setLaunchHint("Couldn't launch"));
+    runLaunch(() => onLaunch(entry));
   };
 
   const centerOnFocus = useFocusScroll();

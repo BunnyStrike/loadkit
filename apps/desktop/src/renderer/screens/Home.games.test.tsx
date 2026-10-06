@@ -92,6 +92,17 @@ describe('Home, games first', () => {
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 
+  // Home's Resume discarded the launch result, so a failed automatic fix was silent here while the
+  // Games tile said so. Same one line, under Resume.
+  it('shows the one-line notice under Resume when a fix could not be applied', async () => {
+    mockBridge();
+    const onLaunchGame = vi.fn(async () => ({ ok: true, notice: 'A fix could not be applied - the game launched anyway.' }));
+    renderHome({ onLaunchGame });
+    const hero = await screen.findByTestId('home-hero');
+    fireEvent.click(within(hero).getByRole('button', { name: /Resume/ }));
+    expect(await within(hero).findByText('A fix could not be applied - the game launched anyway.')).toBeInTheDocument();
+  });
+
   it('has exactly one action in the banner (the reason the old one was removed)', async () => {
     mockBridge();
     renderHome();

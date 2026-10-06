@@ -9,6 +9,7 @@ import { useRigResults } from '../lib/useRigResults';
 import { formatLastPlayed } from '../lib/lastPlayed';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
 import type { RecentGame } from '../lib/useHomeGames';
+import { useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 /** Home's initial focus when there's a game to continue: one press of A resumes it. */
 export const HOME_RESUME_FOCUS_KEY = 'home-resume';
@@ -40,7 +41,7 @@ function ResumeButton({ onPress, large }: { onPress: () => void; large: boolean 
  * the game (the tile below still opens its page), plus what a tile can't show: when it was last
  * played and how it runs on this rig. On handheld it collapses to a slim bar to keep the tiles.
  */
-export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: RecentGame) => void }) {
+export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: RecentGame) => Promise<LaunchOutcome> | void }) {
   const slim = useAtomValue(displayModeAtom) === 'handheld';
   const { installed } = game.entry;
   const art = gameArt(game.entry);
@@ -49,7 +50,10 @@ export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: R
   const measured = res?.status === 'ok' ? res.result : null;
   const eyebrow = ['Continue playing', formatLastPlayed(game.at) && `Last played ${formatLastPlayed(game.at)}`, STORE_LABEL[installed.store]]
     .filter(Boolean).join(' · ');
-  const resume = () => onResume(game);
+  // The same one line the Games tile shows: "Couldn't launch", or that a fix could not be applied.
+  const { hint, run } = useLaunchHint();
+  const resume = () => run(() => onResume(game));
+  const hintLine = hint ? <div role="status" className="mt-1.5 truncate text-[0.72em] text-fg-2">{hint}</div> : null;
 
   return (
     <section aria-label="Continue playing" data-testid="home-hero"
@@ -64,6 +68,7 @@ export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: R
           <div className="min-w-0 flex-1">
             <div className="truncate font-mono text-[0.68em] uppercase tracking-[0.16em] text-fg-2">{eyebrow}</div>
             <h1 className="mt-1 truncate font-display text-[1.6em] font-bold leading-tight text-fg">{installed.name}</h1>
+            {hintLine}
           </div>
           {measured ? (
             // A capped result measures the display: rig-ui's neutral Capped tone and a floor, as on the card.
@@ -80,7 +85,7 @@ export function HomeHero({ game, onResume }: { game: RecentGame; onResume: (g: R
               <div className="font-mono text-[0.7em] uppercase tracking-[0.16em] text-fg-2">{eyebrow}</div>
               <h1 className="mt-3 font-display text-[3.4em] font-bold leading-[0.95] text-fg [text-wrap:balance]">{installed.name}</h1>
             </div>
-            <div><ResumeButton onPress={resume} large /></div>
+            <div><ResumeButton onPress={resume} large />{hintLine}</div>
           </div>
           {/* The design system's readout in its compact form: the same numbers, caveats and
               source line as the game's page. Only when measured: nothing beats a guess. */}

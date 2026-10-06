@@ -510,7 +510,7 @@ export function App() {
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
                 onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
-                onLaunchGame={(e) => { void requestLaunch(e, 'library'); }} />
+                onLaunchGame={(e) => requestLaunch(e, 'library')} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC

@@ -28,6 +28,7 @@ vi.mock('./screens/Library', () => ({
       <button onClick={() => { h.results.push(onLaunchGame(h.game), onLaunchGame(h.game)); }}>Resume twice</button>
       <button onClick={() => { h.results.push(onLaunchGame(h.manualGame)); }}>Resume manual</button>
       <button onClick={() => onOpenGame(h.manualGame)}>Open manual</button>
+      <button onClick={() => onOpenGame(h.game)}>Open game</button>
     </>
   ),
 }));
@@ -54,7 +55,7 @@ function setup() {
     applyRecipe: vi.fn(() => apply.promise),
     launchGame: vi.fn(async () => ({ ok: true })),
   };
-  (window as any).loadkit = loadkit;
+  (window as unknown as { loadkit: typeof loadkit }).loadkit = loadkit;
   render(<Provider store={createStore()}><App /></Provider>);
   return { loadkit, apply };
 }
@@ -95,6 +96,23 @@ describe('App launch requests', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Resume manual' }));
     expect(await screen.findByText('Pre-launch interstitial')).toBeTruthy();
     expect(loadkit.launchGame).not.toHaveBeenCalled();
+  });
+
+  // Home's launch used to discard requestLaunch's result, so its failure notice never arrived.
+  it('Home gets the notice when the game launched but a fix could not be applied', async () => {
+    const { apply } = setup();
+    apply.resolve({ ok: false, reason: 'hash mismatch' });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume' }));
+    await expect(h.results[0]).resolves.toMatchObject({ ok: true, notice: 'A fix could not be applied - the game launched anyway.' });
+  });
+
+  it('Game Details gets the notice too', async () => {
+    const { loadkit, apply } = setup();
+    apply.resolve({ ok: false, reason: 'hash mismatch' });
+    loadkit.applyRecipe.mockImplementation(() => apply.promise);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open game' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play from details' }));
+    await expect(h.results[0]).resolves.toMatchObject({ ok: true, notice: 'A fix could not be applied - the game launched anyway.' });
   });
 
   it('a press after the first launch finished launches again', async () => {
