@@ -337,10 +337,46 @@ describe('automatic recipe policy', () => {
     ] });
     const result = await prepareRecipesForLaunch([mixed], {
       gameKey: 'steam:1', installDir: '/games/a',
-      status: async () => ({ applied: true, installState: 'installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      // Main never reports a recipe with a step left to a person as installed: the files are in,
+      // so it reads partial, and the hand step keeps prompting until dismissed.
+      status: async () => ({ applied: false, canRevert: true, installState: 'partial' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
       apply: vi.fn(),
     });
     expect(result.pending).toEqual([mixed]);
+  });
+
+  // REGRESSION vs the pre-auto-apply launch path, which skipped applied recipes. A drm-adjacent
+  // recipe the user applied themselves must not ask "a fix you haven't applied" on every launch.
+  it('does not prompt for a non-automatic recipe that is already installed', async () => {
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: true, canRevert: false, installState: 'installed' as const, removedSinceApplied: false, updatedUpstream: false, automatable: true }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([]);
+  });
+
+  // A drm-adjacent recipe never qualifies, so its disk state reads unknown; the journal still
+  // knows Loadkit applied it.
+  it('does not prompt for a non-automatic recipe the journal says was applied when its state is unknown', async () => {
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: true, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([]);
+  });
+
+  it('still prompts for a non-automatic recipe with no applied record and no known install', async () => {
+    const drm = archiveRecipe('drm', { riskClass: 'drm-adjacent' });
+    const result = await prepareRecipesForLaunch([drm], {
+      gameKey: 'steam:1', installDir: '/games/a',
+      status: async () => ({ applied: false, canRevert: false, installState: 'unknown' as const, removedSinceApplied: false, updatedUpstream: false, automatable: false }),
+      apply: vi.fn(),
+    });
+    expect(result.pending).toEqual([drm]);
   });
 
   it('honors the per-game switch and a per-recipe suppression created by Revert', async () => {

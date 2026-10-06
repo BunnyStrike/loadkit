@@ -134,7 +134,13 @@ export async function prepareRecipesForLaunch(
       }
       continue;
     }
-    if (!dismissed.has(recipe.id)) pending.push(recipe);
+    // A recipe that needs a person prompts only while it is not known to be done: installed on
+    // disk, or, when disk state cannot be judged (a drm-adjacent recipe never qualifies), applied by
+    // Loadkit per the journal (`canRevert`). The old launch path skipped applied recipes too;
+    // without this a fix the user already applied asks "a fix you haven't applied" forever.
+    // A recipe with a step left to a person never reads installed, so its hand step still prompts.
+    const done = status.installState === 'installed' || (status.installState === 'unknown' && status.canRevert === true);
+    if (!done && !dismissed.has(recipe.id)) pending.push(recipe);
   }
   return { pending, failures };
 }
