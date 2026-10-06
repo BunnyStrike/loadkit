@@ -180,12 +180,14 @@ export function App() {
    *  still launches. The interstitial is a courtesy with Play Anyway focused, never a gate.
    *
    *  Returns `{ok:true}` when it routes to the interstitial — nothing failed, so the tile must
-   *  not show its "Couldn't launch" hint. */
+   *  not show its "Couldn't launch" hint. `prompt: false` (Game Details) still auto-applies but
+   *  launches instead of opening the interstitial. */
   // One launch request per game at a time. Auto-apply can take a while (it may download) and the
   // tile shows nothing while it runs, so a second press used to start a second apply and launch
   // the game twice. A press while one is in flight joins it and gets the same answer.
   const launchesInFlight = useRef(new Map<string, Promise<LaunchResult>>());
-  const requestLaunch = useCallback((entry: GameLibraryEntry, from: GameOrigin = 'games'): Promise<LaunchResult> => {
+  const requestLaunch = useCallback((entry: GameLibraryEntry, from: GameOrigin = 'games',
+    { prompt = true }: { prompt?: boolean } = {}): Promise<LaunchResult> => {
     if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return Promise.resolve({ ok: false }); }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
     const running = launchesInFlight.current.get(gameKey);
@@ -196,12 +198,15 @@ export function App() {
         status: window.loadkit.recipeApplyStatus,
         apply: window.loadkit.applyRecipe,
       }, () => doLaunch(entry)).catch(async () => ({ kind: 'launched' as const, launch: await doLaunch(entry), failures: [] }));
-      if (decision.kind === 'launched') return decision.failures.length > 0 && decision.launch.ok
-        ? { ...decision.launch, notice: 'A fix could not be applied - the game launched anyway.' }
-        : decision.launch;
-      setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
-        notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
-      return { ok: true };
+      if (decision.kind === 'prompt' && prompt) {
+        setRoute({ name: 'pre-launch', entry, pending: decision.pending, from,
+          notice: decision.failures.length > 0 ? 'A fix could not be applied - the game can still launch.' : undefined });
+        return { ok: true };
+      }
+      const launched = decision.kind === 'launched' ? decision.launch : await doLaunch(entry);
+      return decision.failures.length > 0 && launched.ok
+        ? { ...launched, notice: 'A fix could not be applied - the game launched anyway.' }
+        : launched;
     })().finally(() => { launchesInFlight.current.delete(gameKey); });
     launchesInFlight.current.set(gameKey, request);
     return request;
@@ -524,7 +529,11 @@ export function App() {
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from }); }}
-                onLaunch={(entry) => { void requestLaunch(entry, route.from); }}
+                // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
+                // interstitial exists to say "you might not know these fixes exist", and this screen
+                // lists them. Prompting here would be nagging, not helping (its "View fixes" would
+                // just return to this page). Apply failures still come back as the one-line notice.
+                onLaunch={(entry) => requestLaunch(entry, route.from, { prompt: false })}
                 onBack={() => setRoute(originRoute(route.from))} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}

@@ -11,7 +11,9 @@ const h = vi.hoisted(() => {
     game: null,
     applicableRecipes: [{ id: 'fix', title: 'Fix', category: 'fix', riskClass: 'standard', steps: [archive], appliesTo: [], provenance: [], verifiedOn: [] }],
   };
-  return { game: game as unknown as LibraryGame, results: [] as unknown[] };
+  // A recipe that needs a person: from Home or Games it opens the pre-launch interstitial.
+  const manualGame = { ...game, applicableRecipes: [{ ...game.applicableRecipes[0], id: 'hand', steps: [{ kind: 'manual', manualText: 'Pick DX11.' }] }] };
+  return { game: game as unknown as LibraryGame, manualGame: manualGame as unknown as LibraryGame, results: [] as unknown[] };
 });
 
 vi.mock('./input/useInput', () => ({ useInput: () => {} }));
@@ -20,13 +22,21 @@ vi.mock('./components/NoControllerHint', () => ({ NoControllerHint: () => null }
 vi.mock('./components/ButtonHintBar', () => ({ ButtonHintBar: () => null }));
 // Home's Resume, reduced to the two presses this file is about.
 vi.mock('./screens/Library', () => ({
-  Library: ({ onLaunchGame }: { onLaunchGame: (g: LibraryGame) => Promise<unknown> }) => (
+  Library: ({ onLaunchGame, onOpenGame }: { onLaunchGame: (g: LibraryGame) => Promise<unknown>; onOpenGame: (g: LibraryGame) => void }) => (
     <>
       <button onClick={() => { h.results.push(onLaunchGame(h.game)); }}>Resume</button>
       <button onClick={() => { h.results.push(onLaunchGame(h.game), onLaunchGame(h.game)); }}>Resume twice</button>
+      <button onClick={() => { h.results.push(onLaunchGame(h.manualGame)); }}>Resume manual</button>
+      <button onClick={() => onOpenGame(h.manualGame)}>Open manual</button>
     </>
   ),
 }));
+vi.mock('./screens/GameDetails', () => ({
+  GameDetails: ({ entry, onLaunch }: { entry: LibraryGame; onLaunch: (g: LibraryGame) => Promise<unknown> }) => (
+    <button onClick={() => { h.results.push(onLaunch(entry)); }}>Play from details</button>
+  ),
+}));
+vi.mock('./screens/PreLaunch', () => ({ PreLaunch: () => <p>Pre-launch interstitial</p> }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -64,6 +74,27 @@ describe('App launch requests', () => {
     expect(loadkit.launchGame).toHaveBeenCalledTimes(1);
     // Both presses get the same answer, so neither shows a false "Couldn't launch".
     expect(await h.results[1]).toEqual(await h.results[0]);
+  });
+
+  // Game Details already lists every fix. Its Play still auto-applies, but opening the
+  // interstitial on top of the page that lists those fixes (whose "View fixes" returns to the same
+  // page) is nagging, not helping.
+  it('Play from Game Details launches without the interstitial', async () => {
+    const { loadkit } = setup();
+    loadkit.recipeApplyStatus.mockResolvedValue({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false });
+    fireEvent.click(await screen.findByRole('button', { name: 'Open manual' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Play from details' }));
+    await act(async () => { await h.results[0]; });
+    expect(loadkit.launchGame).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('Pre-launch interstitial')).toBeNull();
+  });
+
+  it('Play from Home still opens the interstitial for a fix that needs a person', async () => {
+    const { loadkit } = setup();
+    loadkit.recipeApplyStatus.mockResolvedValue({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume manual' }));
+    expect(await screen.findByText('Pre-launch interstitial')).toBeTruthy();
+    expect(loadkit.launchGame).not.toHaveBeenCalled();
   });
 
   it('a press after the first launch finished launches again', async () => {
