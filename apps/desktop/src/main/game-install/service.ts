@@ -11,8 +11,9 @@ import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogLibraryState } from '../../shared/gog';
 import type { RunnerService, VerifiedContent } from '../runtime/service';
 import { builtInRunnerRegistry, type RunnerRegistry } from '../runtime/registry';
-import { createGogInstallExecutor } from './executor';
-import type { openInstallJournal, InstallIdentity, InstallJob } from './journal';
+import type { InstallationSelection } from '../runtime/records';
+import { createGogInstallExecutor, InstallPlanChangedError, rewriteInstallMarker } from './executor';
+import { installIdentitySchema, replannable, type openInstallJournal, type InstallIdentity, type InstallJob } from './journal';
 import { managedGogRoute, routeForRelease, runnerHost, type ManagedGogRoute } from './route';
 
 const discoverySchema = z.object({
@@ -80,6 +81,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
   const registry = d.registry ?? builtInRunnerRegistry;
   let planningTail: Promise<unknown> = Promise.resolve();
   const runs = new Map<string, Promise<ManagedGameInstall>>();
+  const planChanged = new Set<string>();
   const route = managedGogRoute(d.platform, d.arch, registry);
   function selectedRoute(job: InstallJob) {
     if (job.recovery) throw new Error(job.recovery.message);
@@ -173,6 +175,8 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
         const finished = await executor.start(job.id, job.identity.loadkitUserId);
         messages.delete(job.id); emit(finished); return view(finished);
       } catch (error) {
+        // Remember for this process that only a fresh plan can help; the next Start or Retry re-plans.
+        if (error instanceof InstallPlanChangedError) planChanged.add(job.id);
         messages.set(job.id, error instanceof Error ? error.message : 'The installation could not finish.');
         const failed = d.journal.list().find(candidate => candidate.id === job.id) ?? job;
         emit(failed);
@@ -194,10 +198,10 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     planningTail = result.catch(() => {});
     return result;
   }
-  async function plan(gameId: string): Promise<InstallJob> {
-    const existing = await findForCurrentUser(gameId);
-    if (existing) return existing;
-    if (!route) throw new Error('Managed GOG installation currently supports Apple Silicon Macs and x64 Linux systems.');
+  /** Resolve the current GOG build into a fresh identity for one route, then commit it while the
+   * install lease is still held. `commit` returning null means "nothing written". */
+  async function discover(gameId: string, planRoute: ManagedGogRoute, hostSelection: (operationId: string) => InstallationSelection,
+    commit: (identity: InstallIdentity) => Promise<InstallJob | null>): Promise<InstallJob | null> {
     const { session, library } = await context();
     const owned = library.games.find(game => game.appId === gameId);
     if (!owned) throw new Error('Refresh your GOG library before installing this game.');
@@ -207,7 +211,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
       throw new Error('Choose an available game folder in Settings before installing.');
     const operationId = randomUUID();
     const stop = new AbortController();
-    await d.runner.inspectHost(d.runner.selectionFor(operationId, route.release));
+    await d.runner.inspectHost(hostSelection(operationId));
     const lease = await d.local.acquireInstallLease(session.userId, library.connection!.userId, gameId, stop.signal);
     try {
       lease.assertCurrent();
@@ -216,20 +220,20 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
       const current = await engine();
       lease.assertCurrent();
       const raw = await current.discover({ jobId: operationId,
-        request: { gameId, host: { os: route!.hostOs }, contentOs: route!.contentOs, libraryRoot: inspected.identity.path }, credentials: lease.credentials,
+        request: { gameId, host: { os: planRoute.hostOs }, contentOs: planRoute.contentOs, libraryRoot: inspected.identity.path }, credentials: lease.credentials,
         signal: stop.signal, saveCredentials: lease.saveCredentials });
       lease.assertCurrent();
       const rechecked = await d.inspectStorage(inspected.identity.path, inspected.identity);
       if (rechecked.location.status !== 'available') throw new Error('The selected game drive has changed.');
       const info = discoverySchema.parse(raw);
       const selectedLanguage = language(info.languages, d.locale);
-      const native = route!.runtime.kind === 'native';
+      const native = planRoute.runtime.kind === 'native';
       const installRequest = {
-        game: { store: 'gog' as const, id: gameId, buildId: info.buildId, os: route!.contentOs, arch: route!.gameArch },
-        host: { os: route!.hostOs, arch: d.arch as 'x64' | 'arm64' }, ownership: 'current' as const,
+        game: { store: 'gog' as const, id: gameId, buildId: info.buildId, os: planRoute.contentOs, arch: planRoute.gameArch },
+        host: { os: planRoute.hostOs, arch: d.arch as 'x64' | 'arm64' }, ownership: 'current' as const,
         backend: { revision: GOGDL_REVISION, available: true },
         runtime: native ? { kind: 'native' as const, available: true, provisionable: false }
-          : { kind: 'proton' as const, version: route!.runtime.version, configurationHash: route!.runtime.configurationHash,
+          : { kind: 'proton' as const, version: planRoute.runtime.version, configurationHash: planRoute.runtime.configurationHash,
             available: false, provisionable: true },
         libraryRoot: inspected.identity.path, language: selectedLanguage,
       };
@@ -239,19 +243,53 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
       if ((installPlan.status !== 'ready' && !provisionableRuntime) || !installPlan.target)
         throw new Error(installPlan.requirements.includes('install-dependencies')
           ? 'This game needs extra components that Loadkit cannot install yet.'
-          : `This GOG build is not ready for managed installation on this ${route!.hostOs === 'linux' ? 'Linux system' : 'Mac'}.`);
+          : `This GOG build is not ready for managed installation on this ${planRoute.hostOs === 'linux' ? 'Linux system' : 'Mac'}.`);
       lease.assertCurrent();
-      return await d.journal.create({
+      return await commit({
         loadkitUserId: session.userId, store: 'gog', storeAccountId: library.connection!.userId,
         gameId, name: owned.name, buildId: installPlan.target.buildId,
         contentPlatform: installPlan.target.contentPlatform, language: installPlan.target.language,
         installDir: installPlan.target.installDir, storage: inspected.identity,
-        backendRevision: GOGDL_REVISION, runtimeProfile: route!.runtime.profile,
-      }, id => d.runner.selectionFor(id, route!.release));
+        backendRevision: GOGDL_REVISION, runtimeProfile: planRoute.runtime.profile,
+      });
     } finally {
       lease.release();
       await rm(join(d.stateRoot, operationId), { recursive: true, force: true });
     }
+  }
+  async function planNew(gameId: string): Promise<InstallJob> {
+    if (!route) throw new Error('Managed GOG installation currently supports Apple Silicon Macs and x64 Linux systems.');
+    const fresh = route;
+    const created = await discover(gameId, fresh, id => d.runner.selectionFor(id, fresh.release),
+      identity => d.journal.create(identity, id => d.runner.selectionFor(id, fresh.release)));
+    return created!;
+  }
+  /** Cheap, local evidence that a stopped job's saved plan can never resume as saved. */
+  async function planIsStale(job: InstallJob) {
+    if (planChanged.has(job.id) || job.identity.backendRevision !== GOGDL_REVISION) return true;
+    const library = await d.local.getLibrary().catch(() => null) as GogLibraryState | null;
+    return library?.connection?.status === 'ready' && library.connection.userId !== job.identity.storeAccountId;
+  }
+  /** Re-plan only a stopped job whose plan provably no longer applies; anything that can resume as saved
+   * (and every queued, running or ready job) is returned untouched. Callers hold the planning queue. */
+  async function replanIfStale(job: InstallJob): Promise<InstallJob> {
+    if (job.recovery || runs.has(job.id) || !replannable.has(job.state) || !await planIsStale(job)) return job;
+    // Rediscover on the job's pinned runner route, keeping its selection and runtime profile.
+    const pinned = selectedRoute(job);
+    const replanned = await discover(job.identity.gameId, pinned, () => job.selection!, async fresh => {
+      const identity = installIdentitySchema.parse({ ...fresh, runtimeProfile: job.identity.runtimeProfile });
+      if (identity.installDir !== job.identity.installDir) return null;
+      // Marker first: if the journal write fails, the same job can still re-plan its own folder next time.
+      await rewriteInstallMarker(job, identity);
+      return d.journal.replan(job.id, job.attempt, identity);
+    });
+    planChanged.delete(job.id); messages.delete(job.id);
+    // The game now resolves to another folder: plan a new job there and leave the old one and its files alone.
+    return replanned ?? planNew(job.identity.gameId);
+  }
+  async function plan(gameId: string): Promise<InstallJob> {
+    const existing = await findForCurrentUser(gameId);
+    return existing ? replanIfStale(existing) : planNew(gameId);
   }
   const service: ManagedGogInstallService = {
     installed(loadkitUserId?: string): InstalledGame[] {
@@ -285,7 +323,12 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
       if (!job) throw new Error('Installation not found for this account.');
       selectedRoute(job);
       if (job.state === 'ready') return view(job);
-      return run(job);
+      const planned = await serializePlanning(async () => {
+        const latest = d.journal.list().find(candidate => candidate.id === jobId && candidate.identity.loadkitUserId === session.userId);
+        if (!latest) throw new Error('Installation not found for this account.');
+        return replanIfStale(latest);
+      });
+      return planned.state === 'ready' ? view(planned) : run(planned);
     },
     async cancel(jobId: string) {
       const { session } = await context();

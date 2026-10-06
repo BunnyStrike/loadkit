@@ -239,3 +239,40 @@ it('rejects release, configuration and instance switches for already-ready insta
   await expect(reopened.finalizeSelection(created.id, 1, 'e'.repeat(64))).rejects.toThrow('finalized');
   expect(reopened.list()[0]).toEqual(ready);
 });
+it('re-plans only a stopped job in place, keeping its id, folder and selection and invalidating old attempts', async () => {
+  const { file, journal } = await fixture();
+  const other = await journal.create({ ...identity, installDir: '/games/Other', gameId: '456' });
+  let job = await journal.create(identity, id => selection(id));
+  const next = { ...identity, buildId: 'build-b', storeAccountId: '43' };
+  // Queued and active jobs are never re-planned.
+  await expect(journal.replan(job.id, job.attempt, next)).rejects.toThrow('changed');
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  await expect(journal.replan(job.id, job.attempt, next)).rejects.toThrow('changed');
+  job = await journal.transition(job.id, job.attempt, 'failed');
+  await expect(journal.replan(job.id, job.attempt - 1, next)).rejects.toThrow('changed');
+  for (const changed of [{ installDir: '/games/Moved' }, { loadkitUserId: 'someone-else' }, { gameId: '999' }])
+    await expect(journal.replan(job.id, job.attempt, { ...next, ...changed })).rejects.toThrow();
+  await expect(journal.replan(job.id, job.attempt, { ...next, token: 'x' } as never)).rejects.toThrow();
+  expect(journal.list().find(row => row.id === job.id)).toEqual(job);
+  const replanned = await journal.replan(job.id, job.attempt, next);
+  expect(replanned).toMatchObject({ id: job.id, state: 'queued', attempt: job.attempt + 1, identity: next, selection: job.selection });
+  await expect(journal.transition(job.id, job.attempt, 'preflight')).rejects.toThrow('changed');
+  const reopened = await openInstallJournal(file);
+  expect(reopened.list().find(row => row.id === job.id)).toMatchObject({ identity: next, state: 'queued' });
+  expect(reopened.list().find(row => row.id === other.id)).toEqual(other);
+  expect((await reopened.transition(job.id, replanned.attempt, 'preflight')).attempt).toBe(replanned.attempt + 1);
+});
+it('refuses to re-plan while damaged records exist or while recovery is required', async () => {
+  const { file, journal } = await fixture();
+  let job = await journal.create(identity);
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  job = await journal.transition(job.id, job.attempt, 'interrupted');
+  const recovering = await journal.markRecovery(job.id, job.attempt, { code: 'invalid-selection', message: 'Restore it.' });
+  await expect(journal.replan(job.id, recovering.attempt, { ...identity, buildId: 'build-b' })).rejects.toThrow('recovery');
+  const raw = JSON.parse(await readFile(file, 'utf8'));
+  delete raw.jobs[0].recovery;
+  raw.jobs.push({ id: crypto.randomUUID(), identity: { ...identity, gameId: null }, state: 'failed', attempt: 1 });
+  await writeFile(file, JSON.stringify(raw));
+  const damaged = await openInstallJournal(file);
+  await expect(damaged.replan(job.id, job.attempt, { ...identity, buildId: 'build-b' })).rejects.toThrow('damaged');
+});
