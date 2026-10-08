@@ -29,5 +29,5 @@ export function stepIsAutomatable(step: StepEntry): boolean {
 /** A recipe that may apply itself before launch with nobody watching: standard risk, and every
  *  step one the engine executes. Never drm-adjacent, never a manual or prefix-exec step. */
 export function isAutomaticRecipe(recipe: RecipeEntry): boolean {
-  return recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
+  return recipe.category !== 'mod' && recipe.id !== 'loadkit:they-hunger' && recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
 }

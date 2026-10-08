@@ -1,9 +1,15 @@
 # Archive reader source and notices
 
-Loadkit uses unmodified 7z-wasm 1.2.0 (7-Zip 24.09), separately supplied in this directory. Its LGPL-2.1-or-later licence and unRAR restriction are in License.txt and unRarLicense.txt. This component is used only for decompression. It is not a licence to redistribute mod content.
+Loadkit uses unmodified 7z-wasm 1.2.0 (7-Zip 24.09). Its separately replaceable 7zz.umd.js and 7zz.wasm are in this directory. License.txt and unRarLicense.txt carry the upstream notices; source/LGPL-2.1.txt contains the full LGPL terms. This component decompresses the one hash-verified archive. These licences do not authorize redistribution of mod content.
 
-Corresponding wrapper source and build scripts: https://github.com/use-strict/7z-wasm/tree/v1.2.0 (if the tag is unavailable, obtain the 1.2.0 source package from https://registry.npmjs.org/7z-wasm/-/7z-wasm-1.2.0.tgz and the repository revision matching it).
-7-Zip 24.09 source: https://www.7-zip.org/a/7z2409-src.tar.xz
-Upstream build instructions: https://github.com/use-strict/7z-wasm#building
+Corresponding 7-Zip source, the wrapper patch, original build scripts and source provenance/checksums are bundled under source/. The upstream wrapper is https://github.com/use-strict/7z-wasm/tree/v1.2.0; the 7-Zip source archive comes from its official archived 24.09 release on SourceForge. SOURCES.json records verified download hashes. The wrapper patch was checked against the included source with git apply --ignore-whitespace --check, matching upstream build flags.
 
-The external library files remain separate from Loadkit code and may be replaced with a compatible modified build. Retain the applicable licence and source notices when distributing this component. Packaged release review must verify the corresponding source is available alongside the distributed version.
+The original Dockerfile references an upstream URL that now returns 404. Dockerfile.loadkit is a documented adaptation that uses the included source archive and pins Emscripten 4.0.10. From the source directory, a compatible replacement can be built with:
+
+```sh
+docker build -f Dockerfile.loadkit -t loadkit-7z-source .
+docker run --rm -v "$PWD:/app" -w /app --env-file build-umd.env loadkit-7z-source bash -e build_in_docker.sh
+mv 7zz.js 7zz.umd.js
+```
+
+Replace the external 7zz.umd.js and 7zz.wasm with the compatible modified build. Loadkit does not require this library to be signed or hash-pinned at runtime. Keep licences and source with any distributed binary. Source/patch compatibility was checked; a bit-for-bit rebuild has not been claimed.

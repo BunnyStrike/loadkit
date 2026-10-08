@@ -1,3 +1,14 @@
+import { createModLifetime } from './mods/lifetime';
+import { inspectModInstallation } from './mods/installation';
+import { createModService } from './mods/service';
+import { registerModsIpc } from './mods/ipc';
+import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
+import { inspectModRoute } from './mods/launch';
+import { inspectGameActivity } from './mods/activity';
+import { stageModArchive } from './mods/import';
+import { legacyModOwnership } from './mods/ownership';
+import { THEY_HUNGER } from './mods/they-hunger';
+import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
@@ -161,10 +172,19 @@ async function fetchBuf(url: string): Promise<Buffer> {
   return readFileSync(rendererAssetPath(url));
 }
 
+function selectedSteamRoot(): string | undefined {
+  const file = join(app.getPath('userData'), 'loadkit', 'steam-root.json');
+  if (!existsSync(file)) return undefined;
+  const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  if (!value || typeof value !== 'object' || !('root' in value) || typeof value.root !== 'string')
+    throw new Error('The selected Steam folder could not be read. Choose it again.');
+  return value.root;
+}
+
 function buildSteamService() {
   const platform = process.platform;
   const home = os.homedir();
-  const root = getSteamRoot(platform, process.env, home, existsSync);
+  const root = getSteamRoot(platform, process.env, home, existsSync, selectedSteamRoot());
   const users = root
     ? listSteamUsers(root, {
         readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
@@ -353,7 +373,7 @@ function runDoctor(binaryPath: string): boolean | undefined {
  *  manifest. */
 function getInstalledBuildId(steamAppId: string | undefined): string | null {
   if (!steamAppId) return null;
-  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
   if (!root) return null;
   const installed = scanInstalledGames(root, {
     readFile: (p) => readFileSync(p, 'utf-8'),
@@ -416,7 +436,7 @@ function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; route
  *  shortcuts.vdf reader). */
 function readGameResolutionGlobals(): string[] {
   try {
-    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
     if (!root) return [];
     const users = listSteamUsers(root, { readDirs: (p) => readdirSync(p), exists: existsSync });
     const found: string[] = [];
@@ -1121,7 +1141,7 @@ else {
     // written to by anything yet — the community source is off — but allowlisted now so
     // turning it on later is additive, not another wiring task). Registered once, before the
     // window loads, per art/protocol.ts's own contract (must run after app-ready).
-    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
     registerArtProtocol([
       ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
       artCacheDir(),
@@ -1255,7 +1275,7 @@ else {
     ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
     const scanRecipeInstalls = (managedUserId?: string) => {
-      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
       const steamInstalled = root
         ? scanInstalledGames(root, {
             readFile: (p) => readFileSync(p, 'utf-8'),
@@ -1390,8 +1410,34 @@ else {
           writeArchiveManifestCache(change.artifact.sha256, change.targetPath, outputs, manifestCacheDeps());
       } catch { /* A cache miss only makes a later status less certain. */ }
     };
+    const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity);
+    const mods = createModService({
+      storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      scan: () => discoverModInstallations(selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync)),
+      route: install => inspectModRoute(install, THEY_HUNGER),
+      activity: modLifetime.inspect,
+      markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
+      otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
+      openSource: url => shell.openExternal(url),
+      chooseSteamRoot: async () => {
+        const result = await dialog.showOpenDialog({ title: 'Choose your Steam folder', properties: ['openDirectory'] });
+        if (result.canceled || !result.filePaths[0]) return false;
+        const root = await validateSteamRoot(result.filePaths[0]);
+        await atomicBytes(join(app.getPath('userData'), 'loadkit', 'steam-root.json'), Buffer.from(JSON.stringify({ root })));
+        return true;
+      },
+      pickArchive: async () => {
+        const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
+        if (result.canceled || !result.filePaths[0]) return null;
+        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
+          app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
+      },
+    });
+    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id));
+    const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
+      ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({
-      runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
+      runtimeFacts: managedAccess.runtimeFacts, withMutation: withRecipeMutation, journalKey: managedAccess.journalKey,
       installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
@@ -1418,7 +1464,7 @@ else {
     ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
     ipcMain.handle('loadkit:revertRecipe', async (event, recipeId: string, gameKey: string) => {
       guardGameRequest(event);
-      try { return await managedAccess.withMutation(gameKey, async context => {
+      try { return await withRecipeMutation(gameKey, async context => {
         await context?.beforeWrite(); context?.assertCurrent();
         return revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
       }); }
@@ -1913,6 +1959,14 @@ else {
           exists: existsSync,
           spawn,
         });
+      }
+      if (installed?.store === 'steam' && installed.appId === '70') {
+        try {
+          const current = scanRecipeInstalls().installed.find(game => game.store === 'steam' && game.appId === '70' && game.installDir === installed.installDir);
+          if (!current) return { ok: false, reason: 'This Half-Life installation is no longer available' };
+          return await mods.withBaseLaunch(await inspectModInstallation(current), () => launchGame(current, shell.openExternal));
+        }
+        catch (error) { return { ok: false, reason: error instanceof Error ? error.message : 'Half-Life is unavailable' }; }
       }
       return launchGame(installed, shell.openExternal);
     }

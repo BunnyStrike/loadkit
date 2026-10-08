@@ -1,0 +1,100 @@
+import { mkdir, realpath, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { atomicBytes, regularBytes, syncDirectory } from '../apply/mod-files';
+import type { ModInstallation } from './installation';
+import type { Activity } from './activity';
+const marker = z
+  .object({
+    installationId: z.string().regex(/^[a-f0-9]{64}$/),
+    phase: z.enum(['awaiting-engine', 'observed-engine']),
+  })
+  .strict();
+const operations = new Map<string, Promise<void>>();
+async function serialize<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  const prior = operations.get(key) ?? Promise.resolve();
+  const result = prior.then(operation);
+  const settled = result.then(
+    () => {},
+    () => {},
+  );
+  operations.set(key, settled);
+  try {
+    return await result;
+  } finally {
+    if (operations.get(key) === settled) operations.delete(key);
+  }
+}
+/** Steam's URL opener is not the game lifetime. Keep uncertain handoffs across app restarts. */
+export function createModLifetime(storage: string, probe: (install: ModInstallation) => Promise<Activity>) {
+  const watching = new Set<string>();
+  async function path(i: ModInstallation) {
+    await mkdir(storage, { recursive: true, mode: 0o700 });
+    return join(await realpath(storage), i.id, 'launch.json');
+  }
+  async function read(i: ModInstallation) {
+    try {
+      const value = marker.parse(JSON.parse((await regularBytes(await path(i), 4096)).toString()));
+      if (value.installationId !== i.id) throw new Error('Launch identity changed');
+      return value;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw e;
+    }
+  }
+  async function inspect(i: ModInstallation): Promise<Activity> {
+    return serialize(storage + i.id, async () => {
+      try {
+        const actual = await probe(i),
+          record = await read(i);
+        if (actual === 'unknown') return 'unknown';
+        if (!record) return actual;
+        if (actual === 'running') {
+          if (record.phase !== 'observed-engine')
+            await atomicBytes(
+              await path(i),
+              Buffer.from(JSON.stringify({ ...record, phase: 'observed-engine' })),
+            );
+          return 'running';
+        }
+        if (record.phase === 'awaiting-engine') return 'unknown';
+        const file = await path(i);
+        await unlink(file);
+        await syncDirectory(join(file, '..'));
+        return 'idle';
+      } catch {
+        return 'unknown';
+      }
+    });
+  }
+  function watch(i: ModInstallation) {
+    if (watching.has(i.id)) return;
+    watching.add(i.id);
+    const tick = async () => {
+      await inspect(i);
+      try {
+        if (!(await read(i))) {
+          watching.delete(i.id);
+          return;
+        }
+      } catch {
+        watching.delete(i.id);
+        return;
+      }
+      setTimeout(() => void tick(), 2000).unref();
+    };
+    setTimeout(() => void tick(), 250).unref();
+  }
+  return {
+    inspect,
+    async markLaunch(i: ModInstallation) {
+      await serialize(storage + i.id, async () =>
+        atomicBytes(
+          await path(i),
+          Buffer.from(JSON.stringify({ installationId: i.id, phase: 'awaiting-engine' })),
+        ),
+      );
+      watch(i);
+    },
+  };
+}

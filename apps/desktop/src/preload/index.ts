@@ -40,6 +40,16 @@ const submissionApi: SubmissionApi = {
 };
 
 const baseApi: LoadkitApi = {
+  mods: {
+    list: key => ipcRenderer.invoke('loadkit:mods:list', key),
+    prepare: (id, mod, operation) => ipcRenderer.invoke('loadkit:mods:prepare', id, mod, operation),
+    commit: token => ipcRenderer.invoke('loadkit:mods:commit', token),
+    cancel: token => ipcRenderer.invoke('loadkit:mods:cancel', token),
+    recover: (id, mod) => ipcRenderer.invoke('loadkit:mods:recover', id, mod),
+    launch: (id, mod) => ipcRenderer.invoke('loadkit:mods:launch', id, mod),
+    openSource: mod => ipcRenderer.invoke('loadkit:mods:openSource', mod),
+    chooseSteamRoot: () => ipcRenderer.invoke('loadkit:mods:chooseSteamRoot'),
+  },
   gameStorage: {
     get: () => ipcRenderer.invoke('loadkit:gameStorage:get'),
     select: (id) => ipcRenderer.invoke('loadkit:gameStorage:select', id),

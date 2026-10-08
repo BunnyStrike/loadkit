@@ -47,3 +47,7 @@ describe('isAutomaticRecipe', () => {
     expect(isAutomaticRecipe(recipe([]))).toBe(false);
   });
 });
+
+it('never automatically installs content mods', () => {
+  expect(isAutomaticRecipe(recipe([{ kind: 'archive', artifact }], { category: 'mod' }))).toBe(false);
+});
