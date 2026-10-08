@@ -13,6 +13,9 @@ require('node:fs').mkdirSync(profile);
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 let server;
+let exitCode = 0;
+// Keep the process alive until asynchronous cleanup and the explicit verdict exit finish.
+app.on('window-all-closed', () => {});
 const windows = [];
 const pause = () => new Promise(resolve => setTimeout(resolve, 150));
 const timeout = setTimeout(() => { console.error('Renderer boundary fixture timed out'); app.exit(1); }, 30000);
@@ -93,10 +96,10 @@ app.whenReady().then(async () => {
   console.log(JSON.stringify({ ok: true, electron: process.versions.electron,
     sandboxedPreload: 'verified', trustedFileAndDev: 'verified', externalUserClick: 'verified',
     syntheticClick: 'denied', navigationAndPopup: 'denied', foreignPreload: 'denied', foreignAndChildIpc: 'denied', privilegedCalls: calls }));
-}).catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+}).catch(error => { console.error(error); exitCode = 1; }).finally(async () => {
   clearTimeout(timeout);
   for (const win of windows) if (!win.isDestroyed()) win.destroy();
   server?.close();
   if (directory) await fs.rm(directory, { recursive: true, force: true });
-  app.exit(process.exitCode || 0);
+  app.exit(exitCode);
 });
