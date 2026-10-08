@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Native Electron CommonJS harness configures isolated userData before importing the built runtime. */
 // Run with native Electron after LOADKIT_CATALOG_SMOKE_BUILD=1 electron-vite build.
 // Synthetic data only; no app main, accounts, Steam paths, or external network.
 const { app } = require('electron');
