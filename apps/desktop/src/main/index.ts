@@ -75,7 +75,9 @@ import { scanEpicGames } from './epic/library-scan';
 import { launchGame, launchManualGame } from './launch/game-launch';
 import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
-import { loadGames } from './games';
+import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
+import { configuredCatalog } from './signed-catalog';
+import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
@@ -1185,6 +1187,14 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
+    const signedCatalog = process.env.LOADKIT_CATALOG_CONFIG === undefined ? null
+      : configuredCatalog(app.getPath('userData'), process.env.LOADKIT_CATALOG_CONFIG, readBundledGameMetadata, () => {
+        for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
+      });
+    const loadGames = () => signedCatalog ? signedCatalog.read() : loadLegacyGames();
+    if (signedCatalog) void signedCatalog.start();
+    app.on('before-quit', () => signedCatalog?.dispose());
+    ipcMain.handle('loadkit:getGameCatalogStatus', () => signedCatalog?.status() ?? null);
     const { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync } = buildAuthAndLibrary();
     const gameStorage = registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
     const installStateRoot = join(app.getPath('userData'), 'loadkit', 'game-installs');
@@ -1416,6 +1426,18 @@ else {
     });
     ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });
     ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
+    ipcMain.handle('loadkit:listRecipeRecovery', (event, gameKey: string) => {
+      guardGameRequest(event);
+      return listRecipeRecovery(gameKey, {
+        installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
+        withAccess: managedAccess.withMutation,
+        records: () => {
+          const path = join(app.getPath('userData'), 'loadkit', 'apply-journal.json');
+          try { return JSON.parse(readFileSync(path, 'utf8')); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw new Error('Saved recipe history could not be read.'); }
+        },
+      });
+    });
     ipcMain.handle('loadkit:revertRecipe', async (event, recipeId: string, gameKey: string) => {
       guardGameRequest(event);
       try { return await managedAccess.withMutation(gameKey, async context => {

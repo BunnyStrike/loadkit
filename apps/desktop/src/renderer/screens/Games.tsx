@@ -1,3 +1,4 @@
+import { GameCatalogNotice } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 import { isEditing } from '../input/navigation';
@@ -332,6 +333,8 @@ export function Games({
     return () => { active = false; };
   }, [loadLibrary]);
 
+  useEffect(() => window.loadkit.onGameCatalogChanged?.(loadLibrary), [loadLibrary]);
+
   // Continue bounded public-metadata batches while this screen is open. Keep the
   // current cards usable and discard stale results after navigation or manual refresh.
   useEffect(() => {
@@ -456,6 +459,7 @@ export function Games({
             <AddGameButton onPress={startAdd} focusKey={ADD_GAME_FOCUS_KEY} />
           </div>
         </div>
+        <GameCatalogNotice />
         {games.length > 0 && (
           <p className="mt-2 text-[0.85em] text-muted">
             {games.length} {games.length === 1 ? 'game' : 'games'} · {games.filter((entry) => entry.installed).length} installed

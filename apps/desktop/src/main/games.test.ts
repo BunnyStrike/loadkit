@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { fetchLiveGames, loadGames, __resetGamesCache } from './games';
+import { fetchLiveGames, loadGames, __resetGamesCache, parseBundledGameMetadata } from './games';
 
 const game = { id: 'ds', name: 'Dead Space', art: {}, recipes: [] };
 
@@ -54,4 +54,13 @@ describe('loadGames', () => {
     await loadGames({ fetchImpl, readSeed: async () => [] });
     expect(calls).toBe(1);
   });
+});
+
+
+it('strict signed seed distinguishes valid empty content from malformed metadata', () => {
+  expect(parseBundledGameMetadata([])).toEqual([]);
+  expect(parseBundledGameMetadata([game])).toEqual([game]);
+  expect(() => parseBundledGameMetadata({ games: [] })).toThrow('malformed');
+  expect(() => parseBundledGameMetadata([{ ...game, art: null }])).toThrow('malformed');
+  expect(() => parseBundledGameMetadata([{ ...game, steamAppId: 123 }])).toThrow('malformed');
 });

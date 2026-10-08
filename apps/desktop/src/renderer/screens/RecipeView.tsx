@@ -115,7 +115,7 @@ function MutatesWarning({ artifact }: { artifact?: StepEntry['artifact'] }) {
   );
 }
 
-function StepBody({ step }: { step: StepEntry }) {
+export function StepBody({ step }: { step: StepEntry }) {
   if (!(KNOWN_STEP_KINDS as readonly string[]).includes(step.kind)) {
     return <UnknownStepPlaceholder kind={step.kind} />;
   }

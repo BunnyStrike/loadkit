@@ -105,3 +105,15 @@ it('refuses an automatic apply for a recipe that is not automatic or still needs
  expect(await service.apply({ ...request, recipe: auto })).toMatchObject({ ok: true });
  expect(apply).toHaveBeenLastCalledWith(auto, expect.anything(), 'steam:123', undefined, { automatic: false });
 });
+
+it('refuses canonical read-only games even if executable recipes and renderer qualification are forged; journal recovery remains available', async () => {
+  const { deps } = setup();
+  const game = (await deps.games())[0];
+  const readOnlyCatalog = { mode: 'read-only' as const, source: 'signed-cache' as const, gameId: 'signed-id', recipes: [], version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null };
+  const service = createQualifiedRecipeService({ ...deps, games: async () => [{ ...game, readOnlyCatalog }], hasRevertRecord: () => true });
+  expect((await service.plan(request)).refused[0].reason).toContain('read-only');
+  expect(await service.apply(request)).toMatchObject({ ok: false, reason: expect.stringContaining('read-only') });
+  expect(await service.apply({ ...request, automatic: true })).toMatchObject({ ok: false });
+  expect(await service.status(request)).toMatchObject({ automatable: false, canRevert: true });
+  expect(deps.plan).not.toHaveBeenCalled(); expect(deps.apply).not.toHaveBeenCalled(); expect(deps.fingerprint).not.toHaveBeenCalled();
+});

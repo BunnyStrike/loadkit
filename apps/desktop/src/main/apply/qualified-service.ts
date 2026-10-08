@@ -54,6 +54,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     const install = await locate(input);
     const field = storeField[install.store];
     const game = (await deps.games()).find(g => g[field] === install.appId);
+    if (game?.readOnlyCatalog) throw new Error('This catalog is read-only. Its guidance cannot authorize game changes.');
     const recipe = game?.recipes.find(r => r.id === input.recipe.id);
     if (!recipe) throw new Error('This recipe is no longer available for this game.');
     if (hashSteps(recipe.steps) !== hashSteps(input.recipe.steps)) throw new Error('The recipe changed. Reopen it to review the current steps.');

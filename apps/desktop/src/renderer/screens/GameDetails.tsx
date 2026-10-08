@@ -1,3 +1,5 @@
+import { RecipeRecovery } from '../components/RecipeRecovery';
+import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -369,6 +371,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
         {showing === 'fixes' ? (
           <>
+            <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} />
+            {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
             <Section title="Mods" recipes={mods} ctx={ctx}
@@ -386,7 +390,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
                 makes it read as an answer to the question the user asked, rather than as a
                 failure to load something. */}
-            {recipes.length === 0 ? (
+            {recipes.length === 0 && !game?.readOnlyCatalog ? (
               <p className="mt-6 text-[0.88em] text-muted">
                 Loadkit has no fixes, patches or mods for {installed.name} yet.
               </p>
@@ -542,9 +546,10 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
         {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
           backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
           <section className="mt-5">
-            <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>
+            <ReadOnlyCatalogDetails catalog={entry.game?.readOnlyCatalog} />
+            {!entry.game?.readOnlyCatalog && <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>}
             {!entry.game && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
-            {entry.game && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
+            {entry.game && !entry.game.readOnlyCatalog && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
             <ul className="mt-3 space-y-2">{entry.applicableRecipes.map((recipe) => <li key={recipe.id} className="rounded-sm2 border border-line p-3">
               <div className="font-semibold text-fg">{recipe.title} <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
               {recipe.problem && <p className="mt-1 text-muted">{recipe.problem}</p>}
@@ -561,7 +566,26 @@ export function GameDetails(props: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; mode?: 'desktop' | 'big-picture';
 }) {
-  return isInstalledLibraryGame(props.entry)
-    ? <InstalledGameDetails {...props} entry={props.entry} />
-    : <OwnedGameDetails entry={props.entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
+  const [updated, setUpdated] = useState<{ source: GameLibraryEntry; entry: GameLibraryEntry } | null>(null);
+  const entry = updated?.source === props.entry ? updated.entry : props.entry;
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    const identity = props.entry.installed ?? props.entry.owned!;
+    const stop = window.loadkit.onGameCatalogChanged?.(() => {
+      const request = ++revision;
+      void window.loadkit.getGameLibrary().then(rows => {
+        if (!active || request !== revision) return;
+        const match = rows.find(row => {
+          const id = row.installed ?? row.owned!;
+          return (id.store ?? 'steam') === (identity.store ?? 'steam') && id.appId === identity.appId;
+        });
+        setUpdated({ source: props.entry, entry: match ?? { ...props.entry, game: null, applicableRecipes: [] } });
+      }).catch(() => { /* Preserve visible read-only information until a local read succeeds. */ });
+    });
+    return () => { active = false; stop?.(); };
+  }, [props.entry]);
+  return isInstalledLibraryGame(entry)
+    ? <InstalledGameDetails {...props} entry={entry} />
+    : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

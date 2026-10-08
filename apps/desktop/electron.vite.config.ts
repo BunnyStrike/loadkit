@@ -4,7 +4,14 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
-  main: { plugins: [externalizeDepsPlugin({ exclude: ['@novalite/log'] })] },
+  main: {
+    plugins: [externalizeDepsPlugin({ exclude: ['@novalite/log', '@rig/catalog', 'zod'] })],
+    // Native fixture acceptance uses the same dependency/bundle pipeline without booting
+    // Steam discovery, artwork writes or account services. Normal releases omit this entry.
+    ...(process.env.LOADKIT_CATALOG_SMOKE_BUILD === '1' ? {
+      build: { rollupOptions: { input: { 'catalog-runtime': resolve('src/main/signed-catalog.ts') }, preserveEntrySignatures: 'strict' as const } },
+    } : {}),
+  },
   // Force CJS output, emitted with a `.cjs` extension so the file's module
   // system is unambiguous regardless of package.json's `"type": "module"`.
   // Node/Electron classify extensionless-`.js` files by the nearest

@@ -15,7 +15,21 @@ function seedPath(): string {
     : join(__dirname, '../../src/renderer/catalog/games-seed.json');
 }
 
-async function readSeedGames(): Promise<GameEntry[]> {
+/** Strict signed-mode seed reader: unavailable is not an authoritative empty catalog. */
+export async function readBundledGameMetadata(): Promise<GameEntry[]> {
+  return parseBundledGameMetadata(JSON.parse(await readFile(seedPath(), 'utf-8')));
+}
+export function parseBundledGameMetadata(raw: unknown): GameEntry[] {
+  if (!Array.isArray(raw) || raw.some(game => !game || typeof game !== 'object'
+    || typeof game.id !== 'string' || !game.id || typeof game.name !== 'string' || !game.name
+    || !game.art || typeof game.art !== 'object' || Array.isArray(game.art)
+    || ['steamAppId', 'epicId', 'gogId', 'battleNetId', 'summary'].some(key => game[key] !== undefined && typeof game[key] !== 'string'))) {
+    throw new Error('Bundled game metadata is malformed.');
+  }
+  return raw as GameEntry[];
+}
+
+export async function readSeedGames(): Promise<GameEntry[]> {
   try {
     const raw = JSON.parse(await readFile(seedPath(), 'utf-8'));
     return Array.isArray(raw) ? (raw as GameEntry[]) : [];

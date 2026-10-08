@@ -115,6 +115,8 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
+  onGameCatalogChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by
    *  libraryGameKey (`store:appId`). Local only (main/game-recents.ts). */
   getGameRecents(): Promise<{ key: string; at: string }[]>;
@@ -209,6 +211,7 @@ export interface LoadkitApi {
   // scans disk to find it.
   planRecipeApply(input: { recipe: RecipeEntry; installDir: string; gameKey: string }): Promise<PlanRecipeApplyResult>;
   applyRecipe(input: RecipeApplyRequest): Promise<ApplyRecipeResult>;
+  listRecipeRecovery(gameKey: string): Promise<RecipeRecoveryEntry[]>;
   revertRecipe(recipeId: string, gameKey: string): Promise<{ ok: boolean }>;
   recipeApplyStatus(input: RecipeApplyRequest): Promise<RecipeApplyStatus>;
 }
@@ -459,7 +462,23 @@ export interface RecipeEntry {
   verifiedOn: { deviceClass: string; date: string; versions?: string; observed: string }[];
 }
 
+export interface RecipeRecoveryEntry { recipeId: string; appliedAt: string; recoveryNeeded: boolean }
+export type ReadOnlyRecipe = Omit<RecipeEntry, 'qualification'>;
+export interface GameCatalogStatus {
+  mode: 'read-only';
+  source: 'signed-cache' | 'bundled-seed';
+  version: number | null;
+  issuedAt: number | null;
+  expiresAt: number | null;
+  policyFresh: boolean;
+  refreshing: boolean;
+  lastCheckedAt: number | null;
+  nextRefreshAt: number | null;
+  error: string | null;
+}
+
 export interface GameEntry {
+  readOnlyCatalog?: GameCatalogStatus & { gameId: string | null; recipes: ReadOnlyRecipe[] };
   battleNetId?: string;
   appleSilicon?: import('./apple-silicon').AppleSiliconRecord[];
   id: string;

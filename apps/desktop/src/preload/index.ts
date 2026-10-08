@@ -64,6 +64,7 @@ const baseApi: LoadkitApi = {
   // Apply engine (Task 5).
   planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
   applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
+  listRecipeRecovery: (gameKey) => ipcRenderer.invoke('loadkit:listRecipeRecovery', gameKey),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
   recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),
   getSteamStatus: () => ipcRenderer.invoke('loadkit:getSteamStatus'),
@@ -71,6 +72,12 @@ const baseApi: LoadkitApi = {
   openBattleNet: () => ipcRenderer.invoke('loadkit:openBattleNet'),
   getBattleNet: () => ipcRenderer.invoke('loadkit:getBattleNet'),
   getGameLibrary: () => ipcRenderer.invoke('loadkit:getGameLibrary'),
+  getGameCatalogStatus: () => ipcRenderer.invoke('loadkit:getGameCatalogStatus'),
+  onGameCatalogChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on('loadkit:gameCatalogChanged', handler);
+    return () => ipcRenderer.removeListener('loadkit:gameCatalogChanged', handler);
+  },
   getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
   writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),

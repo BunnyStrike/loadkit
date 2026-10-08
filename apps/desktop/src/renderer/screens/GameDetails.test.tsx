@@ -481,3 +481,43 @@ it('shows recovery history with no Play or retry action', async () => {
   expect(onLaunch).not.toHaveBeenCalled(); expect(window.loadkit.gameInstall.retry).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
 });
+
+it('shows read-only signed guidance with full instructions, plain sources and no apply callback', async () => {
+  const entry = game([]);
+  entry.game!.readOnlyCatalog = { mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 3,
+    issuedAt: Date.now(), expiresAt: Date.now() + 3600000, policyFresh: true, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null,
+    recipes: [recipe({ id: 'read-only', title: 'Read-only guide', introText: 'Review this first', prerequisitesText: 'Own this copy', caveatsText: 'No guarantee',
+      steps: [{ kind: 'manual', manualText: 'Open the in-game menu' }], provenance: [{ url: 'https://example.test/evidence', supports: 'Tested' }] })] };
+  const open = vi.fn();
+  render(<GameDetails entry={entry} onOpenRecipe={open} onBack={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Read-only guide · fix' }));
+  expect(screen.getByText('Open the in-game menu')).toBeTruthy();
+  expect(screen.getByText('Own this copy')).toBeTruthy();
+  expect(screen.getByText(/Loadkit cannot apply/)).toBeTruthy();
+  expect(screen.queryByRole('link')).toBeNull(); expect(open).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Automatic fixes:/)).toBeNull();
+  expect(nodelessFocusableKeys()).toEqual([]);
+});
+
+it('keeps journal recovery reachable when the signed catalog has no matching game', async () => {
+  const entry = game([]); entry.game = null;
+  window.loadkit.listRecipeRecovery = vi.fn(async () => [{ recipeId: 'old-fix', appliedAt: '2026-10-08', recoveryNeeded: false }]);
+  window.loadkit.revertRecipe = vi.fn(async () => ({ ok: true }));
+  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Restore saved changes' }));
+  expect(window.loadkit.revertRecipe).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' }));
+  await waitFor(() => expect(window.loadkit.revertRecipe).toHaveBeenCalledWith('old-fix', 'steam:47780'));
+});
+
+it('updates an open game details page after background revocation instead of retaining its old guidance', async () => {
+  const entry = game([]);
+  entry.game!.readOnlyCatalog = { mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null, recipes: [recipe({ id: 'withdrawn', title: 'Withdrawn guide' })] };
+  let notify = () => {};
+  window.loadkit.onGameCatalogChanged = listener => { notify = listener; return () => {}; };
+  window.loadkit.getGameLibrary = vi.fn(async () => [{ ...entry, game: null }]);
+  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByText('Withdrawn guide · fix')).toBeTruthy();
+  await act(async () => { notify(); });
+  expect(screen.queryByText('Withdrawn guide · fix')).toBeNull();
+});
