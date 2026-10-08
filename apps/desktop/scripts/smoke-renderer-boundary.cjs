@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Electron native fixture runs as CommonJS. */
 // Synthetic local acceptance. Never starts the app, accesses accounts, or opens a real browser.
 // Build with LOADKIT_BOUNDARY_SMOKE_BUILD=1 pnpm --filter @novalite/loadkit-desktop build.
 const { app, BrowserWindow, ipcMain } = require('electron');
@@ -97,9 +98,16 @@ app.whenReady().then(async () => {
     sandboxedPreload: 'verified', trustedFileAndDev: 'verified', externalUserClick: 'verified',
     syntheticClick: 'denied', navigationAndPopup: 'denied', foreignPreload: 'denied', foreignAndChildIpc: 'denied', privilegedCalls: calls }));
 }).catch(error => { console.error(error); exitCode = 1; }).finally(async () => {
-  clearTimeout(timeout);
-  for (const win of windows) if (!win.isDestroyed()) win.destroy();
-  server?.close();
-  if (directory) await fs.rm(directory, { recursive: true, force: true });
-  app.exit(exitCode);
+  try {
+    for (const win of windows) if (!win.isDestroyed()) win.destroy();
+    server?.close();
+    // Chromium can finish profile writes just after destroying its final renderer.
+    await fs.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    console.error('Fixture profile cleanup failed:', error.message);
+    exitCode = 1;
+  } finally {
+    clearTimeout(timeout);
+    app.exit(exitCode);
+  }
 });
