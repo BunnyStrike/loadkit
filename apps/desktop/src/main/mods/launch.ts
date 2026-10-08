@@ -1,3 +1,9 @@
+import {
+  observeSteamProton,
+  type ProtonBinding,
+  type SteamProtonContext,
+  type SteamProtonObservation,
+} from './steam-proton';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
@@ -10,6 +16,14 @@ export type ModRouteStatus =
       evidenceId: string;
       engineSha256: string;
       kind: 'windows-goldsrc';
+    }
+  | {
+      supported: true;
+      evidenceId: string;
+      engineSha256: string;
+      kind: 'steam-proton';
+      context: SteamProtonContext;
+      observed: SteamProtonObservation;
     };
 export interface WindowsModEvidence {
   releaseSha256: string;
@@ -19,6 +33,65 @@ export interface WindowsModEvidence {
 }
 // Add entries only after the recorded gameplay, save/load, process and removal qualification gate.
 const WINDOWS_EVIDENCE: readonly WindowsModEvidence[] = [];
+export interface SteamModEvidence extends WindowsModEvidence {
+  binding: ProtonBinding;
+  toolBuildId: string;
+  toolVersion: string;
+  protonSha256: string;
+  toolManifestSha256: string;
+  launcherSha256: string;
+  clientManifestSha256: string;
+  gameDepotsSha256: string;
+}
+// Empty until native Steam argument transport, running-client identity and gameplay are qualified.
+const STEAM_EVIDENCE: readonly SteamModEvidence[] = [];
+export async function inspectSteamModRoute(
+  install: ModInstallation,
+  release: ModRelease,
+  context: SteamProtonContext,
+  evidence: readonly SteamModEvidence[] = STEAM_EVIDENCE,
+): Promise<ModRouteStatus> {
+  try {
+    const bindings = [...new Map(evidence.map((e) => [JSON.stringify(e.binding), e.binding])).values()];
+    const observed = await observeSteamProton(install, context, bindings);
+    const engine = await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024);
+    const record = evidence.find(
+      (e) =>
+        e.binding.name === observed.selection &&
+        e.binding.appId === observed.toolAppId &&
+        e.gameDepotsSha256 === observed.gameDepotsSha256 &&
+        e.toolBuildId === observed.toolBuildId &&
+        e.toolVersion === observed.toolVersion &&
+        e.protonSha256 === observed.protonSha256 &&
+        e.toolManifestSha256 === observed.toolManifestSha256 &&
+        e.launcherSha256 === observed.launcherSha256 &&
+        e.clientManifestSha256 === observed.clientManifestSha256 &&
+        windowsRoute(install, release, engine, [e]).supported,
+    );
+    if (!record)
+      return {
+        supported: false,
+        reason: 'This Steam, Proton and Half-Life combination has not been verified for They Hunger.',
+      };
+    return {
+      supported: true,
+      kind: 'steam-proton',
+      evidenceId: record.evidenceId,
+      engineSha256: record.engineSha256,
+      context,
+      observed,
+    };
+  } catch (error) {
+    return {
+      supported: false,
+      reason:
+        error instanceof Error && !(error as NodeJS.ErrnoException).code
+          ? error.message
+          : 'Steam compatibility files could not be verified. Check the Steam installation and connected libraries.',
+    };
+  }
+}
+
 export function windowsRoute(
   install: ModInstallation,
   release: ModRelease,
@@ -85,6 +158,7 @@ export async function launchQualifiedMod(
   route: Extract<ModRouteStatus, { supported: true }>,
   deps: {
     platform: NodeJS.Platform;
+    arch?: NodeJS.Architecture;
     spawn: (
       command: string,
       args: string[],
@@ -93,10 +167,30 @@ export async function launchQualifiedMod(
   } = { platform: process.platform, spawn },
 ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
   try {
-    if (deps.platform !== 'win32' || route.kind !== 'windows-goldsrc')
+    if (
+      (deps.platform !== 'win32' || route.kind !== 'windows-goldsrc') &&
+      (deps.platform !== 'linux' || (deps.arch ?? process.arch) !== 'x64' || route.kind !== 'steam-proton')
+    )
       return { ok: false, notStarted: true, reason: 'This launch route is not available on this system.' };
     await revalidateInstallation(install);
     const executable = join(install.canonicalRoot, 'hl.exe');
+    let command = executable;
+    let args = ['-game', 'Hunger'];
+    if (route.kind === 'steam-proton') {
+      const current = await observeSteamProton(install, route.context, [
+        { name: route.observed.selection, appId: route.observed.toolAppId },
+      ]);
+      if (JSON.stringify(current) !== JSON.stringify(route.observed))
+        return {
+          ok: false,
+          notStarted: true,
+          reason: 'Steam compatibility settings changed. Refresh before playing.',
+        };
+      command = current.launcherPath;
+      args = ['-applaunch', '70', '-game', 'Hunger'];
+    }
+    // Steam observation awaits disk reads; reject a game update that happened during them.
+    await revalidateInstallation(install);
     if (digest(await regularBytes(executable, 128 * 1024 * 1024)) !== route.engineSha256)
       return {
         ok: false,
@@ -104,7 +198,7 @@ export async function launchQualifiedMod(
         reason: 'Half-Life changed. Refresh the mod information before playing.',
       };
     return await new Promise<{ ok: boolean; reason?: string; notStarted?: boolean }>((resolve) => {
-      const child = deps.spawn(executable, ['-game', 'Hunger'], {
+      const child = deps.spawn(command, args, {
         cwd: install.canonicalRoot,
         shell: false,
         stdio: 'ignore',

@@ -3,7 +3,7 @@ import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
 import { registerModsIpc } from './mods/ipc';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
-import { inspectModRoute, launchQualifiedMod } from './mods/launch';
+import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { legacyModOwnership } from './mods/ownership';
@@ -1414,7 +1414,12 @@ else {
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
       scan: () => discoverModInstallations(selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync)),
-      route: install => inspectModRoute(install, THEY_HUNGER),
+      route: install => {
+        const root = selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+        return process.platform === 'linux' && process.arch === 'x64' && root
+          ? inspectSteamModRoute(install, THEY_HUNGER, { steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam' })
+          : inspectModRoute(install, THEY_HUNGER);
+      },
       activity: modLifetime.inspect,
       launch: launchQualifiedMod,
       markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
