@@ -1,3 +1,4 @@
+import { createRendererBoundary, rendererDocument, rendererPreferences } from './renderer-boundary';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
@@ -27,7 +28,7 @@ import { createEpicProvider } from './epic/provider';
 import { createEpicCloudClient } from './epic/cloud';
 import { openEpicLogin } from './epic/login-window';
 import { createAccountSyncService } from './account-sync';
-import { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, safeStorage, screen, shell } from 'electron';
 import { join, dirname, parse, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -147,6 +148,10 @@ const REMOTE_URL_RE = /^https?:\/\//i;
 // Renderer-asset art paths (relative, e.g. "covers/netflix-hero.png") live next to the
 // packaged app's resources; in dev they live in src. Mirrors seedPath() in catalog.ts.
 const loadkitWindows = new Set<number>();
+const appDocument = rendererDocument(app.isPackaged, join(__dirname, '../renderer/index.html'), process.env.ELECTRON_RENDERER_URL);
+const rendererBoundary = createRendererBoundary(electronIpcMain, appDocument);
+const ipcMain = rendererBoundary.ipc;
+rendererBoundary.registerBrowserLinks(url => shell.openExternal(url));
 
 function rendererAssetPath(relPath: string): string {
   return app.isPackaged
@@ -1000,8 +1005,9 @@ function createWindow(): void {
     // Matches the app shell's dark background token so the frame isn't a flash of white/black
     // before the renderer paints, in either presentation.
     backgroundColor: '#0b0d11',
-    webPreferences: { preload: join(__dirname, '../preload/index.cjs'), sandbox: false },
+    webPreferences: rendererPreferences(join(__dirname, '../preload/index.cjs'), appDocument),
   });
+  rendererBoundary.register(win);
   const wc = win.webContents;
   const windowId = wc.id;
   loadkitWindows.add(windowId);
@@ -1077,8 +1083,8 @@ function createWindow(): void {
       fireSteamForceInput(steamForceInputPlanValue);
     }
   });
-  if (process.env['ELECTRON_RENDERER_URL']) {
-    win.loadURL(process.env['ELECTRON_RENDERER_URL']);
+  if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
+    win.loadURL(appDocument);
     // Dev-only: the application menu (and its default "Toggle Developer Tools" accelerator) is
     // removed entirely below, so open devtools automatically here instead — this keeps devtools
     // reachable in development without reintroducing a menu bar in production.

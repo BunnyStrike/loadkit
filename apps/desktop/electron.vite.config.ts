@@ -11,6 +11,9 @@ export default defineConfig({
     ...(process.env.LOADKIT_CATALOG_SMOKE_BUILD === '1' ? {
       build: { rollupOptions: { input: { 'catalog-runtime': resolve('src/main/signed-catalog.ts') }, preserveEntrySignatures: 'strict' as const } },
     } : {}),
+    ...(process.env.LOADKIT_BOUNDARY_SMOKE_BUILD === '1' ? {
+      build: { rollupOptions: { input: { 'boundary-runtime': resolve('src/main/renderer-boundary.ts') }, preserveEntrySignatures: 'strict' as const } },
+    } : {}),
   },
   // Force CJS output, emitted with a `.cjs` extension so the file's module
   // system is unambiguous regardless of package.json's `"type": "module"`.

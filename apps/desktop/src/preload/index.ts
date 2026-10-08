@@ -1,3 +1,4 @@
+import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
@@ -176,4 +177,22 @@ const baseApi: LoadkitApi = {
   },
 };
 const api = { ...baseApi, benchmark: benchmarkApi, submission: submissionApi };
-contextBridge.exposeInMainWorld('loadkit', api);
+const documentUrl = preloadDocument(process.argv);
+if (process.isMainFrame && isTrustedDocument(window.location.href, documentUrl)) {
+  contextBridge.exposeInMainWorld('loadkit', api);
+  // Capture ordinary and auxiliary link activation before the renderer navigates. Synthetic
+  // events never open the system browser; keyboard/controller button activation remains a
+  // genuine browser event. Main independently validates sender and URL before opening.
+  const followLink = (event: MouseEvent) => {
+    const anchor = event.composedPath().find(node => node instanceof HTMLAnchorElement) as HTMLAnchorElement | undefined;
+    if (!anchor || isTrustedDocument(anchor.href, documentUrl)) return;
+    event.preventDefault();
+    if (!event.isTrusted || (event.type === 'auxclick' && event.button !== 1)) return;
+    const url = browserLink(anchor.href);
+    if (url) void ipcRenderer.invoke('loadkit:openBrowserLink', url).catch(() => {
+      console.warn('[loadkit] Browser link could not be opened.');
+    });
+  };
+  window.addEventListener('click', followLink, true);
+  window.addEventListener('auxclick', followLink, true);
+}
