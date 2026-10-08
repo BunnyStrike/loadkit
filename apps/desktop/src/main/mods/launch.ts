@@ -1,18 +1,58 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
-import type { ModInstallation } from './installation';
+import { digest, regularBytes } from '../apply/mod-files';
+import { revalidateInstallation, type ModInstallation } from './installation';
 export type ModRouteStatus =
   | { supported: false; reason: string }
   | {
       supported: true;
       evidenceId: string;
       engineSha256: string;
-      kind: 'windows-goldsrc' | 'steam-proton';
+      kind: 'windows-goldsrc';
     };
-/** No platform evidence has passed the gameplay/lifetime gate yet. Never infer compatibility
- * from the host architecture or reuse a GOG-owned Proton prefix for a Steam installation. */
+export interface WindowsModEvidence {
+  releaseSha256: string;
+  engineSha256: string;
+  buildId: string;
+  evidenceId: string;
+}
+// Add entries only after the recorded gameplay, save/load, process and removal qualification gate.
+const WINDOWS_EVIDENCE: readonly WindowsModEvidence[] = [];
+export function windowsRoute(
+  install: ModInstallation,
+  release: ModRelease,
+  engine: Buffer,
+  evidence: readonly WindowsModEvidence[],
+): ModRouteStatus {
+  const pe = engine.length >= 64 ? engine.readUInt32LE(0x3c) : 0;
+  const x86 =
+    engine.length >= pe + 24 &&
+    engine.toString('ascii', 0, 2) === 'MZ' &&
+    engine.toString('ascii', pe, pe + 4) === 'PE\0\0' &&
+    engine.readUInt16LE(pe + 4) === 0x14c;
+  const engineSha256 = digest(engine);
+  const verified =
+    x86 &&
+    evidence.find(
+      (e) =>
+        e.releaseSha256 === release.archive.sha256 &&
+        e.engineSha256 === engineSha256 &&
+        e.buildId === install.buildId &&
+        e.evidenceId,
+    );
+  return verified
+    ? { supported: true, kind: 'windows-goldsrc', engineSha256, evidenceId: verified.evidenceId }
+    : {
+        supported: false,
+        reason:
+          'Windows support is awaiting gameplay and safe launch verification for this Half-Life version.',
+      };
+}
+/** Host bitness cannot prove that an engine accepts this release's x86 game DLLs. */
 export async function inspectModRoute(
-  _install: ModInstallation,
-  _release: ModRelease,
+  install: ModInstallation,
+  release: ModRelease,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ModRouteStatus> {
   if (platform === 'darwin')
@@ -26,10 +66,55 @@ export async function inspectModRoute(
       reason:
         'SteamOS support is awaiting a verified Windows Half-Life installation and Steam compatibility setup.',
     };
-  if (platform === 'win32')
-    return {
-      supported: false,
-      reason: 'Windows support is awaiting gameplay and safe launch verification for this Half-Life version.',
-    };
-  return { supported: false, reason: 'They Hunger is not supported on this system yet.' };
+  if (platform !== 'win32')
+    return { supported: false, reason: 'They Hunger is not supported on this system yet.' };
+  try {
+    await revalidateInstallation(install);
+    return windowsRoute(
+      install,
+      release,
+      await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024),
+      WINDOWS_EVIDENCE,
+    );
+  } catch {
+    return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
+  }
+}
+export async function launchQualifiedMod(
+  install: ModInstallation,
+  route: Extract<ModRouteStatus, { supported: true }>,
+  deps: {
+    platform: NodeJS.Platform;
+    spawn: (
+      command: string,
+      args: string[],
+      options: { cwd: string; shell: false; stdio: 'ignore' },
+    ) => ChildProcess;
+  } = { platform: process.platform, spawn },
+): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
+  try {
+    if (deps.platform !== 'win32' || route.kind !== 'windows-goldsrc')
+      return { ok: false, notStarted: true, reason: 'This launch route is not available on this system.' };
+    await revalidateInstallation(install);
+    const executable = join(install.canonicalRoot, 'hl.exe');
+    if (digest(await regularBytes(executable, 128 * 1024 * 1024)) !== route.engineSha256)
+      return {
+        ok: false,
+        notStarted: true,
+        reason: 'Half-Life changed. Refresh the mod information before playing.',
+      };
+    return await new Promise<{ ok: boolean; reason?: string; notStarted?: boolean }>((resolve) => {
+      const child = deps.spawn(executable, ['-game', 'Hunger'], {
+        cwd: install.canonicalRoot,
+        shell: false,
+        stdio: 'ignore',
+      });
+      child.once('error', () =>
+        resolve({ ok: false, notStarted: true, reason: 'They Hunger could not start.' }),
+      );
+      child.once('spawn', () => resolve({ ok: true }));
+    });
+  } catch {
+    return { ok: false, notStarted: true, reason: 'The Half-Life engine could not be started.' };
+  }
 }

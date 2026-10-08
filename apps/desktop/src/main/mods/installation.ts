@@ -57,6 +57,8 @@ export async function revalidateInstallation(value: ModInstallation): Promise<vo
   )
     throw new Error('The installation changed; scan your library again');
   const m = await manifest(value.manifestPath);
+  if ((typeof m.buildid === 'string' ? m.buildid : null) !== value.buildId)
+    throw new Error('Half-Life changed; refresh the installation before continuing');
   if (
     (await realpath(resolve(dirname(value.manifestPath), 'common', m.installdir as string))) !==
     value.canonicalRoot

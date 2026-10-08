@@ -50,3 +50,16 @@ it('serializes an old idle observation before a new handoff marker', async () =>
   output = '[]';
   expect(await lifetime.inspect(i)).toBe('unknown');
 });
+
+it('clears only a conclusively failed current attempt and preserves newer handoffs', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mod-lifetime-cancel-'));
+  roots.push(root);
+  const i = { id: 'c'.repeat(64) } as ModInstallation;
+  const lifetime = createModLifetime(root, async () => 'idle');
+  const old = await lifetime.markLaunch(i),
+    current = await lifetime.markLaunch(i);
+  await lifetime.cancelLaunch(i, old);
+  expect(await lifetime.inspect(i)).toBe('unknown');
+  await lifetime.cancelLaunch(i, current);
+  expect(await lifetime.inspect(i)).toBe('idle');
+});

@@ -41,6 +41,7 @@ async function fixture() {
       files: [{ path: 'Hunger/a', size: 3, sha256: digest(Buffer.from('mod')) }],
     };
   });
+  const launch = vi.fn(async () => ({ ok: true }));
   const api = createModService({
     storage: join(root, 'ledger'),
     scan: async () => [install],
@@ -55,6 +56,7 @@ async function fixture() {
           }
         : { supported: false, reason: 'Unverified' },
     activity: async () => 'idle',
+    launch,
     otherOwned: async () => new Set(),
     openSource: async () => {},
     chooseSteamRoot: async () => false,
@@ -66,6 +68,7 @@ async function fixture() {
     install,
     api,
     pickArchive,
+    launch,
     unsupported: () => {
       supported = false;
     },
@@ -120,4 +123,15 @@ it('prevents legacy recipes from writing while a managed mod is installed', asyn
   const action = vi.fn();
   await expect(f.api.withGameMutation(action)).rejects.toThrow(/Remove or recover/);
   expect(action).not.toHaveBeenCalled();
+});
+
+it('launches only verified installed bytes and refuses later edits', async () => {
+  const f = await fixture();
+  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  await f.api.commit(p!.token);
+  expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(true);
+  expect(f.launch).toHaveBeenCalledOnce();
+  await writeFile(join(f.game, 'Hunger/a'), 'mine');
+  await expect(f.api.launch(f.install.id, 'they-hunger')).rejects.toThrow(/changed/);
+  expect(f.launch).toHaveBeenCalledOnce();
 });

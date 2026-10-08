@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdir, realpath, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -8,6 +9,7 @@ const marker = z
   .object({
     installationId: z.string().regex(/^[a-f0-9]{64}$/),
     phase: z.enum(['awaiting-engine', 'observed-engine']),
+    attempt: z.string().uuid(),
   })
   .strict();
 const operations = new Map<string, Promise<void>>();
@@ -87,14 +89,25 @@ export function createModLifetime(storage: string, probe: (install: ModInstallat
   }
   return {
     inspect,
+    async cancelLaunch(i: ModInstallation, attempt: string) {
+      await serialize(storage + i.id, async () => {
+        const record = await read(i);
+        if (record?.attempt !== attempt || record.phase !== 'awaiting-engine') return;
+        const file = await path(i);
+        await unlink(file);
+        await syncDirectory(join(file, '..'));
+      });
+    },
     async markLaunch(i: ModInstallation) {
+      const attempt = randomUUID();
       await serialize(storage + i.id, async () =>
         atomicBytes(
           await path(i),
-          Buffer.from(JSON.stringify({ installationId: i.id, phase: 'awaiting-engine' })),
+          Buffer.from(JSON.stringify({ installationId: i.id, phase: 'awaiting-engine', attempt })),
         ),
       );
       watch(i);
+      return attempt;
     },
   };
 }

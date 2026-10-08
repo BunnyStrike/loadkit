@@ -16,11 +16,16 @@ export interface ModServiceDependencies {
   pickArchive(): Promise<StagedMod | null>;
   route(install: ModInstallation): Promise<ModRouteStatus>;
   activity(install: ModInstallation): Promise<Activity>;
+  launch(
+    install: ModInstallation,
+    route: Extract<ModRouteStatus, { supported: true }>,
+  ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }>;
   otherOwned(install: ModInstallation): Promise<ReadonlySet<string>>;
   openSource(url: string): Promise<void>;
   chooseSteamRoot(): Promise<boolean>;
   now?(): number;
-  markLaunch?(install: ModInstallation): Promise<void>;
+  markLaunch?(install: ModInstallation): Promise<string>;
+  cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
 }
 export function createModService(d: ModServiceDependencies): ModsApi & {
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
@@ -125,6 +130,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
                 status: 'installed' as const,
                 canImport: route.supported,
                 canRemove: true,
+                canLaunch: route.supported,
                 reason: route.supported ? undefined : route.reason,
               };
             }
@@ -248,11 +254,17 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     async launch(id, modId) {
       validMod(modId);
       const i = await resolve(id);
-      const route = await d.route(i);
-      return {
-        ok: false,
-        reason: route.supported ? 'This launch route has not been enabled yet.' : route.reason,
-      };
+      return lease(i, async () => {
+        const state = await inspectFiles(i);
+        if (!state.receipt || state.receipt.releaseId !== THEY_HUNGER.releaseId)
+          return { ok: false, reason: 'Import a verified They Hunger release before playing.' };
+        const route = await d.route(i);
+        if (!route.supported) return { ok: false, reason: route.reason };
+        const attempt = await d.markLaunch?.(i);
+        const result = await d.launch(i, route);
+        if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);
+        return { ok: result.ok, reason: result.reason };
+      });
     },
     async openSource(modId) {
       validMod(modId);

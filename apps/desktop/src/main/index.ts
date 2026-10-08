@@ -3,7 +3,7 @@ import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
 import { registerModsIpc } from './mods/ipc';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
-import { inspectModRoute } from './mods/launch';
+import { inspectModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { legacyModOwnership } from './mods/ownership';
@@ -1416,7 +1416,9 @@ else {
       scan: () => discoverModInstallations(selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync)),
       route: install => inspectModRoute(install, THEY_HUNGER),
       activity: modLifetime.inspect,
+      launch: launchQualifiedMod,
       markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
+      cancelLaunch: modLifetime.cancelLaunch,
       otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
       openSource: url => shell.openExternal(url),
       chooseSteamRoot: async () => {
