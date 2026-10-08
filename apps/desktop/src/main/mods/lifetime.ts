@@ -5,11 +5,13 @@ import { z } from 'zod';
 import { atomicBytes, regularBytes, syncDirectory } from '../apply/mod-files';
 import type { ModInstallation } from './installation';
 import type { Activity } from './activity';
+import { modBoot, readModBoot, type ModBoot } from './boot';
 const marker = z
   .object({
     installationId: z.string().regex(/^[a-f0-9]{64}$/),
     phase: z.enum(['awaiting-engine', 'observed-engine']),
     attempt: z.string().uuid(),
+    boot: modBoot.optional(),
   })
   .strict();
 const operations = new Map<string, Promise<void>>();
@@ -28,7 +30,17 @@ async function serialize<T>(key: string, operation: () => Promise<T>): Promise<T
   }
 }
 /** Steam's URL opener is not the game lifetime. Keep uncertain handoffs across app restarts. */
-export function createModLifetime(storage: string, probe: (install: ModInstallation) => Promise<Activity>) {
+export function createModLifetime(
+  storage: string,
+  probe: (install: ModInstallation) => Promise<Activity>,
+  readBoot: () => Promise<ModBoot | undefined> = readModBoot,
+) {
+  // One Electron process cannot span a reboot. Cache the stamp for this instance.
+  let bootRead: Promise<ModBoot | undefined> | undefined;
+  const boot = () =>
+    (bootRead ??= Promise.resolve()
+      .then(readBoot)
+      .catch(() => undefined));
   const watching = new Set<string>();
   async function path(i: ModInstallation) {
     await mkdir(storage, { recursive: true, mode: 0o700 });
@@ -59,7 +71,12 @@ export function createModLifetime(storage: string, probe: (install: ModInstallat
             );
           return 'running';
         }
-        if (record.phase === 'awaiting-engine') return 'unknown';
+        if (record.phase === 'awaiting-engine') {
+          const current = await boot();
+          if (!record.boot || !current || record.boot.kind !== current.kind || record.boot.id === current.id)
+            return 'unknown';
+          // A new OS boot plus an idle scan proves the old Steam handoff cannot still start.
+        }
         const file = await path(i);
         await unlink(file);
         await syncDirectory(join(file, '..'));
@@ -100,12 +117,20 @@ export function createModLifetime(storage: string, probe: (install: ModInstallat
     },
     async markLaunch(i: ModInstallation) {
       const attempt = randomUUID();
-      await serialize(storage + i.id, async () =>
-        atomicBytes(
+      await serialize(storage + i.id, async () => {
+        const current = await boot();
+        await atomicBytes(
           await path(i),
-          Buffer.from(JSON.stringify({ installationId: i.id, phase: 'awaiting-engine', attempt })),
-        ),
-      );
+          Buffer.from(
+            JSON.stringify({
+              installationId: i.id,
+              phase: 'awaiting-engine',
+              attempt,
+              ...(current ? { boot: current } : {}),
+            }),
+          ),
+        );
+      });
       watch(i);
       return attempt;
     },

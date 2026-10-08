@@ -174,6 +174,9 @@ export async function stageModArchive(
           }
         });
       });
+      // Cancellation may arrive while the verified archive is read into memory,
+      // before this listener exists. An AbortSignal does not replay that event.
+      if (signal?.aborted) abort();
     });
     await worker.terminate();
     worker = undefined;
