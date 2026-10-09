@@ -67,7 +67,8 @@ export function protocol3Suite(it: any, expect: any): void {
     let accessed = false;
     const custom = Object.setPrototypeOf([1], { map() { accessed = true; return ["0"]; } });
     expect(() => p.canonicalBytesV3(z.unknown(), custom)).toThrow();
-    class CustomArray extends Array { get map(): any { accessed = true; return () => ["0"]; } }
+    class CustomArray extends Array {}
+    Object.defineProperty(CustomArray.prototype, "map", { get() { accessed = true; return () => ["0"]; } });
     expect(() => p.canonicalBytesV3(z.unknown(), new CustomArray(1))).toThrow();
     expect(accessed).toBe(false);
   });
