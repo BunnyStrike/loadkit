@@ -10,7 +10,8 @@
     "./cache": "./src/cache.ts",
     "./file-steps": "./src/file-steps.ts",
     "./catalog-format-v2": "./src/catalog-format-v2.ts",
-    "./sqlite-format-v2": "./src/sqlite-format-v2.ts"
+    "./sqlite-format-v2": "./src/sqlite-format-v2.ts",
+    "./protocol-v3": "./src/protocol-v3.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

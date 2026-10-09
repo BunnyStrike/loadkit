@@ -1,0 +1,72 @@
+{
+  "provenance": "Independent Node crypto sign(null, DER RFC8032 fixture seeds); no production keys. Canonical serializer independent of protocol implementation.",
+  "releasePublicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+  "policyPublicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw",
+  "releaseMessage": "loadkit/catalog-release-approval/v3\n{\"keyId\":\"release-synthetic\",\"payload\":{\"approvedAt\":1791540000000,\"automaticApply\":false,\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSchemaVersion\":2,\"catalogSha256\":\"fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463\",\"environment\":\"local-test\",\"minClientProtocol\":3,\"policyAuthority\":{\"epoch\":2,\"keyId\":\"policy-synthetic\",\"publicKey\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"},\"predecessor\":{\"approvalSha256\":null,\"version\":0},\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-release-approval\",\"releaseId\":\"abcdefab-0000-4000-8000-000000000001\",\"snapshot\":{\"path\":\"/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":16384},\"version\":7}}",
+  "policyMessage": "loadkit/catalog-live-policy/v3\n{\"keyId\":\"policy-synthetic\",\"payload\":{\"approvalSha256\":\"bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92\",\"automaticApply\":false,\"deniedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000012\"],\"environment\":\"local-test\",\"expiresAt\":1791626400000,\"generation\":9,\"issuedAt\":1791540000000,\"permanentRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000010\"],\"policyEpoch\":2,\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-live-policy\",\"snapshotRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000011\"]}}",
+  "approvalCanonical": "{\"keyId\":\"release-synthetic\",\"payload\":{\"approvedAt\":1791540000000,\"automaticApply\":false,\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSchemaVersion\":2,\"catalogSha256\":\"fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463\",\"environment\":\"local-test\",\"minClientProtocol\":3,\"policyAuthority\":{\"epoch\":2,\"keyId\":\"policy-synthetic\",\"publicKey\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"},\"predecessor\":{\"approvalSha256\":null,\"version\":0},\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-release-approval\",\"releaseId\":\"abcdefab-0000-4000-8000-000000000001\",\"snapshot\":{\"path\":\"/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":16384},\"version\":7},\"signature\":\"KhgdGkFXoC8Li-4EqRgCs62dMosUJBFvA3OkRFirWV3s_hAysbprQSNG-5XIArNq-hLpFfAUzgJ_ayK2ThZODg\"}",
+  "policyCanonical": "{\"keyId\":\"policy-synthetic\",\"payload\":{\"approvalSha256\":\"bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92\",\"automaticApply\":false,\"deniedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000012\"],\"environment\":\"local-test\",\"expiresAt\":1791626400000,\"generation\":9,\"issuedAt\":1791540000000,\"permanentRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000010\"],\"policyEpoch\":2,\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-live-policy\",\"snapshotRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000011\"]},\"signature\":\"ike0Lgi8zk5mf8ajWcxqtZVXe4rx5ZVb8rPhwOMAjEFoVPqv5HWNPOXraTko4wrP8U6lbJ-YGUPp07HosTu0CQ\"}",
+  "manifestCanonical": "{\"approval\":{\"keyId\":\"release-synthetic\",\"payload\":{\"approvedAt\":1791540000000,\"automaticApply\":false,\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSchemaVersion\":2,\"catalogSha256\":\"fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463\",\"environment\":\"local-test\",\"minClientProtocol\":3,\"policyAuthority\":{\"epoch\":2,\"keyId\":\"policy-synthetic\",\"publicKey\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"},\"predecessor\":{\"approvalSha256\":null,\"version\":0},\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-release-approval\",\"releaseId\":\"abcdefab-0000-4000-8000-000000000001\",\"snapshot\":{\"path\":\"/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":16384},\"version\":7},\"signature\":\"KhgdGkFXoC8Li-4EqRgCs62dMosUJBFvA3OkRFirWV3s_hAysbprQSNG-5XIArNq-hLpFfAUzgJ_ayK2ThZODg\"},\"policy\":{\"keyId\":\"policy-synthetic\",\"payload\":{\"approvalSha256\":\"bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92\",\"automaticApply\":false,\"deniedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000012\"],\"environment\":\"local-test\",\"expiresAt\":1791626400000,\"generation\":9,\"issuedAt\":1791540000000,\"permanentRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000010\"],\"policyEpoch\":2,\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-live-policy\",\"snapshotRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000011\"]},\"signature\":\"ike0Lgi8zk5mf8ajWcxqtZVXe4rx5ZVb8rPhwOMAjEFoVPqv5HWNPOXraTko4wrP8U6lbJ-YGUPp07HosTu0CQ\"},\"protocolVersion\":3}",
+  "approvalSha256": "bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92",
+  "etag": "\"6337c0feb3dec659457044e43062c1b4439b1774160f0c7dff6cdc6e8af7ede7\"",
+  "manifest": {
+    "protocolVersion": 3,
+    "approval": {
+      "keyId": "release-synthetic",
+      "payload": {
+        "purpose": "catalog-release-approval",
+        "protocolVersion": 3,
+        "product": "loadkit-readonly-catalog",
+        "environment": "local-test",
+        "catalogOrigin": "https://catalog.example.test:8443",
+        "releaseId": "abcdefab-0000-4000-8000-000000000001",
+        "version": 7,
+        "predecessor": {
+          "version": 0,
+          "approvalSha256": null
+        },
+        "approvedAt": 1791540000000,
+        "catalogSchemaVersion": 2,
+        "minClientProtocol": 3,
+        "catalogSha256": "fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463",
+        "snapshot": {
+          "path": "/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "size": 16384
+        },
+        "policyAuthority": {
+          "epoch": 2,
+          "keyId": "policy-synthetic",
+          "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+        },
+        "automaticApply": false
+      },
+      "signature": "KhgdGkFXoC8Li-4EqRgCs62dMosUJBFvA3OkRFirWV3s_hAysbprQSNG-5XIArNq-hLpFfAUzgJ_ayK2ThZODg"
+    },
+    "policy": {
+      "keyId": "policy-synthetic",
+      "payload": {
+        "purpose": "catalog-live-policy",
+        "protocolVersion": 3,
+        "product": "loadkit-readonly-catalog",
+        "environment": "local-test",
+        "approvalSha256": "bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92",
+        "policyEpoch": 2,
+        "generation": 9,
+        "issuedAt": 1791540000000,
+        "expiresAt": 1791626400000,
+        "permanentRevokedRecipeIds": [
+          "abcdefab-0000-4000-8000-000000000010"
+        ],
+        "snapshotRevokedRecipeIds": [
+          "abcdefab-0000-4000-8000-000000000011"
+        ],
+        "deniedRecipeIds": [
+          "abcdefab-0000-4000-8000-000000000012"
+        ],
+        "automaticApply": false
+      },
+      "signature": "ike0Lgi8zk5mf8ajWcxqtZVXe4rx5ZVb8rPhwOMAjEFoVPqv5HWNPOXraTko4wrP8U6lbJ-YGUPp07HosTu0CQ"
+    }
+  }
+}
