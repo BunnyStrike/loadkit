@@ -7,7 +7,10 @@
     "./domain": "./src/domain.ts",
     "./catalog-format": "./src/catalog-format.ts",
     "./sqlite-format": "./src/sqlite-format.ts",
-    "./cache": "./src/cache.ts"
+    "./cache": "./src/cache.ts",
+    "./file-steps": "./src/file-steps.ts",
+    "./catalog-format-v2": "./src/catalog-format-v2.ts",
+    "./sqlite-format-v2": "./src/sqlite-format-v2.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

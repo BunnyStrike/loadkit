@@ -211,7 +211,9 @@ export const recipeSchema = z
   });
 export type Game = z.infer<typeof gameSchema>;
 export type Recipe = z.infer<typeof recipeSchema>;
-export function recipeStatus(recipe: Recipe) {
+export function recipeStatus<
+  T extends Pick<Recipe, "provenance" | "verifiedOn" | "appliesTo">,
+>(recipe: T) {
   if (!recipe.provenance.length) return "draft";
   const observed = new Set(recipe.verifiedOn.map((row) => row.deviceClass));
   return recipe.appliesTo.length &&
@@ -219,7 +221,10 @@ export function recipeStatus(recipe: Recipe) {
     ? "verified"
     : "researched";
 }
-export function publicationError(game: Game, recipe: Recipe): string | null {
+export function publicationError(
+  game: Game,
+  recipe: Pick<Recipe, "provenance" | "verifiedOn" | "appliesTo" | "riskClass">,
+): string | null {
   if (recipeStatus(recipe) !== "verified")
     return "Recipe must be verified on every claimed device";
   if (
