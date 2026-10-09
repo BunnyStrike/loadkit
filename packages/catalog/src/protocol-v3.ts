@@ -135,7 +135,7 @@ export async function readManifestV3(stream: ReadableStream<Uint8Array>): Promis
 
 /** WebCrypto only: this entry point has no Node, storage, environment, or private-key defaults. */
 export async function sha256V3(bytes: Uint8Array): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
+  const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(bytes).buffer);
   return Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join("");
 }
 export const approvalSha256V3 = (input: unknown) => sha256V3(approvalBytesV3(input));
