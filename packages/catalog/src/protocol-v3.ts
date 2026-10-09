@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { catalogV2Schema } from "./catalog-format-v2";
-import { canonicalBytesV3, parseJsonV3, readJsonBytesV3 } from "./strict-json-v3";
-export { canonicalBytesV3, parseJsonV3, readJsonBytesV3 } from "./strict-json-v3";
+import { canonicalBytesV3, parseJsonV3, readJsonBytesV3, validateJsonV3 } from "./strict-json-v3";
+export { canonicalBytesV3, parseJsonV3, readJsonBytesV3, validateJsonV3 } from "./strict-json-v3";
 
 export const APPROVAL_MAX_BYTES_V3 = 8 * 1024;
 export const POLICY_MAX_BYTES_V3 = 1024 * 1024;
@@ -104,26 +104,24 @@ export type ManifestV3 = z.infer<typeof manifestV3Schema>;
 export type PolicyAuthorityV3 = z.infer<typeof policyAuthorityV3Schema>;
 
 function boundedCanonical<T>(schema: z.ZodType<T>, input: unknown, max: number): Uint8Array {
-  const bytes = canonicalBytesV3(schema, input);
-  if (bytes.byteLength > max) throw new Error("Protocol 3 byte limit exceeded");
-  return bytes;
+  return canonicalBytesV3(schema, input, max);
 }
 export const approvalBytesV3 = (input: unknown) => boundedCanonical(releaseApprovalV3Schema, input, APPROVAL_MAX_BYTES_V3);
 export const policyBytesV3 = (input: unknown) => boundedCanonical(livePolicyV3Schema, input, POLICY_MAX_BYTES_V3);
 export function manifestBytesV3(input: unknown): Uint8Array {
-  const value = manifestV3Schema.parse(input);
+  const value = validateJsonV3(manifestV3Schema, input, MANIFEST_MAX_BYTES_V3);
   approvalBytesV3(value.approval); policyBytesV3(value.policy);
   return boundedCanonical(manifestV3Schema, value, MANIFEST_MAX_BYTES_V3);
 }
 export function parseReleaseApprovalV3(input: string | Uint8Array): ReleaseApprovalV3 {
-  return releaseApprovalV3Schema.parse(parseJsonV3(input, APPROVAL_MAX_BYTES_V3));
+  return validateJsonV3(releaseApprovalV3Schema, parseJsonV3(input, APPROVAL_MAX_BYTES_V3), APPROVAL_MAX_BYTES_V3);
 }
 export function parseLivePolicyV3(input: string | Uint8Array): LivePolicyV3 {
-  return livePolicyV3Schema.parse(parseJsonV3(input, POLICY_MAX_BYTES_V3));
+  return validateJsonV3(livePolicyV3Schema, parseJsonV3(input, POLICY_MAX_BYTES_V3), POLICY_MAX_BYTES_V3);
 }
 export function parseManifestV3(input: string | Uint8Array): ManifestV3 {
-  return manifestV3Schema.parse(parseJsonV3(input, MANIFEST_MAX_BYTES_V3,
-    { approval: APPROVAL_MAX_BYTES_V3, policy: POLICY_MAX_BYTES_V3 }));
+  return validateJsonV3(manifestV3Schema, parseJsonV3(input, MANIFEST_MAX_BYTES_V3,
+    { approval: APPROVAL_MAX_BYTES_V3, policy: POLICY_MAX_BYTES_V3 }), MANIFEST_MAX_BYTES_V3);
 }
 export async function readReleaseApprovalV3(stream: ReadableStream<Uint8Array>): Promise<ReleaseApprovalV3> {
   return parseReleaseApprovalV3(await readJsonBytesV3(stream, APPROVAL_MAX_BYTES_V3));
@@ -158,7 +156,7 @@ function assertSigningKey(key: CryptoKey): void {
 }
 /** Only the reviewed local tool may call this for production releases; never expose as a service. */
 export async function signReleaseApprovalV3(id: string, payload: unknown, privateKey: CryptoKey): Promise<ReleaseApprovalV3> {
-  const parsed = releaseApprovalPayloadV3Schema.parse(payload);
+  const parsed = validateJsonV3(releaseApprovalPayloadV3Schema, payload, APPROVAL_MAX_BYTES_V3);
   assertSigningKey(privateKey);
   const sig = await crypto.subtle.sign("Ed25519", privateKey, releaseSigningBytesV3(id, parsed).slice().buffer);
   const envelope = { keyId: id, payload: parsed, signature: encodeBase64UrlV3(new Uint8Array(sig)) };
@@ -166,7 +164,7 @@ export async function signReleaseApprovalV3(id: string, payload: unknown, privat
   return envelope;
 }
 export async function signLivePolicyV3(id: string, payload: unknown, privateKey: CryptoKey): Promise<LivePolicyV3> {
-  const parsed = livePolicyPayloadV3Schema.parse(payload);
+  const parsed = validateJsonV3(livePolicyPayloadV3Schema, payload, POLICY_MAX_BYTES_V3);
   assertSigningKey(privateKey);
   const sig = await crypto.subtle.sign("Ed25519", privateKey, policySigningBytesV3(id, parsed).slice().buffer);
   const envelope = { keyId: id, payload: parsed, signature: encodeBase64UrlV3(new Uint8Array(sig)) };
@@ -193,18 +191,18 @@ export type TrustV3 = z.infer<typeof trustV3Schema>;
 
 /** Provisioning must use separate public keys, even when IDs or purposes differ. */
 export function assertSeparateKeyRolesV3(releaseKeys: unknown, policyAuthorities: readonly unknown[]): void {
-  const releases = releaseKeysV3Schema.parse(releaseKeys);
+  const releases = validateJsonV3(releaseKeysV3Schema, releaseKeys);
+  const policies = validateJsonV3(z.array(policyAuthorityV3Schema), policyAuthorities);
   const publicKeys = new Set(Object.values(releases).map((key) => key.publicKey));
-  for (const value of policyAuthorities) {
-    const policy = policyAuthorityV3Schema.parse(value);
+  for (const policy of policies) {
     if (publicKeys.has(policy.publicKey)) throw new Error("Release and policy keys must differ");
   }
 }
 
 /** Authenticates only the immutable release; it never establishes current policy or storage health. */
 export async function verifyReleaseApprovalV3(input: unknown, trustInput: TrustV3): Promise<{ approval: ReleaseApprovalV3; approvalSha256: string }> {
-  const approval = releaseApprovalV3Schema.parse(input);
-  const trust = trustV3Schema.parse(trustInput);
+  const approval = validateJsonV3(releaseApprovalV3Schema, input, APPROVAL_MAX_BYTES_V3);
+  const trust = validateJsonV3(trustV3Schema, trustInput);
   const payload = approval.payload;
   if (payload.environment !== trust.environment || payload.catalogOrigin !== trust.catalogOrigin ||
       payload.version < trust.minimumReleaseVersion || payload.policyAuthority.epoch < trust.minimumPolicyEpoch)
@@ -218,8 +216,8 @@ export async function verifyReleaseApprovalV3(input: unknown, trustInput: TrustV
   return { approval, approvalSha256: await approvalSha256V3(approval) };
 }
 export function assertPolicyFreshnessV3(input: unknown, now: number): LivePolicyPayloadV3 {
-  const policy = livePolicyPayloadV3Schema.parse(input);
-  integer.parse(now);
+  const policy = validateJsonV3(livePolicyPayloadV3Schema, input, POLICY_MAX_BYTES_V3);
+  validateJsonV3(integer, now);
   if (policy.issuedAt - now > FUTURE_SKEW_MS_V3 || policy.expiresAt <= now)
     throw new Error("Catalog policy is not fresh");
   return policy;
@@ -230,7 +228,7 @@ export function assertPolicyFreshnessV3(input: unknown, now: number): LivePolicy
 export async function verifyManifestV3(input: unknown, trustInput: TrustV3, now: number): Promise<{
   manifest: ManifestV3; approvalSha256: string; etag: string;
 }> {
-  const manifest = manifestV3Schema.parse(input);
+  const manifest = validateJsonV3(manifestV3Schema, input, MANIFEST_MAX_BYTES_V3);
   const { approval, approvalSha256 } = await verifyReleaseApprovalV3(manifest.approval, trustInput);
   const policy = manifest.policy;
   const authority = approval.payload.policyAuthority;

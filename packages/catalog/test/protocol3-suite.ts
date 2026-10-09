@@ -63,6 +63,53 @@ export function protocol3Suite(it: any, expect: any): void {
     expect(() => p.canonicalBytesV3(z.unknown(), getter)).toThrow();
     expect(accessed).toBe(false);
   });
+  it("refuses array subclasses and custom prototypes without calling inherited methods", () => {
+    let accessed = false;
+    const custom = Object.setPrototypeOf([1], { map() { accessed = true; return ["0"]; } });
+    expect(() => p.canonicalBytesV3(z.unknown(), custom)).toThrow();
+    class CustomArray extends Array { get map(): any { accessed = true; return () => ["0"]; } }
+    expect(() => p.canonicalBytesV3(z.unknown(), new CustomArray(1))).toThrow();
+    expect(accessed).toBe(false);
+  });
+  it.each(["symbol", "hidden", "getter"])("object-input wrappers refuse %s before schema access", async (mode: string) => {
+    let accessed = false;
+    const contaminate = <T extends object>(value: T): T => {
+      if (mode === "symbol") Object.defineProperty(value, Symbol("untrusted"), { value: 1 });
+      if (mode === "hidden") Object.defineProperty(value, "untrusted", { value: 1 });
+      if (mode === "getter") {
+        const key = Object.keys(value)[0];
+        const original = (value as any)[key];
+        Object.defineProperty(value, key, { enumerable: true, get() { accessed = true; return original; } });
+      }
+      return value;
+    };
+    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
+    const calls = [
+      () => p.approvalBytesV3(contaminate(approval())),
+      () => p.policyBytesV3(contaminate(policy())),
+      () => p.manifestBytesV3(contaminate(manifest())),
+      () => p.approvalSha256V3(contaminate(approval())),
+      () => p.manifestEtagV3(contaminate(manifest())),
+      () => p.catalogSha256V3(contaminate({ schemaVersion: 2, games: [] })),
+      () => p.signReleaseApprovalV3("release-synthetic", contaminate(approval().payload), pair.privateKey),
+      () => p.signLivePolicyV3("policy-synthetic", contaminate(policy().payload), pair.privateKey),
+      () => p.releaseSigningBytesV3("release-synthetic", contaminate(approval().payload)),
+      () => p.policySigningBytesV3("policy-synthetic", contaminate(policy().payload)),
+      () => p.verifyReleaseApprovalV3(contaminate(approval()), trustV3()),
+      () => p.verifyReleaseApprovalV3(approval(), contaminate(trustV3())),
+      () => p.verifyManifestV3(contaminate(manifest()), trustV3(), now),
+      () => p.verifyManifestV3(manifest(), contaminate(trustV3()), now),
+      () => p.assertPolicyFreshnessV3(contaminate(policy().payload), now),
+      () => p.assertSeparateKeyRolesV3(contaminate(trustV3().releaseKeys), [approval().payload.policyAuthority]),
+      () => p.assertSeparateKeyRolesV3(trustV3().releaseKeys, [contaminate(approval().payload.policyAuthority)]),
+      () => p.assertSeparateKeyRolesV3(trustV3().releaseKeys, contaminate([approval().payload.policyAuthority])),
+    ];
+    for (const call of calls) await expect(Promise.resolve().then(call)).rejects.toThrow(/Invalid protocol 3 JSON/);
+    expect(accessed).toBe(false);
+    const nested = manifest(); contaminate(nested.approval.payload.snapshot);
+    await expect(p.verifyManifestV3(nested, trustV3(), now)).rejects.toThrow(/Invalid protocol 3 JSON/);
+    expect(accessed).toBe(false);
+  });
   it("rejects silent defaults, stripping, coercion and schema transforms", () => {
     expect(() => p.canonicalBytesV3(z.object({ a: z.string().default("x") }), {})).toThrow();
     expect(() => p.canonicalBytesV3(z.object({ a: z.string() }), { a: "x", extra: 1 })).toThrow();
@@ -258,6 +305,28 @@ export function protocol3Suite(it: any, expect: any): void {
     await expect(p.verifyManifestV3(manifest(), bad, now)).rejects.toThrow();
     expect(() => p.assertSeparateKeyRolesV3(trustV3().releaseKeys, [{ epoch: 1, keyId: "different", publicKey: golden.releasePublicKey }])).toThrow(/differ/);
     expect(() => p.assertSeparateKeyRolesV3(trustV3().releaseKeys, [approval().payload.policyAuthority])).not.toThrow();
+  });
+  it("refuses correctly signed policy substitution independently of signature validation", async () => {
+    const release = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
+    const live = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
+    const unbound = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;
+    const pub = async (key: CryptoKey) => p.encodeBase64UrlV3(new Uint8Array(await crypto.subtle.exportKey("raw", key) as ArrayBuffer));
+    const payload = approval().payload; payload.policyAuthority.publicKey = await pub(live.publicKey);
+    const approved = await p.signReleaseApprovalV3("release-synthetic", payload, release.privateKey);
+    const livePayload = policy().payload; livePayload.approvalSha256 = await p.approvalSha256V3(approved);
+    const trust = trustV3(); trust.releaseKeys["release-synthetic"].publicKey = await pub(release.publicKey);
+    for (const change of [
+      { approvalSha256: "b".repeat(64) }, { policyEpoch: livePayload.policyEpoch + 1 }, { environment: "production" },
+    ]) {
+      const signed = await p.signLivePolicyV3("policy-synthetic", { ...livePayload, ...change }, live.privateKey);
+      expect(await crypto.subtle.verify("Ed25519", live.publicKey, p.decodeBase64UrlV3(signed.signature, 64), p.policySigningBytesV3(signed.keyId, signed.payload))).toBe(true);
+      await expect(p.verifyManifestV3({ protocolVersion: 3, approval: approved, policy: signed }, trust, now)).rejects.toThrow(/binding/);
+    }
+    const wrongId = await p.signLivePolicyV3("unbound-id", livePayload, live.privateKey);
+    await expect(p.verifyManifestV3({ protocolVersion: 3, approval: approved, policy: wrongId }, trust, now)).rejects.toThrow(/binding/);
+    const wrongKey = await p.signLivePolicyV3("policy-synthetic", livePayload, unbound.privateKey);
+    expect(await crypto.subtle.verify("Ed25519", unbound.publicKey, p.decodeBase64UrlV3(wrongKey.signature, 64), p.policySigningBytesV3(wrongKey.keyId, wrongKey.payload))).toBe(true);
+    await expect(p.verifyManifestV3({ protocolVersion: 3, approval: approved, policy: wrongKey }, trust, now)).rejects.toThrow(/signature/);
   });
   it("signs fresh synthetic envelopes with role-specific domains and verifies both", async () => {
     const release = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]) as CryptoKeyPair;

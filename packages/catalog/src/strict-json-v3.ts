@@ -131,13 +131,16 @@ function canonical(value: unknown, depth = 0): string {
   }
   if (typeof value === "string") { assertUnicodeV3(value); return JSON.stringify(value); }
   if (Array.isArray(value)) {
-    // Only dense JSON arrays, with no hidden values, symbols or accessors.
+    // Only ordinary dense JSON arrays; never call methods from the input.
+    if (Object.getPrototypeOf(value) !== Array.prototype) fail();
     if (Object.getOwnPropertySymbols(value).length || Object.getOwnPropertyNames(value).length !== value.length + 1) fail();
+    const members: string[] = [];
     for (let i = 0; i < value.length; i++) {
       const descriptor = Object.getOwnPropertyDescriptor(value, String(i));
-      if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) fail();
+      if (!descriptor || !descriptor.enumerable || !("value" in descriptor)) return fail();
+      members.push(canonical(descriptor.value, depth + 1));
     }
-    return `[${value.map((v) => canonical(v, depth + 1)).join(",")}]`;
+    return `[${members.join(",")}]`;
   }
   if (typeof value === "object" && value !== null) {
     if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) fail();
@@ -151,10 +154,25 @@ function canonical(value: unknown, depth = 0): string {
   return fail();
 }
 
-/** Explicit schema boundary; no implicit defaults/coercions in protocol schemas. */
-export function canonicalBytesV3<T>(schema: z.ZodType<T>, input: unknown): Uint8Array {
+/** Validate original JSON before a schema can copy, transform, or read accessor fields. */
+function validatedJson<T>(schema: z.ZodType<T>, input: unknown, maxBytes?: number): { value: T; bytes: Uint8Array } {
   const original = canonical(input);
-  const validated = canonical(schema.parse(input));
-  if (original !== validated) throw new Error("Protocol 3 schemas must not transform input");
-  return encoder.encode(validated);
+  const bytes = encoder.encode(original);
+  if (maxBytes !== undefined) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) fail();
+    if (bytes.byteLength > maxBytes) throw new Error("Protocol 3 byte limit exceeded");
+  }
+  const value = schema.parse(input);
+  if (original !== canonical(value)) throw new Error("Protocol 3 schemas must not transform input");
+  return { value, bytes };
+}
+
+/** Shared boundary for object-input APIs, including trusted configuration. */
+export function validateJsonV3<T>(schema: z.ZodType<T>, input: unknown, maxBytes?: number): T {
+  return validatedJson(schema, input, maxBytes).value;
+}
+
+/** Explicit schema boundary; no implicit defaults/coercions in protocol schemas. */
+export function canonicalBytesV3<T>(schema: z.ZodType<T>, input: unknown, maxBytes?: number): Uint8Array {
+  return validatedJson(schema, input, maxBytes).bytes;
 }
