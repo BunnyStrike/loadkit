@@ -1,119 +1,97 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import initSqlJs from 'sql.js';
-import { CatalogCache } from '@rig/catalog/cache';
-import { canonical, digest, base64url } from '@rig/catalog/catalog-format';
-import { catalogDirectory, createSignedCatalog, readCatalogConfig, configuredCatalog } from './signed-catalog';
-import type { GameEntry } from '../shared/types';
-const dirs: string[] = [];
-afterEach(async () => { vi.useRealTimers(); for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }); });
-const recipeId = '22222222-2222-4222-8222-222222222222';
-const gameId = '11111111-1111-4111-8111-111111111111';
-async function fixture() {
-  const directory = await mkdtemp(join(tmpdir(), 'desktop-catalog-')); dirs.push(directory);
-  let now = Date.now();
-  const keys = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']) as CryptoKeyPair;
-  const pub = await crypto.subtle.exportKey('jwk', keys.publicKey);
-  const config = { origin: 'https://catalog.example', keys: { fixture: pub } };
-  const recipe = { id: recipeId, title: 'Read the game guide', slug: 'guide', category: 'patch', riskClass: 'standard', problem: '', intro: 'Intro', prerequisites: 'Own the game', caveats: 'Manual guidance only', steps: [{ kind: 'prefix-dependency', depProvider: 'winetricks', depComponents: [{ value: 'corefonts' }] }], appliesTo: ['generic-desktop'], provenance: [{ url: 'https://example.com/evidence', supports: 'Observed' }], verifiedOn: [{ deviceClass: 'generic-desktop', date: '2026-10-08', observed: 'Worked' }], qualification: null, automaticApply: false };
-  const SQL = await initSqlJs(); const db = new SQL.Database();
-  db.run('PRAGMA user_version=1; CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE games (id TEXT PRIMARY KEY, document TEXT NOT NULL);');
-  db.run("INSERT INTO metadata VALUES('version','1'),('schemaVersion','1')");
-  db.run('INSERT INTO games VALUES(?,?)', [gameId, JSON.stringify({ id: gameId, slug: 'fixture-game', name: 'Fixture game', summary: 'A test game', steamAppId: '123', recipes: [recipe] })]);
-  let bytes = new Uint8Array(db.export()); db.close();
-  const hash = await digest(bytes);
-  let payload = { product: 'loadkit-readonly-catalog' as const, schemaVersion: 1 as const, minClientVersion: 1 as const, version: 1, issuedAt: now, expiresAt: now + 3600_000, snapshot: { path: `/v1/catalog/snapshots/${hash}.sqlite`, sha256: hash, size: bytes.length }, policy: { generation: 1, revokedRecipeIds: [] as string[], automaticApply: false as const } };
-  let tamperSignature = false; let offline = false; let notModified = false;
-  const fetcher = vi.fn<typeof fetch>(async (input) => {
-    if (offline) throw new Error('offline');
-    if (String(input).endsWith('/manifest')) {
-      if (notModified) return new Response(null, { status: 304 });
-      const signature = base64url(new Uint8Array(await crypto.subtle.sign('Ed25519', keys.privateKey, new TextEncoder().encode(canonical(payload)))));
-      return Response.json({ keyId: 'fixture', payload, signature: tamperSignature ? 'a'.repeat(86) : signature });
-    }
-    return new Response(bytes);
-  });
-  const cache = new CatalogCache({ ...config, directory, fetch: fetcher, now: () => now });
-  return { directory, config, cache, fetcher, now: () => now, advance: (ms: number) => { now += ms; }, revoke: () => { payload = { ...payload, issuedAt: now, expiresAt: now + 3600_000, policy: { ...payload.policy, generation: 2, revokedRecipeIds: [recipeId] } }; }, corrupt: () => { bytes = new Uint8Array(bytes); bytes[100] ^= 1; }, forge: () => { tamperSignature = true; }, offline: () => { offline = true; }, notModified: () => { notModified = true; } };
+import { createSignedCatalog } from './signed-catalog';
+const services: ReturnType<typeof createSignedCatalog>[] = [];
+afterEach(() => { for (const s of services.splice(0)) s.dispose(); vi.useRealTimers(); });
+function service(cache: Parameters<typeof createSignedCatalog>[0]['cache']) {
+ const s = createSignedCatalog({ cache, readSeed: async () => [] }); services.push(s); return s;
 }
-const seed: GameEntry[] = [{ id: 'seed', name: 'Seed game', art: {}, recipes: [{ id: 'old', qualification: { permitted: true }, title: 'Old fix', category: 'fix', riskClass: 'standard', appliesTo: [], provenance: [], verifiedOn: [], steps: [] }], appleSilicon: [] }];
-it('returns local seed without awaiting blocked network; single-flight refresh and verified adaptation never expose apply authority', async () => {
-  const f = await fixture(); let release!: () => void; const barrier = new Promise<void>(r => { release = r; });
-  const service = createSignedCatalog({ cache: { current: () => f.cache.current(), refresh: async signal => { await barrier; return f.cache.refresh(signal); } }, readSeed: async () => seed, now: f.now });
-  const first = service.refresh(); expect(service.refresh()).toBe(first);
-  const local = await service.read(); expect(local[0]).toMatchObject({ id: 'seed', recipes: [], readOnlyCatalog: { source: 'bundled-seed', recipes: [] } }); expect(local[0]).not.toHaveProperty('appleSilicon');
-  release(); await first;
-  const games = await service.read();
-  expect(games[0]).toMatchObject({ id: 'fixture-game', recipes: [], art: {}, readOnlyCatalog: { gameId, version: 1, policyFresh: true, recipes: [{ id: recipeId, introText: 'Intro', prerequisitesText: 'Own the game', caveatsText: 'Manual guidance only', steps: [{ depComponents: ['corefonts'] }] }] } });
-  expect(games[0].readOnlyCatalog!.recipes[0]).not.toHaveProperty('qualification');
-  service.dispose();
+it('revalidates every read and distinguishes unavailable from first use', async () => {
+ const current = vi.fn().mockResolvedValueOnce(null).mockRejectedValue(new Error('damaged'));
+ const s = service({ current, refresh: vi.fn() });
+ expect((await s.read()).status.source).toBe('bundled-seed');
+ expect((await s.read()).status.source).toBe('unavailable');
+ expect(current).toHaveBeenCalledTimes(2);
 });
-it('restarts offline with authenticated local data, recomputes expiry, and applies signed revocations without downloading unchanged bytes', async () => {
-  const f = await fixture(); await f.cache.refresh();
-  const service = createSignedCatalog({ cache: f.cache, readSeed: async () => [], now: f.now });
-  expect((await service.read())[0].readOnlyCatalog!.recipes).toHaveLength(1);
-  f.advance(3600_001); expect((await service.read())[0].readOnlyCatalog!.policyFresh).toBe(false);
-  f.revoke(); await service.refresh();
-  expect((await service.read())[0].readOnlyCatalog!.recipes).toEqual([]);
-  expect(f.fetcher.mock.calls.filter(([url]) => String(url).endsWith('.sqlite'))).toHaveLength(1);
-  f.offline(); await service.refresh(); expect((await service.read())[0].readOnlyCatalog!.recipes).toEqual([]);
-  expect(service.status().error).toContain('unavailable'); service.dispose();
+import { rmSync, readdirSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { desktopFixture, NOW, HOUR, recipeId } from './fixtures/signed-catalog-v3';
+import { readCatalogConfig, configuredCatalog, attachCatalogStatus } from './signed-catalog';
+import { joinLibrary } from './library-join';
+const roots: string[] = [];
+afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); });
+async function fixture(empty = false) { const f = await desktopFixture(empty ? { schemaVersion: 2, games: [] } : undefined); roots.push(f.root); return f; }
+function track(s: ReturnType<typeof createSignedCatalog>) { services.push(s); return s; }
+function barrier<T>() { let resolve!: (value:T)=>void; const promise=new Promise<T>(r=>{resolve=r;}); return {promise,resolve}; }
+const tick = async () => { for(let i=0;i<10;i++) await Promise.resolve(); };
+it('strict config, final symlink, directory, old config and oversized bytes never fall back', async () => {
+ const f=await fixture(), path=join(f.root,'trust.json'); writeFileSync(path,JSON.stringify(f.trust)); expect(readCatalogConfig(path)).toEqual(f.trust);
+ symlinkSync(path,join(f.root,'link')); expect(()=>readCatalogConfig(join(f.root,'link'))).toThrow(); expect(()=>readCatalogConfig(f.root)).toThrow();
+ expect(()=>readCatalogConfig('relative')).toThrow();
+ for(const text of [JSON.stringify({origin:f.trust.catalogOrigin,keys:{}}),' '.repeat(65537)]) {
+ writeFileSync(path,text); expect(()=>readCatalogConfig(path)).toThrow(); const seed=vi.fn(); const s=track(configuredCatalog(f.root,path,seed,()=>{}));
+ expect((await s.read()).status).toMatchObject({source:'unavailable',errorCode:'configuration'});expect(seed).not.toHaveBeenCalled();
+ }
 });
-it('rejects tampered downloads and signatures, preserving last accepted signed data', async () => {
-  const f = await fixture(); await f.cache.refresh(); f.forge();
-  const service = createSignedCatalog({ cache: f.cache, readSeed: async () => seed, now: f.now }); await service.refresh();
-  expect((await service.read())[0].id).toBe('fixture-game'); expect(service.status().error).toContain('unavailable'); service.dispose();
-  const bad = await fixture(); bad.corrupt(); const fresh = createSignedCatalog({ cache: bad.cache, readSeed: async () => seed }); await fresh.refresh();
-  expect((await fresh.read())[0].id).toBe('seed'); expect(fresh.status().source).toBe('bundled-seed'); fresh.dispose();
+it('real cache revalidates second-process withdrawal and corruption without seed fallback', async () => {
+ const f=await fixture(); await f.cache().refresh(); const seed=vi.fn().mockResolvedValue([]);
+ const s=track(createSignedCatalog({cache:f.cache(),readSeed:seed,now:f.now}));
+ const first=await s.read();expect(first.games[0].readOnlyCatalog?.recipes).toHaveLength(1);expect(first.games[0].recipes).toEqual([]);
+ expect(Object.isFrozen(first.games[0].readOnlyCatalog?.recipes[0].downloads[0])).toBe(true);
+ expect(JSON.stringify(first)).not.toMatch(/releaseKeys|privateKey|sourceUrl|qualification/);
+ f.revoke();await f.cache().refresh(); expect((await s.read()).games[0].readOnlyCatalog?.recipes).toEqual([]);
+ const directory=join(f.root,'loadkit','public-catalog-v3',readdirSync(join(f.root,'loadkit','public-catalog-v3'))[0]);
+ const snapshots=join(directory,'snapshots');const name=readdirSync(snapshots).find(n=>n.endsWith('.sqlite'))!;writeFileSync(join(snapshots,name),'damaged');
+ expect((await s.read()).status.source).toBe('unavailable');expect(seed).not.toHaveBeenCalled();
+ expect((await s.refresh()).games[0].readOnlyCatalog?.recipes).toEqual([]);
 });
-it('does not reset corrupted accepted state or accept an older/new download over it', async () => {
-  const f = await fixture(); await f.cache.refresh(); const original = await readFile(join(f.directory, 'current.json'), 'utf8');
-  await writeFile(join(f.directory, 'current.json'), '{bad');
-  const service = createSignedCatalog({ cache: f.cache, readSeed: async () => seed });
-  expect((await service.read())[0].id).toBe('seed'); expect(service.status().error).toContain('recovery');
-  f.fetcher.mockClear(); await service.refresh(); expect(f.fetcher).not.toHaveBeenCalled();
-  expect(await readFile(join(f.directory, 'current.json'), 'utf8')).toBe('{bad');
-  await writeFile(join(f.directory, 'current.json'), original); service.dispose();
+it('authenticates offline restart, expiry, raised minima, key removal and stable namespace', async () => {
+ const f=await fixture(); await f.cache().refresh(); const ns=()=>readdirSync(join(f.root,'loadkit','public-catalog-v3'));
+ const before=ns();f.offline();f.setClock(NOW+25*HOUR);
+ const s=track(createSignedCatalog({cache:f.cache(),readSeed:async()=>[],now:f.now}));expect((await s.read()).status).toMatchObject({source:'signed-cache',policyFresh:false});
+ expect((await s.refresh()).status.errorCode).toBe('network');
+ f.trust.minimumReleaseVersion=2;expect((await track(createSignedCatalog({cache:f.cache(),readSeed:async()=>[],now:f.now})).read()).status).toMatchObject({source:'unavailable',errorCode:'admission'});expect(ns()).toEqual(before);
+ f.trust.minimumReleaseVersion=1;f.trust.releaseKeys={other:{role:'release',publicKey:f.policyKey.raw}};
+ expect((await track(createSignedCatalog({cache:f.cache(),readSeed:async()=>[],now:f.now})).read()).status.source).toBe('unavailable');expect(ns()).toEqual(before);
 });
-it('304 cannot refresh an expired policy', async () => {
-  const f = await fixture(); await f.cache.refresh(); f.advance(3600_001); f.notModified();
-  const service = createSignedCatalog({ cache: f.cache, readSeed: async () => [], now: f.now }); await service.refresh();
-  expect(service.status()).toMatchObject({ policyFresh: false }); expect(service.status().error).toContain('unavailable'); service.dispose();
+it('genuine first use exposes only copied identity metadata; valid empty never reads seed', async()=>{
+ const f=await fixture(true); const seed=vi.fn().mockResolvedValue([{id:'seed',name:'Seed',art:{},recipes:[{id:'bad'}],appleSilicon:[{}]}]);
+ const s=track(createSignedCatalog({cache:f.cache(),readSeed:seed,now:f.now})); const first=await s.read();expect(first.games[0]).not.toHaveProperty('appleSilicon');expect(first.games[0].recipes).toEqual([]);
+ await f.cache().refresh();seed.mockClear(); expect(await s.read()).toMatchObject({games:[],status:{source:'signed-cache',snapshotVerified:true}});expect(seed).not.toHaveBeenCalled();
+ const broken=track(createSignedCatalog({cache:{current:async()=>null,refresh:vi.fn()},readSeed:async()=>{throw Error('badseed');}}));expect((await broken.read()).status.source).toBe('unavailable');
 });
-it('schedules bounded backoff, aborts on disposal and emits no later update or retry', async () => {
-  vi.useFakeTimers(); const onChanged = vi.fn(); let signal: AbortSignal | undefined;
-  const refresh = vi.fn<CatalogCache['refresh']>(async (value?: AbortSignal) => { signal = value; throw new Error('offline'); });
-  const service = createSignedCatalog({ cache: { current: async () => null, refresh }, readSeed: async () => [], onChanged, random: () => 0 });
-  await service.start(); await vi.advanceTimersByTimeAsync(0); expect(refresh).toHaveBeenCalledTimes(1);
-  expect(service.status().nextRefreshAt).toBe(Date.now() + 30_000);
-  await vi.advanceTimersByTimeAsync(30_000); expect(refresh).toHaveBeenCalledTimes(2); expect(service.status().nextRefreshAt).toBe(Date.now() + 60_000);
-  refresh.mockImplementation(async value => { signal = value; await new Promise<void>(resolve => value!.addEventListener('abort', () => resolve(), { once: true })); return null; });
-  const running = service.refresh(); await vi.advanceTimersByTimeAsync(0); service.dispose(); const calls = onChanged.mock.calls.length;
-  await running; expect(signal?.aborted).toBe(true); await vi.advanceTimersByTimeAsync(3600_000); expect(onChanged).toHaveBeenCalledTimes(calls); expect(refresh).toHaveBeenCalledTimes(3);
+it('single active call, next-read batching and refresh failure re-observation are bounded',async()=>{
+ const gate=barrier<null>();let active=0,max=0;const order:string[]=[];
+ const current=vi.fn(async()=>{max=Math.max(max,++active);order.push('read');try{return current.mock.calls.length===1?await gate.promise:null;}finally{active--;}});
+ const refresh=vi.fn(async()=>{max=Math.max(max,++active);order.push('refresh');active--;throw Error('may have committed');});
+ const s=service({current,refresh});const first=s.read();await tick();const second=s.read();const third=s.status();const update=s.refresh();expect(s.refresh()).toBe(update);
+ gate.resolve(null);await Promise.all([first,second,third,update]); expect(max).toBe(1);expect(order).toEqual(['read','refresh','read']);expect(current).toHaveBeenCalledTimes(2);
 });
-it('partitions cache by origin and public trust keys; invalid opt-in config is visible with no network fallback', async () => {
-  const f = await fixture(); const file = join(f.directory, 'config.json'); await writeFile(file, JSON.stringify(f.config));
-  expect(readCatalogConfig(file)).toEqual(f.config);
-  expect(catalogDirectory(f.directory, f.config)).not.toBe(catalogDirectory(f.directory, { ...f.config, origin: 'https://other.example' }));
-  expect(catalogDirectory(f.directory, f.config)).not.toBe(catalogDirectory(f.directory, { ...f.config, keys: { other: f.config.keys.fixture } }));
-  await writeFile(file, JSON.stringify({ ...f.config, keys: { fixture: { ...f.config.keys.fixture, d: 'private' } } }));
-  expect(() => readCatalogConfig(file)).toThrow('public key');
-  const service = configuredCatalog(f.directory, file, async () => [], () => {}); await service.start(); expect(await service.read()).toEqual([]);
-  expect(service.status().error).toContain('configuration is invalid'); service.dispose();
+it('post-refresh reads reflect committed data even if refresh rejects, with unchanged events bounded',async()=>{
+ const f=await fixture();let accepted=await f.cache().refresh();let changed=0;let s:ReturnType<typeof createSignedCatalog>;
+ const current=vi.fn(async()=>accepted);s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;void s.status();}}));
+ await s.read();await tick();expect(changed).toBe(1);expect(current.mock.calls.length).toBeLessThanOrEqual(2);
+ const view=await s.refresh();await tick();expect(view.games[0].readOnlyCatalog?.recipes).toEqual([]);expect(changed).toBeLessThanOrEqual(3);
 });
-it('reports missing seed honestly even when there are no accepted games', async () => {
-  const service = createSignedCatalog({ cache: null, readSeed: async () => { throw new Error('missing'); } });
-  expect(await service.read()).toEqual([]); expect(service.status().error).toContain('bundled'); service.dispose();
+it('quit aborts active and queued work, suppresses late publication and retries',async()=>{
+ vi.useFakeTimers(); const gate=barrier<null>();let signal:AbortSignal|undefined;const changed=vi.fn();
+ const s=track(createSignedCatalog({cache:{current:async input=>{signal=input;return gate.promise;},refresh:vi.fn()},readSeed:async()=>[],onChanged:changed}));
+ const first=s.read();await tick();const second=s.read();const a=expect(first).rejects.toThrow('disposed'),b=expect(second).rejects.toThrow('disposed');s.dispose();await Promise.all([a,b]);expect(signal?.aborted).toBe(true);gate.resolve(null);await tick();expect(changed).not.toHaveBeenCalled();expect(vi.getTimerCount()).toBe(0);await expect(s.read()).rejects.toThrow('disposed');
 });
-it('quit cancellation cannot promote a signed download even if a fetch adapter resolves after abort', async () => {
-  const f = await fixture(); const original = f.fetcher.getMockImplementation()!;
-  let release!: () => void; const wait = new Promise<void>(resolve => { release = resolve; });
-  f.fetcher.mockImplementation(async (...args) => { await wait; return original(...args); });
-  const service = createSignedCatalog({ cache: f.cache, readSeed: async () => [] });
-  await service.read(); const pending = service.refresh();
-  await vi.waitFor(() => expect(f.fetcher).toHaveBeenCalled()); service.dispose(); release(); await pending;
-  expect(await f.cache.current()).toBeNull();
+it('local expiry timer and network backoff do not create repeated immediate reads',async()=>{
+ vi.useFakeTimers();vi.setSystemTime(NOW); const f=await fixture();await f.cache().refresh();const result=(await f.cache().current())!;
+ const current=vi.fn(async()=>result),refresh=vi.fn(async()=>{throw Error('offline');});const s=track(createSignedCatalog({cache:{current,refresh},readSeed:async()=>[],now:Date.now,random:()=>1}));
+ await s.start();expect(refresh).not.toHaveBeenCalled();await vi.advanceTimersByTimeAsync(3000);expect(refresh).toHaveBeenCalledTimes(1);
+ expect((await s.status()).nextRefreshAt).toBe(NOW+3000+36000);
+ for(let i=0;i<7;i++)await s.refresh();const status=await s.status();expect(status.nextRefreshAt! - Date.now()).toBe(1080000);
+ vi.setSystemTime(NOW+25*HOUR);await vi.advanceTimersByTimeAsync(300000);expect((await s.status()).policyFresh).toBe(false);expect(current.mock.calls.length).toBeLessThan(30);
+});
+it('same observation status survives unmatched identities and fallback rows without touching user files',async()=>{
+ const f=await fixture();for(const name of ['library','account','save','receipt','v1-pointer'])writeFileSync(join(f.root,name),name);
+ const s=track(createSignedCatalog({cache:{current:async()=>{throw Error('damage');},refresh:vi.fn()},readSeed:async()=>[]})); const view=await s.read();
+ const installed={appId:'123',name:'Owned fixture',installDir:'/fixture',store:'steam' as const};
+ const rows=attachCatalogStatus(joinLibrary([installed],view.games,'generic-desktop'),view.status);
+ expect(rows[0]).toMatchObject({game:null,catalogStatus:{source:'unavailable'},installed:{appId:'123'},applicableRecipes:[]});
+ const fallback=attachCatalogStatus(joinLibrary([installed],view.games,'generic-desktop'),view.status);expect(fallback[0].catalogStatus).toEqual(view.status);
+ s.dispose();for(const name of ['library','account','save','receipt','v1-pointer'])expect(readFileSync(join(f.root,name),'utf8')).toBe(name);
 });

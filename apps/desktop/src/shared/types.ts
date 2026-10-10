@@ -1,3 +1,4 @@
+import type { CatalogV2 } from "@rig/catalog/catalog-format-v2";
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
@@ -463,10 +464,20 @@ export interface RecipeEntry {
 }
 
 export interface RecipeRecoveryEntry { recipeId: string; appliedAt: string; recoveryNeeded: boolean }
-export type ReadOnlyRecipe = Omit<RecipeEntry, 'qualification'>;
+type PublicRecipe = CatalogV2['games'][number]['recipes'][number];
+type PublicStep = PublicRecipe['steps'][number];
+export type ReadOnlyStep = Exclude<PublicStep, { kind: 'prefix-dependency' }> | (Omit<Extract<PublicStep, { kind: 'prefix-dependency' }>, 'depComponents'> & { depComponents: string[] });
+export interface ReadOnlyRecipe extends Pick<PublicRecipe, 'id' | 'title' | 'category' | 'riskClass' | 'problem' | 'appliesTo' | 'provenance' | 'verifiedOn' | 'downloads' | 'automaticApply'> {
+  introText: string; prerequisitesText: string; caveatsText: string; steps: ReadOnlyStep[];
+}
+export interface CatalogView { games: GameEntry[]; status: GameCatalogStatus }
 export interface GameCatalogStatus {
   mode: 'read-only';
-  source: 'signed-cache' | 'bundled-seed';
+  source: 'signed-cache' | 'bundled-seed' | 'unavailable';
+  automaticApply: false;
+  snapshotVerified: boolean;
+  freshnessReason: 'fresh' | 'clock-behind' | 'policy-future' | 'policy-expired' | 'first-use' | 'unavailable';
+  errorCode: string | null;
   version: number | null;
   issuedAt: number | null;
   expiresAt: number | null;
@@ -542,6 +553,7 @@ export interface StoreGameMetadata {
   checkedAt?: number;
 }
 export interface LibraryGame {
+  catalogStatus?: GameCatalogStatus;
   storeMetadata?: StoreGameMetadata;
   owned?: StoreOwnership;
   installed: InstalledGame;
@@ -551,6 +563,7 @@ export interface LibraryGame {
 
 /** Ownership never manufactures a local installation or a filesystem context. */
 export interface OwnedLibraryGame {
+  catalogStatus?: GameCatalogStatus;
   storeMetadata?: StoreGameMetadata;
   installed: null;
   owned: StoreOwnership;

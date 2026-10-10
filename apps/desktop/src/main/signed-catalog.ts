@@ -1,148 +1,186 @@
-import { createHash, createPublicKey } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
-import { CatalogCache } from '@rig/catalog/cache';
-import { canonical } from '@rig/catalog/catalog-format';
-import type { GameCatalogStatus, GameEntry, ReadOnlyRecipe } from '../shared/types';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
+import { CatalogCacheV3, CacheFailureV3, CacheStorageFailureV3, CacheTransportFailureV3, parseCacheTrustV3, type CacheTrustV3 } from '@rig/catalog/cache-v3';
+import type { CatalogReadV3 } from '@rig/catalog/cache-v3';
+import type { CatalogView, GameCatalogStatus, GameEntry, GameLibraryEntry, ReadOnlyRecipe } from '../shared/types';
 
-type Accepted = NonNullable<Awaited<ReturnType<CatalogCache['current']>>>;
-export interface CatalogConfig { origin: string; keys: Record<string, JsonWebKey> }
-/** Operator-only opt-in. No default endpoint/key and no renderer-controlled trust settings. */
-export function readCatalogConfig(path: string): CatalogConfig {
-  if (!isAbsolute(path) || statSync(path).size > 65536) throw new Error('Catalog configuration must be a small absolute-path JSON file.');
-  const value = JSON.parse(readFileSync(path, 'utf8'));
-  if (!value || Object.keys(value).sort().join(',') !== 'keys,origin' || typeof value.origin !== 'string') throw new Error('Invalid catalog configuration.');
-  const origin = new URL(value.origin);
-  if (origin.protocol !== 'https:' || origin.origin !== value.origin) throw new Error('Catalog configuration requires an HTTPS origin.');
-  if (!value.keys || Array.isArray(value.keys) || typeof value.keys !== 'object' || !Object.keys(value.keys).length || Object.keys(value.keys).length > 20) throw new Error('Catalog configuration requires trusted public keys.');
-  for (const [id, key] of Object.entries(value.keys) as [string, Record<string, unknown>][]) {
-    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id) || !key || Object.keys(key).some(k => !['kty', 'crv', 'x', 'ext', 'key_ops', 'alg'].includes(k))
-      || key.kty !== 'OKP' || key.crv !== 'Ed25519' || typeof key.x !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(key.x)
-      || (key.key_ops !== undefined && JSON.stringify(key.key_ops) !== '["verify"]')
-      || (key.alg !== undefined && key.alg !== 'EdDSA' && key.alg !== 'Ed25519') || (key.ext !== undefined && typeof key.ext !== 'boolean')) throw new Error('Catalog configuration contains an invalid public key.');
-    createPublicKey({ key, format: 'jwk' });
-  }
-  return value as CatalogConfig;
+/** Deliberate main-process configuration only. Never follows a final-component symlink. */
+export function readCatalogConfig(path: string): CacheTrustV3 {
+  if (!isAbsolute(path)) throw new Error('Invalid catalog configuration.');
+  const before = lstatSync(path);
+  if (!before.isFile() || before.isSymbolicLink()) throw new Error('Invalid catalog configuration.');
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size > 65536) throw new Error('Invalid catalog configuration.');
+    const bytes = Buffer.alloc(65537); let length = 0;
+    while (length < bytes.length) { const n = readSync(fd, bytes, length, bytes.length - length, null); if (!n) break; length += n; }
+    if (length > 65536) throw new Error('Invalid catalog configuration.');
+    return parseCacheTrustV3(bytes.subarray(0, length));
+  } finally { closeSync(fd); }
 }
-export function catalogDirectory(userData: string, config: CatalogConfig): string {
-  return join(userData, 'loadkit', 'public-catalog', createHash('sha256').update(canonical(config)).digest('hex'));
+function freeze<T>(value: T): T {
+  if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
+  return value;
 }
-function adapt(accepted: Accepted, status: GameCatalogStatus): GameEntry[] {
+function adapt(accepted: CatalogReadV3, status: GameCatalogStatus): GameEntry[] {
   return accepted.catalog.games.map(game => ({
-    // Existing guides/benchmarks join by slug. Preserve the signed UUID separately.
     id: game.slug, name: game.name, summary: game.summary, steamAppId: game.steamAppId,
     epicId: game.epicId, gogId: game.gogId, battleNetId: game.battleNetId, art: {}, recipes: [],
     readOnlyCatalog: { ...status, gameId: game.id, recipes: game.recipes.map(recipe => ({
       id: recipe.id, title: recipe.title, category: recipe.category, riskClass: recipe.riskClass,
       problem: recipe.problem, introText: recipe.intro, prerequisitesText: recipe.prerequisites,
-      caveatsText: recipe.caveats, appliesTo: recipe.appliesTo, provenance: recipe.provenance,
-      verifiedOn: recipe.verifiedOn,
+      caveatsText: recipe.caveats, appliesTo: [...recipe.appliesTo], provenance: recipe.provenance.map(v => ({ ...v })),
+      verifiedOn: recipe.verifiedOn.map(v => ({ ...v })), automaticApply: false,
+      downloads: recipe.downloads.map(v => ({ ...v, artifact: { ...v.artifact } })),
       steps: recipe.steps.map(step => step.kind === 'prefix-dependency'
-        ? { ...step, depComponents: step.depComponents.map(c => c.value) } : step),
-      // Qualification and automaticApply never become executable recipe authority.
+        ? { ...step, depComponents: step.depComponents.map(c => c.value) } : structuredClone(step)),
     } satisfies ReadOnlyRecipe)) },
   }));
 }
+export function attachCatalogStatus(rows: GameLibraryEntry[], status?: GameCatalogStatus): GameLibraryEntry[] {
+  return status ? rows.map(row => ({ ...row, catalogStatus: freeze(structuredClone(status)) })) : rows;
+}
 export interface SignedCatalogDeps {
-  cache: Pick<CatalogCache, 'current' | 'refresh'> | null;
+  cache: Pick<CatalogCacheV3, 'current' | 'refresh'> | null;
   readSeed: () => Promise<GameEntry[]>;
   onChanged?: () => void;
   now?: () => number;
   random?: () => number;
   configurationError?: string;
 }
-/** Reads are local. A single background task owns conditional network refresh/retry. */
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+type Batch = ReturnType<typeof deferred<Readonly<CatalogView>>>;
+/** One active cache call, one pending observation and one pending refresh; no accepted-object TTL. */
 export function createSignedCatalog(deps: SignedCatalogDeps) {
   const now = deps.now ?? Date.now;
-  let accepted: Accepted | null = null;
-  let seed: GameEntry[] = [];
-  let initialized: Promise<void> | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: Promise<void> | undefined;
-  let abort: AbortController | undefined;
-  let disposed = false;
-  let failures = 0;
-  let checkedAt: number | null = null;
-  let nextRefreshAt: number | null = null;
-  let error: string | null = deps.configurationError ?? null;
-  const changed = () => { if (!disposed) deps.onChanged?.(); };
-  function status(): GameCatalogStatus {
-    const payload = accepted?.signed.payload;
-    return { mode: 'read-only', source: accepted ? 'signed-cache' : 'bundled-seed',
-      version: payload?.version ?? null, issuedAt: payload?.issuedAt ?? null, expiresAt: payload?.expiresAt ?? null,
-      policyFresh: !!payload && payload.expiresAt > now() && payload.issuedAt <= now() + 300000,
-      refreshing: !!pending, lastCheckedAt: checkedAt, nextRefreshAt, error };
+  let readBatch: Batch | undefined, refreshBatch: Batch | undefined, active: Batch | undefined;
+  let running = false, disposed = false, started = false, refreshing = false;
+  let lastKind: 'read' | 'refresh' = 'refresh';
+  let abort: AbortController | undefined, startPromise: Promise<void> | undefined;
+  let networkTimer: ReturnType<typeof setTimeout> | undefined, localTimer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0, checkedAt: number | null = null, nextRefreshAt: number | null = null;
+  let networkError: string | null = null, fingerprint = '';
+  const disposedError = new Error('Catalog service disposed.');
+  const random = () => Math.max(0, Math.min(1, (deps.random ?? Math.random)()));
+  function baseStatus(): GameCatalogStatus {
+    return { mode: 'read-only', automaticApply: false, snapshotVerified: false, source: 'unavailable', version: null,
+      issuedAt: null, expiresAt: null, policyFresh: false, freshnessReason: 'unavailable', refreshing,
+      lastCheckedAt: checkedAt, nextRefreshAt, error: null, errorCode: null };
   }
-  async function initialize() {
-    if (!initialized) initialized = (async () => {
-      try { seed = await deps.readSeed(); }
-      catch { error ??= 'The bundled game catalog could not be read.'; }
-      if (deps.cache) {
-        try { accepted = await deps.cache.current(); }
-        catch { error = 'The saved catalog could not be verified. It has been retained for recovery; refresh cannot reset it.'; }
-      }
-    })();
-    await initialized;
+  function unavailable(cause: unknown): CatalogView {
+    const code = deps.configurationError ? 'configuration' : cause instanceof CacheFailureV3 ? cause.code
+      : cause instanceof CacheStorageFailureV3 ? cause.reason : cause instanceof CacheTransportFailureV3 ? cause.reason : 'unavailable';
+    return { games: [], status: { ...baseStatus(), errorCode: code,
+      error: deps.configurationError ?? 'Catalog guidance is unavailable. Saved state has been retained for recovery.' } };
   }
-  function schedule(delay: number) {
+  function publish(view: CatalogView) {
+    const key = createHash('sha256').update(JSON.stringify([
+      view.status.source, view.status.version, view.status.policyFresh, view.status.freshnessReason,
+      view.status.errorCode, view.status.refreshing,
+      view.games.map(g => [g.id, g.readOnlyCatalog]),
+    ], (key, value) => ['lastCheckedAt', 'nextRefreshAt'].includes(key) ? undefined : value)).digest('hex');
+    if (key !== fingerprint && !disposed) { fingerprint = key; deps.onChanged?.(); }
+  }
+  function scheduleNetwork(delay: number) {
     if (disposed || !deps.cache) return;
-    if (timer) clearTimeout(timer);
-    nextRefreshAt = now() + delay;
-    timer = setTimeout(() => { timer = undefined; nextRefreshAt = null; void refresh(); }, delay);
-    timer.unref?.();
+    clearTimeout(networkTimer); nextRefreshAt = now() + delay;
+    networkTimer = setTimeout(() => { networkTimer = undefined; nextRefreshAt = null; void refresh().catch(() => {}); }, delay);
+    networkTimer.unref?.();
   }
-  function refresh(): Promise<void> {
-    if (pending) return pending;
-    if (disposed || !deps.cache) return Promise.resolve();
-    if (timer) clearTimeout(timer);
-    timer = undefined; nextRefreshAt = null;
-    abort = new AbortController();
-    const signal = abort.signal;
-    pending = (async () => {
-      await initialize();
-      if (disposed) return;
-      try {
-        const next = await deps.cache!.refresh(signal);
-        if (disposed) return;
-        accepted = next; checkedAt = now(); failures = 0; error = null;
-      } catch {
-        if (disposed) return;
-        failures++;
-        error = 'Catalog refresh unavailable. Showing saved browsing information; no changes can be applied.';
+  function scheduleLocal(status: GameCatalogStatus) {
+    if (!started || disposed || !deps.cache) return;
+    clearTimeout(localTimer);
+    const delay = status.policyFresh && status.expiresAt !== null ? Math.max(1000, Math.min(300000, status.expiresAt - now() + 1)) : 300000;
+    localTimer = setTimeout(() => { localTimer = undefined; void read().catch(() => {}); }, delay); localTimer.unref?.();
+  }
+  async function observe(signal: AbortSignal): Promise<CatalogView> {
+    try {
+      if (!deps.cache) return unavailable(new Error('configuration'));
+      const accepted = await deps.cache.current(signal); signal.throwIfAborted();
+      if (accepted) {
+        const policy = accepted.manifest.policy.payload;
+        const clock = now();
+        const reason = clock < policy.issuedAt - 300000 ? 'clock-behind' : clock >= policy.expiresAt ? 'policy-expired' : accepted.freshnessReason;
+        const status: GameCatalogStatus = { ...baseStatus(), source: 'signed-cache', snapshotVerified: true,
+          version: accepted.manifest.approval.payload.version, issuedAt: policy.issuedAt, expiresAt: policy.expiresAt,
+          policyFresh: accepted.policyFresh && reason === 'fresh', freshnessReason: reason,
+          error: networkError, errorCode: networkError ? 'network' : null };
+        return { games: adapt(accepted, status), status };
       }
-    })().finally(() => {
-      pending = undefined; abort = undefined;
-      if (!disposed) {
-        const base = failures ? Math.min(30_000 * 2 ** Math.min(failures - 1, 5), 15 * 60_000) : 30 * 60_000;
-        schedule(base + Math.floor(base * 0.2 * (deps.random ?? Math.random)()));
-        changed();
+      const seed = await deps.readSeed(); signal.throwIfAborted();
+      const status: GameCatalogStatus = { ...baseStatus(), source: 'bundled-seed', freshnessReason: 'first-use', error: networkError, errorCode: networkError ? 'network' : null };
+      return { status, games: seed.map(game => ({ id: game.id, name: game.name, art: structuredClone(game.art),
+        summary: game.summary, steamAppId: game.steamAppId, epicId: game.epicId, gogId: game.gogId, battleNetId: game.battleNetId,
+        recipes: [], readOnlyCatalog: { ...status, gameId: null, recipes: [] } })) };
+    } catch (cause) { if (signal.aborted) throw signal.reason; return unavailable(cause); }
+  }
+  async function pump() {
+    if (running || disposed) return;
+    running = true;
+    try {
+      while (!disposed && (readBatch || refreshBatch)) {
+        const kind = refreshBatch && (!readBatch || lastKind === 'read') ? 'refresh' : 'read';
+        const batch = kind === 'read' ? readBatch! : refreshBatch!;
+        if (kind === 'read') readBatch = undefined;
+        // A running refresh keeps its single-flight promise until its post-refresh observation.
+        active = batch; abort = new AbortController(); const signal = abort.signal; lastKind = kind;
+        if (kind === 'refresh') {
+          refreshing = true; clearTimeout(networkTimer); networkTimer = undefined; nextRefreshAt = null;
+          if (!disposed) deps.onChanged?.();
+          try { await deps.cache!.refresh(signal); signal.throwIfAborted(); failures = 0; networkError = null; }
+          catch { if (!disposed) { failures++; networkError = 'Catalog refresh unavailable. Saved guidance may be out of date.'; } }
+          if (disposed) break;
+          checkedAt = now(); refreshing = false;
+          const delay = failures ? Math.min(30000 * 2 ** Math.min(failures - 1, 5), 900000) : 1800000;
+          scheduleNetwork(delay + Math.floor(delay * 0.2 * random()));
+          // Finish through a NEW current() operation; never expose refresh's return value.
+          refreshBatch = undefined;
+          const post = readBatch ??= deferred<Readonly<CatalogView>>();
+          post.promise.then(batch.resolve, batch.reject);
+        } else {
+          try {
+            const view = freeze(await observe(signal)); signal.throwIfAborted();
+            scheduleLocal(view.status); publish(view); batch.resolve(view);
+          } catch (cause) { batch.reject(cause); }
+        }
+        active = undefined; abort = undefined;
       }
-    });
-    changed();
-    return pending;
+    } finally { active = undefined; abort = undefined; running = false; }
+  }
+  function read(): Promise<Readonly<CatalogView>> {
+    if (disposed) return Promise.reject(disposedError);
+    const batch = readBatch ??= deferred<Readonly<CatalogView>>();
+    // Same-turn requests coalesce before their observation starts.
+    queueMicrotask(() => { void pump(); }); return batch.promise;
+  }
+  function refresh(): Promise<Readonly<CatalogView>> {
+    if (disposed) return Promise.reject(disposedError);
+    if (!deps.cache) return read();
+    const batch = refreshBatch ??= deferred<Readonly<CatalogView>>();
+    queueMicrotask(() => { void pump(); }); return batch.promise;
   }
   return {
-    async start() { await initialize(); if (!disposed && !pending && !timer) schedule(Math.floor(3000 * (deps.random ?? Math.random)())); },
-    async read() {
-      await initialize();
-      const state = status();
-      return accepted ? adapt(accepted, state) : seed.map(game => ({
-        id: game.id, name: game.name, summary: game.summary, steamAppId: game.steamAppId, epicId: game.epicId,
-        gogId: game.gogId, battleNetId: game.battleNetId, art: game.art, recipes: [],
-        readOnlyCatalog: { ...state, gameId: null, recipes: [] },
-      }));
+    start(): Promise<void> {
+      return startPromise ??= (async () => { started = true; await read(); if (!disposed && !refreshBatch && !networkTimer) scheduleNetwork(Math.floor(3000 * random())); })();
     },
-    status,
+    read,
+    async status(): Promise<Readonly<GameCatalogStatus>> { return (await read()).status; },
     refresh,
-    dispose() { disposed = true; if (timer) clearTimeout(timer); timer = undefined; nextRefreshAt = null; abort?.abort(); },
+    dispose() {
+      if (disposed) return; disposed = true;
+      clearTimeout(networkTimer); clearTimeout(localTimer); networkTimer = localTimer = undefined;
+      abort?.abort(disposedError); active?.reject(disposedError); readBatch?.reject(disposedError); refreshBatch?.reject(disposedError);
+      readBatch = refreshBatch = undefined;
+    },
   };
 }
 export function configuredCatalog(userData: string, configPath: string, readSeed: SignedCatalogDeps['readSeed'], onChanged: () => void) {
-  try {
-    const config = readCatalogConfig(configPath);
-    return createSignedCatalog({ cache: new CatalogCache({ ...config, directory: catalogDirectory(userData, config) }), readSeed, onChanged });
-  } catch {
-    // Do not expose paths or key material, and never silently fall back to legacy HTTP.
-    return createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' });
-  }
+  try { return createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust: readCatalogConfig(configPath) }), readSeed, onChanged }); }
+  catch { return createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' }); }
 }
