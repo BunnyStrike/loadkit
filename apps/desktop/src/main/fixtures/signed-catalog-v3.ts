@@ -1,6 +1,6 @@
 // Synthetic protocol3 envelopes and substantive SQLite2 catalog fixtures.
 // Native Node crypto and this independent ASCII serializer avoid testing a signer
-// against itself. No production keys, source content, network or filesystem writes.
+// against itself. No production keys, source content or network; filesystem roots are synthetic.
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import type { ManifestV3, ReleaseApprovalPayloadV3, ReleaseApprovalV3, LivePolicyPayloadV3 } from "@rig/catalog/protocol-v3";
 import type { CacheTrustV3 } from "@rig/catalog/cache-v3";
