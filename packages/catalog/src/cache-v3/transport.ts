@@ -12,6 +12,7 @@ function failure(reason: CacheTransportFailureV3["reason"]): CacheTransportFailu
   return new CacheTransportFailureV3(reason, "Catalog transport unavailable");
 }
 export async function fetchCatalogV3(options: RequestOptions): Promise<{ status: 200 | 304; bytes: Uint8Array | null; etag: string | null }> {
+  if (!Number.isSafeInteger(options.limit) || options.limit < 0 || options.limit > 32 * 1024 * 1024) throw failure("protocol");
   const timeout = new AbortController(), started = performance.now();
   const signal = options.signal ? AbortSignal.any([options.signal, timeout.signal]) : timeout.signal;
   const timer = setTimeout(() => timeout.abort(failure("timeout")), options.timeoutMs);
@@ -50,10 +51,22 @@ export async function fetchCatalogV3(options: RequestOptions): Promise<{ status:
     for (;;) {
       const { done, value } = await wait(reader.read()); if (done) break;
       if (!(value instanceof Uint8Array) || value.byteLength > options.limit - total) throw failure("size");
-      total += value.byteLength; chunks.push(new Uint8Array(value));
+      // Retained allocation is bounded by bytes, not adversarial chunk count.
+      // Empty chunks consume no storage; deadlines still run through wait().
+      let copied = 0;
+      while (copied < value.byteLength) {
+        const position = total % 65536;
+        if (position === 0) chunks.push(new Uint8Array(Math.min(65536, options.limit - total)));
+        const block = chunks[chunks.length - 1];
+        const count = Math.min(block.length - position, value.byteLength - copied);
+        block.set(value.subarray(copied, copied + count), position);
+        total += count; copied += count;
+      }
     }
     if ((claimed !== undefined && claimed !== total) || (options.exactSize !== undefined && options.exactSize !== total)) throw failure("protocol");
-    const bytes = new Uint8Array(total); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    const bytes = new Uint8Array(total); let offset = 0; for (const chunk of chunks) {
+      const count = Math.min(chunk.length, total - offset); bytes.set(chunk.subarray(0, count), offset); offset += count;
+    }
     check(); return { status: 200, bytes, etag: response.headers.get("etag") };
   } catch (error) {
     if (signal.aborted) throw signal.reason;
