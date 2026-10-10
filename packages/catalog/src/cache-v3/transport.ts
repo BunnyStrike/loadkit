@@ -40,7 +40,12 @@ export async function fetchCatalogV3(options: RequestOptions): Promise<{ status:
     const init = { method: "GET", redirect: "error", credentials: "omit", cache: "no-store", signal,
       headers: { Accept: options.exactSize === undefined ? "application/json" : "application/octet-stream", "Accept-Encoding": "identity", ...(options.etag ? { "If-None-Match": options.etag } : {}) } } as const;
     const pending = options.request(options.url, init);
-    void pending.then(late => { if (signal.aborted) void late.body?.cancel().catch(() => undefined); }, () => undefined);
+    void pending.then(late => {
+      // Own fulfilled headers before wait() can reject at its clock check.
+      // If completion was already canceled, finally has run: dispose here too.
+      response = late;
+      if (signal.aborted) void late.body?.cancel().catch(() => undefined);
+    }, () => undefined);
     response = await wait(pending);
     if (response.redirected || response.url !== options.url) throw failure("protocol");
     if (response.status !== 200 && response.status !== 304) throw failure("http");
