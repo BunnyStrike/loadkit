@@ -13,7 +13,8 @@
     "./sqlite-format-v2": "./src/sqlite-format-v2.ts",
     "./protocol-v3": "./src/protocol-v3.ts",
     "./approval-request-v3": "./src/approval-request-v3.ts",
-    "./local-approval": "./src/local-approval/index.ts"
+    "./local-approval": "./src/local-approval/index.ts",
+    "./cache-v3": "./src/cache-v3.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

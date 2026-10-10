@@ -39,8 +39,11 @@ function storageError(error: unknown): never {
     : ["EIO", "EACCES", "EPERM", "EMFILE", "ENFILE", "EROFS"].includes(native?.code ?? "") || sqlite === 10 || sqlite === 14 ? "io" : "state";
   throw new CacheStorageFailureV3(reason, "Catalog storage operation unavailable", { cause: error });
 }
-async function storageBoundary<T>(work: () => Promise<T>): Promise<T> {
-  try { return await work(); } catch (error) { return storageError(error); }
+async function storageBoundary<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  try { return await work(); } catch (error) {
+    if (signal?.aborted && error === signal.reason) throw error;
+    return storageError(error);
+  }
 }
 /** Cleanup cannot replace the operation's original failure or imply COMMIT did not happen. */
 async function usingDatabase<T>(db: DB, work: () => Promise<T>): Promise<T> {
@@ -171,9 +174,10 @@ export class CatalogStateStoreV3 {
     if (!sameFile(identity, this.files.file(loc.dbPath, STATE_DB_MAX)) || !Buffer.from(this.files.read(loc.markerPath, MARKER_MAX)).equals(marker)) throw unavailable("Catalog storage identity changed");
     try { this.files.file(loc.dbPath + "-journal", STATE_JOURNAL_MAX); } catch (error) { if (!isMissing(error)) throw error; }
   }
-  async commit(candidateInput: unknown, input: Uint8Array): Promise<EvaluatedCacheStateV3> {
+  async commit(candidateInput: unknown, input: Uint8Array, signal?: AbortSignal): Promise<EvaluatedCacheStateV3> {
+    signal?.throwIfAborted();
     const started = performance.now();
-    const deadline = () => { if (performance.now() - started > 120_000) throw new CacheStorageFailureV3("io", "Catalog operation exceeded cooperative time budget"); };
+    const deadline = () => { signal?.throwIfAborted(); if (performance.now() - started > 120_000) throw new CacheStorageFailureV3("io", "Catalog operation exceeded cooperative time budget"); };
     const candidate = typeof candidateInput === "string" || candidateInput instanceof Uint8Array ? parseManifestV3(candidateInput)
       : parseManifestV3(canonicalBytesV3(manifestV3Schema, candidateInput, 2 * 1024 * 1024));
     if (!(input instanceof Uint8Array) || input.byteLength > SNAPSHOT_MAX) throw new CacheStorageFailureV3("capacity", "Snapshot input exceeds limit");
@@ -185,9 +189,9 @@ export class CatalogStateStoreV3 {
     if (!checked || checked.schemaVersion !== 2 || checked.version !== approval.version || checked.catalogSha256 !== approval.catalogSha256 || checked.snapshotSha256 !== approval.snapshot.sha256 || checked.size !== approval.snapshot.size)
       throw new CacheStorageFailureV3("snapshot", "Full snapshot validator binding differs");
     return storageBoundary(async () => {
-      const loc = await this.location(); const { db, identity, marker } = this.open(loc);
+      const loc = await this.location(); deadline(); const { db, identity, marker } = this.open(loc);
       return usingDatabase(db, async () => {
-        db.exec("BEGIN IMMEDIATE");
+        deadline(); db.exec("BEGIN IMMEDIATE");
         const current = await this.load(db, marker); deadline();
         const proposal = await proposeCacheTransitionV3(current.evaluated.state, candidate, this.trust, this.clock()); deadline();
         const name = storeOwnedSnapshotV3(this.files, loc.namespace, current.name, proposal.manifest, bytes); deadline();
@@ -201,9 +205,9 @@ export class CatalogStateStoreV3 {
         if (!Number.isSafeInteger(finalNow) || finalNow < 0 || Object.is(finalNow, -0) ||
             result.state.derived.maximumIssuedAt - finalNow > 300_000 || candidate.policy.payload.issuedAt - finalNow > 300_000 || finalNow >= candidate.policy.payload.expiresAt)
           throw new CacheStorageFailureV3("io", "Candidate clock or freshness changed before commit");
-        db.exec("COMMIT"); this.checkIdentity(loc, identity, marker); return result;
+        deadline(); db.exec("COMMIT"); this.checkIdentity(loc, identity, marker); return result;
       });
-    });
+    }, signal);
   }
 
 }
