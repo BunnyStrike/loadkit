@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame } from '@shared/types';
 import { Games } from './Games';
@@ -497,4 +497,39 @@ it('combines native platform and store filters without treating unknown games as
   expect(screen.getByRole('presentation')).toHaveAttribute('src', 'https://images-2.gog-statics.com/test.jpg');
   fireEvent.click(screen.getByRole('button', { name: 'Unknown platform' }));
   expect(screen.getByText('Unverified game')).toBeInTheDocument();
+});
+
+it('latest library failure preserves identities but clears signed guidance before opening a retained card',async()=>{
+ const row={...libraryGame('Retained',0),catalogStatus:{mode:'read-only' as const,source:'signed-cache' as const,version:1,issuedAt:0,expiresAt:1,policyFresh:false,refreshing:false,lastCheckedAt:null,nextRefreshAt:null,error:null,errorCode:null,automaticApply:false as const,snapshotVerified:true,freshnessReason:'policy-expired' as const}};
+ window.loadkit.getGameLibrary=vi.fn().mockResolvedValueOnce([row]).mockRejectedValue(Error('failed'));const open=vi.fn();
+ render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={open} onLaunch={async()=>({ok:true})} onBack={vi.fn()}/>);
+ await screen.findByText('Retained');fireEvent.click(screen.getByRole('button',{name:'Refresh'}));await screen.findByRole('alert');fireEvent.click(screen.getByText('Retained').closest('button')!);
+ expect(open.mock.calls[0][0]).toMatchObject({catalogStatus:{source:'unavailable'},installed:{name:'Retained'},applicableRecipes:[]});
+});
+it('metadata continuation failure clears signed rows and stops automatic retries',async()=>{
+ vi.useFakeTimers();
+ try {
+ const row={...libraryGame('Metadata pending',0),storeMetadata:{loading:true},catalogStatus:{mode:'read-only' as const,source:'signed-cache' as const,version:1,issuedAt:0,expiresAt:1,policyFresh:false,refreshing:false,lastCheckedAt:null,nextRefreshAt:null,error:null,errorCode:null,automaticApply:false as const,snapshotVerified:true,freshnessReason:'policy-expired' as const}};
+ window.loadkit.getGameLibrary=vi.fn().mockResolvedValueOnce([row]).mockRejectedValue(Error('metadata failed'));const open=vi.fn();
+ render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={open} onLaunch={async()=>({ok:true})} onBack={vi.fn()}/>);
+ await act(async()=>{await vi.advanceTimersByTimeAsync(0);});await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+ expect(screen.getByRole('alert')).toBeTruthy();fireEvent.click(screen.getByText('Metadata pending').closest('button')!);
+ expect(open.mock.calls[0][0].catalogStatus.source).toBe('unavailable');await act(async()=>{await vi.advanceTimersByTimeAsync(9000);});expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(2);
+ } finally {vi.useRealTimers();}
+});
+it.each(['older failure','older success'] as const)('metadata continuation %s cannot overwrite a newer manual refresh',async older=>{
+ vi.useFakeTimers();
+ try {
+ const row={...libraryGame('Ordered',0),storeMetadata:{loading:true},catalogStatus:{mode:'read-only' as const,source:'signed-cache' as const,version:1,issuedAt:0,expiresAt:1,policyFresh:false,refreshing:false,lastCheckedAt:null,nextRefreshAt:null,error:null,errorCode:null,automaticApply:false as const,snapshotVerified:true,freshnessReason:'policy-expired' as const}};
+ let resolve!:(rows:typeof row[])=>void,reject!:(error:Error)=>void;const olderRead=new Promise<typeof row[]>((a,b)=>{resolve=a;reject=b;});
+ const next={...row,storeMetadata:{loading:false},catalogStatus:{...row.catalogStatus,version:2}};
+ window.loadkit.getGameLibrary=vi.fn().mockResolvedValueOnce([row]).mockReturnValueOnce(olderRead);
+ if(older==='older failure')vi.mocked(window.loadkit.getGameLibrary).mockResolvedValueOnce([next]);else vi.mocked(window.loadkit.getGameLibrary).mockRejectedValueOnce(Error('latest failed'));
+ const open=vi.fn();render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={open} onLaunch={async()=>({ok:true})} onBack={vi.fn()}/>);
+ await act(async()=>{await vi.advanceTimersByTimeAsync(0);});await act(async()=>{await vi.advanceTimersByTimeAsync(3000);});
+ await act(async()=>fireEvent.click(screen.getByRole('button',{name:'Refresh'})));
+ await act(async()=>{if(older==='older failure')reject(Error('old failed'));else resolve([row]);});
+ fireEvent.click(screen.getByText('Ordered').closest('button')!);
+ expect(open.mock.calls[0][0].catalogStatus).toMatchObject(older==='older failure'?{source:'signed-cache',version:2}:{source:'unavailable',version:null});
+ }finally{vi.useRealTimers();}
 });

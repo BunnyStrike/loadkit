@@ -59,7 +59,7 @@ type Batch = ReturnType<typeof deferred<Readonly<CatalogView>>>;
 /** One active cache call, one pending observation and one pending refresh; no accepted-object TTL. */
 export function createSignedCatalog(deps: SignedCatalogDeps) {
   const now = deps.now ?? Date.now;
-  let readBatch: Batch | undefined, refreshBatch: Batch | undefined, active: Batch | undefined;
+  let readBatch: Batch | undefined, refreshBatch: Batch | undefined, refreshFlight: Batch | undefined, active: Batch | undefined;
   let running = false, disposed = false, started = false, refreshing = false;
   let lastKind: 'read' | 'refresh' = 'refresh';
   let abort: AbortController | undefined, startPromise: Promise<void> | undefined;
@@ -67,6 +67,7 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
   let failures = 0, checkedAt: number | null = null, nextRefreshAt: number | null = null;
   let networkError: string | null = null, fingerprint = '';
   const disposedError = new Error('Catalog service disposed.');
+  const changed = () => { if (!disposed) { try { deps.onChanged?.(); } catch { console.warn('[loadkit] Catalog change notification could not be delivered.'); } } };
   const random = () => Math.max(0, Math.min(1, (deps.random ?? Math.random)()));
   function baseStatus(): GameCatalogStatus {
     return { mode: 'read-only', automaticApply: false, snapshotVerified: false, source: 'unavailable', version: null,
@@ -81,11 +82,11 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
   }
   function publish(view: CatalogView) {
     const key = createHash('sha256').update(JSON.stringify([
-      view.status.source, view.status.version, view.status.policyFresh, view.status.freshnessReason,
+      view.status.source, view.status.version, view.status.issuedAt, view.status.expiresAt, view.status.policyFresh, view.status.freshnessReason,
       view.status.errorCode, view.status.refreshing,
       view.games.map(g => [g.id, g.readOnlyCatalog]),
     ], (key, value) => ['lastCheckedAt', 'nextRefreshAt'].includes(key) ? undefined : value)).digest('hex');
-    if (key !== fingerprint && !disposed) { fingerprint = key; deps.onChanged?.(); }
+    if (key !== fingerprint && !disposed) { fingerprint = key; changed(); }
   }
   function scheduleNetwork(delay: number) {
     if (disposed || !deps.cache) return;
@@ -132,7 +133,7 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
         active = batch; abort = new AbortController(); const signal = abort.signal; lastKind = kind;
         if (kind === 'refresh') {
           refreshing = true; clearTimeout(networkTimer); networkTimer = undefined; nextRefreshAt = null;
-          if (!disposed) deps.onChanged?.();
+          changed();
           try { await deps.cache!.refresh(signal); signal.throwIfAborted(); failures = 0; networkError = null; }
           catch { if (!disposed) { failures++; networkError = 'Catalog refresh unavailable. Saved guidance may be out of date.'; } }
           if (disposed) break;
@@ -162,7 +163,10 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
   function refresh(): Promise<Readonly<CatalogView>> {
     if (disposed) return Promise.reject(disposedError);
     if (!deps.cache) return read();
-    const batch = refreshBatch ??= deferred<Readonly<CatalogView>>();
+    if (refreshFlight) return refreshFlight.promise;
+    const batch = refreshBatch = refreshFlight = deferred<Readonly<CatalogView>>();
+    const clear = () => { if (refreshFlight === batch) refreshFlight = undefined; };
+    batch.promise.then(clear, clear);
     queueMicrotask(() => { void pump(); }); return batch.promise;
   }
   return {

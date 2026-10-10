@@ -83,7 +83,7 @@ export async function desktopFixture(catalog = makeCatalog()) {
  let manifest=f.manifest(approval), clock=NOW, offline=false;
  const fetcher = (async (input: RequestInfo | URL) => {
  if(offline) throw new Error('offline'); const url=String(input);
- const response=url.endsWith('/manifest') ? new Response(fixtureCanonical(manifest),{headers:{etag:`"${fixtureDigest(manifest)}"`}}) : new Response(bytes);
+ const response=url.endsWith('/manifest') ? new Response(fixtureCanonical(manifest),{headers:{etag:`"${fixtureDigest(manifest)}"`}}) : new Response(Uint8Array.from(bytes).buffer);
  Object.defineProperty(response,'url',{value:url});return response;
  }) as typeof fetch;
  const cache=()=>new CatalogCacheV3({rootDirectory:root,trust:f.trust,fetch:fetcher,now:()=>clock});

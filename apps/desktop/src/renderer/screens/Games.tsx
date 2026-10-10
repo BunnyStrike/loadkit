@@ -1,3 +1,4 @@
+import { withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { GameCatalogNotice } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { worksOnAppleSilicon } from '../../shared/apple-silicon';
@@ -323,7 +324,7 @@ export function Games({
     const current = () => liveRef.current && id === requestId.current;
     Promise.resolve().then(() => window.loadkit.getGameLibrary())
       .then((g) => { if (current()) setGames(g); })
-      .catch(() => { if (current()) { setLoadError(true); setGames((previous) => previous ?? []); } })
+      .catch(() => { if (current()) { setLoadError(true); setGames((previous) => previous?.map(row => withoutCatalogGuidance(row)) ?? []); } })
       .finally(() => { if (current()) setRefreshing(false); });
   }, []);
 
@@ -338,16 +339,18 @@ export function Games({
   // Continue bounded public-metadata batches while this screen is open. Keep the
   // current cards usable and discard stale results after navigation or manual refresh.
   useEffect(() => {
-    if (refreshing || !games?.some(entry => entry.storeMetadata?.loading)) return;
+    if (refreshing || loadError || !games?.some(entry => entry.storeMetadata?.loading)) return;
     let active = true;
-    const id = requestId.current;
     const timer = setTimeout(() => {
+      const id = ++requestId.current;
       window.loadkit.getGameLibrary().then(next => {
         if (active && liveRef.current && id === requestId.current) setGames(next);
-      }).catch(() => { /* retain the visible library; Refresh can retry */ });
+      }).catch(() => {
+        if (active && liveRef.current && id === requestId.current) { setLoadError(true); setGames(previous => previous?.map(row => withoutCatalogGuidance(row)) ?? []); }
+      });
     }, 3000);
     return () => { active = false; clearTimeout(timer); };
-  }, [games, refreshing]);
+  }, [games, refreshing, loadError]);
 
   // Add-a-game flow state (Task 4): `addingExec` gates the inline AddGameRow — null means
   // closed. Kept separate from `addName` deliberately (rather than one `{exec,name} | null`

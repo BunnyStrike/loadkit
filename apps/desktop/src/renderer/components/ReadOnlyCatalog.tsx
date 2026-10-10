@@ -1,14 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameCatalogStatus, GameEntry, ReadOnlyRecipe } from '@shared/types';
-import { StepBody } from '../screens/RecipeView';
+import { ReadOnlyCatalogStep } from './ReadOnlyCatalogStep';
+import { unavailableCatalogStatus } from '../lib/unavailable-catalog';
 
 export function CatalogNotice({ status }: { status: GameCatalogStatus }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(timer); }, []);
-  const fresh = status.expiresAt !== null && status.issuedAt !== null && status.expiresAt > now && status.issuedAt <= now + 300000;
+  const freshness = useRef({ status, lost: false });
+  if (freshness.current.status !== status) freshness.current = { status, lost: false };
+  const inWindow = status.expiresAt !== null && status.issuedAt !== null && status.expiresAt > now && status.issuedAt <= now + 300000;
+  if (!inWindow || !status.policyFresh) freshness.current.lost = true;
+  const fresh = status.policyFresh && !freshness.current.lost;
   return <div role="status" className="my-3 rounded-sm2 border border-line p-3 text-[0.85em] text-muted">
-    <p>{status.source === 'signed-cache' ? `Saved signed catalog · Release ${status.version}` : 'Bundled game catalog · No verified download available'}.</p>
+    <p>{status.source === 'signed-cache' ? `Saved signed catalog · Release ${status.version}` : status.source === 'bundled-seed' ? 'Bundled game catalog · No verified download available' : status.errorCode === 'checking' ? 'Checking saved catalog' : 'Catalog guidance is unavailable'}.</p>
     <p>Read-only guidance. Loadkit cannot apply changes from this catalog.</p>
     {status.source === 'signed-cache' && <p>{fresh ? 'Catalog policy is current.' : 'Catalog policy is out of date. Guidance may have changed or been withdrawn; refresh before following it.'}</p>}
     {status.refreshing && <p>Checking for catalog updates…</p>}
@@ -18,11 +23,18 @@ export function CatalogNotice({ status }: { status: GameCatalogStatus }) {
 export function GameCatalogNotice() {
   const [status, setStatus] = useState<GameCatalogStatus | null>(null);
   useEffect(() => {
-    let active = true;
-    const read = () => { void window.loadkit.getGameCatalogStatus?.().then(value => { if (active) setStatus(value); }).catch(() => {}); };
-    read();
+    let active = true, revision = 0;
+    const read = () => {
+      const request = ++revision;
+      void Promise.resolve().then(() => {
+        if (!window.loadkit.getGameCatalogStatus) throw new Error('Status bridge unavailable');
+        return window.loadkit.getGameCatalogStatus();
+      }).then(value => { if (active && request === revision) setStatus(value); })
+        .catch(() => { if (active && request === revision) setStatus(unavailableCatalogStatus()); });
+    };
     const stop = window.loadkit.onGameCatalogChanged?.(read);
-    return () => { active = false; stop?.(); };
+    read();
+    return () => { active = false; revision++; stop?.(); };
   }, []);
   return status ? <CatalogNotice status={status} /> : null;
 }
@@ -41,17 +53,17 @@ function Guidance({ recipe }: { recipe: ReadOnlyRecipe }) {
       {recipe.introText && <p className="whitespace-pre-wrap">{recipe.introText}</p>}
       {recipe.prerequisitesText && <p className="whitespace-pre-wrap"><strong>Before you start: </strong>{recipe.prerequisitesText}</p>}
       {recipe.caveatsText && <p className="whitespace-pre-wrap"><strong>Limitations: </strong>{recipe.caveatsText}</p>}
-      <ol className="list-decimal space-y-3 pl-5">{recipe.steps.map((step, i) => <li key={i}><StepBody step={step} />{step.note && <p>{step.note}</p>}</li>)}</ol>
+      <ol className="list-decimal space-y-3 pl-5">{recipe.steps.map((step, i) => <li key={i}><ReadOnlyCatalogStep step={step} downloads={recipe.downloads} />{step.note && <p>{step.note}</p>}</li>)}</ol>
       {recipe.provenance.length > 0 && <ul>{recipe.provenance.map((source, i) => <li key={i}><span>{source.title ? `${source.title}: ` : ''}{source.url}</span> — {source.supports}</li>)}</ul>}
       {recipe.verifiedOn.map((row, i) => <p key={i} className="text-muted">{row.deviceClass} · {row.date}{row.versions ? ` · ${row.versions}` : ''}: {row.observed}</p>)}
     </div>}
   </li>;
 }
-export function ReadOnlyCatalogDetails({ catalog }: { catalog?: GameEntry['readOnlyCatalog'] }) {
-  if (!catalog) return null;
+export function ReadOnlyCatalogDetails({ catalog, status }: { catalog?: GameEntry['readOnlyCatalog']; status?: GameCatalogStatus }) {
+  if (!catalog) return status ? <CatalogNotice status={status} /> : null;
   return <section className="mt-5" aria-label="Read-only catalog guidance">
     <CatalogNotice status={catalog} />
     {catalog.recipes.length ? <ul className="space-y-3">{catalog.recipes.map(recipe => <Guidance key={recipe.id} recipe={recipe} />)}</ul>
-      : <p className="text-muted">No read-only guidance is available for this game in the saved catalog.</p>}
+      : catalog.source !== 'unavailable' ? <p className="text-muted">No read-only guidance is available for this game in the saved catalog.</p> : null}
   </section>;
 }

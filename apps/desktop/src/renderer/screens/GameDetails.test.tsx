@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { createStore, Provider } from 'jotai';
 import { nodelessFocusableKeys } from '../input/navTrace';
-import type { LibraryGame, RecipeEntry } from '@shared/types';
+import type { LibraryGame, RecipeEntry, ReadOnlyRecipe, GameCatalogStatus } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
 import { platformAtom } from '../input/inputMode';
@@ -12,6 +12,8 @@ import { platformAtom } from '../input/inputMode';
 // init() hasn't run.
 init({ debug: false, visualDebug: false });
 
+const signedStatus = (over: Partial<GameCatalogStatus> = {}): GameCatalogStatus => ({ mode:'read-only',source:'signed-cache',version:1,issuedAt:0,expiresAt:1,policyFresh:false,refreshing:false,lastCheckedAt:null,nextRefreshAt:null,error:null,errorCode:null,automaticApply:false,snapshotVerified:true,freshnessReason:'policy-expired',...over });
+const readonlyRecipe = (over: Partial<ReadOnlyRecipe> & {id:string}): ReadOnlyRecipe => ({ title:'Read-only guide',category:'fix',riskClass:'standard',problem:'',introText:'',prerequisitesText:'',caveatsText:'',appliesTo:[],provenance:[],verifiedOn:[],steps:[],downloads:[],automaticApply:false,...over });
 const recipe = (over: Partial<RecipeEntry> & { id: string }): RecipeEntry => ({
   title: `Recipe ${over.id}`,
   category: 'fix',
@@ -484,13 +486,14 @@ it('shows recovery history with no Play or retry action', async () => {
 
 it('shows read-only signed guidance with full instructions, plain sources and no apply callback', async () => {
   const entry = game([]);
-  entry.game!.readOnlyCatalog = { mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 3,
+  entry.game!.readOnlyCatalog = { ...signedStatus(), mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 3,
     issuedAt: Date.now(), expiresAt: Date.now() + 3600000, policyFresh: true, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null,
-    recipes: [recipe({ id: 'read-only', title: 'Read-only guide', introText: 'Review this first', prerequisitesText: 'Own this copy', caveatsText: 'No guarantee',
+    recipes: [readonlyRecipe({ id: 'read-only', title: 'Read-only guide', introText: 'Review this first', prerequisitesText: 'Own this copy', caveatsText: 'No guarantee',
       steps: [{ kind: 'manual', manualText: 'Open the in-game menu' }], provenance: [{ url: 'https://example.test/evidence', supports: 'Tested' }] })] };
   const open = vi.fn();
+  window.loadkit.getGameLibrary = vi.fn(async () => [entry]);
   render(<GameDetails entry={entry} onOpenRecipe={open} onBack={vi.fn()} />);
-  fireEvent.click(screen.getByRole('button', { name: 'Read-only guide · fix' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Read-only guide · fix' }));
   expect(screen.getByText('Open the in-game menu')).toBeTruthy();
   expect(screen.getByText('Own this copy')).toBeTruthy();
   expect(screen.getByText(/Loadkit cannot apply/)).toBeTruthy();
@@ -500,7 +503,8 @@ it('shows read-only signed guidance with full instructions, plain sources and no
 });
 
 it('keeps journal recovery reachable when the signed catalog has no matching game', async () => {
-  const entry = game([]); entry.game = null;
+  const entry = game([]); entry.game = null; entry.catalogStatus = signedStatus({source:'unavailable',snapshotVerified:false,error:'Catalog unavailable'});
+  window.loadkit.getGameLibrary = vi.fn(async () => [entry]);
   window.loadkit.listRecipeRecovery = vi.fn(async () => [{ recipeId: 'old-fix', appliedAt: '2026-10-08', recoveryNeeded: false }]);
   window.loadkit.revertRecipe = vi.fn(async () => ({ ok: true }));
   render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
@@ -512,12 +516,42 @@ it('keeps journal recovery reachable when the signed catalog has no matching gam
 
 it('updates an open game details page after background revocation instead of retaining its old guidance', async () => {
   const entry = game([]);
-  entry.game!.readOnlyCatalog = { mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null, recipes: [recipe({ id: 'withdrawn', title: 'Withdrawn guide' })] };
+  entry.game!.readOnlyCatalog = { ...signedStatus(), mode: 'read-only', source: 'signed-cache', gameId: 'uuid', version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null, recipes: [readonlyRecipe({ id: 'withdrawn', title: 'Withdrawn guide' })] };
   let notify = () => {};
   window.loadkit.onGameCatalogChanged = listener => { notify = listener; return () => {}; };
-  window.loadkit.getGameLibrary = vi.fn(async () => [{ ...entry, game: null }]);
+  window.loadkit.getGameLibrary = vi.fn().mockResolvedValueOnce([entry]).mockResolvedValue([{ ...entry, game: null, catalogStatus: signedStatus() }]);
   render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-  expect(screen.getByText('Withdrawn guide · fix')).toBeTruthy();
+  expect(await screen.findByText('Withdrawn guide · fix')).toBeTruthy();
   await act(async () => { notify(); });
   expect(screen.queryByText('Withdrawn guide · fix')).toBeNull();
+});
+
+it('withholds stale signed props on initial open after a missed withdrawal event',async()=>{
+ const entry=game([]);entry.game!.readOnlyCatalog={...signedStatus(),gameId:'uuid',recipes:[readonlyRecipe({id:'old',title:'Missed withdrawal'})]};
+ let done!:(rows:LibraryGame[])=>void;window.loadkit.getGameLibrary=vi.fn(()=>new Promise<LibraryGame[]>(resolve=>{done=resolve;}));
+ render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()}/>);
+ expect(screen.queryByText('Missed withdrawal · fix')).toBeNull();expect(screen.getByText('Dead Space 2')).toBeTruthy();
+ expect(screen.getByText('Checking catalog guidance…')).toBeTruthy();await act(async()=>{});
+ await act(async()=>done([{...entry,game:null,catalogStatus:signedStatus()}]));expect(screen.queryByText('Missed withdrawal · fix')).toBeNull();
+ expect(window.loadkit.getGameLibrary).toHaveBeenCalledTimes(1);expect(screen.queryByText(/guidance is unavailable/)).toBeNull();
+});
+it.each(['installed','owned'] as const)('shows successful unavailable IPC for an unmatched %s game',async kind=>{
+ const entry=game([]);entry.game=null;entry.catalogStatus=signedStatus({source:'unavailable',snapshotVerified:false,version:null,error:'Catalog unavailable',errorCode:'snapshot'});
+ const row=kind==='owned'?{...entry,installed:null,owned:{appId:'47780',name:'Dead Space 2',store:'steam' as const}}:entry;
+ window.loadkit.getGameLibrary=vi.fn(async()=>[row]);render(<GameDetails entry={row} onOpenRecipe={vi.fn()} onBack={vi.fn()}/>);
+ expect(await screen.findByText('Catalog unavailable')).toBeTruthy();expect(screen.queryByText(/No curated content/)).toBeNull();expect(screen.queryByText(/Loadkit has no fixes/)).toBeNull();
+});
+it('latest rejection clears guidance and older success cannot resurrect it',async()=>{
+ const entry=game([]);entry.game!.readOnlyCatalog={...signedStatus(),gameId:'uuid',recipes:[readonlyRecipe({id:'old',title:'Old instructions'})]};
+ let done!:(rows:LibraryGame[])=>void;let notify!:()=>void;window.loadkit.getGameLibrary=vi.fn().mockImplementationOnce(()=>new Promise(r=>{done=r;})).mockRejectedValue(Error('failed'));
+ window.loadkit.onGameCatalogChanged=listener=>{notify=listener;return()=>{};};render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()}/>);
+ await act(async()=>{});await act(async()=>notify());expect(screen.getAllByText(/guidance is unavailable/).length).toBeGreaterThan(0);
+ await act(async()=>done([entry]));expect(screen.queryByText('Old instructions · fix')).toBeNull();
+});
+it('navigation and unmount invalidate the earlier initial catalog read',async()=>{
+ const old=game([]);old.catalogStatus=signedStatus();const next={...game([]),installed:{...old.installed,appId:'next',name:'Next game'},catalogStatus:signedStatus({version:2})};
+ let done!:(rows:LibraryGame[])=>void;window.loadkit.getGameLibrary=vi.fn().mockImplementationOnce(()=>new Promise(r=>{done=r;})).mockResolvedValue([next]);
+ const props={onOpenRecipe:vi.fn(),onBack:vi.fn()};const view=render(<GameDetails {...props} entry={old}/>);await act(async()=>{});
+ view.rerender(<GameDetails {...props} entry={next}/>);await act(async()=>{});await act(async()=>done([old]));
+ expect(screen.getByText('Next game')).toBeTruthy();expect(screen.queryByText('Dead Space 2')).toBeNull();view.unmount();
 });

@@ -69,7 +69,7 @@ it('single active call, next-read batching and refresh failure re-observation ar
 });
 it('post-refresh reads reflect committed data even if refresh rejects, with unchanged events bounded',async()=>{
  const f=await fixture();let accepted=await f.cache().refresh();let changed=0;let s:ReturnType<typeof createSignedCatalog>;
- const current=vi.fn(async()=>accepted);s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;void s.status();}}));
+ const current=vi.fn(async()=>accepted);s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;if(changed<8)void s.status();}}));
  await s.read();await tick();expect(changed).toBe(1);expect(current.mock.calls.length).toBeLessThanOrEqual(2);
  const view=await s.refresh();await tick();expect(view.games[0].readOnlyCatalog?.recipes).toEqual([]);expect(changed).toBeLessThanOrEqual(3);
 });
@@ -94,4 +94,15 @@ it('same observation status survives unmatched identities and fallback rows with
  expect(rows[0]).toMatchObject({game:null,catalogStatus:{source:'unavailable'},installed:{appId:'123'},applicableRecipes:[]});
  const fallback=attachCatalogStatus(joinLibrary([installed],view.games,'generic-desktop'),view.status);expect(fallback[0].catalogStatus).toEqual(view.status);
  s.dispose();for(const name of ['library','account','save','receipt','v1-pointer'])expect(readFileSync(join(f.root,name),'utf8')).toBe(name);
+});
+it('missing existing database remains unavailable and clock floor cannot be promoted',async()=>{
+ const f=await fixture();await f.cache().refresh();const s=track(createSignedCatalog({cache:f.cache(),readSeed:vi.fn().mockResolvedValue([]),now:f.now}));
+ f.setClock(NOW-600000);expect((await s.read()).status).toMatchObject({policyFresh:false,freshnessReason:'clock-behind'});
+ const directory=join(f.root,'loadkit','public-catalog-v3',readdirSync(join(f.root,'loadkit','public-catalog-v3'))[0]);rmSync(join(directory,'state.sqlite'));
+ expect((await s.read()).status.source).toBe('unavailable');expect((await s.refresh()).status.source).toBe('unavailable');
+});
+it('unavailable status covers owned stores and manual identities; valid empty is distinct',async()=>{
+ const f=await fixture(true);await f.cache().refresh();const s=track(createSignedCatalog({cache:f.cache(),readSeed:async()=>[],now:f.now}));const view=await s.read();
+ const identities=joinLibrary([{appId:'manual',name:'Manual',installDir:'/fixture',store:'manual'}],[], 'generic-desktop',[{appId:'steam',name:'Steam'}],[{appId:'gog',name:'GOG'}],[{appId:'epic',name:'Epic'}]);
+ const rows=attachCatalogStatus(identities,view.status);expect(rows).toHaveLength(4);expect(rows.every(r=>r.game===null&&r.catalogStatus?.source==='signed-cache'&&r.applicableRecipes.length===0)).toBe(true);
 });

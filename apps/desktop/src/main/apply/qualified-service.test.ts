@@ -109,7 +109,7 @@ it('refuses an automatic apply for a recipe that is not automatic or still needs
 it('refuses canonical read-only games even if executable recipes and renderer qualification are forged; journal recovery remains available', async () => {
   const { deps } = setup();
   const game = (await deps.games())[0];
-  const readOnlyCatalog = { mode: 'read-only' as const, source: 'signed-cache' as const, gameId: 'signed-id', recipes: [], version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null };
+  const readOnlyCatalog = { automaticApply: false as const, snapshotVerified: true, freshnessReason: 'policy-expired' as const, errorCode: null, mode: 'read-only' as const, source: 'signed-cache' as const, gameId: 'signed-id', recipes: [], version: 1, issuedAt: 0, expiresAt: 1, policyFresh: false, refreshing: false, lastCheckedAt: null, nextRefreshAt: null, error: null };
   const service = createQualifiedRecipeService({ ...deps, games: async () => [{ ...game, readOnlyCatalog }], hasRevertRecord: () => true });
   expect((await service.plan(request)).refused[0].reason).toContain('read-only');
   expect(await service.apply(request)).toMatchObject({ ok: false, reason: expect.stringContaining('read-only') });
