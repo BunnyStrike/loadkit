@@ -77,7 +77,7 @@ import { launchGame, launchManualGame } from './launch/game-launch';
 import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
-import { configuredCatalog } from './signed-catalog';
+import { configuredCatalog, attachCatalogStatus } from './signed-catalog';
 import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
@@ -1197,8 +1197,8 @@ else {
       : configuredCatalog(app.getPath('userData'), process.env.LOADKIT_CATALOG_CONFIG, readBundledGameMetadata, () => {
         for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
       });
-    const loadGames = () => signedCatalog ? signedCatalog.read() : loadLegacyGames();
-    if (signedCatalog) void signedCatalog.start();
+    const loadGames = async () => signedCatalog ? (await signedCatalog.read()).games : loadLegacyGames();
+    if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
     ipcMain.handle('loadkit:getGameCatalogStatus', () => signedCatalog?.status() ?? null);
     const { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync } = buildAuthAndLibrary();
@@ -1300,9 +1300,10 @@ else {
       const gogRevision = gogAccount.getEpoch();
       const epicRevision = epicAccount.getEpoch();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
-      const [games, session, owned, gogOwned, epicOwned] = await Promise.all([
-        loadGames(), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
+      const [catalogView, session, owned, gogOwned, epicOwned] = await Promise.all([
+        signedCatalog ? signedCatalog.read() : loadLegacyGames().then(games => ({ games, status: undefined })), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
       ]);
+      const games = catalogView.games;
       const { root, installed } = scanRecipeInstalls(session?.userId);
       const joined = joinLibrary(installed, games, deviceClass, owned.games, gogOwned.games, epicOwned.games).map(entry => {
         if (!entry.owned) return entry;
@@ -1318,8 +1319,9 @@ else {
       }) : joined;
       const enriched = await gameMetadata.enrich(result);
       // Scanning and artwork can finish after disconnect/account switching too.
-      return accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
+      const finalRows = accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
+      return attachCatalogStatus(finalRows, catalogView.status);
     });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
