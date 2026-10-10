@@ -5,9 +5,9 @@ import * as fs from "node:fs";
 import { z } from "zod";
 import { canonicalBytesV3, parseJsonV3, parseManifestV3, manifestV3Schema, type ManifestV3 } from "../protocol-v3";
 import { cacheStateV3Schema, CACHE_STATE_MAX_BYTES_V3 } from "./evidence";
-import { cacheIdentityV3, cacheIdentityV3Schema, cacheNamespaceV3, validateCacheTrustV3, type CacheTrustV3 } from "./trust";
+import { CacheFailureV3, cacheIdentityV3, cacheIdentityV3Schema, cacheNamespaceV3, validateCacheTrustV3, type CacheTrustV3 } from "./trust";
 import { createEmptyCacheStateV3, evaluateCacheStateV3, proposeCacheTransitionV3, type EvaluatedCacheStateV3 } from "./transition";
-import { CacheFilesV3, CacheStorageFailureV3, isMissing, localRoot, sameFile, unavailable } from "./files";
+import { CacheFilesV3, CacheStorageFailureV3, isMissing, localRoot, sameFile, unavailable, withStorageHandleV3 } from "./files";
 import { byteIdentityV3, readOwnedSnapshotV3, storeOwnedSnapshotV3, SNAPSHOT_MAX } from "./snapshots";
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
@@ -30,9 +30,31 @@ interface Options { rootDirectory: string; trust: CacheTrustV3; now: () => numbe
 interface Location { namespace: string; dbPath: string; markerPath: string; }
 function scalar(db: DB, pragma: string): unknown { return Object.values(db.prepare(`PRAGMA ${pragma}`).get()!)[0]; }
 function storageError(error: unknown): never {
-  if (error instanceof Error && (error as Error & { errcode?: number }).errcode === 5)
-    throw new CacheStorageFailureV3("busy", "Catalog state writer is busy");
-  throw error;
+  if (error instanceof CacheStorageFailureV3 || error instanceof CacheFailureV3) throw error;
+  if (error instanceof Error && error.name === "AbortError") throw error;
+  const native = error as { code?: string; errcode?: number } | null;
+  const sqlite = typeof native?.errcode === "number" ? native.errcode & 255 : undefined;
+  const reason = sqlite === 5 || sqlite === 6 ? "busy"
+    : native?.code === "ENOSPC" || native?.code === "EDQUOT" || sqlite === 13 ? "capacity"
+    : ["EIO", "EACCES", "EPERM", "EMFILE", "ENFILE", "EROFS"].includes(native?.code ?? "") || sqlite === 10 || sqlite === 14 ? "io" : "state";
+  throw new CacheStorageFailureV3(reason, "Catalog storage operation unavailable", { cause: error });
+}
+async function storageBoundary<T>(work: () => Promise<T>): Promise<T> {
+  try { return await work(); } catch (error) { return storageError(error); }
+}
+/** Cleanup cannot replace the operation's original failure or imply COMMIT did not happen. */
+async function usingDatabase<T>(db: DB, work: () => Promise<T>): Promise<T> {
+  let failed = false;
+  try { return await work(); }
+  catch (error) {
+    failed = true;
+    try { if (db.isTransaction) db.exec("ROLLBACK"); } catch { /* original failure wins; close follows */ }
+    throw error;
+  } finally {
+    try { db.close(); } catch (error) {
+      if (!failed) throw new CacheStorageFailureV3("io", "Catalog connection cleanup unavailable; outcome requires reread", { cause: error });
+    }
+  }
 }
 export class CatalogStateStoreV3 {
   private readonly trust: CacheTrustV3;
@@ -40,7 +62,8 @@ export class CatalogStateStoreV3 {
   private readonly clock: () => number;
   private readonly validator: ValidateSnapshotV3;
   constructor(options: Options) {
-    this.trust = validateCacheTrustV3(options.trust); this.files = new CacheFilesV3(localRoot(options.rootDirectory));
+    this.trust = validateCacheTrustV3(options.trust);
+    try { this.files = new CacheFilesV3(localRoot(options.rootDirectory)); } catch (error) { storageError(error); }
     if (typeof options.now !== "function" || typeof options.validateSnapshot !== "function") throw unavailable("Clock and full snapshot validator required");
     this.clock = options.now; this.validator = options.validateSnapshot;
   }
@@ -48,27 +71,30 @@ export class CatalogStateStoreV3 {
     const namespace = join(this.files.root, "loadkit", "public-catalog-v3", await cacheNamespaceV3(this.trust));
     return { namespace, dbPath: join(namespace, "state.sqlite"), markerPath: join(namespace, "created.json") };
   }
-  async initialize(): Promise<void> {
+  async initialize(): Promise<void> { return storageBoundary(() => this.initializeStorage()); }
+  private async initializeStorage(): Promise<void> {
     const loc = await this.location();
     this.files.ensureParent(join(this.files.root, "loadkit")); this.files.ensureParent(join(this.files.root, "loadkit", "public-catalog-v3"));
     try { this.files.createDirectory(loc.namespace); }
     catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
       try { await this.readState(); return; }
-      catch { throw new CacheStorageFailureV3("initialization", "Existing catalog namespace requires recovery or initialization is still in progress"); }
+      catch (error) {
+        if (!(error instanceof CacheStorageFailureV3) || error.reason !== "state") throw error;
+        throw new CacheStorageFailureV3("initialization", "Existing catalog namespace requires recovery or initialization is still in progress", { cause: error });
+      }
     }
     const marker = canonicalBytesV3(markerSchema, { format: 1, creationId: randomUUID(), identity: cacheIdentityV3(this.trust), legacyPredecessor: this.trust.legacyPredecessor }, MARKER_MAX);
     this.files.writeExclusive(loc.markerPath, marker); this.files.syncDirectory(loc.namespace);
     this.files.createDirectory(join(loc.namespace, "snapshots")); this.files.writeExclusive(loc.dbPath, new Uint8Array());
     const db = new DatabaseSync(loc.dbPath);
-    try {
+    await usingDatabase(db, async () => {
       this.configure(db); db.exec("PRAGMA encoding='UTF-8'; PRAGMA page_size=4096; PRAGMA auto_vacuum=NONE; PRAGMA journal_mode=DELETE;");
       db.exec("BEGIN IMMEDIATE"); db.exec(`PRAGMA application_id=${APP_ID}; PRAGMA user_version=1; ${STATE_SCHEMA_V3}`);
       db.prepare("INSERT INTO cache_state VALUES(1,?,?,NULL)").run(marker, canonicalBytesV3(cacheStateV3Schema, createEmptyCacheStateV3(this.trust), CACHE_STATE_MAX_BYTES_V3));
       db.exec("COMMIT");
-    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); throw error; }
-    finally { db.close(); }
-    const fd = fs.openSync(loc.dbPath, "r+"); try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    });
+    const fd = fs.openSync(loc.dbPath, "r+"); withStorageHandleV3(() => fs.fsyncSync(fd), () => fs.closeSync(fd));
     this.files.syncDirectory(loc.namespace);
   }
   private configure(db: DB): void {
@@ -84,11 +110,11 @@ export class CatalogStateStoreV3 {
     const marker = this.files.read(loc.markerPath, MARKER_MAX), identity = this.files.file(loc.dbPath, STATE_DB_MAX);
     if (identity.size < 512) throw unavailable("Missing or incomplete catalog database");
     const fd = fs.openSync(loc.dbPath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    try {
+    withStorageHandleV3(() => {
       if (!sameFile(identity, fs.fstatSync(fd))) throw unavailable("Catalog database identity changed");
       const header = Buffer.alloc(100); if (fs.readSync(fd, header, 0, 100, 0) !== 100 || header.subarray(0, 16).toString() !== "SQLite format 3\0" ||
         header.readUInt16BE(16) !== 4096 || header[18] !== 1 || header[19] !== 1) throw unavailable("Invalid catalog database header");
-    } finally { fs.closeSync(fd); }
+    }, () => fs.closeSync(fd));
     try { this.files.file(loc.dbPath + "-journal", STATE_JOURNAL_MAX); } catch (e) { if (!isMissing(e)) throw e; }
     const db = new DatabaseSync(loc.dbPath, { allowExtension: false });
     try {
@@ -97,7 +123,7 @@ export class CatalogStateStoreV3 {
       if (scalar(db, "encoding") !== "UTF-8" || scalar(db, "journal_mode") !== "delete" || scalar(db, "application_id") !== APP_ID || scalar(db, "user_version") !== 1 || scalar(db, "page_size") !== 4096 || scalar(db, "auto_vacuum") !== 0)
         throw unavailable("Unexpected catalog database settings");
       return { db, identity, marker };
-    } catch (error) { db.close(); return storageError(error); }
+    } catch (error) { try { db.close(); } catch { /* preserve the open failure */ } return storageError(error); }
   }
   private async load(db: DB, marker: Uint8Array): Promise<{ evaluated: EvaluatedCacheStateV3; name: string | null }> {
     const schemaMeta = db.prepare("SELECT count(*) AS n,max(octet_length(sql)) AS sqlBytes,max(octet_length(name)) AS nameBytes,max(octet_length(tbl_name)) AS tableBytes,max(octet_length(type)) AS typeBytes FROM sqlite_schema").get()!;
@@ -123,23 +149,23 @@ export class CatalogStateStoreV3 {
     if (evaluated.current ? typeof name !== "string" || !snapshotName.test(name) || !name.startsWith(evaluated.current.approval.payload.snapshot.sha256 + "-") : name !== null) throw unavailable("Catalog snapshot pointer differs from authenticated head");
     return { evaluated, name };
   }
-  async readState(): Promise<EvaluatedCacheStateV3> {
+  async readState(): Promise<EvaluatedCacheStateV3> { return storageBoundary(() => this.readStateStorage()); }
+  private async readStateStorage(): Promise<EvaluatedCacheStateV3> {
     const loc = await this.location(); const { db, identity, marker } = this.open(loc);
-    try {
+    return usingDatabase(db, async () => {
       db.exec("BEGIN"); const { evaluated } = await this.load(db, marker);
       if (!sameFile(identity, this.files.file(loc.dbPath, STATE_DB_MAX)) || !Buffer.from(this.files.read(loc.markerPath, MARKER_MAX)).equals(marker)) throw unavailable("Catalog storage identity changed");
       db.exec("COMMIT"); return evaluated;
-    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); return storageError(error); }
-    finally { db.close(); }
+    });
   }
-  async readSnapshot(): Promise<{ evaluated: EvaluatedCacheStateV3; bytes: Uint8Array | null }> {
+  async readSnapshot(): Promise<{ evaluated: EvaluatedCacheStateV3; bytes: Uint8Array | null }> { return storageBoundary(() => this.readSnapshotStorage()); }
+  private async readSnapshotStorage(): Promise<{ evaluated: EvaluatedCacheStateV3; bytes: Uint8Array | null }> {
     const loc = await this.location(); const { db, identity, marker } = this.open(loc);
-    try {
+    return usingDatabase(db, async () => {
       db.exec("BEGIN"); const { evaluated, name } = await this.load(db, marker);
       const bytes = evaluated.current && name ? readOwnedSnapshotV3(this.files, loc.namespace, name, evaluated.current) : null;
       this.checkIdentity(loc, identity, marker); db.exec("COMMIT"); return { evaluated, bytes };
-    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); return storageError(error); }
-    finally { db.close(); }
+    });
   }
   private checkIdentity(loc: Location, identity: fs.Stats, marker: Uint8Array): void {
     if (!sameFile(identity, this.files.file(loc.dbPath, STATE_DB_MAX)) || !Buffer.from(this.files.read(loc.markerPath, MARKER_MAX)).equals(marker)) throw unavailable("Catalog storage identity changed");
@@ -158,25 +184,26 @@ export class CatalogStateStoreV3 {
     const approval = candidate.approval.payload;
     if (!checked || checked.schemaVersion !== 2 || checked.version !== approval.version || checked.catalogSha256 !== approval.catalogSha256 || checked.snapshotSha256 !== approval.snapshot.sha256 || checked.size !== approval.snapshot.size)
       throw new CacheStorageFailureV3("snapshot", "Full snapshot validator binding differs");
-    const loc = await this.location(); const { db, identity, marker } = this.open(loc);
-    try {
-      db.exec("BEGIN IMMEDIATE");
-      const current = await this.load(db, marker); deadline();
-      const proposal = await proposeCacheTransitionV3(current.evaluated.state, candidate, this.trust, this.clock()); deadline();
-      const name = storeOwnedSnapshotV3(this.files, loc.namespace, current.name, proposal.manifest, bytes); deadline();
-      const result = await evaluateCacheStateV3(proposal.state, this.trust, this.clock()); deadline();
-      if (!result.selection.eligible || !result.selection.policyFresh) throw new CacheStorageFailureV3("io", "Candidate ceased to be fresh during local staging");
-      this.checkIdentity(loc, identity, marker);
-      const encoded = canonicalBytesV3(cacheStateV3Schema, proposal.state, CACHE_STATE_MAX_BYTES_V3);
-      db.prepare("UPDATE cache_state SET state=?,snapshot_name=? WHERE id=1").run(encoded, name);
-      this.checkIdentity(loc, identity, marker); deadline();
-      const finalNow = this.clock();
-      if (!Number.isSafeInteger(finalNow) || finalNow < 0 || Object.is(finalNow, -0) ||
-          result.state.derived.maximumIssuedAt - finalNow > 300_000 || candidate.policy.payload.issuedAt - finalNow > 300_000 || finalNow >= candidate.policy.payload.expiresAt)
-        throw new CacheStorageFailureV3("io", "Candidate clock or freshness changed before commit");
-      db.exec("COMMIT"); this.checkIdentity(loc, identity, marker); return result;
-    } catch (error) { if (db.isTransaction) db.exec("ROLLBACK"); return storageError(error); }
-    finally { db.close(); }
+    return storageBoundary(async () => {
+      const loc = await this.location(); const { db, identity, marker } = this.open(loc);
+      return usingDatabase(db, async () => {
+        db.exec("BEGIN IMMEDIATE");
+        const current = await this.load(db, marker); deadline();
+        const proposal = await proposeCacheTransitionV3(current.evaluated.state, candidate, this.trust, this.clock()); deadline();
+        const name = storeOwnedSnapshotV3(this.files, loc.namespace, current.name, proposal.manifest, bytes); deadline();
+        const result = await evaluateCacheStateV3(proposal.state, this.trust, this.clock()); deadline();
+        if (!result.selection.eligible || !result.selection.policyFresh) throw new CacheStorageFailureV3("io", "Candidate ceased to be fresh during local staging");
+        this.checkIdentity(loc, identity, marker);
+        const encoded = canonicalBytesV3(cacheStateV3Schema, proposal.state, CACHE_STATE_MAX_BYTES_V3);
+        db.prepare("UPDATE cache_state SET state=?,snapshot_name=? WHERE id=1").run(encoded, name);
+        this.checkIdentity(loc, identity, marker); deadline();
+        const finalNow = this.clock();
+        if (!Number.isSafeInteger(finalNow) || finalNow < 0 || Object.is(finalNow, -0) ||
+            result.state.derived.maximumIssuedAt - finalNow > 300_000 || candidate.policy.payload.issuedAt - finalNow > 300_000 || finalNow >= candidate.policy.payload.expiresAt)
+          throw new CacheStorageFailureV3("io", "Candidate clock or freshness changed before commit");
+        db.exec("COMMIT"); this.checkIdentity(loc, identity, marker); return result;
+      });
+    });
   }
 
 }

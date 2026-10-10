@@ -1,9 +1,19 @@
 import * as fs from "node:fs";
-import { dirname, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 
 export class CacheStorageFailureV3 extends Error {
-  constructor(readonly reason: "busy" | "initialization" | "state" | "snapshot" | "capacity" | "io", message: string) {
-    super(message); this.name = "CacheStorageFailureV3";
+  constructor(readonly reason: "busy" | "initialization" | "state" | "snapshot" | "capacity" | "io", message: string, options?: ErrorOptions) {
+    super(message, options); this.name = "CacheStorageFailureV3";
+  }
+}
+/** Preserve the primary failure; a close failure after success is still unavailable. */
+export function withStorageHandleV3<T>(work: () => T, close: () => void): T {
+  let failed = false;
+  try { return work(); } catch (error) { failed = true; throw error; }
+  finally {
+    try { close(); } catch (error) {
+      if (!failed) throw new CacheStorageFailureV3("io", "Catalog handle cleanup unavailable; outcome requires reread", { cause: error });
+    }
   }
 }
 export const unavailable = (message: string) => new CacheStorageFailureV3("state", message);
@@ -30,7 +40,8 @@ export class CacheFilesV3 {
     for (const part of parts) {
       cursor = join(cursor, part); stat = fs.lstatSync(cursor);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw unavailable("Catalog directory is not a real directory");
-      if (process.platform !== "win32" && (stat.uid !== process.getuid!() || (stat.mode & 0o777) !== 0o700)) throw unavailable("Owner-only catalog directory required");
+      const shared = cursor === join(this.root, "loadkit");
+      if (process.platform !== "win32" && (stat.uid !== process.getuid!() || (shared ? (stat.mode & 0o022) !== 0 : (stat.mode & 0o777) !== 0o700))) throw unavailable("Unsafe catalog directory ownership or permissions");
     }
     return stat;
   }
@@ -44,7 +55,7 @@ export class CacheFilesV3 {
   read(path: string, max: number): Uint8Array {
     const before = this.file(path, max);
     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    try {
+    return withStorageHandleV3(() => {
       if (!sameFile(before, fs.fstatSync(fd))) throw unavailable("Catalog file changed during open");
       const bytes = Buffer.alloc(before.size + 1); let n = 0;
       while (n < bytes.length) { const count = fs.readSync(fd, bytes, n, bytes.length - n, null); if (!count) break; n += count; }
@@ -52,12 +63,12 @@ export class CacheFilesV3 {
       if (n !== before.size || handle.size !== n || !sameFile(before, after) || before.mtimeMs !== after.mtimeMs)
         throw unavailable("Catalog file changed during read");
       return new Uint8Array(bytes.subarray(0, n));
-    } finally { fs.closeSync(fd); }
+    }, () => fs.closeSync(fd));
   }
   syncDirectory(path: string): void {
     this.directory(path); if (process.platform === "win32") return;
     const fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    withStorageHandleV3(() => fs.fsyncSync(fd), () => fs.closeSync(fd));
   }
   createDirectory(path: string): void {
     this.directory(dirname(path)); fs.mkdirSync(path, { mode: 0o700 }); this.directory(path); this.syncDirectory(dirname(path));
@@ -69,17 +80,17 @@ export class CacheFilesV3 {
   writeExclusive(path: string, bytes: Uint8Array): void {
     this.directory(dirname(path));
     const fd = fs.openSync(path, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
-    try {
-      let n = 0; while (n < bytes.length) { const wrote = fs.writeSync(fd, bytes, n, bytes.length - n); if (wrote <= 0) throw unavailable("Short catalog write"); n += wrote; }
+    withStorageHandleV3(() => {
+      let n = 0; while (n < bytes.length) { const wrote = fs.writeSync(fd, bytes, n, bytes.length - n); if (wrote <= 0) throw new CacheStorageFailureV3("io", "Short catalog write"); n += wrote; }
       fs.fsyncSync(fd);
-    } finally { fs.closeSync(fd); }
+    }, () => fs.closeSync(fd));
   }
   entries(path: string, max: number): string[] {
     this.directory(path); const dir = fs.opendirSync(path); const names: string[] = [];
-    try { for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
+    withStorageHandleV3(() => { for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
       if (names.length >= max) throw new CacheStorageFailureV3("capacity", "Catalog directory entry limit exceeded");
       names.push(entry.name);
-    } } finally { dir.closeSync(); }
+    } }, () => dir.closeSync());
     return names;
   }
 }
