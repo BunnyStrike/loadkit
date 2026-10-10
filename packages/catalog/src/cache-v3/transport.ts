@@ -18,13 +18,21 @@ export async function fetchCatalogV3(options: RequestOptions): Promise<{ status:
   const timer = setTimeout(() => timeout.abort(failure("timeout")), options.timeoutMs);
   const check = () => { signal.throwIfAborted(); if (performance.now() - started >= options.timeoutMs) { timeout.abort(failure("timeout")); signal.throwIfAborted(); } };
   let response: Response | undefined, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  // Race even a trusted injected adapter's body read against abort. Cancellation
-  // cleanup is best effort and cannot turn a hung cancel() into an unbounded wait.
-  let rejectAbort: ((reason: unknown) => void) | undefined;
-  const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject; });
-  const onAbort = () => rejectAbort!(signal.reason);
-  signal.addEventListener("abort", onAbort, { once: true });
-  const wait = async <T>(promise: Promise<T>): Promise<T> => { check(); const value = await Promise.race([promise, aborted]); check(); return value; };
+  // Each outstanding wait owns one detachable abort listener. Reusing a pending
+  // abort Promise in repeated races would retain a losing reaction per chunk.
+  const wait = <T>(pending: Promise<T>): Promise<T> => new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const fail = (reason: unknown) => { if (!settled) { settled = true; cleanup(); reject(reason); } };
+    const onAbort = () => fail(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    // Always consume a late rejection, even when entry check detects abort.
+    void pending.then(value => {
+      if (settled) return;
+      try { check(); settled = true; cleanup(); resolve(value); } catch (error) { fail(error); }
+    }, fail);
+    try { check(); } catch (error) { fail(error); }
+  });
   try {
     check();
     // The client test host also includes Worker types; keep the Node fetch
@@ -73,7 +81,7 @@ export async function fetchCatalogV3(options: RequestOptions): Promise<{ status:
     if (error instanceof CacheTransportFailureV3) throw error;
     throw new CacheTransportFailureV3("network", "Catalog transport unavailable", { cause: error });
   } finally {
-    clearTimeout(timer); signal.removeEventListener("abort", onAbort);
+    clearTimeout(timer);
     if (reader) { void reader.cancel().catch(() => undefined); try { reader.releaseLock(); } catch { /* pending read is canceled; preserve original outcome */ } }
     else if (response?.body) void response.body.cancel().catch(() => undefined);
   }
