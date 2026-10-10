@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameCatalogStatus, GameEntry, ReadOnlyRecipe } from '@shared/types';
 import { ReadOnlyCatalogStep } from './ReadOnlyCatalogStep';
@@ -7,11 +7,14 @@ import { unavailableCatalogStatus } from '../lib/unavailable-catalog';
 export function CatalogNotice({ status }: { status: GameCatalogStatus }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 30_000); return () => clearInterval(timer); }, []);
-  const freshness = useRef({ status, lost: false });
-  if (freshness.current.status !== status) freshness.current = { status, lost: false };
+  const [downgradedObservation, setDowngradedObservation] = useState<GameCatalogStatus | null>(null);
   const inWindow = status.expiresAt !== null && status.issuedAt !== null && status.expiresAt > now && status.issuedAt <= now + 300000;
-  if (!inWindow || !status.policyFresh) freshness.current.lost = true;
-  const fresh = status.policyFresh && !freshness.current.lost;
+  // Conditional state adjustment records a downgrade for this observation only.
+  // A later main observation can establish freshness again; clock changes cannot.
+  if (downgradedObservation !== status && (!inWindow || !status.policyFresh)) {
+    setDowngradedObservation(status);
+  }
+  const fresh = status.policyFresh && inWindow && downgradedObservation !== status;
   return <div role="status" className="my-3 rounded-sm2 border border-line p-3 text-[0.85em] text-muted">
     <p>{status.source === 'signed-cache' ? `Saved signed catalog · Release ${status.version}` : status.source === 'bundled-seed' ? 'Bundled game catalog · No verified download available' : status.errorCode === 'checking' ? 'Checking saved catalog' : 'Catalog guidance is unavailable'}.</p>
     <p>Read-only guidance. Loadkit cannot apply changes from this catalog.</p>

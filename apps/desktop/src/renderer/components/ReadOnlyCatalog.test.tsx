@@ -12,9 +12,12 @@ it('main freshness refusal cannot be promoted by apparently fresh timestamps',()
  expect(screen.queryByText('Catalog policy is current.')).toBeNull();
 });
 it('expires freshness and never locally re-promotes after clock rollback',async()=>{
- vi.useFakeTimers(); const now=Date.now();render(<CatalogNotice status={status({issuedAt:now,expiresAt:now+10000})}/>);
+ vi.useFakeTimers(); const now=Date.now(); const observation=status({issuedAt:now,expiresAt:now+10000}); const view=render(<CatalogNotice status={observation}/>);
  expect(screen.getByText('Catalog policy is current.')).toBeTruthy();await act(async()=>{await vi.advanceTimersByTimeAsync(30000);});expect(screen.queryByText('Catalog policy is current.')).toBeNull();
- vi.setSystemTime(now);await act(async()=>{await vi.advanceTimersByTimeAsync(30000);});expect(screen.queryByText('Catalog policy is current.')).toBeNull();
+ vi.setSystemTime(now-30000);await act(async()=>{await vi.advanceTimersByTimeAsync(30000);});
+ expect(Date.now()).toBe(now); expect(observation.expiresAt).toBeGreaterThan(Date.now());
+ expect(screen.queryByText('Catalog policy is current.')).toBeNull();
+ view.rerender(<CatalogNotice status={{...observation}}/>);expect(screen.getByText('Catalog policy is current.')).toBeTruthy();
 });
 it('latest status failure is visible and older completion cannot restore it',async()=>{
  let done!:(value:GameCatalogStatus)=>void;let notify!:()=>void;

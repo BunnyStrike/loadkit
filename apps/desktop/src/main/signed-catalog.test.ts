@@ -68,8 +68,8 @@ it('single active call, next-read batching and refresh failure re-observation ar
  gate.resolve(null);await Promise.all([first,second,third,update]); expect(max).toBe(1);expect(order).toEqual(['read','refresh','read']);expect(current).toHaveBeenCalledTimes(2);
 });
 it('post-refresh reads reflect committed data even if refresh rejects, with unchanged events bounded',async()=>{
- const f=await fixture();let accepted=await f.cache().refresh();let changed=0;let s:ReturnType<typeof createSignedCatalog>;
- const current=vi.fn(async()=>accepted);s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;if(changed<8)void s.status();}}));
+ const f=await fixture();let accepted=await f.cache().refresh();let changed=0;
+ const current=vi.fn(async()=>accepted);const s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;if(changed<8)void s.status();}}));
  await s.read();await tick();expect(changed).toBe(1);expect(current.mock.calls.length).toBeLessThanOrEqual(2);
  const view=await s.refresh();await tick();expect(view.games[0].readOnlyCatalog?.recipes).toEqual([]);expect(changed).toBeLessThanOrEqual(3);
 });
