@@ -70,11 +70,17 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
   });
 
   it('controller Back closes only the menu and restores the tile selector', async () => {
-    (window as any).loadkit = { getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1)]) };
+    let resolveLibrary!: (entries: ReturnType<typeof libraryGame>[]) => void;
+    const library = new Promise<ReturnType<typeof libraryGame>[]>(resolve => { resolveLibrary = resolve; });
+    (window as any).loadkit = { getGameLibrary: vi.fn(() => library) };
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+    // Visible focus can precede GameTile's passive key listener. Settle the scan and
+    // real Norigin focus/effects in act before testing a key against the open menu.
+    await act(async () => { resolveLibrary([libraryGame('Dead Space', 1)]); });
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'x' });
+    expect(screen.getByRole('menu')).toBeInTheDocument();
     const outerBack = vi.fn();
     window.addEventListener('keydown', outerBack);
     fireEvent.keyDown(window, { key: 'Escape' });
