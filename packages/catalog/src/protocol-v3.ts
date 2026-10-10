@@ -239,3 +239,33 @@ export async function verifyManifestV3(input: unknown, trustInput: TrustV3, now:
   assertPolicyFreshnessV3(policy.payload, now);
   return { manifest, approvalSha256, etag: await manifestEtagV3(manifest) };
 }
+
+/** Historical evidence ONLY. This does not establish admission, freshness, lineage,
+ * snapshot integrity or storage health. In particular, old policy witnesses remain
+ * verifiable after bundled minima increase. The cache must check lineage separately.
+ * Never substitute this result for verifyManifestV3 on a network admission path. */
+export async function authenticateHistoricalManifestV3(input: unknown, trustInput: TrustV3): Promise<{
+  kind: "historical-evidence"; manifest: ManifestV3; approvalSha256: string;
+}> {
+  const manifest = validateJsonV3(manifestV3Schema, input, MANIFEST_MAX_BYTES_V3);
+  // Also enforce each envelope's own bound, not only the combined manifest bound.
+  approvalBytesV3(manifest.approval);
+  policyBytesV3(manifest.policy);
+  const trust = validateJsonV3(trustV3Schema, trustInput);
+  const approval = manifest.approval;
+  const payload = approval.payload;
+  if (payload.environment !== trust.environment || payload.catalogOrigin !== trust.catalogOrigin)
+    throw new Error("Release trust mismatch");
+  const key = Object.hasOwn(trust.releaseKeys, approval.keyId) ? trust.releaseKeys[approval.keyId] : undefined;
+  if (!key || key.role !== "release") throw new Error("Unknown release key");
+  assertSeparateKeyRolesV3(trust.releaseKeys, [payload.policyAuthority]);
+  await verifySignature(key.publicKey, approval.signature, releaseSigningBytesV3(approval.keyId, payload));
+  const approvalSha256 = await approvalSha256V3(approval);
+  const policy = manifest.policy;
+  const authority = payload.policyAuthority;
+  if (policy.keyId !== authority.keyId || policy.payload.approvalSha256 !== approvalSha256 ||
+      policy.payload.policyEpoch !== authority.epoch || policy.payload.environment !== payload.environment)
+    throw new Error("Catalog policy binding mismatch");
+  await verifySignature(authority.publicKey, policy.signature, policySigningBytesV3(policy.keyId, policy.payload));
+  return { kind: "historical-evidence", manifest, approvalSha256 };
+}
