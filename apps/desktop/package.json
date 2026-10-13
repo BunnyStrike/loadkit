@@ -11,10 +11,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "pack": "electron-vite build && electron-builder --linux AppImage --publish never",
+    "pack": "electron-vite build && node scripts/electron-builder-stock.mjs --linux AppImage --publish never && node scripts/assert-packaged-electron.mjs release/linux-unpacked",
     "pack:linux": "bash scripts/pack-linux.sh",
     "pack:mac": "bash scripts/pack-mac.sh",
-    "pack:win": "electron-vite build && electron-builder --win nsis --publish never",
+    "pack:win": "electron-vite build && node scripts/electron-builder-stock.mjs --win nsis --publish never && node scripts/assert-packaged-electron.mjs release/win-unpacked",
     "refresh-seed": "tsx scripts/refresh-seed.ts"
   },
   "dependencies": {

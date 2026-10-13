@@ -18,5 +18,8 @@ trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
 rm -rf "$APP_DIR/release"
 docker cp "$cid:/repo/apps/loadkit-desktop/release" "$APP_DIR/release"
 
+echo "▸ verifying the packaged Electron matches package.json…"
+node "$APP_DIR/scripts/assert-packaged-electron.mjs" "$APP_DIR/release/linux-unpacked"
+
 echo "▸ done:"
 ls -lh "$APP_DIR/release/"*.AppImage

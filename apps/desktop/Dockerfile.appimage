@@ -8,9 +8,14 @@ FROM electronuserland/builder:latest
 WORKDIR /repo
 # .dockerignore keeps node_modules/.git out of the context, so this is source-only.
 COPY . .
+# apps/loadkit-desktop/.npmrc points Electron downloads at castLabs 33.2.1+wvcus (Node 20, no
+# node:sqlite). Drop it so install and packaging use the Electron pinned in package.json.
+RUN rm -f apps/loadkit-desktop/.npmrc
 # Fresh Linux install of just loadkit-desktop and its workspace deps.
 RUN corepack enable && pnpm install --frozen-lockfile --filter @novalite/loadkit-desktop...
 # electron-vite build (main/preload/renderer) then the AppImage. The backend host is baked
 # from the module defaults (https://api.getloadkit.com) — no build arg needed.
 RUN pnpm --filter @novalite/loadkit-desktop exec electron-vite build
-RUN pnpm --filter @novalite/loadkit-desktop exec electron-builder --linux AppImage --publish never
+RUN pnpm --filter @novalite/loadkit-desktop exec node scripts/electron-builder-stock.mjs --linux AppImage --publish never
+# Fail the image build unless the packaged Electron is exactly the one pinned in package.json.
+RUN pnpm --filter @novalite/loadkit-desktop exec node scripts/assert-packaged-electron.mjs release/linux-unpacked

@@ -1,0 +1,55 @@
+// Pure helpers shared by the pack guards (and unit-tested in packaged-electron.test.ts).
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+/** Env that makes @electron/get fetch a custom Electron (set by apps/loadkit-desktop/.npmrc). */
+export const ELECTRON_DOWNLOAD_OVERRIDES = [
+  'npm_config_electron_mirror',
+  'npm_config_electron_custom_version',
+  'npm_config_electron_use_remote_checksums',
+  'npm_config_electron_custom_dir',
+  'npm_config_electron_custom_filename',
+  'ELECTRON_MIRROR',
+  'ELECTRON_CUSTOM_VERSION',
+  'ELECTRON_CUSTOM_DIR',
+  'ELECTRON_CUSTOM_FILENAME',
+];
+
+/** Copy of `env` without any Electron download override. */
+export function stockElectronEnv(env) {
+  const clean = { ...env };
+  for (const name of Object.keys(clean)) {
+    if (ELECTRON_DOWNLOAD_OVERRIDES.includes(name.toLowerCase()) || ELECTRON_DOWNLOAD_OVERRIDES.includes(name)) delete clean[name];
+  }
+  return clean;
+}
+
+/** Pull CFBundleVersion out of an XML Info.plist. */
+export function parsePlistBundleVersion(xml) {
+  const m = /<key>CFBundleVersion<\/key>\s*<string>([^<]+)<\/string>/.exec(xml);
+  return m ? m[1].trim() : null;
+}
+
+/** Electron version of an unpacked app: the `version` file in the dist root (linux/win), or the framework plist (mac .app). */
+export function readPackagedElectronVersion(appPath) {
+  const plist = join(appPath, 'Contents/Frameworks/Electron Framework.framework/Resources/Info.plist');
+  if (existsSync(plist)) {
+    let xml = readFileSync(plist, 'utf8');
+    if (!xml.includes('<key>')) xml = execFileSync('plutil', ['-convert', 'xml1', '-o', '-', plist], { encoding: 'utf8' });
+    return parsePlistBundleVersion(xml);
+  }
+  const versionFile = join(appPath, 'version');
+  return existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : null;
+}
+
+/** Throws unless every app path packaged exactly `want`. */
+export function assertPackagedElectron(appPaths, want, read = readPackagedElectronVersion) {
+  if (!want) throw new Error('package.json has no devDependencies.electron to compare against');
+  if (appPaths.length === 0) throw new Error('no unpacked app paths given');
+  for (const appPath of appPaths) {
+    const got = read(appPath);
+    if (got === null) throw new Error(`${appPath}: could not read the packaged Electron version`);
+    if (got !== want) throw new Error(`${appPath} packages Electron ${got}, expected ${want} (an Electron download override leaked into the build)`);
+  }
+}
