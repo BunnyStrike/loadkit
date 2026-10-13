@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Usage: node scripts/assert-packaged-electron.mjs <unpacked-app-dir>...
 // Fails unless each packaged app (linux-unpacked / win-unpacked dir, or a mac .app) contains
-// exactly the Electron pinned in package.json. Guards against the castLabs .npmrc overrides.
+// exactly the Electron pinned in package.json. Guards against Electron download overrides (e.g. an .npmrc mirror pin).
 import { readFileSync } from 'node:fs';
 import { assertPackagedElectron } from './packaged-electron.mjs';
 

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
-/** Env that makes @electron/get fetch a custom Electron (set by apps/loadkit-desktop/.npmrc). */
+/** Env that makes @electron/get fetch a custom Electron (an .npmrc mirror pin exports these). */
 export const ELECTRON_DOWNLOAD_OVERRIDES = [
   'npm_config_electron_mirror',
   'npm_config_electron_custom_version',

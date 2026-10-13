@@ -21,9 +21,8 @@ xcrun notarytool history --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null
 cd "$APP_DIR"
 rm -rf release
 pnpm exec electron-vite build
-# apps/loadkit-desktop/.npmrc redirects Electron downloads to the castLabs 33.2.1+wvcus
-# build. `pnpm run` exports it as npm_config_electron_*; left in place, electron-builder
-# packages Electron 33 / Node 20, where the app crashes on startup (no node:sqlite).
+# An .npmrc Electron mirror pin (the old castLabs 33.2.1+wvcus one shipped Node 20 and
+# crashed on startup, no node:sqlite) reaches electron-builder as npm_config_electron_*.
 # electron-builder-stock.mjs strips those overrides; the assert refuses to ship anything
 # that is not the Electron pinned in package.json.
 node scripts/electron-builder-stock.mjs --mac dmg zip --x64 --arm64 --publish never

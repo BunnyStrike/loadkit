@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Runs electron-builder with the Electron download overrides from .npmrc stripped, so the
-// packaged app contains the Electron pinned in package.json (not castLabs 33.2.1, which has
-// no node:sqlite). Every pack path must go through this wrapper; a test enforces it.
+// Runs electron-builder with any Electron download overrides (npm_config_electron_*, e.g. from
+// an .npmrc mirror pin) stripped, so the packaged app contains the Electron pinned in
+// package.json. Every pack path must go through this wrapper; a test enforces it.
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { stockElectronEnv } from './packaged-electron.mjs';

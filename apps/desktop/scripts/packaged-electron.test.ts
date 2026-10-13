@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -64,8 +64,8 @@ describe('pack scripts', () => {
     expect(read('scripts/pack-linux.sh')).toContain('assert-packaged-electron.mjs');
     expect(read('Dockerfile.appimage')).toContain('assert-packaged-electron.mjs');
   });
-  it('the wrapper strips the overrides and the Docker build drops the castLabs .npmrc', () => {
+  it('the wrapper strips the overrides and no castLabs .npmrc pin is back', () => {
     expect(read('scripts/electron-builder-stock.mjs')).toContain('stockElectronEnv(process.env)');
-    expect(read('Dockerfile.appimage')).toMatch(/rm -f apps\/loadkit-desktop\/\.npmrc/);
+    expect(existsSync(new URL('.npmrc', appDir))).toBe(false);
   });
 });
