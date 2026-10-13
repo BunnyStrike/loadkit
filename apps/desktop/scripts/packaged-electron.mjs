@@ -1,6 +1,6 @@
 // Pure helpers shared by the pack guards (and unit-tested in packaged-electron.test.ts).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** Env that makes @electron/get fetch a custom Electron (set by apps/loadkit-desktop/.npmrc). */
@@ -31,7 +31,18 @@ export function parsePlistBundleVersion(xml) {
   return m ? m[1].trim() : null;
 }
 
-/** Electron version of an unpacked app: the `version` file in the dist root (linux/win), or the framework plist (mac .app). */
+/** Distinct `Electron/<version>` strings embedded in an executable's bytes (the user-agent token). */
+export function scanElectronVersions(buf) {
+  const found = new Set();
+  for (const m of buf.toString('latin1').matchAll(/Electron\/(\d+\.\d+\.\d+[0-9A-Za-z.+-]*)/g)) found.add(m[1]);
+  return [...found];
+}
+
+/**
+ * Electron version of an unpacked app. the packager drops Electron's `version` file, so:
+ * mac .app -> the framework Info.plist; linux/win dir -> the `Electron/<ver>` token embedded in
+ * the app executable (a >20MB root-level file with no extension, or .exe). `version` file wins if present.
+ */
 export function readPackagedElectronVersion(appPath) {
   const plist = join(appPath, 'Contents/Frameworks/Electron Framework.framework/Resources/Info.plist');
   if (existsSync(plist)) {
@@ -40,7 +51,15 @@ export function readPackagedElectronVersion(appPath) {
     return parsePlistBundleVersion(xml);
   }
   const versionFile = join(appPath, 'version');
-  return existsSync(versionFile) ? readFileSync(versionFile, 'utf8').trim() : null;
+  if (existsSync(versionFile)) return readFileSync(versionFile, 'utf8').trim();
+  if (!existsSync(appPath)) return null;
+  const versions = new Set();
+  for (const name of readdirSync(appPath)) {
+    const file = join(appPath, name);
+    if (!/^[^.]+$|\.exe$/i.test(name) || !statSync(file).isFile() || statSync(file).size < 20e6) continue;
+    for (const v of scanElectronVersions(readFileSync(file))) versions.add(v);
+  }
+  return versions.size === 0 ? null : [...versions].sort().join(' ');
 }
 
 /** Throws unless every app path packaged exactly `want`. */

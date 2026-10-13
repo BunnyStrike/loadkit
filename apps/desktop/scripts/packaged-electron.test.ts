@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs helper without types
-import { assertPackagedElectron, parsePlistBundleVersion, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
+import { assertPackagedElectron, parsePlistBundleVersion, scanElectronVersions, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
 
 const dirWithVersion = (v: string) => { const d = mkdtempSync(join(tmpdir(), 'unpacked-')); writeFileSync(join(d, 'version'), `${v}\n`); return d; };
 
@@ -16,11 +16,19 @@ describe('assertPackagedElectron', () => {
     expect(() => assertPackagedElectron([], '44.1.1')).toThrow(/no unpacked/);
     expect(() => assertPackagedElectron([dirWithVersion('44.1.1')], undefined as unknown as string)).toThrow(/devDependencies\.electron/);
   });
+  it('falls back to the version token inside the app executable', () => {
+    const d = mkdtempSync(join(tmpdir(), 'unpacked-'));
+    writeFileSync(join(d, 'Loadkit'), Buffer.concat([Buffer.alloc(21e6), Buffer.from('Electron/44.1.1\0')]));
+    expect(readPackagedElectronVersion(d)).toBe('44.1.1');
+    writeFileSync(join(d, 'Loadkit'), Buffer.concat([Buffer.alloc(21e6), Buffer.from('Electron/33.2.1+wvcus\0')]));
+    expect(() => assertPackagedElectron([d], '44.1.1')).toThrow(/33\.2\.1\+wvcus/);
+  });
   it('fails if any one of several apps is wrong', () => {
     expect(() => assertPackagedElectron([dirWithVersion('44.1.1'), dirWithVersion('33.2.1')], '44.1.1')).toThrow(/33\.2\.1/);
   });
   it('reads versions from the dist-root version file and the mac framework plist', () => {
     expect(readPackagedElectronVersion(dirWithVersion('44.1.1'))).toBe('44.1.1');
+    expect(scanElectronVersions(Buffer.from('xx\0Chrome/1.0 Electron/44.1.1\0 Electron/44.1.1 Electron/33.2.1+wvcus\0'))).toEqual(['44.1.1', '33.2.1+wvcus']);
     expect(parsePlistBundleVersion('<dict><key>CFBundleShortVersionString</key><string>x</string><key>CFBundleVersion</key>\n<string>44.1.1</string></dict>')).toBe('44.1.1');
   });
 });
