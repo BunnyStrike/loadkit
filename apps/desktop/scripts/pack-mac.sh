@@ -21,7 +21,20 @@ xcrun notarytool history --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null
 cd "$APP_DIR"
 rm -rf release
 pnpm exec electron-vite build
-pnpm exec electron-builder --mac dmg zip --x64 --arm64 --publish never
+# apps/loadkit-desktop/.npmrc redirects Electron downloads to the castLabs 33.2.1+wvcus
+# build (kept for the podcast-studio drift guard). `pnpm run` exports it as
+# npm_config_electron_*; left in place, electron-builder packages Electron 33 / Node 20,
+# where the app crashes on startup (no node:sqlite). Build with stock Electron from
+# package.json instead, then refuse to ship anything else.
+want="$(node -p "require('./package.json').devDependencies.electron")"
+env -u npm_config_electron_mirror -u npm_config_electron_custom_version \
+    -u npm_config_electron_use_remote_checksums -u ELECTRON_MIRROR -u ELECTRON_CUSTOM_VERSION \
+  pnpm exec electron-builder --mac dmg zip --x64 --arm64 --publish never
+for app in release/mac/Loadkit.app release/mac-arm64/Loadkit.app; do
+  got="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Contents/Frameworks/Electron Framework.framework/Resources/Info.plist")"
+  [ "$got" = "$want" ] || { echo "$app packages Electron $got, expected $want" >&2; exit 1; }
+done
+echo "packaged Electron $want for both architectures"
 bash scripts/notarize-dmgs.sh
 
 echo "done:"
