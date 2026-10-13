@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build signed + notarized + stapled macOS artifacts (dmg + zip for x64 and arm64, plus
+# latest-mac.yml) NATIVELY on a Mac. Produces apps/loadkit-desktop/release/.
+# Needs, both already in the login keychain (nothing secret in the repo):
+#   - "Developer ID Application: Example Developer (V6FYX6K2TV)"  (found via mac.identity)
+#   - a notarytool keychain profile (default name: bunnystrike-notary)
+# Run: `pnpm --filter @novalite/loadkit-desktop pack:mac`.
+set -euo pipefail
+
+[ "$(uname -s)" = "Darwin" ] || { echo "pack:mac only runs on macOS" >&2; exit 1; }
+
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export APPLE_KEYCHAIN_PROFILE="${APPLE_KEYCHAIN_PROFILE:-bunnystrike-notary}"
+
+# Fail before a 10-minute build rather than shipping something unsigned/un-notarized.
+security find-identity -v -p codesigning | grep -q "Developer ID Application: Example Developer (V6FYX6K2TV)" \
+  || { echo "Developer ID Application cert not found in the keychain" >&2; exit 1; }
+xcrun notarytool history --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null \
+  || { echo "notarytool keychain profile '$APPLE_KEYCHAIN_PROFILE' not usable" >&2; exit 1; }
+
+cd "$APP_DIR"
+rm -rf release
+pnpm exec electron-vite build
+pnpm exec electron-builder --mac dmg zip --x64 --arm64 --publish never
+bash scripts/notarize-dmgs.sh
+
+echo "done:"
+ls -lh release/*.dmg release/*.zip release/latest-mac.yml

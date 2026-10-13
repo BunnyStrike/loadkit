@@ -28,19 +28,41 @@ publish:
 # ~/.var/app/com.heroicgameslauncher.hgl/... which is what would have made a
 # research-derived Epic scanner find nothing. Accepted cost: no Flathub.
 linux: { target: [AppImage], category: Game }
-# HARDENED RUNTIME pinned on — notarization REQUIRES it ("Enable the Hardened Runtime
-# capability for your app and command line targets", Apple's notarization requirements,
-# read 2026-08-26). electron-builder v26.15.3 already defaults it on for non-MAS builds
-# (MacTargetHelper.js: `hardenedRuntime !== false`), but this is a security posture worth
-# asserting rather than inheriting.
+# SIGNED + NOTARIZED (Developer ID, team V6FYX6K2TV). Nothing secret lives here: the cert is
+# found in the login keychain by the name below, and notarization is driven by the notarytool
+# keychain profile named in APPLE_KEYCHAIN_PROFILE (electron-builder reads that env var and hands
+# it to @electron/notarize; scripts/pack-mac.sh sets it and refuses to build without it).
+# `notarize: true` is the default, stated so a future reader sees notarization is intended; note
+# electron-builder only SKIPS it with a warning when no credentials env is set, which is why
+# pack-mac.sh is the supported entry point rather than bare `electron-builder --mac`.
+# HARDENED RUNTIME pinned on - notarization REQUIRES it. electron-builder v26.15.3 defaults it on
+# for non-MAS builds (MacTargetHelper.js: `hardenedRuntime !== false`), but this is a security
+# posture worth asserting rather than inheriting.
 # Deliberately NO build/entitlements.mac.plist: electron-builder's default template grants
-# exactly Electron's three needs (allow-jit, allow-unsigned-executable-memory,
-# disable-library-validation) and forking it would freeze them — a future Electron needing a
-# fourth would get it upstream while our copy silently did not.
+# exactly Electron's three needs and forking it would freeze them - a future Electron needing a
+# fourth would get it upstream while our copy silently did not:
+#   allow-jit                      V8 JIT (hardened runtime forbids it otherwise) - required
+#   allow-unsigned-executable-memory  V8/Electron executable memory - required by Electron
+#   disable-library-validation     lets the app load dylibs not signed by our team; kept because
+#                                  Electron's framework/helper layout and any native modules are
+#                                  signed by electron-builder, but Electron upstream still ships
+#                                  with it for plugin/native-module compatibility
 # The Hardened Runtime does NOT sandbox the filesystem or restrict spawning `brew`/`open`, so
-# it does not fight what Loadkit does. Notarization still needs a paid Developer ID cert;
-# see docs/research/2026-08-26-loadkit-macos-notarization.md for why that is deferred.
-mac: { target: [{ target: dmg, arch: [x64, arm64] }], category: public.app-category.games, hardenedRuntime: true }
+# it does not fight what Loadkit does. See docs/research/2026-08-26-loadkit-macos-notarization.md.
+# TARGETS: dmg is the human download; zip is REQUIRED by electron-updater (Squirrel.Mac cannot
+# apply a dmg) and makes the build emit latest-mac.yml. Separate x64 and arm64 builds, not universal:
+# Electron universal doubles the download and the updater matches by arch in the file name anyway.
+mac:
+  target:
+    - { target: dmg, arch: [x64, arm64] }
+    - { target: zip, arch: [x64, arm64] }
+  category: public.app-category.games
+  identity: "Example Developer (V6FYX6K2TV)"
+  hardenedRuntime: true
+  notarize: true
+  # Stable, arch-explicit names: Loadkit-<version>-<arch>.<ext>. (Default would be the same shape
+  # but spelled out so release-keys.ts can rely on it.)
+  artifactName: "Loadkit-${version}-${arch}.${ext}"
 # PER-USER, NO ELEVATION — pinned 2026-08-22 (LOAD-16 research). These are v26.15.3's
 # defaults (verified in app-builder-lib's installed source: oneClick = `!== false`,
 # perMachine = `=== true`; the NSIS template emits `RequestExecutionLevel user` for
