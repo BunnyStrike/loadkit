@@ -31,6 +31,14 @@ export interface UpdaterDeps {
   /** Attached to `autoUpdater.logger` as this function's FIRST statement - see below. */
   logger: UpdaterLoggerLike;
   platform: NodeJS.Platform;
+  /** macOS only: is this build Developer ID signed by Loadkit's team? Squirrel.Mac only applies
+   *  an update whose signature matches the running app's, so an unsigned (or ad-hoc) build must
+   *  never download. See `isLoadkitSignedMacApp`. Ignored off macOS. */
+  macSigned?: boolean;
+  /** The update feed. Defaults to FEED_URL; main lets LOADKIT_UPDATE_FEED_URL override it so an
+   *  update can be tested against a local feed. Squirrel.Mac still refuses anything not signed
+   *  by the same team, so a different feed cannot install foreign code on macOS. */
+  feedUrl?: string;
   currentVersion: string;
   readLastSeen(): string | null;
   writeLastSeen(version: string): void;
@@ -80,6 +88,14 @@ export interface UpdaterHandle {
 
 /** A short, human-readable reason. Settings shows this to a person, not a log parser, so it is
  *  trimmed and capped — a full stack trace in a settings row helps nobody. */
+/** `codesign -dvv` output (stderr) of the running .app (plain -dv has no Authority lines): Developer ID signed by Loadkit's team.
+ *  Ad-hoc and unsigned builds print `TeamIdentifier=not set` or fail. */
+export const LOADKIT_TEAM_ID = 'V6FYX6K2TV';
+export function isLoadkitSignedMacApp(codesignOutput: string): boolean {
+  return new RegExp(`^TeamIdentifier=${LOADKIT_TEAM_ID}$`, 'm').test(codesignOutput)
+    && /^Authority=Developer ID Application: /m.test(codesignOutput);
+}
+
 function describeError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const one = raw.split('\n')[0].trim();
@@ -100,8 +116,8 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   deps.autoUpdater.logger = deps.logger;
 
   // macOS cannot apply an update to an unsigned build - Squirrel.Mac verifies the code
-  // signature and refuses. Check, tell the user, never download.
-  const canApply = deps.platform !== 'darwin';
+  // signature and refuses. Unsigned: check, tell the user, never download.
+  const canApply = deps.platform !== 'darwin' || deps.macSigned === true;
 
   let status: UpdateStatus = { kind: 'idle' };
   let lastCheck: LastCheck = { state: 'never' };
@@ -124,7 +140,7 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   const { autoUpdater } = deps;
   autoUpdater.autoDownload = canApply;
   autoUpdater.autoInstallOnAppQuit = canApply;
-  autoUpdater.setFeedURL({ provider: 'generic', url: FEED_URL });
+  autoUpdater.setFeedURL({ provider: 'generic', url: deps.feedUrl || FEED_URL });
 
   autoUpdater.on('update-available', (info: { version: string }) => {
     lastAvailable = info.version;

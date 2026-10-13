@@ -49,7 +49,7 @@ import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import electronUpdater from 'electron-updater';
-import { initUpdater, type UpdaterHandle } from './updater/index';
+import { initUpdater, isLoadkitSignedMacApp, type UpdaterHandle } from './updater/index';
 import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
 import { resolveWindowMode } from './window';
@@ -1685,8 +1685,9 @@ else {
     app.on('before-quit', () => {
       if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
     });
-    // Auto-update. Inert unless running as a packaged AppImage (electron-updater's
-    // isUpdaterActive() requires the APPIMAGE env var), so `pnpm dev` needs no guard.
+    // Auto-update. Inert unless packaged (electron-updater's isUpdaterActive(); on Linux it
+    // also needs the APPIMAGE env var), so `pnpm dev` needs no guard. macOS applies updates
+    // only when this .app is Developer ID signed by Loadkit's team (see macSigned).
     //
     // Wrapped, because "nothing here may throw" is not something a comment can enforce and
     // this is NOT a hypothetical: `electronUpdater.autoUpdater` is a lazy getter that
@@ -1718,6 +1719,13 @@ else {
         autoUpdater: electronUpdater.autoUpdater,
         logger: updaterLogger(diagnostics.log),
         platform: process.platform,
+        macSigned: process.platform === 'darwin' && app.isPackaged && (() => {
+          // `codesign -dvv` only reads the signature blob (fast) and reports on stderr. It must be
+          // -dvv: plain -dv omits the Authority lines isLoadkitSignedMacApp needs.
+          const r = spawnSync('codesign', ['-dvv', join(process.execPath, '..', '..', '..')], { encoding: 'utf8', timeout: 5000 });
+          return r.status === 0 && isLoadkitSignedMacApp(`${r.stdout ?? ''}${r.stderr ?? ''}`);
+        })(),
+        feedUrl: process.env.LOADKIT_UPDATE_FEED_URL,
         currentVersion: app.getVersion(),
         now: () => new Date().toISOString(),
         readLastSeen: () => {

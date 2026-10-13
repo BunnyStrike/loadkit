@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { initUpdater, type AutoUpdaterLike } from './index';
+import { initUpdater, isLoadkitSignedMacApp, type AutoUpdaterLike } from './index';
 import type { UpdaterLoggerLike } from '../diagnostics/logger';
 import type { UpdateStatus } from '../../shared/types';
 
@@ -50,10 +50,42 @@ describe('initUpdater', () => {
 
   // Squirrel.Mac verifies the code signature before swapping the app. On an unsigned
   // build the download would succeed and the install would refuse, so we never download.
-  it('never downloads on macOS', () => {
+  it('never downloads on an unsigned macOS build', () => {
     const { autoUpdater } = harness({ platform: 'darwin' });
     expect(autoUpdater.autoDownload).toBe(false);
     expect(autoUpdater.autoInstallOnAppQuit).toBe(false);
+  });
+
+  it('auto-updates a Developer ID signed macOS build', () => {
+    const { autoUpdater, handle } = harness({ platform: 'darwin', macSigned: true, readLastSeen: () => '0.2.0' });
+    expect(autoUpdater.autoDownload).toBe(true);
+    expect(autoUpdater.autoInstallOnAppQuit).toBe(true);
+    autoUpdater.fire('update-available', { version: '0.3.0' });
+    expect(handle.getStatus().kind).not.toBe('available-manual');
+  });
+
+  it('uses an overridden feed url', () => {
+    const { autoUpdater } = harness({ feedUrl: 'http://127.0.0.1:8765' });
+    expect(autoUpdater.feed).toEqual({ provider: 'generic', url: 'http://127.0.0.1:8765' });
+  });
+
+  it('recognises only a Developer ID signature from the Loadkit team', () => {
+    // Real `codesign -dvv` output (stderr) from a pack:mac build and from an ad-hoc dev build.
+    const signed = [
+      'Executable=/Applications/Loadkit.app/Contents/MacOS/Loadkit',
+      'Identifier=com.loadkit.app',
+      'Format=app bundle with Mach-O thin (arm64)',
+      'Authority=Developer ID Application: Example Developer (V6FYX6K2TV)',
+      'Authority=Developer ID Certification Authority',
+      'Authority=Apple Root CA',
+      'TeamIdentifier=V6FYX6K2TV',
+    ].join('\n');
+    expect(isLoadkitSignedMacApp(signed)).toBe(true);
+    expect(isLoadkitSignedMacApp('Identifier=com.loadkit.app\nSignature=adhoc\nTeamIdentifier=not set\n')).toBe(false);
+    // `codesign -dv` (one v) prints no Authority lines, so it must not pass.
+    expect(isLoadkitSignedMacApp(signed.split('\n').filter((l) => !l.startsWith('Authority=')).join('\n'))).toBe(false);
+    expect(isLoadkitSignedMacApp(signed.replaceAll('V6FYX6K2TV', 'R3RSSGA9QG'))).toBe(false);
+    expect(isLoadkitSignedMacApp('')).toBe(false);
   });
 
   it('points at the R2 feed', () => {
