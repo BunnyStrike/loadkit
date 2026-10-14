@@ -7,6 +7,8 @@ import { GogError } from '../gog/provider';
 import type { InstallJob } from './journal';
 
 const APP = 'dc9d2e595d0e4650b35d659f90d41059';
+const cloud = { baseline: () => null, synced: vi.fn(async () => {}), hold: vi.fn(async () => {}), uploadPending: () => false,
+  markUploadPending: vi.fn(async () => {}), fingerprint: vi.fn(async () => ({ files: 0, fingerprint: '0:0:0' })) };
 const job = { id: 'j', state: 'ready', launch: { kind: 'umu', args: ['x'], prefixPath: '/pfx' }, identity: { store: 'epic', gameId: APP, loadkitUserId: 'owner', storeAccountId: 'acct' } } as unknown as InstallJob;
 function deps(over: { readyJob?: InstallJob; hasJob?: boolean; owner?: string | null } = {}) {
   const d = { owner: vi.fn(async () => over.owner === undefined ? 'owner' : over.owner),
@@ -46,7 +48,7 @@ it('launches a managed game offline (no session) with the offline lease and offl
   const beforeSpawn = vi.fn(async () => () => {});
   const result = await launchManagedEpicGame(job, { runner: runner as never, backend: backend as never, lease: (_j, signal) => leases.lease(signal),
     savePath: leases.savePath, cloudSupported: leases.cloudSupported, online: () => leases.online(new AbortController().signal),
-    quiesce: async () => {}, checkContent: async () => 'ok', beforeSpawn });
+    quiesce: async () => {}, checkContent: async () => 'ok', cloud, beforeSpawn });
   expect(result).toEqual({ ok: true });
   expect(local.readOfflineLease).toHaveBeenCalledWith('owner', 'acct');
   expect(backend.launchParams).toHaveBeenCalledWith(APP, true, expect.anything());
@@ -66,7 +68,7 @@ it('exiting a game with no cloud saves leaves the Epic lease free, so an immedia
     let finish!: () => void; const exited = new Promise<void>(r => { finish = r; });
     const result = await launchManagedEpicGame(job, { runner: { launch: vi.fn(async () => ({ exited })) } as never, backend: backend as never,
       lease: (_j, signal) => leases.lease(signal), savePath: leases.savePath, cloudSupported: leases.cloudSupported,
-      online: () => leases.online(new AbortController().signal), quiesce: async () => {}, checkContent: async () => 'ok' });
+      online: () => leases.online(new AbortController().signal), quiesce: async () => {}, checkContent: async () => 'ok', cloud });
     return { result, finish };
   };
   const first = await launch();

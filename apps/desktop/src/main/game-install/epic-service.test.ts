@@ -166,6 +166,7 @@ it('refuses adoption when Heroic has no such install', async () => {
 it('holds launch when the cloud save is newer', async () => {
   const f = await fixture();
   f.setCloud('remote-newer');
+  await savesInTarget(f, join(f.root, 'Alan Wake 2'));
   const ready = await f.service.start(APP);
   const id = ready.id;
   expect(ready).toMatchObject({ state: 'ready', cloud: 'remote-newer' });
@@ -192,6 +193,7 @@ it('keep-local force-uploads, and a newer local save is never uploaded at instal
   expect(ready.message).toMatch(/upload after you play/);
   const g = await fixture();
   g.setCloud('remote-newer');
+  await savesInTarget(g, join(g.root, 'Alan Wake 2'));
   const held = await g.service.start(APP);
   await g.service.resolveCloud(held.id, 'keep-local');
   expect(g.backend.syncSaves).toHaveBeenLastCalledWith(APP, expect.any(String), 'force-upload', expect.anything());
@@ -671,4 +673,49 @@ it('Repair of a failed download that Epic never recorded installs it again inste
   expect(done.state).toBe('ready');
   expect(f.backend.repair).not.toHaveBeenCalled();
   expect(f.backend.install).toHaveBeenCalledTimes(2);
+});
+
+it('a newer cloud save with nothing local is just downloaded at install, with no choice to make', async () => {
+  const f = await fixture();
+  f.setCloud('remote-newer');
+  const ready = await f.service.start(APP);
+  expect(ready.cloud).toBeUndefined();
+  expect(f.backend.syncSaves.mock.calls.map(call => call[2])).toEqual(['report', 'download']);
+  expect(f.service.readyJob(APP, 'owner')).toBeDefined();
+  expect(JSON.parse(await readFile(join(f.dir, 'state', 'cloud-sync.json'), 'utf8'))[ready.id]).toEqual({ baseline: '0:0:0' });
+});
+
+it('records this device\'s save baseline when install finds the cloud up to date, and after a cloud choice', async () => {
+  const f = await fixture();
+  const dir = await savesInTarget(f, join(f.root, 'Alan Wake 2'));
+  const ready = await f.service.start(APP);
+  const job = f.journal.list()[0];
+  expect(f.service.cloudSaves.baseline(job)).toMatch(/^1:8:\d+$/);
+  await writeFile(join(dir, 'slot2.sav'), 'more');
+  f.setCloud('remote-newer');
+  await f.service.cloudSaves.hold(job);
+  expect((await f.service.get(APP))?.cloud).toBe('remote-newer');
+  await f.service.resolveCloud(ready.id, 'keep-local');
+  expect(f.service.cloudSaves.baseline(job)).toMatch(/^2:12:\d+$/);
+});
+
+it('remembers an owed upload, says so, and retries it from the game page when idle', async () => {
+  const f = await fixture();
+  await savesInTarget(f, join(f.root, 'Alan Wake 2'));
+  const ready = await f.service.start(APP);
+  const job = f.journal.list()[0];
+  // The game is running: the retry must wait.
+  const launched = vi.spyOn(f.runner.processes, 'isLaunched').mockReturnValue(true);
+  await f.service.cloudSaves.markUploadPending(job);
+  expect(JSON.parse(await readFile(join(f.dir, 'state', 'cloud-sync.json'), 'utf8'))[ready.id]).toMatchObject({ uploadPending: true });
+  expect((await f.service.get(APP))?.message).toMatch(/not reached Epic cloud yet/);
+  await f.service.quiesce();
+  expect(f.backend.syncSaves).not.toHaveBeenCalledWith(APP, expect.any(String), 'upload', expect.anything());
+  launched.mockReturnValue(false);
+  const restarted = createManagedEpicInstallService(f.dependencies);
+  await restarted.get(APP);
+  await restarted.quiesce();
+  expect(f.backend.syncSaves).toHaveBeenCalledWith(APP, expect.stringContaining('AlanWake2'), 'upload', expect.anything());
+  expect(restarted.cloudSaves.uploadPending(job)).toBe(false);
+  expect((await restarted.get(APP))?.message ?? '').not.toMatch(/not reached Epic cloud yet/);
 });

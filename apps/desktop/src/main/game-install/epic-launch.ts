@@ -3,8 +3,21 @@ import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn } from '../runtime/process';
 import type { LegendaryBackend, LegendaryLease } from '../epic/legendary';
 import type { ManagedLaunchResult } from './launch';
+import { GogError } from '../gog/provider';
 
 type Lease = LegendaryLease & { release(): void };
+/** Per-job cloud-save memory kept by the install service (persisted). */
+export interface EpicCloudSaveState {
+  /** Fingerprint of this device's saves after the last successful sync, or null if none is known. */
+  baseline(job: InstallJob): string | null;
+  /** After a successful sync: remember this device's saves; an upload also clears a pending upload. */
+  synced(job: InstallJob, savePath: string, kind: 'same' | 'download' | 'upload'): Promise<void>;
+  /** Stop launches until the player chooses which save to keep. */
+  hold(job: InstallJob): Promise<void>;
+  uploadPending(job: InstallJob): boolean;
+  markUploadPending(job: InstallJob): Promise<void>;
+  fingerprint(savePath: string): Promise<{ files: number; fingerprint: string }>;
+}
 export interface EpicLaunchDependencies {
   runner: Pick<RunnerService, 'launch'>;
   backend: Pick<LegendaryBackend, 'launchParams' | 'syncSaves'>;
@@ -15,6 +28,7 @@ export interface EpicLaunchDependencies {
   /** Aborts and awaits background update checks holding the single Epic lease. */
   quiesce(): Promise<void>;
   checkContent(job: InstallJob): Promise<'ok' | 'changed'>;
+  cloud: EpicCloudSaveState;
   signal?: AbortSignal;
   beforeSpawn?: BeforeSpawn;
   /** Event and code only: never argv, params, paths or error messages. */
@@ -47,8 +61,10 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       if (online) {
         const savePath = d.savePath(job);
         if (savePath && await d.cloudSupported(job)) {
-          try { await d.backend.syncSaves(app, savePath, 'download', { lease, signal }); }
+          let decision: 'play' | 'hold';
+          try { decision = await syncBeforePlay(job, app, savePath, lease, signal, d, emit); }
           catch { emit('cloud-sync-failed'); return { ok: false, reason: 'open-failed' }; }
+          if (decision === 'hold') { emit('cloud-hold'); return { ok: false, reason: 'invalid-route' }; }
         }
       }
       const params = await d.backend.launchParams(app, !online, { lease, signal });
@@ -58,24 +74,71 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).
       try { lease.release(); } catch { emit('lease-release-failed'); }
     }
-  } catch { return { ok: false, reason: 'open-failed' }; }
+  } catch (error) {
+    // Another install, adoption or verification holds the single Epic lease: say so instead of a generic failure.
+    if (error instanceof GogError && error.code === 'busy') { emit('busy'); return { ok: false, reason: 'busy' }; }
+    return { ok: false, reason: 'open-failed' };
+  }
   void afterExit(job, exited, d, emit, launchedOnline);
   return { ok: true };
 }
 
+/**
+ * Spec section 4: the cloud save is downloaded before play only when this device's saves are unchanged since the
+ * last sync (or there are none). Changed local saves, or no known baseline, put the game on hold so the player
+ * chooses. A pending upload from an earlier session goes first; `upload` only ever sends a newer local save.
+ */
+async function syncBeforePlay(job: InstallJob, app: string, savePath: string, lease: Lease, signal: AbortSignal,
+  d: EpicLaunchDependencies, emit: (code: string) => void): Promise<'play' | 'hold'> {
+  // A lost baseline only makes a later launch ask instead of downloading: never a reason not to play now.
+  const remember = (kind: 'same' | 'download' | 'upload') => d.cloud.synced(job, savePath, kind).catch(() => emit('cloud-baseline-unsaved'));
+  if (d.cloud.uploadPending(job)) {
+    try { await d.backend.syncSaves(app, savePath, 'upload', { lease, signal }); await remember('upload'); }
+    catch { emit('cloud-upload-failed'); }
+  }
+  const status = await d.backend.syncSaves(app, savePath, 'report', { lease, signal });
+  if (status === 'same' || status === 'none') { await remember('same'); return 'play'; }
+  if (status === 'local-newer') return 'play';
+  const baseline = d.cloud.baseline(job);
+  // An unreadable save folder is never "unchanged".
+  const local = await d.cloud.fingerprint(savePath).catch(() => null);
+  if (status === 'remote-newer') {
+    if (local && (local.files === 0 || (baseline !== null && local.fingerprint === baseline))) {
+      await d.backend.syncSaves(app, savePath, 'download', { lease, signal });
+      await remember('download');
+      return 'play';
+    }
+    await d.cloud.hold(job);
+    return 'hold';
+  }
+  // Unknown: an adopted game whose Heroic saves were never matched against the cloud must not risk them.
+  if (baseline === null && job.identity.store === 'epic' && job.identity.origin === 'adopted' && local?.files !== 0) {
+    await d.cloud.hold(job);
+    return 'hold';
+  }
+  return 'play';
+}
+
 async function afterExit(job: InstallJob, exited: Promise<void>, d: EpicLaunchDependencies, emit: (code: string) => void, launchedOnline: boolean) {
   try { await exited; } catch { /* the child's outcome is not ours to report here */ }
+  // No download happened when launched offline, so an upload could overwrite newer cloud saves. The next online
+  // launch compares this device's saves with the cloud instead.
+  if (!launchedOnline) return;
+  const pending = async (code: string) => {
+    emit(code);
+    try { await d.cloud.markUploadPending(job); } catch { emit('cloud-upload-pending-unsaved'); }
+  };
   try {
-    // No download happened when launched offline, so an upload could overwrite newer cloud saves.
-    if (!launchedOnline) return;
-    if (!await d.online()) { emit('cloud-upload-skipped-offline'); return; }
+    if (!await d.online()) { await pending('cloud-upload-skipped-offline'); return; }
     const savePath = d.savePath(job);
     if (!savePath || !await d.cloudSupported(job)) return;
     await d.quiesce();
     // A fresh signal: cancelling the launch must not discard the player's saves.
     const signal = new AbortController().signal;
     const lease = await d.lease(job, signal);
-    try { await d.backend.syncSaves(job.identity.gameId, savePath, 'upload', { lease, signal }); }
-    finally { try { lease.release(); } catch { emit('lease-release-failed'); } }
-  } catch { emit('cloud-upload-failed'); }
+    try {
+      await d.backend.syncSaves(job.identity.gameId, savePath, 'upload', { lease, signal });
+      await d.cloud.synced(job, savePath, 'upload').catch(() => emit('cloud-baseline-unsaved'));
+    } finally { try { lease.release(); } catch { emit('lease-release-failed'); } }
+  } catch { await pending('cloud-upload-failed'); }
 }

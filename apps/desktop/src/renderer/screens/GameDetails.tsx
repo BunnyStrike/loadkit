@@ -24,7 +24,7 @@ import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
-import { useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
+import { launchFailureHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -573,7 +573,9 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, onChoos
     } else if (job.state === 'recovery-needed') {
       void run(() => api.repair(job.id), 'The game could not be repaired. Try again.');
     } else if (job.state === 'ready') {
-      onLaunch?.({ ...(launchEntry), installed: { appId: appName, name: entry.name, installDir: job.installDir, store: 'epic' } } as LibraryGame);
+      onHint(null);
+      void Promise.resolve(onLaunch?.({ ...(launchEntry), installed: { appId: appName, name: entry.name, installDir: job.installDir, store: 'epic' } } as LibraryGame))
+        .then(result => { if (result && !result.ok) onHint(launchFailureHint(result)); }, () => onHint(launchFailureHint({ ok: false })));
     } else {
       void run(() => api.retry(job.id), 'The installation could not start. Check your Epic connection and game folder.');
     }

@@ -652,6 +652,15 @@ describe('Epic managed install controls', () => {
     }));
   });
 
+  it('a busy Epic launch from the controls says Epic is busy', async () => {
+    mockApi(epicJob());
+    const onLaunch = vi.fn(async () => ({ ok: false, reason: 'busy' }));
+    view(heroic(), linux(), onLaunch);
+    expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Play' }).pop()!);
+    expect(await screen.findByText('Epic is busy installing another game. Try again when it finishes.')).toBeInTheDocument();
+  });
+
   it('offers an Update button when a newer version exists', async () => {
     const api = mockApi(epicJob({ updateAvailable: '1.2.3' }));
     view(owned());

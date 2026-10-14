@@ -16,6 +16,8 @@ import { epicAppId } from '../epic/provider';
 import { GogError } from '../gog/provider';
 import { FALLBACK_SAVE_FOLDERS, resolveSaveFolder } from '../epic/save-locations';
 import { migrateSaves } from '../epic/save-migration';
+import { saveFingerprint } from '../epic/save-fingerprint';
+import type { EpicCloudSaveState } from './epic-launch';
 import { ContentChangedError, verifyEpicInstall } from '../epic/verify-install';
 import { builtInRunnerRegistry, type RunnerRegistry } from '../runtime/registry';
 import type { RunnerService } from '../runtime/service';
@@ -33,6 +35,7 @@ type Hold = 'remote-newer';
 
 const GIB = 1024 ** 3;
 const UPDATE_CHECK_MS = 60 * 60_000;
+const UPLOAD_RETRY_MS = 5 * 60_000;
 const NO_BUILD = 'Epic has no Windows build of this game for Loadkit.';
 const UNSUPPORTED_HOST = 'Managed Epic installs need an x64 Linux system.';
 
@@ -66,6 +69,8 @@ export interface ManagedEpicInstallService {
   /** Any managed job for this app and owner except a canceled one (held, recovering, failed, running...). */
   hasJob(appName: string, loadkitUserId?: string): boolean;
   adoptable(loadkitUserId?: string): Promise<{ appName: string; title: string }[]>;
+  /** Persisted per-job cloud-save memory used by managed launches. */
+  cloudSaves: EpicCloudSaveState;
 }
 
 export interface ManagedEpicInstallDependencies {
@@ -120,6 +125,8 @@ export function createUnavailableManagedEpicInstallService(): ManagedEpicInstall
     get: async () => null, start: unavailable, adopt: unavailable, retry: unavailable, cancel: unavailable, update: unavailable,
     repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', quiesce: async () => {},
     installed: () => [], readyJob: () => undefined, hasJob: () => false, adoptable: async () => [],
+    cloudSaves: { baseline: () => null, synced: unavailable, hold: unavailable, uploadPending: () => false, markUploadPending: unavailable,
+      fingerprint: unavailable },
   };
 }
 
@@ -206,7 +213,27 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   }
   const repairOnly = (error: unknown): RepairOnly | null => error instanceof ContentChangedError ? 'content-changed'
     : error instanceof LegendaryError && error.code === 'verify' ? 'verify' : null;
-  const noteOf = (id: string) => [savesNotes.get(id) ?? adoptions().get(id)?.note, cloudNotes.get(id)].filter(Boolean).join(' ') || undefined;
+  /** This device's save fingerprint after the last successful cloud sync, and whether an upload is still owed. */
+  interface CloudSync { baseline?: string; uploadPending?: true }
+  const cloudSyncStore = persisted<CloudSync>('cloud-sync.json', v => {
+    const o = v as CloudSync | null;
+    if (!o || typeof o !== 'object') return null;
+    return { ...(typeof o.baseline === 'string' && o.baseline.length <= 200 ? { baseline: o.baseline } : {}), ...(o.uploadPending === true ? { uploadPending: true as const } : {}) };
+  });
+  async function setCloudSync(id: string, next: CloudSync) {
+    const map = cloudSyncStore.load();
+    if (JSON.stringify(map.get(id) ?? {}) === JSON.stringify(next)) return;
+    if (next.baseline === undefined && !next.uploadPending) map.delete(id); else map.set(id, next);
+    await cloudSyncStore.save();
+  }
+  async function recordSynced(id: string, savePath: string, kind: 'same' | 'download' | 'upload') {
+    const { fingerprint } = await saveFingerprint(savePath);
+    const current = cloudSyncStore.load().get(id) ?? {};
+    await setCloudSync(id, { baseline: fingerprint, ...(current.uploadPending && kind !== 'upload' ? { uploadPending: true as const } : {}) });
+  }
+  const UPLOAD_PENDING = 'Your latest save has not reached Epic cloud yet. Loadkit will upload it when Epic is reachable.';
+  const noteOf = (id: string) => [savesNotes.get(id) ?? adoptions().get(id)?.note, cloudNotes.get(id),
+    cloudSyncStore.load().get(id)?.uploadPending ? UPLOAD_PENDING : undefined].filter(Boolean).join(' ') || undefined;
   async function setSavesNote(id: string, note: string) { savesNotes.set(id, note); if (adoptions().has(id)) await setAdoption(id, { note }); }
   const isAdopted = (job: InstallJob) => job.identity.store === 'epic' && job.identity.origin === 'adopted';
   const activeStates = new Set(['preflight', 'adopting', 'downloading', 'verifying', 'configuring']);
@@ -343,9 +370,17 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     const add = async (text: string) => { cloudNotes.set(job.id, text); };
     if (!savePath) { await add('Epic cloud saves were skipped because the save folder is unknown.'); return; }
     const status = await backend.syncSaves(job.identity.gameId, savePath, 'report', o);
-    if (status === 'remote-newer') await setHold(job.id, 'remote-newer');
+    if (status === 'remote-newer') {
+      // Nothing local to lose: just take the cloud save. Otherwise the player chooses.
+      const local = await saveFingerprint(savePath).catch(() => null);
+      if (local?.files === 0) {
+        await backend.syncSaves(job.identity.gameId, savePath, 'download', o);
+        await recordSynced(job.id, savePath, 'download').catch(() => { /* the next launch asks again */ });
+      } else await setHold(job.id, 'remote-newer');
+    } else if (status === 'same' || status === 'none') await recordSynced(job.id, savePath, 'same').catch(() => { /* the next launch asks again */ });
     // Never upload at install time: the first upload happens after a play session.
     else if (status === 'local-newer') await add('Your local save is newer than Epic cloud; it will upload after you play.');
+    // No baseline is recorded, so the first online launch asks before it can touch these saves.
     else if (status === 'unknown') await add('Epic cloud saves could not be checked.');
   }
 
@@ -632,7 +667,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     return 'changed';
   }
   /** Update checks hold the single Epic lease, so any real operation cancels them first. */
-  const background = new Set<{ stop: AbortController; done: Promise<void> }>();
+  const background = new Set<{ stop: AbortController; done: Promise<void>; spawned?: boolean }>();
   const BACKGROUND_GRACE_MS = 10_000;
   /** Abort background checks and wait until their lease is released (bounded, in case the lease never answers). */
   async function quiesce(): Promise<void> {
@@ -728,8 +763,51 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     return run(job, target.mode);
   }
 
+  /** An upload owed from an earlier session, retried from the game page while nothing else runs. */
+  const uploadTried = new Map<string, number>();
+  function retryPendingUpload(job: InstallJob): Promise<void> {
+    const last = uploadTried.get(job.id);
+    if (!cloudSyncStore.load().get(job.id)?.uploadPending || !job.launch || loadHolds().has(job.id) || installPending()
+      || d.runner.processes.isLaunched?.(job.id) || (last !== undefined && now() - last < UPLOAD_RETRY_MS)) return Promise.resolve();
+    uploadTried.set(job.id, now());
+    const stop = new AbortController();
+    const entry = { stop, done: Promise.resolve(), spawned: false };
+    background.add(entry);
+    entry.done = (async () => {
+      try {
+        const { session, connection } = await context();
+        if (session.userId !== job.identity.loadkitUserId || connection.userId !== job.identity.storeAccountId) return;
+        await withLease(session.userId, connection.userId, connection.username, job.identity.gameId, stop.signal, async (backend, o) => {
+          entry.spawned = true;
+          const info = await backend.info(job.identity.gameId, o);
+          const savePath = info.game.cloud_saves_supported ? savePathFor(info, job, job.launch!) : null;
+          // The game started meanwhile: its saves are in use; the launch itself uploads afterwards.
+          if (!savePath || d.runner.processes.isLaunched?.(job.id)) return;
+          await backend.syncSaves(job.identity.gameId, savePath, 'upload', o);
+          await recordSynced(job.id, savePath, 'upload');
+        });
+      } catch { /* best effort: stays pending for the next launch or visit */ }
+      finally {
+        background.delete(entry);
+        const latest = fresh(job.id); if (latest && latest.state === 'ready') emit(latest);
+      }
+    })();
+    return entry.done;
+  }
+
   const service: ManagedEpicInstallService = {
     checkContent, quiesce,
+    cloudSaves: {
+      baseline: job => cloudSyncStore.load().get(job.id)?.baseline ?? null,
+      synced: (job, savePath, kind) => recordSynced(job.id, savePath, kind),
+      async hold(job) { await setHold(job.id, 'remote-newer'); const latest = fresh(job.id); if (latest) emit(latest); },
+      uploadPending: job => !!cloudSyncStore.load().get(job.id)?.uploadPending,
+      async markUploadPending(job) {
+        await setCloudSync(job.id, { ...cloudSyncStore.load().get(job.id), uploadPending: true });
+        const latest = fresh(job.id); if (latest) emit(latest);
+      },
+      fingerprint: saveFingerprint,
+    },
     installed(loadkitUserId?: string): InstalledGame[] {
       if (!loadkitUserId) return [];
       return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state === 'ready' && job.launch
@@ -776,7 +854,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
           await checkContent(job.id);
           job = fresh(job.id) ?? job;
           // Never awaited: a slow or busy Epic must not slow the game page or block an install.
-          if (!recoveryMessage(job)) void checkForUpdate(job);
+          if (!recoveryMessage(job)) { void checkForUpdate(job); void retryPendingUpload(job); }
         }
         return view(job);
       }
@@ -862,6 +940,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         const savePath = savePathFor(info, job, job.launch!);
         if (!savePath) throw new EpicInstallError('The Epic cloud save folder is unknown.');
         await backend.syncSaves(job.identity.gameId, savePath, choice === 'use-cloud' ? 'download' : 'force-upload', o);
+        await recordSynced(job.id, savePath, choice === 'use-cloud' ? 'download' : 'upload').catch(() => { /* the next launch asks again */ });
       });
       await setHold(job.id, null);
       const latest = fresh(job.id) ?? job;

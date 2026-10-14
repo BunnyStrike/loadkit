@@ -1,14 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { launchManagedEpicGame } from './epic-launch';
 
-const job = { id: 'j', state: 'ready', launch: { kind: 'umu', args: ['x'] }, identity: { store: 'epic', gameId: 'dc9d2e595d0e4650b35d659f90d41059' } } as never;
+import { GogError } from '../gog/provider';
+
+const job = { id: 'j', state: 'ready', launch: { kind: 'umu', args: ['x'] }, identity: { store: 'epic', gameId: 'dc9d2e595d0e4650b35d659f90d41059', origin: 'download' } } as never;
+const adoptedJob = { id: 'j', state: 'ready', launch: { kind: 'umu', args: ['x'] }, identity: { store: 'epic', gameId: 'dc9d2e595d0e4650b35d659f90d41059', origin: 'adopted' } } as never;
 function deps(online = true) {
   const net = { online };
+  // What Legendary's report says, and this device's saves now versus the remembered baseline.
+  const saves = { report: 'remote-newer' as string, local: '1:3:1000', files: 1, baseline: '1:3:1000' as string | null, pending: false };
   const order: string[] = [];
   let finish!: () => void;
   const exited = new Promise<void>(r => { finish = r; });
   const backend = {
-    syncSaves: vi.fn(async (_a: string, _p: string, mode: string) => { order.push(`sync:${mode}`); return 'same' as const; }),
+    syncSaves: vi.fn(async (_a: string, _p: string, mode: string) => { order.push(`sync:${mode}`); return (mode === 'report' ? saves.report : 'same') as never; }),
     launchParams: vi.fn(async () => { order.push('params'); return { game_parameters: ['-dx12'], user_parameters: [], egl_parameters: ['-AUTH_PASSWORD=SECRET', '-EpicPortal'],
       game_executable: 'AlanWake2.exe', game_directory: '/g', launch_command: ['wine'], working_directory: '/g', environment: {}, pre_launch_command: '', pre_launch_wait: false }; }),
   };
@@ -17,10 +22,18 @@ function deps(online = true) {
   const diagnostics: unknown[] = [];
   const quiesce = vi.fn(async () => { order.push('quiesce'); });
   const checkContent = vi.fn(async () => { order.push('check'); return 'ok' as 'ok' | 'changed'; });
-  const d = { runner, backend, online: async () => net.online, quiesce, checkContent,
+  const cloud = {
+    baseline: vi.fn(() => saves.baseline),
+    synced: vi.fn(async (_j: unknown, _p: string, kind: string) => { order.push(`synced:${kind}`); saves.baseline = saves.local; if (kind === 'upload') saves.pending = false; }),
+    hold: vi.fn(async () => { order.push('hold'); }),
+    uploadPending: vi.fn(() => saves.pending),
+    markUploadPending: vi.fn(async () => { saves.pending = true; }),
+    fingerprint: vi.fn(async () => ({ files: saves.files, fingerprint: saves.local })),
+  };
+  const d = { runner, backend, online: async () => net.online, quiesce, checkContent, cloud,
     lease: async () => { order.push('lease'); return { credentials: {} as never, displayName: 'P', saveCredentials: async () => {}, release }; },
     savePath: () => '/pfx/save', cloudSupported: async () => true, diagnostic: (e: unknown) => diagnostics.push(e) };
-  return { net, order, finish, backend, runner, release, diagnostics, quiesce, checkContent, d };
+  return { net, order, finish, backend, runner, release, diagnostics, quiesce, checkContent, d, saves, cloud };
 }
 
 describe('launchManagedEpicGame', () => {
@@ -29,7 +42,7 @@ describe('launchManagedEpicGame', () => {
     const before = JSON.stringify(job);
     const result = launchManagedEpicGame(job, t.d as never);
     await vi.waitFor(() => expect(t.order).toContain('spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal'));
-    expect(t.order.slice(0, 7)).toEqual(['quiesce', 'check', 'lease', 'sync:download', 'params', 'spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal', 'release']);
+    expect(t.order.slice(0, 9)).toEqual(['quiesce', 'check', 'lease', 'sync:report', 'sync:download', 'synced:download', 'params', 'spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal', 'release']);
     t.finish();
     await expect(result).resolves.toEqual({ ok: true });
     await vi.waitFor(() => expect(t.order).toContain('sync:upload'));
@@ -67,14 +80,73 @@ describe('launchManagedEpicGame', () => {
     await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'open-failed' });
     expect(t.release).toHaveBeenCalledTimes(1);
   });
-  it('reports a failed post-exit upload only as a diagnostic', async () => {
+  it('records a failed post-exit upload as pending and uploads it first at the next launch', async () => {
     const t = deps(); const result = launchManagedEpicGame(job, t.d as never);
     await vi.waitFor(() => expect(t.runner.launch).toHaveBeenCalled());
     t.backend.syncSaves.mockRejectedValueOnce(new Error('x'));
     t.finish();
     await expect(result).resolves.toEqual({ ok: true });
     await vi.waitFor(() => expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'cloud-upload-failed' }));
+    await vi.waitFor(() => expect(t.cloud.markUploadPending).toHaveBeenCalledOnce());
     expect(t.release).toHaveBeenCalledTimes(2);
+    expect(t.saves.pending).toBe(true);
+    t.order.length = 0; t.saves.report = 'same';
+    const next = deps(); Object.assign(next.saves, t.saves);
+    const again = launchManagedEpicGame(job, next.d as never); next.finish();
+    await expect(again).resolves.toEqual({ ok: true });
+    expect(next.order.slice(0, 6)).toEqual(['quiesce', 'check', 'lease', 'sync:upload', 'synced:upload', 'sync:report']);
+    expect(next.saves.pending).toBe(false);
+  });
+  it('cloud newer and this device\'s saves changed since the last sync: holds, never downloads or spawns', async () => {
+    const t = deps(); t.saves.local = '2:9:5000';
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
+    expect(t.cloud.hold).toHaveBeenCalledOnce();
+    expect(t.backend.syncSaves).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'download', expect.anything());
+    expect(t.runner.launch).not.toHaveBeenCalled();
+    expect(t.release).toHaveBeenCalledTimes(1);
+    expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'cloud-hold' });
+  });
+  it('cloud newer with no remembered baseline holds too', async () => {
+    const t = deps(); t.saves.baseline = null;
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
+    expect(t.cloud.hold).toHaveBeenCalledOnce();
+    expect(t.runner.launch).not.toHaveBeenCalled();
+  });
+  it('cloud newer with no local saves at all just downloads', async () => {
+    const t = deps(); t.saves.baseline = null; t.saves.files = 0; t.saves.local = '0:0:0';
+    const result = launchManagedEpicGame(job, t.d as never); t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.order).toContain('sync:download');
+    expect(t.cloud.hold).not.toHaveBeenCalled();
+  });
+  it('an unreadable local save folder is never treated as unchanged', async () => {
+    const t = deps(); t.cloud.fingerprint.mockRejectedValueOnce(new Error('EACCES'));
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
+    expect(t.cloud.hold).toHaveBeenCalledOnce();
+  });
+  it('an adopted game whose cloud state is unknown and has no baseline holds (adoption reported unknown)', async () => {
+    const t = deps(); t.saves.report = 'unknown'; t.saves.baseline = null;
+    await expect(launchManagedEpicGame(adoptedJob, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
+    expect(t.cloud.hold).toHaveBeenCalledOnce();
+    expect(t.runner.launch).not.toHaveBeenCalled();
+    // Once a sync has given it a baseline, an unknown report no longer blocks play.
+    const u = deps(); u.saves.report = 'unknown';
+    const result = launchManagedEpicGame(adoptedJob, u.d as never); u.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+  });
+  it('a cloud save that is up to date plays without downloading and refreshes the baseline', async () => {
+    const t = deps(); t.saves.report = 'same'; t.saves.baseline = null;
+    const result = launchManagedEpicGame(job, t.d as never); t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.order).not.toContain('sync:download');
+    expect(t.order).toContain('synced:same');
+  });
+  it('a busy Epic lease is reported as busy, not a generic failure', async () => {
+    const t = deps(); (t.d as any).lease = async () => { throw new GogError('busy'); };
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'busy' });
+    (t.d as any).online = async () => { throw new GogError('busy'); };
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'busy' });
+    expect(t.runner.launch).not.toHaveBeenCalled();
   });
   it('releases the lease when launchParams throws', async () => {
     const t = deps(); t.backend.launchParams.mockRejectedValue(new Error('no'));
@@ -88,6 +160,7 @@ describe('launchManagedEpicGame', () => {
     await expect(result).resolves.toEqual({ ok: true });
     await vi.waitFor(() => expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'cloud-upload-skipped-offline' }));
     expect(t.backend.syncSaves).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'upload', expect.anything());
+    await vi.waitFor(() => expect(t.saves.pending).toBe(true));
   });
   it('a throwing release does not turn a successful spawn into a failure', async () => {
     const t = deps(); t.release.mockImplementationOnce(() => { throw new Error('x'); });
