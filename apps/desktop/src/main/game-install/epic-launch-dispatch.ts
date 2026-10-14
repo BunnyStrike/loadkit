@@ -22,3 +22,14 @@ export async function launchEpicInstalled<H>(appId: string, d: EpicDispatchDepen
   if (d.service.hasJob(appId, owner)) return { ok: false, reason: 'invalid-route' } satisfies ManagedLaunchResult;
   return d.launchHeroic();
 }
+
+/**
+ * The Loadkit user who owns managed Epic games on this device: the live session, or offline the stored Epic
+ * account's owner bound to this exact Loadkit token. Managed games must not vanish from the library just
+ * because the session lookup failed. Undefined when neither is known.
+ */
+export async function managedEpicOwner(d: { getSession(): Promise<{ userId: string } | null>; resolveOwner(): Promise<string | null> }): Promise<string | undefined> {
+  const session = await d.getSession().catch(() => null);
+  if (session) return session.userId;
+  return (await d.resolveOwner().catch(() => null)) ?? undefined;
+}

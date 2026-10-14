@@ -82,6 +82,8 @@ export interface ManagedEpicInstallDependencies {
   journal: InstallJournal;
   local: EpicLocal;
   getSession(): Promise<{ userId: string } | null>;
+  /** Offline owner: the stored Epic account's Loadkit user bound to this session token (read-only views only). */
+  resolveOwner?(): Promise<string | null>;
   getStorage(): Promise<GameStorageState>;
   inspectStorage: ManagedGogInstallDependencies['inspectStorage'];
   backend(): Promise<LegendaryBackend>;
@@ -552,10 +554,16 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     planningTail = result.catch(() => {});
     return result;
   }
-  async function findForCurrentUser(app: string) {
-    const session = await d.getSession();
-    if (!session) return null;
-    return d.journal.list().filter(job => job.identity.loadkitUserId === session.userId && job.identity.gameId === app)
+  /** Read-only views follow the managed launch: the live session, else the stored-account owner. */
+  async function viewOwner(): Promise<string | undefined> {
+    const session = await d.getSession().catch(() => null);
+    if (session) return session.userId;
+    return (await d.resolveOwner?.().catch(() => null)) ?? undefined;
+  }
+  async function findForCurrentUser(app: string, ownerId?: string) {
+    const userId = ownerId ?? (await d.getSession())?.userId;
+    if (!userId) return null;
+    return d.journal.list().filter(job => job.identity.loadkitUserId === userId && job.identity.gameId === app)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0] ?? null;
   }
   function validApp(app: string) {
@@ -858,7 +866,8 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     },
     async get(appName: string) {
       validApp(appName);
-      let job = await findForCurrentUser(appName);
+      const ownerId = await viewOwner();
+      let job = await findForCurrentUser(appName, ownerId);
       if (job) {
         if (job.state === 'ready' && !runs.has(job.id)) {
           await checkContent(job.id);
@@ -868,8 +877,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         }
         return view(job);
       }
-      const session = await d.getSession();
-      const damaged = d.journal.listRecoveries().find(row => row.gameId === appName && row.loadkitUserId === session?.userId);
+      const damaged = ownerId === undefined ? undefined : d.journal.listRecoveries().find(row => row.gameId === appName && row.loadkitUserId === ownerId);
       return damaged ? { id: '', store: 'epic', gameId: appName, name: damaged.name ?? 'Epic game', state: 'recovery-needed', installDir: '', progress: null, message: damaged.message } : null;
     },
     async start(appName: string) {

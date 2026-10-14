@@ -750,3 +750,14 @@ it('ignores Loadkit\'s own Legendary and Wine prefix when checking for Heroic', 
   ]);
   expect((await own.repair(ready.id)).state).toBe('ready');
 });
+
+it('without a Loadkit session the game page and library still show the managed game for the stored-account owner', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  const offline = createManagedEpicInstallService({ ...f.dependencies, getSession: async () => { throw new Error('offline'); },
+    resolveOwner: async () => 'owner' });
+  expect(await offline.get(APP)).toMatchObject({ state: 'ready', gameId: APP });
+  expect(offline.installed('owner')).toHaveLength(1);
+  const stranger = createManagedEpicInstallService({ ...f.dependencies, getSession: async () => null, resolveOwner: async () => 'someone-else' });
+  expect(await stranger.get(APP)).toBeNull();
+});

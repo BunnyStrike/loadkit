@@ -28,7 +28,7 @@ import { createEpicProvider } from './epic/provider';
 import { createManagedEpicInstallService, createUnavailableManagedEpicInstallService, type ManagedEpicInstallService } from './game-install/epic-service';
 import { registerManagedEpicInstallIpc } from './game-install/epic-ipc';
 import { launchManagedEpicGame } from './game-install/epic-launch';
-import { launchEpicInstalled } from './game-install/epic-launch-dispatch';
+import { launchEpicInstalled, managedEpicOwner } from './game-install/epic-launch-dispatch';
 import { createEpicLaunchLeases } from './game-install/epic-launch-leases';
 import { createLegendaryBackend, LegendaryError, type LegendaryBackend } from './epic/legendary';
 import { legendaryBackendArtifact } from './epic/legendary-artifact';
@@ -1282,7 +1282,7 @@ else {
       managedEpic = createManagedEpicInstallService({
         runner, platform: process.platform, arch: process.arch, locale: app.getLocale(),
         journal: await openInstallJournal(join(installStateRoot, 'epic-jobs.json'), { store: 'epic' }), local: epicLocal,
-        getSession: auth.getSession, getStorage: gameStorage.get,
+        getSession: auth.getSession, resolveOwner: () => epicLocal.resolveOwner(), getStorage: gameStorage.get,
         inspectStorage: (path, expected) => inspectGameFolder(path, expected),
         backend: epicBackend, heroic: epicHeroicDeps, processes: { listProcesses: listProcfsProcesses },
         ownProcessPaths: [join(app.getPath('userData'), 'loadkit', 'backends')],
@@ -1319,7 +1319,8 @@ else {
     ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
     ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
-    const scanRecipeInstalls = (managedUserId?: string) => {
+    // Managed Epic games are listed for the same owner their launch resolves (live session, or offline the stored account).
+    const scanRecipeInstalls = (managedUserId?: string, epicOwnerId?: string) => {
       const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
       const steamInstalled = root
         ? scanInstalledGames(root, {
@@ -1342,8 +1343,12 @@ else {
       // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
       // A managed Epic game hides its Heroic-scanned twin (and is marked `alsoIn: 'heroic'`).
-      const managedEpicInstalled = managedEpic.installed(managedUserId).map(game => ({ ...game, managed: true }));
+      const managedEpicInstalled = managedEpic.installed(epicOwnerId).map(game => ({ ...game, managed: true }));
       return { root, installed: preferManagedEpic([...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...managedEpicInstalled, ...manual]) };
+    };
+    const recipeInstalls = async () => {
+      const userId = (await auth.getSession())?.userId;
+      return scanRecipeInstalls(userId, await managedEpicOwner({ getSession: async () => userId ? { userId } : null, resolveOwner: () => epicLocal.resolveOwner() })).installed;
     };
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
@@ -1355,7 +1360,8 @@ else {
         signedCatalog ? signedCatalog.read() : loadLegacyGames().then(games => ({ games, status: undefined })), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
       ]);
       const games = catalogView.games;
-      const { root, installed } = scanRecipeInstalls(session?.userId);
+      const epicOwnerId = await managedEpicOwner({ getSession: async () => session, resolveOwner: () => epicLocal.resolveOwner() });
+      const { root, installed } = scanRecipeInstalls(session?.userId, epicOwnerId);
       const joined = joinLibrary(installed, games, deviceClass, owned.games, gogOwned.games, epicOwned.games).map(entry => {
         if (!entry.owned) return entry;
         if (entry.owned.store === 'epic') return { ...entry, owned: { ...entry.owned, source: epicOwned.source, lastSyncedAt: epicOwned.connection?.lastSyncedAt ?? null, status: epicOwned.connection?.status } };
@@ -1462,7 +1468,7 @@ else {
     const qualifiedRecipes = createQualifiedRecipeService({
       runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
       isManaged: install => install.managed === true,
-      installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
+      installed: async () => recipeInstalls(),
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
@@ -1489,7 +1495,7 @@ else {
     ipcMain.handle('loadkit:listRecipeRecovery', (event, gameKey: string) => {
       guardGameRequest(event);
       return listRecipeRecovery(gameKey, {
-        installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
+        installed: async () => recipeInstalls(),
         withAccess: managedAccess.withMutation,
         records: () => {
           const path = join(app.getPath('userData'), 'loadkit', 'apply-journal.json');

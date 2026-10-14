@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
-import { launchEpicInstalled } from './epic-launch-dispatch';
+import { launchEpicInstalled, managedEpicOwner } from './epic-launch-dispatch';
 import { createEpicLaunchLeases } from './epic-launch-leases';
 import { launchManagedEpicGame } from './epic-launch';
 import { GogError } from '../gog/provider';
@@ -76,4 +76,13 @@ it('exiting a game with no cloud saves leaves the Epic lease free, so an immedia
   first.finish(); await new Promise(r => setTimeout(r, 20)); // afterExit probes, finds no cloud saves, returns
   expect(held).toBe(false);
   expect((await launch()).result).toEqual({ ok: true });
+});
+
+it('resolves the managed Epic owner from the session, else the stored account, so managed games stay listed offline', async () => {
+  const resolveOwner = vi.fn(async () => 'stored-owner');
+  expect(await managedEpicOwner({ getSession: async () => ({ userId: 'live' }), resolveOwner })).toBe('live');
+  expect(resolveOwner).not.toHaveBeenCalled();
+  expect(await managedEpicOwner({ getSession: async () => null, resolveOwner })).toBe('stored-owner');
+  expect(await managedEpicOwner({ getSession: async () => { throw new Error('offline'); }, resolveOwner })).toBe('stored-owner');
+  expect(await managedEpicOwner({ getSession: async () => null, resolveOwner: async () => { throw new Error('x'); } })).toBeUndefined();
 });
