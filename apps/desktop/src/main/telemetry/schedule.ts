@@ -27,8 +27,10 @@ export interface ScheduleDeps {
   readLastSent(): number | null;
   writeLastSent(at: number): void;
   now(): number;
-  /** Outcome queue flush, on the same ticks. Runs on every tick (even while disabled, so the
-   *  consent-off path can wipe the queue) and never throws into the timer. */
+  /** Outcome queue flush. While reporting is off it runs on every tick (flushOutcomes then wipes the
+   *  queue). While on, it runs ONLY right after a daily report was actually sent ('sent'), so fix
+   *  results go out "with the next report": a relaunch inside the gap, or a dropped report, leaves
+   *  them queued. Never throws into the timer. */
   flush?(): Promise<unknown>;
 }
 
@@ -43,14 +45,13 @@ export interface ScheduleDeps {
 export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(): void; sendNow(): void } {
   let initial: ReturnType<typeof setTimeout> | null = null;
   let interval: ReturnType<typeof setInterval> | null = null;
+  const flush = () => { if (d.flush) void d.flush().catch(() => { /* flushOutcomes logs its own failures */ }); };
   const send = async () => {
     const outcome = await d.send(d.build());
-    if (outcome === 'sent') d.writeLastSent(d.now());
+    if (outcome === 'sent') { d.writeLastSent(d.now()); flush(); }
   };
-  const flush = () => { if (d.flush) void d.flush().catch(() => { /* flushOutcomes logs its own failures */ }); };
   const tick = () => {
-    flush();
-    if (!d.isEnabled()) return;
+    if (!d.isEnabled()) { flush(); return; }
     if (d.now() - (d.readLastSent() ?? 0) < MIN_GAP_MS) return;
     void send();
   };
@@ -68,7 +69,6 @@ export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(
     },
     sendNow() {
       if (!d.isEnabled()) return;
-      flush();
       void send();
     },
   };

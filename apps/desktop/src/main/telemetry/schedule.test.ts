@@ -84,16 +84,32 @@ describe('createTelemetrySchedule', () => {
 describe('createTelemetrySchedule flush hook', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  it('flushes on each tick, even while disabled, and swallows flush errors', async () => {
-    const flush = vi.fn(async () => { throw new Error('boom'); });
-    const s = createTelemetrySchedule({
-      isEnabled: () => false, build: () => ({}) as Heartbeat, send: async () => 'sent' as SendOutcome,
-      setTimeout, setInterval, clearTimeout, clearInterval, readLastSent: () => null, writeLastSent: () => {}, now: () => Date.now(), flush,
+  function make(o: { enabled: boolean; outcome?: SendOutcome; lastSent?: number | null; flush: () => Promise<unknown> }) {
+    return createTelemetrySchedule({
+      isEnabled: () => o.enabled, build: () => ({}) as Heartbeat, send: async () => o.outcome ?? 'sent',
+      setTimeout, setInterval, clearTimeout, clearInterval, readLastSent: () => o.lastSent ?? null, writeLastSent: () => {}, now: () => Date.now(), flush: o.flush,
     });
+  }
+  it('flushes on each tick while disabled (to clear the queue) and swallows flush errors', async () => {
+    const flush = vi.fn(async () => { throw new Error('boom'); });
+    const s = make({ enabled: false, flush });
     s.start();
     await vi.advanceTimersByTimeAsync(INITIAL_DELAY_MS);
     expect(flush).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(INTERVAL_MS);
     expect(flush).toHaveBeenCalledTimes(2);
+  });
+  it('while enabled, flushes only after a report was sent', async () => {
+    const sent = vi.fn(async () => 0);
+    const s = make({ enabled: true, flush: sent }); s.start();
+    await vi.advanceTimersByTimeAsync(INITIAL_DELAY_MS);
+    expect(sent).toHaveBeenCalled();
+    const dropped = vi.fn(async () => 0);
+    make({ enabled: true, outcome: 'dropped', flush: dropped }).start();
+    const gap = vi.fn(async () => 0);
+    make({ enabled: true, lastSent: Date.now(), flush: gap }).start();
+    await vi.advanceTimersByTimeAsync(INITIAL_DELAY_MS);
+    expect(dropped).not.toHaveBeenCalled();
+    expect(gap).not.toHaveBeenCalled();
   });
 });

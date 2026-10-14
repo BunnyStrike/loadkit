@@ -12,7 +12,8 @@ export function telemetryStatePath(userData: string): string {
   return join(userData, 'loadkit', 'telemetry.json');
 }
 
-/** Never throws. Anything but a literal `{ decided: true, enabled: <boolean> }` is undecided: the
+/** Never throws. Anything but a literal `{ decided: true, enabled: <boolean>, version: CONSENT_VERSION }` is
+ *  undecided (a missing or older version too, so a changed disclosure is re-asked): the
  *  screen shows again and nothing is sent, which is the safe direction for a consent file. */
 export function loadConsent(readText: (p: string) => string | null, path: string): ConsentState {
   let raw: string | null;

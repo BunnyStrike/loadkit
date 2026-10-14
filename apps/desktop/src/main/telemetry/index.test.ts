@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { initTelemetry } from './index';
 import { INITIAL_DELAY_MS } from './schedule';
+import { CONSENT_VERSION } from './consent';
 import type { QueuedOutcome } from './outcomes';
 
 const ID = '0b8e1c2a-1111-4222-8333-444455556666';
@@ -76,13 +77,43 @@ describe('initTelemetry outcome queue (consent and install id)', () => {
     expect(outcomeCalls()).toEqual([]);
   });
 
-  it('with consent on, a recorded outcome is sent on the next tick', async () => {
-    const { t, queued, outcomeCalls, tick } = make();
-    t.decide(true);
-    await vi.advanceTimersByTimeAsync(0);
+});
+
+describe('initTelemetry outcomes go out only with a successfully sent daily report', () => {
+  function consented(heartbeatStatus = 202, lastSentAgoMs: number | null = null) {
+    mkdirSync(join(dir, 'loadkit'), { recursive: true });
+    writeFileSync(join(dir, 'loadkit', 'telemetry.json'), JSON.stringify({ decided: true, enabled: true, decidedAt: 'x', version: CONSENT_VERSION }));
+    if (lastSentAgoMs !== null) writeFileSync(join(dir, 'loadkit', 'telemetry-sent'), String(Date.now() - lastSentAgoMs));
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (url: string) => { calls.push(url); return new Response(null, { status: url.endsWith('/outcomes') ? 202 : heartbeatStatus }); });
+    const t = initTelemetry({
+      userData: dir, appVersion: '0.1.53', platform: 'darwin', deviceClass: 'desktop' as never, fullscreen: false,
+      locale: 'en-US', sessionId: 's', fetchImpl: fetchImpl as unknown as typeof fetch, log: () => {},
+    });
     t.recordOutcome(outcome);
-    await tick();
-    expect(outcomeCalls()).toHaveLength(1);
-    expect(queued()).toEqual([]);
+    const queued = () => JSON.parse(readFileSync(join(dir, 'loadkit', 'content-outcomes.json'), 'utf8')) as unknown[];
+    const run = async () => { t.start(); await vi.advanceTimersByTimeAsync(INITIAL_DELAY_MS); t.onQuit(); };
+    return { calls, queued, run, outcomeCalls: () => calls.filter((u) => u.endsWith('/outcomes')) };
+  }
+
+  it('a relaunch inside the gap sends no report and no outcomes; the queue is kept', async () => {
+    const c = consented(202, 3_600_000);
+    await c.run();
+    expect(c.calls).toEqual([]);
+    expect(c.queued()).toHaveLength(1);
+  });
+  it('a dropped report leaves the outcomes queued and sends none', async () => {
+    const c = consented(500);
+    await c.run();
+    expect(c.calls).toHaveLength(1);
+    expect(c.outcomeCalls()).toEqual([]);
+    expect(c.queued()).toHaveLength(1);
+  });
+  it('a sent report is followed by the outcomes', async () => {
+    const c = consented(202);
+    await c.run();
+    expect(c.calls).toHaveLength(2);
+    expect(c.outcomeCalls()).toHaveLength(1);
+    expect(c.queued()).toEqual([]);
   });
 });
