@@ -26,6 +26,45 @@ const sha = z.string().regex(/^[a-f0-9]{64}$/);
 export const artifactPinV2Schema = z
   .object({ id: uuid, revision: positive.max(2147483647) })
   .strict();
+/**
+ * Safety metadata the legacy feed carried for each artifact and the desktop shows before applying:
+ * the artifact's display name, the files it changes in the game install, and how to undo that.
+ * Required in newly projected catalogs; optional when parsing because catalog version 2 (already
+ * published and signed) predates them. Bounds are tighter than the private artifact document so
+ * 1000 descriptors still fit MAX_SOURCE_BYTES in all realistic cases (the projection is rejected
+ * for capacity otherwise); the path rule is identical to the private artifact's relativePath.
+ */
+export const MAX_DESCRIPTOR_NAME = 500;
+export const MAX_DESCRIPTOR_MUTATES = 100;
+export const MAX_DESCRIPTOR_CONDITION = 1000;
+export const MAX_DESCRIPTOR_UNDO = 4000;
+export const relativeInstallPathSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .refine(
+    (value) =>
+      !/^[\\/]/.test(value) &&
+      !/[:\u0000-\u001f]/.test(value) &&
+      value
+        .split(/[\\/]/)
+        .every((part) => part !== "" && part !== "." && part !== ".."),
+    "Expected a relative installation path",
+  );
+export const descriptorMutationSchema = z
+  .object({
+    path: relativeInstallPathSchema,
+    condition: z.string().max(MAX_DESCRIPTOR_CONDITION).nullable(),
+  })
+  .strict();
+const descriptorMetadata = {
+  name: z.string().min(1).max(MAX_DESCRIPTOR_NAME).optional(),
+  mutates: z
+    .array(descriptorMutationSchema)
+    .max(MAX_DESCRIPTOR_MUTATES)
+    .optional(),
+  undo: z.string().max(MAX_DESCRIPTOR_UNDO).nullable().optional(),
+};
 /** Hosted: bytes served from our own storage under a public delivery grant (historical shape). */
 export const hostedDownloadDescriptorV2Schema = z
   .object({
@@ -34,6 +73,7 @@ export const hostedDownloadDescriptorV2Schema = z
     sha256: sha,
     byteLength: positive.max(MAX_DOWNLOAD_BYTES),
     downloadPath: z.string(),
+    ...descriptorMetadata,
   })
   .strict()
   .refine(
@@ -84,6 +124,7 @@ export const originDownloadDescriptorV2Schema = z
     originUrl: originUrlSchema,
     sha256: sha,
     byteLength: positive.max(MAX_DOWNLOAD_BYTES).optional(),
+    ...descriptorMetadata,
   })
   .strict();
 export const downloadDescriptorV2Schema = z.union([

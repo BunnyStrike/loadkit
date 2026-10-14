@@ -17,8 +17,11 @@ import type { ArtifactRef, GameEntry, RecipeEntry, StepEntry } from '../shared/t
  *   prefix-exec working dir {unresolved-instruction,text} -> the placeholder text; null args/dir omitted
  *   archive artifactDest '' -> omitted (the legacy feed omitted it; both mean "the install dir")
  * What the signed schema does NOT carry, and is therefore left absent rather than invented:
- *   ArtifactRef.mutates / ArtifactRef.undo (the destructive-change warning), a human artifact name
- *   (the file name from the signed URL is shown instead), GameEntry.art, GameEntry.appleSilicon.
+ *   GameEntry.art, GameEntry.appleSilicon, and, for catalogs published before descriptors carried
+ *   them (version 2), ArtifactRef.mutates / ArtifactRef.undo (the destructive-change warning) and a
+ *   human artifact name (the file name from the signed URL is shown instead).
+ * Newer descriptors carry name, mutates ([{path,condition}]) and undo; they map straight onto the
+ * ArtifactRef fields the legacy feed filled, so the XTEAther / MarkerPatch warnings render again.
  * Every recipe is marked automaticApply:false, matching the signed policy.
  */
 type Json<T> = T extends readonly (infer V)[] ? Json<V>[] : T extends object ? { -readonly [K in keyof T]: Json<T[K]> } : T;
@@ -35,15 +38,24 @@ function fileName(url: string): string {
   } catch { return 'Catalog download'; }
 }
 
+/** name/mutates/undo only when the signed descriptor carries them. */
+function safetyFields(d: Json<DownloadV2>, fallbackName: string) {
+  return {
+    name: d.name ?? fallbackName,
+    ...(d.mutates !== undefined ? { mutates: d.mutates.map(m => ({ path: m.path, ...(m.condition !== null ? { condition: m.condition } : {}) })) } : {}),
+    ...(d.undo !== undefined && d.undo !== null ? { undo: d.undo } : {}),
+  };
+}
+
 /** The signed descriptor, as the ArtifactRef the apply engine and renderer already understand. */
 export function artifactRefFor(download: Json<DownloadV2>, catalogOrigin: string): ArtifactRef {
   if ('kind' in download && download.kind === 'origin') {
-    return { name: fileName(download.originUrl), originUrl: download.originUrl, sha256: download.sha256,
+    return { ...safetyFields(download, fileName(download.originUrl)), originUrl: download.originUrl, sha256: download.sha256,
       signed: { kind: 'origin', artifact: { ...download.artifact }, ...(download.byteLength !== undefined ? { byteLength: download.byteLength } : {}) } };
   }
   const hosted = download as Extract<Json<DownloadV2>, { downloadPath: string }>;
   const url = new URL(hosted.downloadPath, catalogOrigin).href;
-  return { name: 'Catalog download', originUrl: url, hostedUrl: url, sha256: hosted.sha256,
+  return { ...safetyFields(hosted, 'Catalog download'), originUrl: url, hostedUrl: url, sha256: hosted.sha256,
     signed: { kind: 'hosted', artifact: { ...hosted.artifact }, deliveryId: hosted.deliveryId, downloadPath: hosted.downloadPath, byteLength: hosted.byteLength } };
 }
 
