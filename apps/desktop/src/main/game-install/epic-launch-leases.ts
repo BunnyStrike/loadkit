@@ -24,7 +24,7 @@ export function createEpicLaunchLeases(d: { local: Local; job: InstallJob; backe
   /** No Loadkit session means no network to ask: the launch continues offline from the stored account. */
   hasSession(): Promise<boolean>; probeHoldMs?: number }) {
   const { job } = d;
-  let offline = false, info: LegendaryInfo | null = null;
+  let offline = false, probed = false, info: LegendaryInfo | null = null;
   let probe: { lease: Awaited<ReturnType<Local['acquireInstallLease']>>; timer: ReturnType<typeof setTimeout> } | null = null;
   const dropProbe = () => { if (probe) { clearTimeout(probe.timer); try { probe.lease.release(); } catch { /* already gone */ } probe = null; } };
   const owner = job.identity.loadkitUserId, account = job.identity.storeAccountId, game = job.identity.gameId;
@@ -53,8 +53,12 @@ export function createEpicLaunchLeases(d: { local: Local; job: InstallJob; backe
       dropProbe();
       try {
         // Kept for the first lease() call: no second acquisition and no window where another request takes the lease.
-        // If nobody claims it (e.g. nothing to upload after exit) it is released after a short hold.
+        // A safety timer releases it if nothing claims it.
         const lease = await d.local.acquireInstallLease(owner, account, game, signal);
+        // Only the pre-launch online()->lease() pair hands the lease over. Later probes (after the game exits)
+        // may find nothing to upload, so they must never leave the account's single lease slot held.
+        if (probed) { lease.release(); return true; }
+        probed = true;
         const timer = setTimeout(dropProbe, d.probeHoldMs ?? 30_000); timer.unref?.();
         probe = { lease, timer }; offline = false; return true;
       }

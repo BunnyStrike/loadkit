@@ -1296,7 +1296,7 @@ else {
       managedEpic = createUnavailableManagedEpicInstallService();
     }
     const managedAccess = createManagedAccess({ auth, local: gogLocal, readyJob: managedGog.readyJob, runner,
-      epic: { local: epicLocal, readyJob: managedEpic.readyJob },
+      epic: { local: epicLocal, readyJob: managedEpic.readyJob, hasJob: managedEpic.hasJob },
       // Invoked by later recipe requests after applyJournalDeps has been initialized.
       hasUnscopedRecipeHistory: gameKey => readJournal(applyJournalDeps()).some(record => record.gameKey === gameKey),
     });

@@ -142,6 +142,28 @@ it('keeps recipe apply, status and revert working for a Heroic-only Epic game un
   await f.access.withMutation(`epic:${app}`, async context => { revertKey = context?.journalKey ?? `epic:${app}`; });
   expect(revertKey).toBe(`epic:${app}`);
 });
+it('refuses recipes on a held, recovering or not-ready managed Epic job instead of running them unscoped', async () => {
+  const f = epicFixture(), write = vi.fn(async (_context?: unknown) => {});
+  const app = 'dc9d2e595d0e4650b35d659f90d41059', install = { store: 'epic' as const, appId: app, name: 'x', installDir: '/games/epic' };
+  const hasJob = vi.fn((_app: string, _owner?: string) => true);
+  const access = createManagedAccess({ ...f.d, epic: { ...f.epic, readyJob: () => undefined, hasJob } } as never);
+  await expect(access.withMutation(`epic:${app}`, write)).rejects.toThrow('could not be confirmed');
+  await expect(access.journalKey(`epic:${app}`, install)).rejects.toThrow('could not be confirmed');
+  expect(write).not.toHaveBeenCalled(); expect(hasJob).toHaveBeenCalledWith(app, 'owner');
+  hasJob.mockReturnValue(false); // none, or only canceled: Heroic's game
+  await access.withMutation(`epic:${app}`, write); expect(write).toHaveBeenCalledTimes(1);
+  expect(await access.journalKey(`epic:${app}`, install)).toBe(`epic:${app}`);
+});
+it('resolves the owner offline when getSession rejects, so Heroic-only recipes keep working', async () => {
+  const f = epicFixture(), write = vi.fn(async (_context?: unknown) => {});
+  f.d.auth.getSession = async () => { throw new Error('offline'); };
+  (f.epic.local as any).resolveOwner = async () => 'owner';
+  f.epic.readyJob.mockImplementation((_a: string, owner?: string) => owner === 'owner' ? undefined : undefined);
+  const access = createManagedAccess({ ...f.d, epic: f.epic } as never);
+  await access.withMutation('epic:dc9d2e595d0e4650b35d659f90d41059', write); // Heroic-only, still no throw
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(f.epic.readyJob).toHaveBeenCalledWith('dc9d2e595d0e4650b35d659f90d41059', 'owner'); // owner came from resolveOwner
+});
 it('supplies runtime facts for a managed Epic install and authorizes against the Epic account', async () => {
   const f = epicFixture(), install = { store: 'epic' as const, appId: 'dc9d2e595d0e4650b35d659f90d41059', installDir: '/games/epic', name: 'x' };
   expect(await f.access.runtimeFacts(install)).toEqual({ runner: 'proton', runnerVersion: '10.0-4' });

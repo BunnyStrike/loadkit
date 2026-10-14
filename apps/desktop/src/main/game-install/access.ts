@@ -12,7 +12,9 @@ interface ManagedAccessDependencies {
   local: ManagedAccount;
   readyJob(gameId: string, owner?: string): InstallJob | undefined;
   /** Managed Epic installs; `epic:` keys and Epic jobs route here, everything else uses `local`/`readyJob` (GOG). */
-  epic?: { local: ManagedAccount; readyJob(appName: string, owner?: string): InstallJob | undefined };
+  epic?: { local: ManagedAccount; readyJob(appName: string, owner?: string): InstallJob | undefined;
+    /** Any non-canceled managed job (held, recovering, not ready...). Absent means none. */
+    hasJob?(appName: string, owner?: string): boolean };
   runner: RunnerService;
   hasUnscopedRecipeHistory?(gameKey: string): boolean;
 }
@@ -53,8 +55,12 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     const app = gameKey.slice(5);
     if (!epicAppId.safeParse(app).success || !/^[A-Za-z0-9]/.test(app)) throw new Error('The managed installation could not be confirmed.');
     if (!d.epic) return undefined;
-    const session = await d.auth.getSession();
-    return d.epic.readyJob(app, session?.userId);
+    // Offline getSession() may reject or be null; the stored-account owner then stands in, as for launches.
+    const owner = (await d.auth.getSession().catch(() => null))?.userId ?? (await d.epic.local.resolveOwner?.().catch(() => null)) ?? undefined;
+    const job = d.epic.readyJob(app, owner);
+    // A managed job that is held, recovering or not ready must not be treated as Heroic's: no unscoped writes into it.
+    if (!job && d.epic.hasJob?.(app, owner)) throw new Error('The managed installation could not be confirmed.');
+    return job;
   }
   function scopedKey(gameKey: string, job: InstallJob) {
     if (d.hasUnscopedRecipeHistory?.(gameKey)) throw new Error(LEGACY_RECIPE_RECOVERY_MESSAGE);

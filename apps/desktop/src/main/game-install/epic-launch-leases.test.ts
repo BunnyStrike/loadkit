@@ -68,14 +68,11 @@ it('reads cloud-save facts once under the lease, and fails the launch (releasing
   await expect(failing.leases.lease(signal)).rejects.toThrow('boom');
   expect((await failing.local.acquireInstallLease.mock.results[0].value).release).toHaveBeenCalled();
 });
-it('releases an unclaimed probe lease after the hold, and when the next probe replaces it', async () => {
+it('releases an unclaimed pre-launch probe after the hold', async () => {
   const { local, leases } = setup();
   await leases.online(signal);
   const first = await local.acquireInstallLease.mock.results[0].value;
-  await leases.online(signal);
-  expect(first.release).toHaveBeenCalledTimes(1);
-  const second = await local.acquireInstallLease.mock.results[1].value;
-  await vi.waitFor(() => expect(second.release).toHaveBeenCalledTimes(1));
+  await vi.waitFor(() => expect(first.release).toHaveBeenCalledTimes(1)); // safety timer
   leases.dispose();
 });
 it('goes offline when there is no Loadkit session at all, but a session error with a live session still fails', async () => {
@@ -83,4 +80,11 @@ it('goes offline when there is no Loadkit session at all, but a session error wi
   expect(await gone.leases.online(signal)).toBe(false); expect(gone.leases.isOffline()).toBe(true);
   const live = setup(); live.local.acquireInstallLease.mockRejectedValue(new GogError('session'));
   await expect(live.leases.online(signal)).rejects.toMatchObject({ code: 'session' });
+});
+it('only the first (pre-launch) probe is handed to lease(); later probes release at once', async () => {
+  const { local, leases } = setup();
+  await leases.online(signal); await leases.lease(signal);
+  await leases.online(signal); // after the game exits
+  const later = await local.acquireInstallLease.mock.results[1].value;
+  expect(later.release).toHaveBeenCalledTimes(1);
 });

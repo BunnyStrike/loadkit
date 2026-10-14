@@ -53,3 +53,25 @@ it('launches a managed game offline (no session) with the offline lease and offl
   expect(backend.syncSaves).not.toHaveBeenCalled(); expect(leases.isOffline()).toBe(true);
   finish(); await new Promise(r => setTimeout(r, 10)); expect(backend.syncSaves).not.toHaveBeenCalled();
 });
+it('exiting a game with no cloud saves leaves the Epic lease free, so an immediate relaunch succeeds', async () => {
+  let held = false;
+  const lease = () => ({ credentials: { accessToken: 'a', refreshToken: 'r', userId: 'acct', expiresAt: 1 }, assertCurrent: vi.fn(), saveCredentials: vi.fn(),
+    release: vi.fn(() => { held = false; }) });
+  const local = { acquireInstallLease: vi.fn(async () => { if (held) throw new GogError('busy'); held = true; return lease(); }), readOfflineLease: vi.fn(),
+    getLibrary: vi.fn(async () => ({ connection: { userId: 'acct', username: 'Player', status: 'ready', lastSyncedAt: null }, games: [{ appId: APP, name: 'A' }] })) };
+  const backend = { syncSaves: vi.fn(), launchParams: vi.fn(async () => ({ game_parameters: [], user_parameters: [], egl_parameters: [] })),
+    info: vi.fn(async () => ({ game: { cloud_saves_supported: false } })) };
+  const launch = async () => {
+    const leases = createEpicLaunchLeases({ local: local as never, job, backend: async () => backend as never, hasSession: async () => true });
+    let finish!: () => void; const exited = new Promise<void>(r => { finish = r; });
+    const result = await launchManagedEpicGame(job, { runner: { launch: vi.fn(async () => ({ exited })) } as never, backend: backend as never,
+      lease: (_j, signal) => leases.lease(signal), savePath: leases.savePath, cloudSupported: leases.cloudSupported,
+      online: () => leases.online(new AbortController().signal), quiesce: async () => {}, checkContent: async () => 'ok' });
+    return { result, finish };
+  };
+  const first = await launch();
+  expect(first.result).toEqual({ ok: true });
+  first.finish(); await new Promise(r => setTimeout(r, 20)); // afterExit probes, finds no cloud saves, returns
+  expect(held).toBe(false);
+  expect((await launch()).result).toEqual({ ok: true });
+});
