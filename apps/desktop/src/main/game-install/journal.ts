@@ -3,20 +3,29 @@ import { mkdir, readFile, rename, open, link, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { z } from 'zod';
 import { installationSelectionSchema, type InstallationSelection } from '../runtime/records';
+import { epicAppId, epicId } from '../epic/provider';
 import { canonicalJson, sha256Schema } from '../runtime/manifest';
 
 const label = z.string().min(1).max(200);
-/** Main-process facts only. Never put tokens, auth files or backend output in this record. */
-export const installIdentitySchema = z.object({
+const storageSchema = z.object({ path: z.string().min(1).max(4096), anchor: z.string().min(1).max(4096), device: z.number().int().nonnegative() }).strict();
+// Field order matters: owner markers compare identity JSON exactly.
+const gogIdentity = z.object({
   loadkitUserId: label, store: z.literal('gog'), storeAccountId: z.string().regex(/^\d+$/),
   gameId: z.string().regex(/^\d+$/), name: label, buildId: label,
   contentPlatform: z.enum(['osx', 'windows', 'linux']), language: label,
   installDir: z.string().min(1).max(4096),
-  storage: z.object({ path: z.string().min(1).max(4096), anchor: z.string().min(1).max(4096), device: z.number().int().nonnegative() }).strict(),
+  storage: storageSchema,
   backendRevision: label, runtimeProfile: label,
 }).strict();
+const epicIdentity = gogIdentity.extend({
+  store: z.literal('epic'), storeAccountId: epicId, gameId: epicAppId, contentPlatform: z.literal('windows'),
+  origin: z.enum(['download', 'adopted']),
+}).strict();
+/** Main-process facts only. Never put tokens, auth files or backend output in this record. */
+export const installIdentitySchema = z.discriminatedUnion('store', [gogIdentity, epicIdentity]);
 export type InstallIdentity = z.infer<typeof installIdentitySchema>;
-const stateSchema = z.enum(['queued', 'preflight', 'downloading', 'verifying', 'configuring', 'ready', 'interrupted', 'failed', 'canceled']);
+export type EpicInstallIdentity = Extract<InstallIdentity, { store: 'epic' }>;
+const stateSchema = z.enum(['queued', 'preflight', 'adopting', 'downloading', 'verifying', 'configuring', 'ready', 'interrupted', 'failed', 'canceled']);
 export type InstallJobState = z.infer<typeof stateSchema>;
 const launchBase = z.object({
   executable: z.string().min(1).max(4096), args: z.array(z.string().max(4096)).max(128),
@@ -32,7 +41,7 @@ const umuLaunchSchema = launchBase.extend({
 export const managedLaunchSchema = z.union([umuLaunchSchema, nativeLaunchSchema]);
 export type ManagedLaunch = z.infer<typeof managedLaunchSchema>;
 export const installRecoverySchema = z.object({
-  code: z.enum(['unknown-legacy-profile', 'legacy-verification-required', 'legacy-verification-failed', 'invalid-selection', 'damaged-record']),
+  code: z.enum(['unknown-legacy-profile', 'legacy-verification-required', 'legacy-verification-failed', 'invalid-selection', 'damaged-record', 'content-changed']),
   message: z.string().min(1).max(1000),
 }).strict();
 export type InstallRecovery = z.infer<typeof installRecoverySchema>;
@@ -50,11 +59,12 @@ const jobSchema = z.object({
 });
 export type InstallJob = z.infer<typeof jobSchema>;
 const envelopeSchema = z.object({ version: z.union([z.literal(1), z.literal(2)]), jobs: z.array(z.unknown()).max(1000) }).strict();
-const active = new Set<InstallJobState>(['preflight', 'downloading', 'verifying', 'configuring']);
+const active = new Set<InstallJobState>(['preflight', 'adopting', 'downloading', 'verifying', 'configuring']);
 /** Stopped states only: a queued job may be about to start and an active or ready job is never re-planned. */
 export const replannable: ReadonlySet<InstallJobState> = new Set<InstallJobState>(['failed', 'canceled', 'interrupted']);
 const nextStates: Record<InstallJobState, InstallJobState[]> = {
-  queued: ['preflight', 'canceled'], preflight: ['downloading', 'failed', 'canceled', 'interrupted'],
+  queued: ['preflight', 'canceled'], preflight: ['adopting', 'downloading', 'failed', 'canceled', 'interrupted'],
+  adopting: ['verifying', 'failed', 'canceled', 'interrupted'],
   downloading: ['verifying', 'failed', 'canceled', 'interrupted'],
   verifying: ['configuring', 'failed', 'canceled', 'interrupted'],
   configuring: ['failed', 'canceled', 'interrupted'],
@@ -73,8 +83,9 @@ async function writeSynced(path: string, bytes: string | Buffer, mode = 0o600) {
   const handle = await open(path, 'wx', mode);
   try { await handle.writeFile(bytes); await handle.sync(); } finally { await handle.close(); }
 }
-function parseJob(input: unknown): InstallJob {
+function parseJob(input: unknown, store: 'gog' | 'epic'): InstallJob {
   const parsed = jobSchema.parse(input);
+  if (parsed.identity.store !== store) throw new Error('Wrong store');
   // Owner markers compare identity JSON exactly. Preserve validated key order and every original field.
   parsed.identity = structuredClone((input as InstallJob).identity);
   return parsed;
@@ -84,7 +95,8 @@ function parseJob(input: unknown): InstallJob {
  * This is bookkeeping, not install authority: the executor must recheck ownership, storage,
  * metadata and runtime before each attempt, and verify the launch target before marking ready.
  */
-export async function openInstallJournal(file: string) {
+export async function openInstallJournal(file: string, options: { store?: 'gog' | 'epic' } = {}) {
+  const store = options.store ?? 'gog';
   let version: 1 | 2 = 1;
   let originalBytes: Buffer | undefined;
   let rows: unknown[] = [];
@@ -104,7 +116,7 @@ export async function openInstallJournal(file: string) {
   let jobs: InstallJob[] = [];
   rows.forEach((row, index) => {
     try {
-      const job = parseJob(row);
+      const job = parseJob(row, store);
       if (version === 1 && (job.selection || job.recovery || job.selectionFinalized !== undefined)) throw new Error('Unexpected v2 metadata');
       jobs.push(job);
     } catch {
@@ -132,7 +144,7 @@ export async function openInstallJournal(file: string) {
     } finally { await unlink(temp).catch(() => {}); }
   }
   async function save(next: InstallJob[], protectOriginal = false) {
-    const validated = next.map(parseJob);
+    const validated = next.map(job => parseJob(job, store));
     const nextVersion = version === 2 || validated.some(job => job.selection || job.recovery) ? 2 : 1;
     const remaining = [...validated];
     const nextRows = rows.map((row, index) => damaged.has(index) ? row : remaining.shift());
@@ -176,6 +188,7 @@ export async function openInstallJournal(file: string) {
     listRecoveries: () => structuredClone([...damaged.values()]),
     create: (input: InstallIdentity, selectionFactory?: (id: string, identity: InstallIdentity) => InstallationSelection) => serialize(async () => {
       const identity = installIdentitySchema.parse(input);
+      if (identity.store !== store) throw new Error('This install history belongs to another store.');
       if (damaged.size) throw new Error('Install history has damaged records. Recover them before creating another installation.');
       // Never let another job take over partial files, including canceled jobs.
       if (jobs.some(job => job.identity.installDir === identity.installDir))
@@ -192,6 +205,7 @@ export async function openInstallJournal(file: string) {
      * Same job, folder, owner, game and runner selection; the attempt advances so stale workers stay rejected. */
     replan: (id: string, attempt: number, input: InstallIdentity) => serialize(async () => {
       const identity = installIdentitySchema.parse(input);
+      if (identity.store !== store) throw new Error('This install history belongs to another store.');
       if (damaged.size) throw new Error('Install history has damaged records. Recover them before changing an installation.');
       const job = current(id, attempt);
       if (!replannable.has(job.state)) throw new Error('Install job changed. Reload its current state.');

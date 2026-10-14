@@ -276,3 +276,55 @@ it('refuses to re-plan while damaged records exist or while recovery is required
   const damaged = await openInstallJournal(file);
   await expect(damaged.replan(job.id, job.attempt, { ...identity, buildId: 'build-b' })).rejects.toThrow('damaged');
 });
+async function tempFile(name: string) {
+  const dir = await mkdtemp(join(tmpdir(), 'loadkit-job-test-')); dirs.push(dir);
+  return join(dir, name);
+}
+const epicIdentity = (installDir = '/games/AlanWake2') => ({
+  loadkitUserId: 'user-1', store: 'epic' as const, storeAccountId: '0123456789abcdef0123456789abcdef',
+  gameId: 'dc9d2e595d0e4650b35d659f90d41059', name: 'Alan Wake 2', buildId: '1.2.10', contentPlatform: 'windows' as const,
+  language: 'en', installDir, storage: { path: '/games', anchor: '/games', device: 1 },
+  backendRevision: 'legendary-0.21.1', runtimeProfile: 'umu-proton-10.0-4', origin: 'adopted' as const,
+});
+it('stores epic identities in a store-scoped journal', async () => {
+  const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  const job = await journal.create(epicIdentity());
+  expect(job.identity.store).toBe('epic');
+});
+it('rejects a GOG identity in the epic journal and vice versa', async () => {
+  const epic = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  await expect(epic.create(identity)).rejects.toThrow();
+  const gog = await openInstallJournal(await tempFile('jobs.json'));
+  await expect(gog.create(epicIdentity())).rejects.toThrow();
+});
+it('walks the adoption states', async () => {
+  const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  let job = await journal.create(epicIdentity());
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  job = await journal.transition(job.id, job.attempt, 'adopting');
+  job = await journal.transition(job.id, job.attempt, 'verifying');
+  expect(job.state).toBe('verifying');
+});
+it('marks an active adoption interrupted on restart', async () => {
+  const file = await tempFile('epic-jobs.json');
+  const journal = await openInstallJournal(file, { store: 'epic' });
+  let job = await journal.create(epicIdentity());
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  await journal.transition(job.id, job.attempt, 'adopting');
+  const reopened = await openInstallJournal(file, { store: 'epic' });
+  expect(reopened.list()[0].state).toBe('interrupted');
+});
+it('accepts the content-changed recovery code', async () => {
+  const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  const job = await journal.create(epicIdentity());
+  const marked = await journal.markRecovery(job.id, job.attempt, { code: 'content-changed', message: 'Verify before playing.' });
+  expect(marked.recovery?.code).toBe('content-changed');
+});
+it('leaves an existing GOG journal byte-identical when opened and listed', async () => {
+  const file = await tempFile('jobs.json');
+  const gog = await openInstallJournal(file);
+  await gog.create(identity);
+  const before = await readFile(file, 'utf8');
+  await openInstallJournal(file);
+  expect(await readFile(file, 'utf8')).toBe(before);
+});

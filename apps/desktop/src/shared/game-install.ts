@@ -42,11 +42,11 @@ export interface GameInstallPlan {
   compatibility: 'untested' | 'needs-recheck' | 'tested' | 'reported' | 'known-issues' | 'blocked';
 }
 
-export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'verifying'
+export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'adopting' | 'verifying'
   | 'configuring' | 'ready' | 'interrupted' | 'failed' | 'canceled' | 'recovery-needed';
 export interface ManagedGameInstall {
   id: string;
-  store: 'gog';
+  store: 'gog' | 'epic';
   gameId: string;
   name: string;
   state: ManagedGameInstallState;

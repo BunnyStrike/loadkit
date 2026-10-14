@@ -486,6 +486,7 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
       <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
     </div>}
     {job && <p role="status" className="mt-2 text-muted">{{ 'recovery-needed': job.message ?? 'Restore this installation before using it.', queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
+      adopting: job.message ?? 'Checking the existing game files.',
       downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
       configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
       failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}
