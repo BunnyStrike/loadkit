@@ -402,6 +402,20 @@ describe('GameDetails tabs', () => {
     await waitFor(() => expect(getCurrentFocusKey()).toBe('launch-settings::runner::ge'));
   });
 
+  it('"Running with" leaves focus alone if the player moved on before the panel loaded', async () => {
+    const waiting: ((v: unknown) => void)[] = [];
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    const btn = await screen.findByRole('button', { name: /running with/i });
+    const loaded = await (window as any).loadkit.launchProfile.view();
+    (window as any).loadkit.launchProfile.view = vi.fn(() => new Promise((r) => { waiting.push(r); }));
+    fireEvent.click(btn);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::launch'));
+    setFocus('game-details::back');
+    await act(async () => { waiting.forEach((r) => r(loaded)); });
+    await screen.findByRole('heading', { name: 'Proton build' });
+    expect(getCurrentFocusKey()).toBe('game-details::back');
+  });
+
   it('after "Running with" has focused the panel once, picking the Launch tab later leaves focus on the tab', async () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: /running with/i }));

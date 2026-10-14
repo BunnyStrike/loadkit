@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameLibraryEntry } from '@shared/types';
@@ -237,22 +237,64 @@ describe('Home, games first', () => {
     const signed = { mode: 'signed', source: 'live' } as never;
     const withFixes = (n: number) => [{ ...LIBRARY[2], catalogStatus: signed, applicableRecipes: Array.from({ length: n }, (_, i) => fix(`f${i}`)) }];
     let changed: (() => void) | undefined;
+    let catalog = { mode: 'verified', source: 'signed-cache', version: 7, refreshing: false };
     const bridge = (library: () => Promise<GameLibraryEntry[]>) => {
+      catalog = { mode: 'verified', source: 'signed-cache', version: 7, refreshing: false };
       mockBridge();
       Object.assign(win.loadkit as object, {
         getGameLibrary: vi.fn(library),
+        getGameCatalogStatus: vi.fn(async () => catalog),
         onGameCatalogChanged: vi.fn((l: () => void) => { changed = l; return () => { changed = undefined; }; }),
       });
     };
+    const scans = () => (win.loadkit as { getGameLibrary: { mock: { calls: unknown[] } } }).getGameLibrary.mock.calls.length;
+    const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
 
-    it('rescans when the game catalog changes', async () => {
+    it('rescans when a new catalog arrives', async () => {
       let lib = withFixes(2);
       bridge(async () => lib);
       renderHome();
       expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
       lib = withFixes(3);
+      catalog = { ...catalog, version: 8 };
       changed!();
       expect(await screen.findByText('3 FIXES')).toBeInTheDocument();
+    });
+
+    // Main announces a change when a scheduled refresh starts and again when it ends, even when
+    // nothing new arrived. Each used to cost a full library scan — every store and network library.
+    it('does not rescan for a refresh that brought nothing new', async () => {
+      bridge(async () => withFixes(2));
+      renderHome();
+      await screen.findByText('2 FIXES');
+      expect(scans()).toBe(1);
+      catalog = { ...catalog, refreshing: true };
+      changed!(); await flush();
+      catalog = { ...catalog, refreshing: false };
+      changed!(); await flush();
+      expect(scans()).toBe(1);
+    });
+
+    it('rescans on return to Home when the catalog changed while it was away', async () => {
+      let lib = withFixes(2);
+      bridge(async () => lib);
+      const first = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      first.unmount();
+      lib = withFixes(3);
+      catalog = { ...catalog, version: 8 };
+      render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      expect(await screen.findByText('3 FIXES')).toBeInTheDocument();
+    });
+
+    it('a return to Home with the same catalog reuses the cached scan', async () => {
+      bridge(async () => withFixes(2));
+      const first = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      first.unmount();
+      render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await flush();
+      expect(scans()).toBe(1);
     });
 
     it('drops the shelf when a rescan fails, rather than showing fixes it can no longer vouch for', async () => {
@@ -261,6 +303,7 @@ describe('Home, games first', () => {
       renderHome();
       expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
       fail = true;
+      catalog = { ...catalog, version: 8 };
       changed!();
       await waitFor(() => expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull());
       expect(nodelessFocusableKeys()).toEqual([]);

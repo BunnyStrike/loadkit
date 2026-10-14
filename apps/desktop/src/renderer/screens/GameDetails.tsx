@@ -427,7 +427,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
         {showing === 'launch' && hasLaunch ? (
           <div className="mt-5"><LaunchSettings key={ctx.gameKey} store={installed.store as 'gog' | 'epic'} gameId={installed.appId} installDir={installed.installDir}
-            focusFirstControl={focusLaunchControl} onFocusedFirstControl={() => setFocusLaunchControl(false)} /></div>
+            focusFirstControlFrom={focusLaunchControl ? 'game-details::tab::launch' : undefined} onFocusedFirstControl={() => setFocusLaunchControl(false)} /></div>
         ) : null}
 
         {showing === 'fixes' ? (

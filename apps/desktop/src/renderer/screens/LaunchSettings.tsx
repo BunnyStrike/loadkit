@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileStore, LaunchProfileView, UserLayerInput } from '@shared/launch-profile-api';
 import { validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
 import { useFocusScroll } from '../lib/useFocusScroll';
@@ -91,12 +91,13 @@ export function launchSettingsFirstFocusKey(view: LaunchProfileView): string {
 }
 
 /** Per-game launch settings for a Loadkit-managed GOG/Epic install. Renders nothing for any other game. */
-export function LaunchSettings({ store, gameId, installDir, focusFirstControl = false, onFocusedFirstControl }: {
+export function LaunchSettings({ store, gameId, installDir, focusFirstControlFrom, onFocusedFirstControl }: {
   store: LaunchProfileStore; gameId: string; installDir?: string;
-  /** Move focus onto the first control once the panel has loaded — the view is fetched after
-   *  mount, so the caller cannot target a control itself. The caller clears it from
-   *  onFocusedFirstControl, so a later remount does not focus again. */
-  focusFirstControl?: boolean; onFocusedFirstControl?: () => void;
+  /** Once the panel has loaded, move focus onto its first control — but only if focus is still on
+   *  this key, so a player who moved on during a slow load is not pulled back. The view is
+   *  fetched after mount, so the caller cannot target a control itself. The caller clears it from
+   *  onFocusedFirstControl (called either way), so a later remount does not focus again. */
+  focusFirstControlFrom?: string; onFocusedFirstControl?: () => void;
 }) {
   // Names the folder this panel shows so a game with two installations never edits the wrong one.
   const where = installDir ? [installDir] as const : [] as const;
@@ -132,11 +133,11 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControl = 
   // or when the control they pressed has unmounted.
   const loaded = view !== null;
   useEffect(() => {
-    if (view && focusFirstControl) {
-      setFocus(launchSettingsFirstFocusKey(view));
+    if (view && focusFirstControlFrom) {
+      if (getCurrentFocusKey() === focusFirstControlFrom) setFocus(launchSettingsFirstFocusKey(view));
       onFocusedFirstControl?.();
     }
-  }, [focusFirstControl, loaded]);  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [focusFirstControlFrom, loaded]);  // eslint-disable-line react-hooks/exhaustive-deps
   const pendingOpen = pending !== null;
   useEffect(() => { if (pendingOpen) setFocus(FK('confirm')); }, [pendingOpen]);
   useEffect(() => {
