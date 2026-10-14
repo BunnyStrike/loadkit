@@ -24,8 +24,8 @@ export class LaunchProfileError extends Error {
 }
 
 export interface LaunchProfileService {
-  view(store: StoreKind, gameId: string): Promise<LaunchProfileView | null>;
-  setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }): Promise<LaunchProfileView>;
+  view(store: StoreKind, gameId: string, installDir?: string): Promise<LaunchProfileView | null>;
+  setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }, installDir?: string): Promise<LaunchProfileView>;
   /** Heals any interrupted switch, reconciles the runner under the installation lease, then returns the effective profile
    * (undefined when there are no layers). Rejects when the profile cannot be read: the caller launches without a profile.
    * Throws LaunchBlockedError (a fixed player-facing message) when a Proton build switch the player asked for did not happen:
@@ -47,7 +47,7 @@ export interface LaunchProfileServiceDependencies {
   registry: Pick<RunnerRegistry, 'byReleaseId' | 'defaultFor'>;
   metadata?: readonly RunnerMetadata[];
   /** The installation behind a store/game id for the signed-in owner, in any non-canceled state. */
-  findJob(store: StoreKind, gameId: string): Promise<InstallJob | undefined>;
+  findJob(store: StoreKind, gameId: string, installDir?: string): Promise<InstallJob | undefined>;
   /** The journal's current copy of a job (a runner switch changes it). */
   refresh(job: InstallJob): InstallJob | undefined;
   isLaunched(jobId: string): boolean;
@@ -91,10 +91,10 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     && Object.keys(layer).every(key => key === 'source' || key === 'confirmedDowngrade');
   const runnerKnown = (releaseId: string) => !!d.registry.byReleaseId(releaseId) && !!meta(releaseId);
 
-  async function locate(store: StoreKind, gameId: string) {
+  async function locate(store: StoreKind, gameId: string, installDir?: string) {
     if (store !== 'gog' && store !== 'epic') return undefined;
     if (typeof gameId !== 'string' || !GAME_ID[store].test(gameId)) return undefined;
-    return d.findJob(store, gameId);
+    return d.findJob(store, gameId, installDir);
   }
   const busy = (job: InstallJob) => job.state !== 'ready' || !!job.recovery || d.isLaunched(job.id);
 
@@ -135,15 +135,15 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
       toggles, ...(notice ? { notice } : {}), editable: !busy(job) };
   }
 
-  async function view(store: StoreKind, gameId: string) {
-    const job = await locate(store, gameId);
+  async function view(store: StoreKind, gameId: string, installDir?: string) {
+    const job = await locate(store, gameId, installDir);
     if (!job) return null;
     const { profile, notice } = await d.store.get(job.id);
     return buildView(job, profile, notice);
   }
 
-  async function setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }) {
-    const job = await locate(store, gameId);
+  async function setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }, installDir?: string) {
+    const job = await locate(store, gameId, installDir);
     if (!job) throw new LaunchProfileError('not-found', NOT_FOUND);
     if (busy(job)) throw new LaunchProfileError('busy', BUSY);
     let stored: Omit<ProfileLayer, 'source'> | null = null;

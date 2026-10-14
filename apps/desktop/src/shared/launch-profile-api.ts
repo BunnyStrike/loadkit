@@ -28,6 +28,7 @@ export type LaunchProfileSetResult =
   | { ok: false; code: 'invalid' | 'downgrade' | 'busy' | 'not-found' | 'unavailable'; message: string; errors?: LayerError[] };
 
 export interface LaunchProfileApi {
-  view(store: LaunchProfileStore, gameId: string): Promise<LaunchProfileView | null>;
-  setUser(store: LaunchProfileStore, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }): Promise<LaunchProfileSetResult>;
+  /** `installDir` (the folder the panel is showing) picks the right installation when a game has more than one. */
+  view(store: LaunchProfileStore, gameId: string, installDir?: string): Promise<LaunchProfileView | null>;
+  setUser(store: LaunchProfileStore, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }, installDir?: string): Promise<LaunchProfileSetResult>;
 }

@@ -125,6 +125,17 @@ describe('view', () => {
   });
 });
 
+describe('installation choice', () => {
+  it('hands the named install folder to findJob for view and setUser', async () => {
+    const findJob = vi.fn(async () => current);
+    const service = createLaunchProfileService({ store, registry, metadata, findJob, refresh: () => current, isLaunched: () => false, switchRunner: switchRunner as never });
+    await service.view('gog', '1207', '/games/Two');
+    expect(findJob).toHaveBeenLastCalledWith('gog', '1207', '/games/Two');
+    await service.setUser('gog', '1207', null, undefined, '/games/Two');
+    expect(findJob).toHaveBeenLastCalledWith('gog', '1207', '/games/Two');
+  });
+});
+
 describe('setUser', () => {
   it('stores a valid layer and returns the new view', async () => {
     const view = await make().setUser('gog', '1207', { env: { DXVK_HUD: 'fps' }, toggles: { mangohud: true } });

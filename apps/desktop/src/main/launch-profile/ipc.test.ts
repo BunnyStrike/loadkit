@@ -32,28 +32,34 @@ describe('launch profile IPC', () => {
     await expect(call('view', 'gog', 'Sugar')).rejects.toThrow('Invalid');
     await expect(call('view', 'epic', '-flag')).rejects.toThrow('Invalid');
     await expect(call('view', 'gog')).rejects.toThrow('Invalid');
-    await expect(call('view', 'gog', '1', 'extra')).rejects.toThrow('Invalid');
+    await expect(call('view', 'gog', '1', 5)).rejects.toThrow('Invalid');
+    await expect(call('view', 'gog', '1', '')).rejects.toThrow('Invalid');
+    await expect(call('view', 'gog', '1', '/g', 'extra')).rejects.toThrow('Invalid');
     expect(service.view).not.toHaveBeenCalled();
     await call('view', 'gog', '1207');
     await call('view', 'epic', 'Sugar');
-    expect(service.view).toHaveBeenNthCalledWith(1, 'gog', '1207');
-    expect(service.view).toHaveBeenNthCalledWith(2, 'epic', 'Sugar');
+    expect(service.view).toHaveBeenNthCalledWith(1, 'gog', '1207', undefined);
+    expect(service.view).toHaveBeenNthCalledWith(2, 'epic', 'Sugar', undefined);
+    await call('view', 'gog', '1207', '/games/Two');
+    expect(service.view).toHaveBeenLastCalledWith('gog', '1207', '/games/Two');
   });
 
   it('saves a valid layer and passes the downgrade confirmation', async () => {
     const { call, service, view } = setup();
     expect(await call('setUser', 'gog', '1207', { toggles: { mangohud: true } })).toEqual({ ok: true, view });
-    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', { toggles: { mangohud: true } }, undefined);
+    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', { toggles: { mangohud: true } }, undefined, undefined);
+    await call('setUser', 'gog', '1207', null, null, '/games/Two');
+    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', null, undefined, '/games/Two');
     await call('setUser', 'epic', 'Sugar', { runner: 'x' }, { allowDowngrade: true });
-    expect(service.setUser).toHaveBeenLastCalledWith('epic', 'Sugar', { runner: 'x' }, { allowDowngrade: true });
+    expect(service.setUser).toHaveBeenLastCalledWith('epic', 'Sugar', { runner: 'x' }, { allowDowngrade: true }, undefined);
     await call('setUser', 'gog', '1207', null, undefined);
-    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', null, undefined);
+    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', null, undefined, undefined);
   });
 
   it('passes on only known layer fields', async () => {
     const { call, service } = setup();
     await call('setUser', 'gog', '1207', { runner: 'x', source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, confirmedDowngrade: true, extra: 1 });
-    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', { runner: 'x' }, undefined);
+    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', { runner: 'x' }, undefined, undefined);
   });
 
   it('returns layer problems as data without calling the service', async () => {

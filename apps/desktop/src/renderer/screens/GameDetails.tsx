@@ -269,9 +269,9 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const launch = useCallback(() => {
     runLaunch(() => onLaunch?.(entry));
     // A Proton build switch is waiting for this Play (it may download for a while): say so while the launch prepares.
-    const { store, appId } = entry.installed;
+    const { store, appId, installDir } = entry.installed;
     if (store !== 'gog' && store !== 'epic') return;
-    void Promise.resolve(window.loadkit?.launchProfile?.view(store, appId)).then((view) => {
+    void Promise.resolve(window.loadkit?.launchProfile?.view(store, appId, installDir)).then((view) => {
       const next = view?.pendingRunner ? view.runners.find((r) => r.id === view.pendingRunner) : undefined;
       if (next) announce(switchingHint(next.label, next.downloadBytes));
     }).catch(() => {});
@@ -396,7 +396,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           <>
             <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
             {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
-            {(installed.store === 'gog' || installed.store === 'epic') && <LaunchSettings key={ctx.gameKey} store={installed.store} gameId={installed.appId} />}
+            {(installed.store === 'gog' || installed.store === 'epic') && <LaunchSettings key={ctx.gameKey} store={installed.store} gameId={installed.appId} installDir={installed.installDir} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
             <Section title="Mods" recipes={mods} ctx={ctx}

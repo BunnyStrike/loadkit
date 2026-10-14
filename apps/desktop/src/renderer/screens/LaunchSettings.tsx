@@ -81,7 +81,9 @@ const tidy = (l: UserLayerInput): UserLayerInput | null => {
 type Pending = { layer: UserLayerInput | null; returnFocus: string };
 
 /** Per-game launch settings for a Loadkit-managed GOG/Epic install. Renders nothing for any other game. */
-export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; gameId: string }) {
+export function LaunchSettings({ store, gameId, installDir }: { store: LaunchProfileStore; gameId: string; installDir?: string }) {
+  // Names the folder this panel shows so a game with two installations never edits the wrong one.
+  const where = installDir ? [installDir] as const : [] as const;
   const [view, setView] = useState<LaunchProfileView | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -104,11 +106,11 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     let live = true;
     setView(null);
     setLoadFailed(false);
-    void Promise.resolve(window.loadkit?.launchProfile?.view(store, gameId))
+    void Promise.resolve(window.loadkit?.launchProfile?.view(store, gameId, ...where))
       .then(v => { if (live && alive.current) setView(v ?? null); })
       .catch(() => { if (live && alive.current) { setView(null); setLoadFailed(true); } });
     return () => { live = false; alive.current = false; };
-  }, [store, gameId]);
+  }, [store, gameId, installDir]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   // Controller focus: onto the confirmation when it opens; back to where the user was when it closes
   // or when the control they pressed has unmounted.
@@ -124,10 +126,10 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
 
   const refetch = useCallback(async () => {
     try {
-      const fresh = await window.loadkit.launchProfile.view(store, gameId);
+      const fresh = await window.loadkit.launchProfile.view(store, gameId, ...where);
       if (alive.current && fresh) setView(fresh);
     } catch { /* keep what is shown */ }
-  }, [store, gameId]);
+  }, [store, gameId, installDir]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Resolves true only when the change was saved. */
   const apply = useCallback(async (layer: UserLayerInput | null, allowDowngrade = false, returnFocus?: string): Promise<boolean> => {
@@ -136,7 +138,7 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     setMessage(null);
     try {
       let result;
-      try { result = await window.loadkit.launchProfile.setUser(store, gameId, layer, allowDowngrade ? { allowDowngrade: true } : undefined); }
+      try { result = await window.loadkit.launchProfile.setUser(store, gameId, layer, allowDowngrade ? { allowDowngrade: true } : undefined, ...where); }
       catch { if (alive.current) { setMessage("Launch settings couldn't be saved."); await refetch(); if (returnFocus) setFocusAfter(returnFocus); } return false; }
       if (!alive.current) return false;
       if (result.ok) { setView(result.view); setPending(null); if (returnFocus) setFocusAfter(returnFocus); return true; }
@@ -154,7 +156,7 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
       if (returnFocus) setFocusAfter(returnFocus);
       return false;
     } finally { busyRef.current = false; if (alive.current) setBusy(false); }
-  }, [store, gameId, refetch]);
+  }, [store, gameId, installDir, refetch]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!view) return loadFailed ? <p role="status" className="mt-5 text-[0.82em] text-muted">Launch settings couldn&apos;t be loaded.</p> : null;
   const layer: UserLayerInput = withoutDowngradeFlag(view.userLayer) ?? {};

@@ -772,7 +772,7 @@ describe('GameDetails launch settings', () => {
     (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
     const { unmount } = render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
-    expect(view).toHaveBeenCalledWith('gog', '123');
+    expect(view).toHaveBeenCalledWith('gog', '123', '/g');
     unmount();
     view.mockClear();
     render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
@@ -786,7 +786,7 @@ describe('GameDetails launch settings', () => {
     (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
     render(<GameDetails entry={{ ...game([]), installed: { appId: 'Sugar', name: 'E', installDir: '/e', store: 'epic', managed: true } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
-    expect(view).toHaveBeenCalledWith('epic', 'Sugar');
+    expect(view).toHaveBeenCalledWith('epic', 'Sugar', '/e');
   });
 
   it('tells the player a Proton build switch is coming (with the first-time download size) while Play prepares, then shows the outcome', async () => {

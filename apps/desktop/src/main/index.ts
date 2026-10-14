@@ -20,6 +20,7 @@ import { verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './gog/ve
 import { createRunnerService } from './runtime/service';
 import { builtInRunnerRegistry } from './runtime/registry';
 import { runnerMetadata } from './runtime/runner-metadata';
+import { pickInstallJob } from './launch-profile/find-job';
 import { reconcileInstallationRunner, switchInstallationRunner } from './game-install/runner-switch';
 import { createLaunchProfileStore } from './launch-profile/store';
 import { createLaunchProfileService } from './launch-profile/service';
@@ -1330,13 +1331,11 @@ else {
     const currentJob = (job: InstallJob) => journalOf(job)?.list().find(value => value.id === job.id);
     const launchProfiles = createLaunchProfileService({
       store: launchProfileStore, registry: builtInRunnerRegistry,
-      findJob: async (kind, gameId) => {
+      findJob: async (kind, gameId, installDir) => {
         const owner = kind === 'gog' ? (await auth.getSession().catch(() => null))?.userId
           : await managedEpicOwner({ getSession: () => auth.getSession(), resolveOwner: () => epicLocal.resolveOwner() });
         if (!owner) return undefined;
-        const jobs = (kind === 'gog' ? gogJobJournal : epicJobJournal)?.list().filter(job => job.identity.store === kind
-          && job.identity.loadkitUserId === owner && job.identity.gameId === gameId && job.state !== 'canceled') ?? [];
-        return jobs.find(job => job.state === 'ready') ?? jobs[0];
+        return pickInstallJob((kind === 'gog' ? gogJobJournal : epicJobJournal)?.list() ?? [], { store: kind, owner, gameId, installDir });
       },
       refresh: currentJob,
       isLaunched: id => runner.processes.isLaunched(id),

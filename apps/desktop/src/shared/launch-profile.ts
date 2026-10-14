@@ -57,7 +57,7 @@ const MAX_RUNNER_LENGTH = 256;
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 /** Copy of `credentialVariable` in src/main/runtime/environment.ts (shared code cannot import main). Keep in sync. */
-const CREDENTIAL_PATTERN = /(token|secret|password|credential|api.?key|private.?key|access.?key|auth|cookie)/i;
+export const CREDENTIAL_PATTERN = /(token|secret|password|credential|api.?key|private.?key|access.?key|auth|cookie)/i;
 // `__EGL_*` / `__GLX_*` start with underscores so they already fail ENV_NAME; listed anyway so the intent survives a regex change.
 const DENIED_PREFIXES = [
   'LD_', 'DYLD_', 'WINE', 'STEAM_COMPAT_', 'XDG_', 'UMU_', 'LOADKIT_', 'PYTHON',

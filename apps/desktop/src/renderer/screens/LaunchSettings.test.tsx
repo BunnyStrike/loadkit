@@ -114,6 +114,15 @@ describe('LaunchSettings', () => {
     finish({ ok: true, view: view() });
   });
 
+  it('names the folder it shows so a game with two installations edits the right one', async () => {
+    viewFn.mockResolvedValue(view());
+    render(<LaunchSettings store="gog" gameId="123" installDir="/games/Two" />);
+    await screen.findByText('Launch settings');
+    expect(viewFn).toHaveBeenCalledWith('gog', '123', '/games/Two');
+    fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { toggles: { mangohud: true } }, undefined, '/games/Two'));
+  });
+
   it('toggling saves a toggles layer', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
