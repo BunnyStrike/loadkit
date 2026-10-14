@@ -227,7 +227,6 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [epicChoosing, setEpicChoosing] = useState(false);
   const openPressPlay = useSetAtom(pressPlayAtom);
   const hasLaunch = installed.store === 'gog' || installed.store === 'epic';
-  const summary = useLaunchSummary(entry);
   const recipeCount = entry.applicableRecipes.length;
   const fixesLabel = recipeCount > 0 ? `Fixes & mods · ${recipeCount}` : 'Fixes & mods';
   // Guides and benchmarks need a catalog match. Without one, only Fixes & mods (and Launch)
@@ -238,6 +237,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     ...(game ? [{ id: 'bench', label: 'Benchmark' }, { id: 'guides', label: 'Guides' }] : []),
   ];
   const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
+  // Re-read the build whenever the visible tab changes, so a pick made in Launch shows in the hero.
+  const summary = useLaunchSummary(entry, showing);
   const ctx: RecipeCtx = {
     installDir: installed.installDir,
     // The SAME `store:appId` composite the tile and the apply journal already use — not a third
@@ -361,7 +362,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch && !epicChoosing ? <PlayButton onPress={launch} /> : null}
             {summary ? <RunningWithButton
               label={fixesOn > 0 ? `${summary.runnerLabel} · ${fixesOn} ${fixesOn === 1 ? 'fix' : 'fixes'} on` : summary.runnerLabel}
-              onPress={() => { setTab('launch'); setFocus('game-details::tab::launch'); }} /> : null}
+              onPress={() => { setTab('launch'); /* focusing the Launch tab button (not its content) is accepted */ setFocus('game-details::tab::launch'); }} /> : null}
             {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <button

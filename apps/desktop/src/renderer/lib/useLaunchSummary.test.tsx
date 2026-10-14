@@ -25,4 +25,10 @@ describe('useLaunchSummary', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect([a.result.current, b.result.current, c.result.current]).toEqual([null, null, null]);
   });
+  it('stays null when the current runner has an empty label', async () => {
+    (window as any).loadkit.launchProfile = { view: vi.fn(async () => ({ runners: [{ id: 'a', label: '', current: true }] })) };
+    const { result } = renderHook(() => useLaunchSummary(epic));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(result.current).toBeNull();
+  });
 });

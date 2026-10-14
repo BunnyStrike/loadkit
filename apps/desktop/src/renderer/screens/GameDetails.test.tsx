@@ -394,6 +394,17 @@ describe('GameDetails tabs', () => {
     expect(await screen.findByRole('heading', { name: 'Proton build' })).toBeInTheDocument();
   });
 
+  it('"Running with" follows a build picked in Launch once the player leaves that tab', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    expect((await screen.findByRole('button', { name: /running with/i })).textContent).toContain('GE-Proton10-4');
+    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    await screen.findByRole('heading', { name: 'Proton build' });
+    (window as any).loadkit.launchProfile.view = vi.fn(async () => ({ installationId: 'i', effective: {}, userLayer: null, toggles: [], editable: true,
+      runners: [{ id: 'p9', label: 'Proton 9', capabilities: [], interim: false, current: true, downgrade: false }] }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /running with/i }).textContent).toContain('Proton 9'));
+  });
+
   it('the Apple Silicon card shows only on macOS', () => {
     const storeFor = (os: 'macos' | 'linux') => {
       const store = createStore();
