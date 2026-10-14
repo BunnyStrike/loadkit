@@ -25,6 +25,7 @@ import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
 import { LaunchSettings } from './LaunchSettings';
+import { useLaunchSummary } from '../lib/useLaunchSummary';
 import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
@@ -193,6 +194,18 @@ function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (n
   );
 }
 
+/** "Running with <build> · N fixes on": opens the Launch tab. Its own component so nothing is
+ *  registered with Norigin unless it actually renders (no node-less focusable). */
+function RunningWithButton({ label, onPress }: { label: string; onPress: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: 'game-details::running-with', onEnterPress: onPress });
+  return (
+    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" onClick={onPress}
+      className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}>
+      Running with {label}
+    </button>
+  );
+}
+
 function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
@@ -207,17 +220,23 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const { installed, game } = entry;
   // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
   // been — so it is the default and the fallback when a tab disappears.
-  const [tab, setTab] = useState<'fixes' | 'guides' | 'bench'>('fixes');
+  const [tab, setTab] = useState<'fixes' | 'launch' | 'guides' | 'bench'>('fixes');
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
   const [epicHint, setEpicHint] = useState<string | null>(null);
   const [epicChoosing, setEpicChoosing] = useState(false);
   const openPressPlay = useSetAtom(pressPlayAtom);
-  // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
-  // and TabStrip hides the single tab.
-  const tabs: TabDef[] = game
-    ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }, { id: 'bench', label: 'Benchmark' }]
-    : [{ id: 'fixes', label: 'Fixes & Mods' }];
+  const hasLaunch = installed.store === 'gog' || installed.store === 'epic';
+  const summary = useLaunchSummary(entry);
+  const recipeCount = entry.applicableRecipes.length;
+  const fixesLabel = recipeCount > 0 ? `Fixes & mods · ${recipeCount}` : 'Fixes & mods';
+  // Guides and benchmarks need a catalog match. Without one, only Fixes & mods (and Launch)
+  // remain and TabStrip hides a single tab.
+  const tabs: TabDef[] = [
+    { id: 'fixes', label: fixesLabel },
+    ...(hasLaunch ? [{ id: 'launch', label: 'Launch' }] : []),
+    ...(game ? [{ id: 'bench', label: 'Benchmark' }, { id: 'guides', label: 'Guides' }] : []),
+  ];
   const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
   const ctx: RecipeCtx = {
     installDir: installed.installDir,
@@ -235,6 +254,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // badge off rather than blanking the screen — the list of what's available is useful even
   // when we cannot say what has been applied.
   const [status, setStatus] = useState<Record<string, RecipeApplyStatus>>({});
+  const fixesOn = Object.values(status).filter((s) => s.applied).length;
   const [automaticFixes, setAutomaticFixesState] = useState(() => readAutoApply(ctx.gameKey));
   const changeAutomaticFixes = (enabled: boolean) => {
     setAutoApply(ctx.gameKey, enabled);
@@ -339,6 +359,9 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
           <div className="mt-4 flex items-center gap-2">
             {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch && !epicChoosing ? <PlayButton onPress={launch} /> : null}
+            {summary ? <RunningWithButton
+              label={fixesOn > 0 ? `${summary.runnerLabel} · ${fixesOn} ${fixesOn === 1 ? 'fix' : 'fixes'} on` : summary.runnerLabel}
+              onPress={() => { setTab('launch'); setFocus('game-details::tab::launch'); }} /> : null}
             {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <button
@@ -376,12 +399,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           </div>
         ) : null}
         <div className={game ? 'min-w-0 lg:col-start-1 lg:row-start-1' : undefined}>
-        <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} />
+        {os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} /> : null}
 
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
             the same split Steam uses, where the hero and Play button sit above its own tabs. */}
         <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
-          onSelect={(id) => setTab(id as 'fixes' | 'guides' | 'bench')} />
+          onSelect={(id) => setTab(id as 'fixes' | 'launch' | 'guides' | 'bench')} />
 
         {showing === 'guides' && game ? (
           <Guides embedded gameSlug={game.id} load={loadGuides}
@@ -392,11 +415,14 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             }} />
         ) : null}
 
+        {showing === 'launch' && hasLaunch ? (
+          <div className="mt-5"><LaunchSettings key={ctx.gameKey} store={installed.store as 'gog' | 'epic'} gameId={installed.appId} installDir={installed.installDir} /></div>
+        ) : null}
+
         {showing === 'fixes' ? (
           <>
             <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
             {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
-            {(installed.store === 'gog' || installed.store === 'epic') && <LaunchSettings key={ctx.gameKey} store={installed.store} gameId={installed.appId} installDir={installed.installDir} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
             <Section title="Mods" recipes={mods} ctx={ctx}
@@ -689,8 +715,8 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
         </GameHero>
 
         <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
-        <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} />
-        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & Mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & Mods' }]}
+        {platform.os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} /> : null}
+        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & mods' }]}
           active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
         {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
           backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
