@@ -6,6 +6,7 @@ import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
+import { canonicalJson } from '../runtime/manifest';
 import { installIdentitySchema, type InstallIdentity, type InstallJob, type InstallJournal, type ManagedLaunch } from './journal';
 
 /** The saved plan no longer matches GOG, the account or the backend. Safe to show: it carries no backend text. */
@@ -89,6 +90,27 @@ export async function rewriteInstallMarker(job: InstallJob, input: InstallIdenti
   const temporary = `${path}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, JSON.stringify({ id: job.id, identity }), { mode: 0o600, flag: 'wx' });
+    await rename(temporary, path);
+  } finally { await rm(temporary, { force: true }); }
+}
+
+/** Runner switch: the one marker change allowed is the runtime profile. The marker must name this job and its exact
+ * current identity; anything else (another job, drifted fields, a missing marker) is refused, never adopted. */
+export async function rewriteMarkerForRunnerSwitch(job: InstallJob, input: InstallIdentity) {
+  const identity = installIdentitySchema.parse(input), i = job.identity;
+  if (canonicalJson({ ...i, runtimeProfile: identity.runtimeProfile }) !== canonicalJson(identity)
+    || !identity.runtimeProfile) throw new Error('A runner switch may only change the runtime profile.');
+  let path: string;
+  try {
+    if (!await canonicalInstallDir(i)) throw new Error();
+    const marker = await readMarker(i.installDir);
+    if (marker.saved.id !== job.id || JSON.stringify(marker.saved.identity) !== JSON.stringify(i)) throw new Error();
+    path = marker.path;
+  } catch { throw foreignFolder(); }
+  // Key order follows the journal's own spread of the identity, so the exact-JSON ownership check still matches.
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify({ id: job.id, identity: input }), { mode: 0o600, flag: 'wx' });
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
 }

@@ -13,7 +13,7 @@ vi.mock('../game-storage', async importOriginal => {
     return result;
   } };
 });
-import { createGogInstallExecutor, gogRequiredBytes, ownedInstallBytes, rewriteInstallMarker } from './executor';
+import { createGogInstallExecutor, gogRequiredBytes, ownedInstallBytes, rewriteInstallMarker, rewriteMarkerForRunnerSwitch } from './executor';
 import { openInstallJournal, type InstallJob } from './journal';
 import { inspectGameFolder } from '../game-storage';
 import { GOGDL_REVISION } from '../gog/preflight';
@@ -205,4 +205,23 @@ it('rewrites only its own job marker for a re-plan and never adopts another inst
   await rewriteInstallMarker(f.job, next);
   expect(JSON.parse(await readFile(markerPath(f.job), 'utf8'))).toEqual({ id: f.job.id, identity: next });
   expect(await readdir(dir)).toEqual(['.loadkit-install.json']);
+});
+it('a runner switch rewrites only the runtime profile of its own job marker', async () => {
+  const f = await fixture(), dir = f.job.identity.installDir, next = { ...f.job.identity, runtimeProfile: 'loadkit:other' };
+  await expect(rewriteMarkerForRunnerSwitch(f.job, next)).rejects.toThrow('another installation'); // no folder yet
+  await mkdir(dir, { recursive: true });
+  await expect(rewriteMarkerForRunnerSwitch(f.job, next)).rejects.toThrow('another installation'); // no marker
+  const own = JSON.stringify({ id: f.job.id, identity: f.job.identity });
+  for (const foreign of [{ id: randomUUID(), identity: f.job.identity }, { id: f.job.id, identity: { ...f.job.identity, buildId: 'drifted' } }]) {
+    await writeFile(markerPath(f.job), JSON.stringify(foreign));
+    await expect(rewriteMarkerForRunnerSwitch(f.job, next)).rejects.toThrow('another installation');
+    expect(JSON.parse(await readFile(markerPath(f.job), 'utf8'))).toEqual(foreign);
+  }
+  await writeFile(markerPath(f.job), own);
+  for (const changed of [{ buildId: 'build-2' }, { gameId: '999' }, { installDir: join(f.root, 'Other.app') }, { storeAccountId: '43' }, { runtimeProfile: '' }])
+    await expect(rewriteMarkerForRunnerSwitch(f.job, { ...next, ...changed })).rejects.toThrow();
+  expect(await readFile(markerPath(f.job), 'utf8')).toBe(own);
+  await rewriteMarkerForRunnerSwitch(f.job, next);
+  expect(await readFile(markerPath(f.job), 'utf8')).toBe(JSON.stringify({ id: f.job.id, identity: next }));
+  expect((await readdir(dir)).filter(name => name.endsWith('.tmp'))).toEqual([]);
 });
