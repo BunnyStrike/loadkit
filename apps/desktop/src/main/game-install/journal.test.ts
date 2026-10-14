@@ -385,3 +385,47 @@ it('beginUpdate refuses a ready job that needs recovery or a stale attempt', asy
   const marked = await journal.markRecovery(job.id, job.attempt, { code: 'content-changed', message: 'Verify before playing.' });
   await expect(journal.beginUpdate(marked.id, marked.attempt, '1.2.11')).rejects.toThrow('requires recovery');
 });
+
+const umuLaunch = { kind: 'umu' as const, executable: '/games/AlanWake2/AW2.exe', args: [], workingDir: '/games/AlanWake2', confidence: 'not-launched' as const,
+  runnerPath: '/rt/umu', runnerSha256: 'a'.repeat(64), protonPath: '/rt/proton', protonSha256: 'b'.repeat(64), prefixPath: '/games/AlanWake2.loadkit-prefix',
+  dataRoot: '/rt/d', cacheRoot: '/rt/c', configurationHash: 'c'.repeat(64) };
+async function readyManaged() {
+  const journal = await openInstallJournal(await tempFile('switch-jobs.json'), { store: 'epic' });
+  const prefixId = crypto.randomUUID();
+  let job = await journal.create(epicIdentity(), id => ({ ...selection(id), releaseId: 'loadkit:old', prefixId }));
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  job = await journal.transition(job.id, job.attempt, 'adopting');
+  job = await journal.transition(job.id, job.attempt, 'verifying');
+  job = await journal.transition(job.id, job.attempt, 'configuring');
+  job = await journal.complete(job.id, job.attempt, umuLaunch);
+  return { journal, job, prefixId };
+}
+const next = (job: { id: string; selection?: ReturnType<typeof selection> & { prefixId?: string } }, patch: object = {}) =>
+  ({ ...job.selection!, generation: 2, releaseId: 'loadkit:new', manifestDigest: 'd'.repeat(64), ...patch });
+it('switchSelection swaps selection and launch atomically, follows the identity profile and resets finalization', async () => {
+  const { journal, job } = await readyManaged();
+  const launch2 = { ...umuLaunch, protonPath: '/rt/proton2' };
+  const switched = await journal.switchSelection(job.id, job.attempt, next(job), launch2);
+  expect(switched).toMatchObject({ state: 'ready', attempt: job.attempt + 1, selection: { generation: 2, releaseId: 'loadkit:new' },
+    selectionFinalized: false, launch: { protonPath: '/rt/proton2' }, identity: { runtimeProfile: 'loadkit:new' } });
+  expect(Object.keys(switched.identity)).toEqual(Object.keys(job.identity));
+  expect(journal.list()[0]).toEqual(switched);
+});
+it.each([
+  ['wrong generation', { generation: 3 }], ['same generation', { generation: 1 }],
+  ['different prefix', { prefixId: crypto.randomUUID() }], ['legacy layout', { layout: 'legacy' as const }],
+])('switchSelection refuses %s and writes nothing', async (_name, patch) => {
+  const { journal, job } = await readyManaged();
+  await expect(journal.switchSelection(job.id, job.attempt, next(job, patch), umuLaunch)).rejects.toThrow();
+  expect(journal.list()[0]).toEqual(job);
+});
+it('switchSelection refuses another installation id, a stale attempt, non-ready and recovery jobs', async () => {
+  const { journal, job } = await readyManaged();
+  await expect(journal.switchSelection(job.id, job.attempt, next(job, { installationId: crypto.randomUUID() }), umuLaunch)).rejects.toThrow();
+  await expect(journal.switchSelection(job.id, job.attempt + 1, next(job), umuLaunch)).rejects.toThrow('changed');
+  const marked = await journal.markRecovery(job.id, job.attempt, { code: 'content-changed', message: 'Verify before playing.' });
+  await expect(journal.switchSelection(marked.id, marked.attempt, next(job), umuLaunch)).rejects.toThrow('changed');
+  const queued = await readyManaged();
+  const updating = await queued.journal.beginUpdate(queued.job.id, queued.job.attempt, '1.2.11');
+  await expect(queued.journal.switchSelection(updating.id, updating.attempt, next(queued.job), umuLaunch)).rejects.toThrow('changed');
+});

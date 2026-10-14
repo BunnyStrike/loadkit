@@ -237,6 +237,17 @@ export async function openInstallJournal(file: string, options: { store?: 'gog' 
       delete retained.recovery;
       return replace({ ...retained, selection, selectionFinalized: job.selectionFinalized === true || options.finalized === true, updatedAt: new Date().toISOString() });
     }),
+    /** Runner switch commit: a ready, healthy managed job takes the next-generation selection and its launch route in one write.
+     * The identity's runtime profile follows the selection so planning and ownership checks agree. */
+    switchSelection: (id: string, attempt: number, input: InstallationSelection, nextLaunch: ManagedLaunch) => serialize(async () => {
+      if (damaged.size) throw new Error('Install history has damaged records. Recover them before changing an installation.');
+      const job = current(id, attempt), selection = installationSelectionSchema.parse(input), launch = managedLaunchSchema.parse(nextLaunch);
+      if (job.state !== 'ready' || job.recovery || !job.selection || job.selection.layout !== 'managed') throw new Error('Install job changed. Reload its current state.');
+      if (selection.installationId !== id || selection.layout !== 'managed' || selection.generation !== job.selection.generation + 1
+        || selection.prefixId !== job.selection.prefixId) throw new Error('The runner selection does not match this installation.');
+      return replace({ ...job, identity: { ...job.identity, runtimeProfile: selection.releaseId } as InstallIdentity, selection, launch,
+        selectionFinalized: false, attempt: attempt + 1, updatedAt: new Date().toISOString() });
+    }),
     /** Only the pending observation identity may change. Resolved identities stay pinned. */
     finalizeSelection: (id: string, attempt: number, input: string) => serialize(async () => {
       const job = current(id, attempt), instanceId = sha256Schema.parse(input);
