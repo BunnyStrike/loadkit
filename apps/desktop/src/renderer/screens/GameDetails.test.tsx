@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
-import { init, setFocus, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus, doesFocusableExist, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { createStore, Provider } from 'jotai';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, RecipeEntry, ReadOnlyRecipe, GameCatalogStatus } from '@shared/types';
@@ -392,6 +392,48 @@ describe('GameDetails tabs', () => {
     expect(btn.textContent).not.toMatch(/0 fix/);
     fireEvent.click(btn);
     expect(await screen.findByRole('heading', { name: 'Proton build' })).toBeInTheDocument();
+  });
+
+  // Spec §4: selecting it switches to Launch AND focuses the first control, so a controller
+  // player lands on the Proton build picker rather than on the tab strip.
+  it('"Running with" focuses the chosen Proton build once the Launch panel has loaded', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /running with/i }));
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('launch-settings::runner::ge'));
+  });
+
+  it('"Running with" leaves focus alone if the player moved on before the panel loaded', async () => {
+    const waiting: ((v: unknown) => void)[] = [];
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    const btn = await screen.findByRole('button', { name: /running with/i });
+    const loaded = await (window as any).loadkit.launchProfile.view();
+    (window as any).loadkit.launchProfile.view = vi.fn(() => new Promise((r) => { waiting.push(r); }));
+    fireEvent.click(btn);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::launch'));
+    setFocus('game-details::back');
+    await act(async () => { waiting.forEach((r) => r(loaded)); });
+    await screen.findByRole('heading', { name: 'Proton build' });
+    expect(getCurrentFocusKey()).toBe('game-details::back');
+  });
+
+  it('after "Running with" has focused the panel once, picking the Launch tab later leaves focus on the tab', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /running with/i }));
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('launch-settings::runner::ge'));
+    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    setFocus('game-details::tab::launch');
+    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    await screen.findByRole('heading', { name: 'Proton build' });
+    expect(getCurrentFocusKey()).toBe('game-details::tab::launch');
+  });
+
+  it('picking the Launch tab itself leaves focus on the tab', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    await screen.findByRole('button', { name: /running with/i });
+    setFocus('game-details::tab::launch');
+    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    await screen.findByRole('heading', { name: 'Proton build' });
+    expect(getCurrentFocusKey()).toBe('game-details::tab::launch');
   });
 
   it('"Running with" follows a build picked in Launch once the player leaves that tab', async () => {

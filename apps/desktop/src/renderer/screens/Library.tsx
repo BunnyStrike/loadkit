@@ -21,7 +21,7 @@ const RETRY_FOCUS_KEY = 'library-retry';
 function CatalogError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
-      <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load your library.</p>
+      <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load apps.</p>
       <p className="mt-1 text-[0.85em] text-muted">{message}</p>
       {onRetry && <RetryButton onRetry={onRetry} />}
     </div>
@@ -83,12 +83,15 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
     focusKey: 'library-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
 
-  // Unconditional focus on mount, matching every other screen (Detail.tsx, Settings.tsx,
-  // RecipeView.tsx, Games.tsx) — without this, an empty catalog at mount (0 published apps is
-  // a real, observed state) left NOTHING focused: Norigin then has no origin to navigate from
-  // and arrow/D-pad presses silently no-op. We were previously relying on Norigin's "nothing
-  // focused" fallback picking a candidate anyway — that was undefined behaviour and stopped
-  // happening under Chromium 150 (Electron 43), which is exactly how this shipped unnavigable.
+  const onHome = browse === 'home' && !query;
+
+  // Focus on mount when the catalog is empty, matching every other screen (Detail.tsx,
+  // Settings.tsx, RecipeView.tsx, Games.tsx) — without this, an empty catalog at mount (0
+  // published apps is a real, observed state) left NOTHING focused: Norigin then has no origin to
+  // navigate from and arrow/D-pad presses silently no-op. We were previously relying on Norigin's
+  // "nothing focused" fallback picking a candidate anyway — that was undefined behaviour and
+  // stopped happening under Chromium 150 (Electron 43), which is exactly how this shipped
+  // unnavigable.
   //
   // This used to target the ROOT (trackChildren delegating down to the first focusable
   // descendant). Measured on real hardware via CDP with an empty catalog: focus landed on the
@@ -100,30 +103,24 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // mounts only while search is open or non-empty, and focusing a key nothing owns leaves
   // Norigin on a ghost key with no origin.)
   //
-  // Gated to entries.length === 0: when entries exist, browse is Home now, and Home owns initial
-  // focus itself (setFocus(shelfFocusKey(firstNonEmpty)), via its own mount effect). An earlier
-  // version of this fired unconditionally and had to be a useLayoutEffect to reliably beat Home's
-  // plain useEffect (React fires child effects before parent effects on mount, so an unconditional
-  // parent effect here would otherwise race Home's and could win, silently stealing focus back to
-  // the search field the instant entries load) — that coupled two files' effect *types* through a
-  // comment, fragile to a future refactor of either side. Gating removes the race entirely: this
-  // effect now only ever fires when Home has nothing to focus (empty catalog), so there is nothing
-  // for it to steal focus from. Mount-empty-then-populate still works — this fires on the empty
-  // mount, then Home's own effect moves focus to the first shelf once entries arrive.
-  // The empty dep array is the whole point of the paragraph above: adding `entries.length`, as
-  // exhaustive-deps asks, re-runs this the moment the catalog loads and steals focus back from
-  // Home — the exact race the gating was introduced to remove.
+  // Not on Home: Home owns its initial focus, including this same Settings fallback when it has
+  // nothing of its own (see Home.tsx). Home's games don't depend on the app catalog, so an empty
+  // catalog does NOT mean Home has nothing to focus — a remount with cached games focuses Resume
+  // in Home's own (child) mount effect, and this parent effect firing after it used to steal that
+  // focus back to Settings while the catalog was still loading or had failed. With entries
+  // present on the Apps tab, AppShelves focuses its first shelf itself.
+  // The empty dep array is deliberate: adding `entries.length`, as exhaustive-deps asks, re-runs
+  // this the moment the catalog loads and steals focus back from the shelves that just appeared.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (entries.length === 0) setFocus(TOPBAR_SETTINGS_FOCUS_KEY); }, []);
+  useEffect(() => { if (entries.length === 0 && !onHome) setFocus(TOPBAR_SETTINGS_FOCUS_KEY); }, []);
 
   // Auto-focus the search-results grid once a query is active and results exist — NOT on every
   // keystroke, so retyping a search query doesn't yank focus back mid-typing. Scoped to `query`
-  // being set: the no-query browse view is Home now, and Home owns its own initial-focus effect
-  // (focusing its first shelf) the same way this effect used to focus the grid directly (safe
-  // because the grid only exists once entries.length > 0, i.e. exactly when this effect fires,
-  // so the child it delegates to is guaranteed to be there). If the catalog is (still) empty
-  // this effect never fires — the unconditional search-focus effect above is what keeps the
-  // screen navigable in that case.
+  // being set: without one, Library shows Home or the Apps shelves, each of which owns its own
+  // initial focus. Safe because the grid only exists once entries.length > 0, i.e. exactly when
+  // this effect fires, so the child it delegates to is guaranteed to be there. If the catalog is
+  // (still) empty this effect never fires — the empty-catalog fallback above keeps the screen
+  // navigable in that case.
   const didAutoFocusRef = useRef(false);
   useEffect(() => {
     if (query && entries.length > 0 && !didAutoFocusRef.current) {
@@ -135,7 +132,6 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // A failed catalog load is the one state with a single obviously-useful action, so put focus
   // on it rather than leaving the user to find it. Declared AFTER the mount effect above so it
   // wins the initial render when the failure is already known.
-  const onHome = browse === 'home' && !query;
   const failed = !loading && !!error && entries.length === 0;
   useEffect(() => { if (failed && !onHome) setFocus(RETRY_FOCUS_KEY); }, [failed, onHome]);
 
@@ -153,7 +149,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
           <div className="mb-8">
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Apps</h1>
             <p className="mt-2 text-[0.85em] text-muted">
-              {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
+              {loading ? 'Loading apps…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
             </p>
           </div>
         )}

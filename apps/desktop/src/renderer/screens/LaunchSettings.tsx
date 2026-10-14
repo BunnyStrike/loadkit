@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileStore, LaunchProfileView, UserLayerInput } from '@shared/launch-profile-api';
 import { validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
 import { useFocusScroll } from '../lib/useFocusScroll';
@@ -80,8 +80,25 @@ const tidy = (l: UserLayerInput): UserLayerInput | null => {
 
 type Pending = { layer: UserLayerInput | null; returnFocus: string };
 
+/** The panel's first control, in render order: the chosen Proton build (the radio a player would
+ *  change), else the first build, else the first toggle, else Advanced — which always renders. */
+export function launchSettingsFirstFocusKey(view: LaunchProfileView): string {
+  const chosen = view.pendingRunner ?? view.runners.find(r => r.current)?.id;
+  const runner = view.runners.find(r => r.id === chosen) ?? view.runners[0];
+  if (runner) return FK(`runner::${runner.id}`);
+  if (view.toggles[0]) return FK(`toggle::${view.toggles[0].id}`);
+  return FK('advanced');
+}
+
 /** Per-game launch settings for a Loadkit-managed GOG/Epic install. Renders nothing for any other game. */
-export function LaunchSettings({ store, gameId, installDir }: { store: LaunchProfileStore; gameId: string; installDir?: string }) {
+export function LaunchSettings({ store, gameId, installDir, focusFirstControlFrom, onFocusedFirstControl }: {
+  store: LaunchProfileStore; gameId: string; installDir?: string;
+  /** Once the panel has loaded, move focus onto its first control — but only if focus is still on
+   *  this key, so a player who moved on during a slow load is not pulled back. The view is
+   *  fetched after mount, so the caller cannot target a control itself. The caller clears it from
+   *  onFocusedFirstControl (called either way), so a later remount does not focus again. */
+  focusFirstControlFrom?: string; onFocusedFirstControl?: () => void;
+}) {
   // Names the folder this panel shows so a game with two installations never edits the wrong one.
   const where = installDir ? [installDir] as const : [] as const;
   const [view, setView] = useState<LaunchProfileView | null>(null);
@@ -114,6 +131,13 @@ export function LaunchSettings({ store, gameId, installDir }: { store: LaunchPro
 
   // Controller focus: onto the confirmation when it opens; back to where the user was when it closes
   // or when the control they pressed has unmounted.
+  const loaded = view !== null;
+  useEffect(() => {
+    if (view && focusFirstControlFrom) {
+      if (getCurrentFocusKey() === focusFirstControlFrom) setFocus(launchSettingsFirstFocusKey(view));
+      onFocusedFirstControl?.();
+    }
+  }, [focusFirstControlFrom, loaded]);  // eslint-disable-line react-hooks/exhaustive-deps
   const pendingOpen = pending !== null;
   useEffect(() => { if (pendingOpen) setFocus(FK('confirm')); }, [pendingOpen]);
   useEffect(() => {

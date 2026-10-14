@@ -145,7 +145,7 @@ describe('RigReadout', () => {
     expect(await screen.findByText('Not benchmarked on this machine yet.')).toBeInTheDocument();
   });
 
-  it('says LoadKit cannot measure a game with no published benchmark', async () => {
+  it('says Loadkit cannot measure a game with no published benchmark', async () => {
     mockResults({ status: 'no-target' });
     render(<RigReadout gameSlug="balatro" />);
     expect(await screen.findByText(/can.t benchmark this game yet/)).toBeInTheDocument();

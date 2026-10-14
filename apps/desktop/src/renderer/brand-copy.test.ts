@@ -16,7 +16,8 @@ describe('brand copy', () => {
   it('never spells the brand "LoadKit" outside comments', () => {
     const root = join(__dirname);
     const offenders: string[] = [];
-    for (const file of [...sources(root), ...sources(join(root, '../shared'))]) {
+    // Main writes user-facing strings too: dialogs, notifications, tray, error messages.
+    for (const file of [...sources(root), ...sources(join(root, '../shared')), ...sources(join(root, '../main'))]) {
       readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
         const code = line.trim();
         if (code.startsWith('//') || code.startsWith('*') || code.startsWith('/*')) return;

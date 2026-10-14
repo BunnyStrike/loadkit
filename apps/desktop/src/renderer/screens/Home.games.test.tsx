@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameLibraryEntry } from '@shared/types';
@@ -53,7 +53,7 @@ function renderHome(props: Partial<Parameters<typeof Home>[0]> = {}, store = cre
 describe('Home, games first', () => {
   // On the Steam Machine the launch log was empty (games are started from Steam), so Home showed
   // no games at all. Steam's own LastPlayed now counts.
-  it('leads with a game last played from Steam, with nothing in LoadKit’s own launch log', async () => {
+  it('leads with a game last played from Steam, with nothing in Loadkit’s own launch log', async () => {
     const played = { ...LIBRARY[2], installed: { ...LIBRARY[2].installed, lastPlayedAt: MINUTES_AGO(90) } } as GameLibraryEntry;
     win.loadkit = {
       getGameLibrary: vi.fn(async () => [LIBRARY[0], LIBRARY[1], played]),
@@ -66,7 +66,7 @@ describe('Home, games first', () => {
     expect(hero).toHaveTextContent(/Last played 1 h ago/);
   });
 
-  it('takes the newer of LoadKit’s launch log and Steam’s LastPlayed for each game', async () => {
+  it('takes the newer of Loadkit’s launch log and Steam’s LastPlayed for each game', async () => {
     // Hades II: logged 2 h ago, but Steam saw it 10 min ago. Balatro: logged 1 h ago only.
     const hades = { ...LIBRARY[0], installed: { ...LIBRARY[0].installed, lastPlayedAt: MINUTES_AGO(10) } } as GameLibraryEntry;
     win.loadkit = {
@@ -215,6 +215,8 @@ describe('Home, games first', () => {
     expect(await screen.findByRole('heading', { name: 'Loadkit can help with' })).toBeInTheDocument();
     expect(screen.getByText('2 FIXES')).toBeInTheDocument();
     const shelf = screen.getByRole('heading', { name: 'Loadkit can help with' }).closest('section')!;
+    // Every tile on the shelf owns a mounted node: no node-less registration to steal D-pad focus.
+    expect(nodelessFocusableKeys()).toEqual([]);
     fireEvent.click(within(shelf).getByRole('button', { name: /Celeste/ }));
     expect(onOpenGame).toHaveBeenCalledWith(expect.objectContaining({ applicableRecipes: expect.any(Array) }));
   });
@@ -225,5 +227,94 @@ describe('Home, games first', () => {
     await screen.findAllByText('Hades II');
     expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull();
     expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  // Counts on the shelf come from the cached library scan, which Home keeps for minutes. A new
+  // signed catalog changes which games have fixes; a failed rescan means none of the shown fixes
+  // can be trusted (the Games tab drops them the same way, via withoutCatalogGuidance).
+  describe('"Loadkit can help with" stays current', () => {
+    const fix = (id: string) => ({ id, title: id, category: 'fix', riskClass: 'standard', steps: [], appliesTo: [], provenance: [], verifiedOn: [] } as never);
+    const signed = { mode: 'signed', source: 'live' } as never;
+    const withFixes = (n: number) => [{ ...LIBRARY[2], catalogStatus: signed, applicableRecipes: Array.from({ length: n }, (_, i) => fix(`f${i}`)) }];
+    let changed: (() => void) | undefined;
+    let catalog = { mode: 'verified', source: 'signed-cache', version: 7, refreshing: false };
+    const bridge = (library: () => Promise<GameLibraryEntry[]>) => {
+      catalog = { mode: 'verified', source: 'signed-cache', version: 7, refreshing: false };
+      mockBridge();
+      Object.assign(win.loadkit as object, {
+        getGameLibrary: vi.fn(library),
+        getGameCatalogStatus: vi.fn(async () => catalog),
+        onGameCatalogChanged: vi.fn((l: () => void) => { changed = l; return () => { changed = undefined; }; }),
+      });
+    };
+    const scans = () => (win.loadkit as { getGameLibrary: { mock: { calls: unknown[] } } }).getGameLibrary.mock.calls.length;
+    const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+
+    it('rescans when a new catalog arrives', async () => {
+      let lib = withFixes(2);
+      bridge(async () => lib);
+      renderHome();
+      expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
+      lib = withFixes(3);
+      catalog = { ...catalog, version: 8 };
+      changed!();
+      expect(await screen.findByText('3 FIXES')).toBeInTheDocument();
+    });
+
+    // Main announces a change when a scheduled refresh starts and again when it ends, even when
+    // nothing new arrived. Each used to cost a full library scan — every store and network library.
+    it('does not rescan for a refresh that brought nothing new', async () => {
+      bridge(async () => withFixes(2));
+      renderHome();
+      await screen.findByText('2 FIXES');
+      expect(scans()).toBe(1);
+      catalog = { ...catalog, refreshing: true };
+      changed!(); await flush();
+      catalog = { ...catalog, refreshing: false };
+      changed!(); await flush();
+      expect(scans()).toBe(1);
+    });
+
+    it('rescans on return to Home when the catalog changed while it was away', async () => {
+      let lib = withFixes(2);
+      bridge(async () => lib);
+      const first = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      first.unmount();
+      lib = withFixes(3);
+      catalog = { ...catalog, version: 8 };
+      render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      expect(await screen.findByText('3 FIXES')).toBeInTheDocument();
+    });
+
+    it('a return to Home with the same catalog reuses the cached scan', async () => {
+      bridge(async () => withFixes(2));
+      const first = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      first.unmount();
+      render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await flush();
+      expect(scans()).toBe(1);
+    });
+
+    it('drops the shelf when a rescan fails, rather than showing fixes it can no longer vouch for', async () => {
+      let fail = false;
+      bridge(async () => { if (fail) throw new Error('scan failed'); return withFixes(2); });
+      renderHome();
+      expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
+      fail = true;
+      catalog = { ...catalog, version: 8 };
+      changed!();
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull());
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
+    it('stops listening on unmount', async () => {
+      bridge(async () => withFixes(2));
+      const { unmount } = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      unmount();
+      expect(changed).toBeUndefined();
+    });
   });
 });

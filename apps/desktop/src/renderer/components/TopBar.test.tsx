@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { useState } from 'react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { getCurrentFocusKey, init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { createStore, Provider } from 'jotai';
 import { manualModeAtom } from '../input/inputMode';
 import { TopBar } from './TopBar';
@@ -35,6 +36,37 @@ describe('TopBar', () => {
     fireEvent.focus(screen.getByPlaceholderText('Search'));
     // VirtualKeyboard's unmistakable key.
     expect(screen.queryByLabelText('Backspace')).toBeNull();
+  });
+});
+
+describe('TopBar — magnifier', () => {
+  function Stateful() {
+    const [open, setOpen] = useState(false);
+    return <TopBar route="library" {...nav} search={{ value: '', onChange: noop, open, onOpenChange: setOpen }} />;
+  }
+  // The field also autoFocuses its <input>, so document.activeElement alone would pass even if
+  // the Norigin key were left on the now-unmounted magnifier (a ghost key: every D-pad press
+  // no-ops). Assert Norigin's own focus key both ways.
+  it('moves Norigin focus into the field, and back to the magnifier when Escape closes it', async () => {
+    render(<Stateful />);
+    setFocus('topbar::search');
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('library-search'));
+    fireEvent.keyDown(screen.getByPlaceholderText('Search'), { key: 'Escape' });
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('topbar::search'));
+    expect(screen.getByRole('button', { name: 'Search' })).toBeInTheDocument();
+  });
+});
+
+describe('TopBar — Settings button', () => {
+  it('is accented on the settings route, like the tab and Account buttons, and muted elsewhere', () => {
+    const { rerender } = render(<TopBar route="settings" {...nav} />);
+    const gear = screen.getByRole('button', { name: 'Settings' });
+    expect(gear.className).toContain('text-accent');
+    expect(gear.className).not.toContain('text-muted');
+
+    rerender(<TopBar route="library" {...nav} />);
+    expect(screen.getByRole('button', { name: 'Settings' }).className).toContain('text-muted');
   });
 });
 

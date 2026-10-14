@@ -4,6 +4,7 @@ import type { GlyphFamily } from '@shared/types';
 import { modalityAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
 import { viewportOverflows } from '../input/controllerScroll';
+import type { ButtonHints } from '../lib/hintBar';
 
 function Hint({ glyph, label }: { glyph: string; label: string }) {
   return (
@@ -19,7 +20,7 @@ function Hint({ glyph, label }: { glyph: string; label: string }) {
 
 export function ButtonHintBar({ family, hints }: {
   family: GlyphFamily;
-  hints: { confirm: string; back: string; altAction?: string; north?: string; start?: string };
+  hints: ButtonHints;
 }) {
   const modality = useAtomValue(modalityAtom);
   const [canScroll, setCanScroll] = useState(false);

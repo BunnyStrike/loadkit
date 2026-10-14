@@ -169,7 +169,7 @@ describe.skipIf(RIGBENCH === null)(`rigbench gamerun accepts the argv Loadkit bu
     expect(r.status).not.toBe(2);
   });
 
-  it('parses --uncap (the argv LoadKit builds for an uncapped run)', () => {
+  it('parses --uncap (the argv Loadkit builds for an uncapped run)', () => {
     const r = run([...args, '--uncap', '--device', 'contract-probe-device', '--platform', 'contract-probe-platform']);
     expect(r.stderr ?? '').not.toMatch(/flag provided but not defined/);
     expect(r.status).not.toBe(2);

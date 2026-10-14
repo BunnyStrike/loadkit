@@ -113,7 +113,7 @@ const failed: BenchmarkOutcome = { kind: 'failed', error: 'boom', events: [] };
 const NOW = '2026-09-23T12:00:00.000Z';
 
 describe('withLimiterRestore', () => {
-  it('records that LoadKit put the limits back after rigbench stopped early', () => {
+  it('records that Loadkit put the limits back after rigbench stopped early', () => {
     const out = withLimiterRestore(success, 'restored', '/bench/limiters-journal.json', NOW);
     expect(out.kind === 'success' && out.events.at(-1)).toEqual({
       at: NOW, kind: 'limiter_restored', detail: 'Loadkit put the frame limits back after rigbench stopped early',
