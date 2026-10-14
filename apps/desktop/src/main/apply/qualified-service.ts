@@ -21,6 +21,8 @@ export interface QualifiedServiceDeps {
   environment(): { os: string; arch: string; deviceClass: string };
   runtimeFacts?(install: InstalledGame): Promise<{ runner: string; runnerVersion?: string }>;
   withMutation?<T>(gameKey: string, operation: (context?: RecipeMutationContext) => Promise<T>): Promise<T>;
+  /** True when Loadkit manages this install (today: Epic). Absent means never managed. */
+  isManaged?(install: InstalledGame): boolean;
   journalKey?(gameKey: string, install: InstalledGame): Promise<string>;
   fingerprint(install: InstalledGame, file: string): Promise<string | { sha256: string; native: boolean } | null>;
   plan(recipe: RecipeEntry, install: InstalledGame): PlanRecipeResult;
@@ -64,7 +66,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     const environment = deps.environment();
     if (!recipe.appliesTo.includes(environment.deviceClass)) throw new Error('This recipe has not been qualified for your device.');
     const fingerprints = new Map<string, Awaited<ReturnType<QualifiedServiceDeps['fingerprint']>>>();
-    const facts = { ...environment, store: install.store, appId: install.appId, launcher: launchers[install.store] };
+    const facts = { ...environment, store: install.store, appId: install.appId, launcher: install.store === 'epic' && deps.isManaged?.(install) === true ? 'loadkit' : launchers[install.store] };
     const qualify = async (fingerprint: (file: string) => Promise<Awaited<ReturnType<QualifiedServiceDeps['fingerprint']>>>) => {
       const runtime = await deps.runtimeFacts?.(install) ?? { runner: 'unknown' };
       const result = await qualifyRecipe(recipe, { ...facts, runner: runtime.runner, runnerVersion: runtime.runnerVersion }, fingerprint);

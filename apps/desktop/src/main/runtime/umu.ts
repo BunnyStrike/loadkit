@@ -73,7 +73,7 @@ export interface ManagedUmuRuntime {
   dataRoot: string;
   cacheRoot: string;
   preparePrefix(input: {
-    jobId: string; gameId: string; installDir: string; storageRoot: string; prefixPath: string; signal: AbortSignal;
+    jobId: string; gameId: string; installDir: string; storageRoot: string; prefixPath: string; signal: AbortSignal; store?: 'gog' | 'epic';
   }): Promise<void>;
 }
 
@@ -234,7 +234,7 @@ const PASSTHROUGH = [
 ] as const;
 const PREFIXES = ['STEAM', 'Steam', 'SDL_', 'GAMESCOPE', 'MANGOHUD', 'VK_', '__GL_'];
 export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
-  dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string;
+  dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string; store?: 'gog' | 'epic';
 }, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of policy.variables) if (!credentialVariable(key) && base[key] !== undefined) env[key] = base[key];
@@ -242,9 +242,9 @@ export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   return { ...env,
     XDG_DATA_HOME: input.dataRoot, XDG_CACHE_HOME: input.cacheRoot,
     WINEPREFIX: input.prefixPath, PROTONPATH: input.protonPath,
-    GAMEID: `umu-default`, STORE: 'gog', UMU_RUNTIME_UPDATE: '0',
+    GAMEID: `umu-default`, STORE: input.store === 'epic' ? 'egs' : 'gog', UMU_RUNTIME_UPDATE: '0',
     STEAM_COMPAT_LIBRARY_PATHS: input.storageRoot,
-    LOADKIT_GOG_GAME_ID: input.gameId,
+    ...(input.store === 'epic' ? { LOADKIT_EPIC_APP_NAME: input.gameId } : { LOADKIT_GOG_GAME_ID: input.gameId }),
   };
 }
 
@@ -313,7 +313,7 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
       }
       if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('The managed prefix location is invalid.');
       const env = managedUmuEnvironment(d.env, { dataRoot, cacheRoot, protonPath,
-        prefixPath: input.prefixPath, storageRoot: input.storageRoot, gameId: input.gameId }, d.environmentPolicy);
+        prefixPath: input.prefixPath, storageRoot: input.storageRoot, gameId: input.gameId, store: input.store }, d.environmentPolicy);
       input.signal.throwIfAborted();
       const child = d.spawn(launcherPath, [''], { cwd: input.installDir, env, detached: true, shell: false, stdio: 'ignore' });
       await waitForChild(child, input.signal);

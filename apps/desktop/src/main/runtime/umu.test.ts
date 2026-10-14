@@ -39,6 +39,13 @@ it('passes only display/session variables plus an exact managed runtime configur
   expect(env.RANDOM_SECRET).toBeUndefined();
 });
 
+it('selects the Epic store and app name for Epic jobs only', () => {
+  const env = managedUmuEnvironment({ HOME: '/home/deck' }, { dataRoot: '/state/data', cacheRoot: '/state/cache', protonPath: '/state/proton',
+    prefixPath: '/games/Game.prefix', storageRoot: '/games', gameId: 'dc9d2e595d0e4650b35d659f90d41059', store: 'epic' });
+  expect(env).toMatchObject({ STORE: 'egs', LOADKIT_EPIC_APP_NAME: 'dc9d2e595d0e4650b35d659f90d41059' });
+  expect(env.LOADKIT_GOG_GAME_ID).toBeUndefined();
+});
+
 it('streams and verifies pinned artifacts, extracts atomically, and creates an owned per-game prefix', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-umu-'))); dirs.push(root);
   const launcher = Buffer.from('#!/usr/bin/env python3\nlauncher');

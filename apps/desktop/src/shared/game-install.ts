@@ -42,23 +42,37 @@ export interface GameInstallPlan {
   compatibility: 'untested' | 'needs-recheck' | 'tested' | 'reported' | 'known-issues' | 'blocked';
 }
 
-export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'verifying'
+export type ManagedGameInstallState = 'queued' | 'preflight' | 'downloading' | 'adopting' | 'verifying'
   | 'configuring' | 'ready' | 'interrupted' | 'failed' | 'canceled' | 'recovery-needed';
 export interface ManagedGameInstall {
   id: string;
-  store: 'gog';
+  store: 'gog' | 'epic';
   gameId: string;
   name: string;
   state: ManagedGameInstallState;
   installDir: string;
   progress: { writtenBytes: number; totalBytes: number; percent: number } | null;
   message?: string;
+  cloud?: 'remote-newer';
+  /** A newer Epic build exists than the installed one (checked at most hourly). */
+  updateAvailable?: string;
+  origin?: 'download' | 'adopted';
 }
 export interface ManagedGameInstallApi {
   get(gameId: string): Promise<ManagedGameInstall | null>;
   start(gameId: string): Promise<ManagedGameInstall>;
   retry(jobId: string): Promise<ManagedGameInstall>;
   cancel(jobId: string): Promise<void>;
+}
+
+/** Renderer-facing managed Epic API. Errors reaching the renderer carry only fixed, user-safe wording. */
+export interface ManagedEpicInstallApi extends ManagedGameInstallApi {
+  adopt(appName: string): Promise<ManagedGameInstall>;
+  update(jobId: string): Promise<ManagedGameInstall>;
+  repair(jobId: string): Promise<ManagedGameInstall>;
+  resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud'): Promise<ManagedGameInstall>;
+  /** Heroic-installed games Loadkit can take over. */
+  adoptable(): Promise<{ appName: string; title: string }[]>;
 }
 
 function evidenceMatches(r: GameInstallRequest): boolean {

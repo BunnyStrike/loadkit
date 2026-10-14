@@ -106,6 +106,9 @@ export interface LoadkitApi {
   gameInstall: import('./game-install').ManagedGameInstallApi & {
     onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
   };
+  epicInstall: import('./game-install').ManagedEpicInstallApi & {
+    onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
+  };
   accountSync: import('./account-sync').AccountSyncApi;
   steam: import('./steam').SteamAccountApi;
   gog: import('./gog').GogAccountApi;
@@ -318,6 +321,10 @@ export interface InstalledGame {
    *  appmanifest `LastPlayed`. Absent when the store doesn't say or it was never played. Home
    *  merges it with LoadKit's own launch log, so games played from Steam count as recent too. */
   lastPlayedAt?: string;
+  /** Set only on a Loadkit-managed install (today: Epic). Never set by a store scanner. */
+  managed?: boolean;
+  /** A Heroic-scanned copy of this same game exists; the managed copy is the one shown. */
+  alsoIn?: 'heroic';
 }
 
 /** A game the user pointed us at directly (Task 1 of the manual add-a-game feature), rather than
@@ -572,6 +579,8 @@ export interface LibraryGame {
   catalogStatus?: GameCatalogStatus;
   storeMetadata?: StoreGameMetadata;
   owned?: StoreOwnership;
+  /** The managed copy of this game is shown; Heroic also has an install of it ("Also in Heroic"). */
+  alsoIn?: 'heroic';
   installed: InstalledGame;
   game: GameEntry | null;
   applicableRecipes: RecipeEntry[];

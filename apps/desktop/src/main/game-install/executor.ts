@@ -6,7 +6,7 @@ import { inspectGameFolder } from '../game-storage';
 import { createGogDownloader, GogDownloadError, type GogProgress } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogCredentials } from '../gog/provider';
-import { installIdentitySchema, openInstallJournal, type InstallIdentity, type InstallJob, type ManagedLaunch } from './journal';
+import { installIdentitySchema, type InstallIdentity, type InstallJob, type InstallJournal, type ManagedLaunch } from './journal';
 
 /** The saved plan no longer matches GOG, the account or the backend. Safe to show: it carries no backend text. */
 export class InstallPlanChangedError extends Error {
@@ -119,35 +119,55 @@ async function prepareFolder(job: InstallJob, requiredBytes: number) {
   const rechecked = await inspectGameFolder(i.storage.path, i.storage);
   if (rechecked.location.status !== 'available') throw new Error('The selected game drive has changed.');
 }
-export interface GogInstallLease {
-  request: unknown;
-  runtimeProfile: string;
-  credentials: GogCredentials;
-  /** Must reject when the Loadkit session, provider account or authorization epoch changes. */
-  assertCurrent(): void;
-  saveCredentials(credentials: GogCredentials): Promise<void>;
-  release(): void;
+/** Adoption: claim an existing folder (an Epic game Heroic already installed) without creating it.
+ * Only an adopted Epic job may claim; a marker is accepted only when it already names this exact job. */
+export async function claimAdoptedFolder(job: InstallJob) {
+  const i = job.identity;
+  if (i.store !== 'epic' || i.origin !== 'adopted') throw new Error('Only an adopted installation can claim an existing folder.');
+  if (!await canonicalInstallDir(i)) throw new Error('The game folder has changed.');
+  let marked = true;
+  try { await lstat(join(i.installDir, MARKER)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; marked = false; }
+  if (marked) {
+    try { if (!await ownsFolder(job)) throw new Error(); }
+    catch { throw foreignFolder(); }
+    return;
+  }
+  await writeFile(join(i.installDir, MARKER), JSON.stringify({ id: job.id, identity: i }), { mode: 0o600, flag: 'wx' });
 }
-interface Dependencies {
-  withMutation?(id: string, operation: () => Promise<InstallJob>): Promise<InstallJob>;
-  journal: Awaited<ReturnType<typeof openInstallJournal>>;
-  downloader: ReturnType<typeof createGogDownloader>;
-  /** Recheck live ownership and obtain current device-local credentials for this exact identity. */
-  authorize(job: InstallJob, signal: AbortSignal): Promise<GogInstallLease>;
-  /** Verify actual manifest/build/content and configure the launch route. Exit zero is insufficient. */
-  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0], lease: GogInstallLease): Promise<ManagedLaunch>;
-  progress?(jobId: string, value: GogProgress): void;
-  changed?(job: InstallJob): void;
+
+export interface StoreLease { assertCurrent(): void; release(): void }
+export interface FetchStep<L extends StoreLease> { state: 'downloading' | 'adopting'; run(job: InstallJob, lease: L, signal: AbortSignal): Promise<void> }
+export interface InstallSteps<L extends StoreLease> {
+  /** Recheck live ownership; return a lease for this exact identity. */
+  authorize(job: InstallJob, signal: AbortSignal): Promise<L>;
+  /** Throw InstallPlanChangedError if the lease no longer matches the job's identity/backend. */
+  checkPlan(job: InstallJob, lease: L): void;
+  /** Recover a crash-left backend state before the attempt. */
+  recover(job: InstallJob, lease: L, signal: AbortSignal): Promise<void>;
+  /** Bytes to reserve, or null for "no folder preparation" (adoption: the folder already exists). */
+  requiredBytes(job: InstallJob, lease: L, signal: AbortSignal): Promise<number | null>;
+  /** 'downloading' or 'adopting', then do it. A function picks the step per attempt (fresh download, adopt, update). */
+  fetch: FetchStep<L> | ((job: InstallJob) => FetchStep<L>);
+  verifyAndConfigure(job: InstallJob, lease: L, signal: AbortSignal): Promise<ManagedLaunch>;
 }
 /** Main-only execution. Cancellation holds the active slot until all backend workers stop. */
-export function createGogInstallExecutor(d: Dependencies) {
+export function createInstallExecutor<L extends StoreLease>(d: {
+  journal: InstallJournal;
+  steps: InstallSteps<L>;
+  withMutation?(id: string, operation: () => Promise<InstallJob>): Promise<InstallJob>;
+  changed?(job: InstallJob): void;
+  /** Errors that are safe to show as-is (store-specific classes). */
+  safeError(error: unknown): boolean;
+  cancelledError?(): Error;
+}) {
   let running: { id: string; stop: AbortController; done: Promise<InstallJob> } | undefined;
   async function execute(id: string, owner: string, signal: AbortSignal) {
     let job = d.journal.list().find(value => value.id === id && value.identity.loadkitUserId === owner);
     if (!job) throw new Error('Installation not found for this account.');
     job = await d.journal.transition(job.id, job.attempt, 'preflight');
     d.changed?.(job);
-    let lease: GogInstallLease | undefined;
+    let lease: L | undefined;
     let sessionTimer: ReturnType<typeof setInterval> | undefined;
     let driveTimer: ReturnType<typeof setInterval> | undefined;
     let checkingDrive = false;
@@ -155,26 +175,17 @@ export function createGogInstallExecutor(d: Dependencies) {
     const combined = AbortSignal.any([signal, guard.signal]);
     try {
       combined.throwIfAborted();
-      const acquired = await d.authorize(job, combined);
+      const acquired = await d.steps.authorize(job, combined);
       lease = acquired;
       const check = () => { combined.throwIfAborted(); acquired.assertCurrent(); };
       check();
-      if (acquired.credentials.userId !== job.identity.storeAccountId || job.identity.backendRevision !== GOGDL_REVISION || acquired.runtimeProfile !== job.identity.runtimeProfile) throw new InstallPlanChangedError();
+      d.steps.checkPlan(job, acquired);
       sessionTimer = setInterval(() => { try { acquired.assertCurrent(); } catch { guard.abort(); } }, 250);
-      const command = () => ({ jobId: id, request: acquired.request, credentials: acquired.credentials, signal: combined,
-        saveCredentials: async (credentials: GogCredentials) => { acquired.assertCurrent(); await acquired.saveCredentials(credentials); acquired.credentials = credentials; },
-        progress: (value: GogProgress) => { check(); d.progress?.(id, value); },
-      });
-      await d.downloader.recover(id, job.identity.storeAccountId, command().saveCredentials);
+      await d.steps.recover(job, acquired, combined);
       check();
-      const info = await d.downloader.info(command());
-      check();
-      const plan = preflightGogInstall(acquired.request, info);
-      const i = job.identity, target = plan.target;
-      if (plan.status !== 'ready' || !target || target.gameId !== i.gameId || target.buildId !== i.buildId
-        || target.contentPlatform !== i.contentPlatform || target.installDir !== i.installDir || target.language !== i.language)
-        throw new InstallPlanChangedError();
-      await prepareFolder(job, gogRequiredBytes(info, i.language));
+      const i = job.identity;
+      const required = await d.steps.requiredBytes(job, acquired, combined);
+      if (required !== null) await prepareFolder(job, required);
       check();
       driveTimer = setInterval(() => {
         if (checkingDrive || combined.aborted) return;
@@ -184,13 +195,14 @@ export function createGogInstallExecutor(d: Dependencies) {
           .catch(() => guard.abort())
           .finally(() => { checkingDrive = false; });
       }, 500);
-      job = await d.journal.transition(id, job.attempt, 'downloading');
+      const fetch = typeof d.steps.fetch === 'function' ? d.steps.fetch(job) : d.steps.fetch;
+      job = await d.journal.transition(id, job.attempt, fetch.state);
       d.changed?.(job);
-      await d.downloader.download(command());
+      await fetch.run(job, acquired, combined);
       check();
       job = await d.journal.transition(id, job.attempt, 'verifying');
       d.changed?.(job);
-      const launch = await d.verifyAndConfigure(job, command(), acquired);
+      const launch = await d.steps.verifyAndConfigure(job, acquired, combined);
       check();
       job = await d.journal.transition(id, job.attempt, 'configuring');
       d.changed?.(job);
@@ -202,9 +214,9 @@ export function createGogInstallExecutor(d: Dependencies) {
       const state = signal.aborted ? 'canceled' : guard.signal.aborted ? 'interrupted' : 'failed';
       job = await d.journal.transition(id, job.attempt, state);
       d.changed?.(job);
-      if (combined.aborted) throw new GogDownloadError('cancelled');
+      if (combined.aborted) throw (d.cancelledError?.() ?? new Error('The installation was stopped. Your files are kept.'));
       // Keep internal/backend exception text out of renderer-facing errors.
-      if (error instanceof GogDownloadError || error instanceof InstallPlanChangedError) throw error;
+      if (d.safeError(error)) throw error;
       throw new Error('The installation could not finish. Check the account, build and game folder before retrying.');
     } finally { if (sessionTimer) clearInterval(sessionTimer); if (driveTimer) clearInterval(driveTimer); lease?.release(); }
   }
@@ -224,4 +236,54 @@ export function createGogInstallExecutor(d: Dependencies) {
       await current.done.catch(() => {});
     },
   };
+}
+
+export interface GogInstallLease {
+  request: unknown;
+  runtimeProfile: string;
+  credentials: GogCredentials;
+  /** Must reject when the Loadkit session, provider account or authorization epoch changes. */
+  assertCurrent(): void;
+  saveCredentials(credentials: GogCredentials): Promise<void>;
+  release(): void;
+}
+interface Dependencies {
+  withMutation?(id: string, operation: () => Promise<InstallJob>): Promise<InstallJob>;
+  journal: InstallJournal;
+  downloader: ReturnType<typeof createGogDownloader>;
+  /** Recheck live ownership and obtain current device-local credentials for this exact identity. */
+  authorize(job: InstallJob, signal: AbortSignal): Promise<GogInstallLease>;
+  /** Verify actual manifest/build/content and configure the launch route. Exit zero is insufficient. */
+  verifyAndConfigure(job: InstallJob, options: Parameters<ReturnType<typeof createGogDownloader>['verify']>[0], lease: GogInstallLease): Promise<ManagedLaunch>;
+  progress?(jobId: string, value: GogProgress): void;
+  changed?(job: InstallJob): void;
+}
+function gogSteps(d: Dependencies): InstallSteps<GogInstallLease> {
+  const command = (job: InstallJob, lease: GogInstallLease, signal: AbortSignal) => ({ jobId: job.id, request: lease.request, credentials: lease.credentials, signal,
+    saveCredentials: async (credentials: GogCredentials) => { lease.assertCurrent(); await lease.saveCredentials(credentials); lease.credentials = credentials; },
+    progress: (value: GogProgress) => { signal.throwIfAborted(); lease.assertCurrent(); d.progress?.(job.id, value); },
+  });
+  return {
+    authorize: (job, signal) => d.authorize(job, signal),
+    checkPlan(job, lease) {
+      if (lease.credentials.userId !== job.identity.storeAccountId || job.identity.backendRevision !== GOGDL_REVISION || lease.runtimeProfile !== job.identity.runtimeProfile) throw new InstallPlanChangedError();
+    },
+    recover: (job, lease, signal) => d.downloader.recover(job.id, job.identity.storeAccountId, command(job, lease, signal).saveCredentials),
+    async requiredBytes(job, lease, signal) {
+      const info = await d.downloader.info(command(job, lease, signal));
+      signal.throwIfAborted(); lease.assertCurrent();
+      const plan = preflightGogInstall(lease.request, info);
+      const i = job.identity, target = plan.target;
+      if (plan.status !== 'ready' || !target || target.gameId !== i.gameId || target.buildId !== i.buildId
+        || target.contentPlatform !== i.contentPlatform || target.installDir !== i.installDir || target.language !== i.language)
+        throw new InstallPlanChangedError();
+      return gogRequiredBytes(info, i.language);
+    },
+    fetch: { state: 'downloading', run: (job, lease, signal) => d.downloader.download(command(job, lease, signal)) },
+    verifyAndConfigure: (job, lease, signal) => d.verifyAndConfigure(job, command(job, lease, signal), lease),
+  };
+}
+export function createGogInstallExecutor(d: Dependencies) {
+  return createInstallExecutor({ journal: d.journal, withMutation: d.withMutation, changed: d.changed, steps: gogSteps(d),
+    safeError: e => e instanceof GogDownloadError || e instanceof InstallPlanChangedError, cancelledError: () => new GogDownloadError('cancelled') });
 }

@@ -555,3 +555,204 @@ it('navigation and unmount invalidate the earlier initial catalog read',async()=
  view.rerender(<GameDetails {...props} entry={next}/>);await act(async()=>{});await act(async()=>done([old]));
  expect(screen.getByText('Next game')).toBeTruthy();expect(screen.queryByText('Dead Space 2')).toBeNull();view.unmount();
 });
+
+describe('Epic managed install controls', () => {
+  const epicJob = (over: Record<string, unknown> = {}) => ({ id: 'job-1', store: 'epic' as const, gameId: 'Sugar', name: 'Epic Fixture',
+    state: 'ready' as const, installDir: '/games/epic/Fixture', progress: null, ...over });
+  const linux = () => {
+    const store = createStore();
+    store.set(platformAtom, { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+      deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } });
+    return store;
+  };
+  const mockApi = (job: unknown, extra: Record<string, unknown> = {}) => {
+    const api = { get: vi.fn(async () => job), start: vi.fn(async () => epicJob({ state: 'downloading' })), adopt: vi.fn(async () => epicJob({ state: 'adopting' })),
+      retry: vi.fn(async () => epicJob()), cancel: vi.fn(async () => {}), update: vi.fn(async () => epicJob()), repair: vi.fn(async () => epicJob()),
+      resolveCloud: vi.fn(async () => epicJob()), adoptable: vi.fn(async () => []), onChanged: vi.fn(() => () => {}), ...extra };
+    (window as any).loadkit.epicInstall = api;
+    return api;
+  };
+  const owned = () => ({ ...game([]), installed: null, owned: { store: 'epic' as const, appId: 'Sugar', name: 'Epic Fixture' } });
+  const heroic = (): LibraryGame => ({ ...game([]), installed: { appId: 'Sugar', name: 'Epic Fixture', installDir: '/heroic/Fixture', store: 'epic' } });
+  const view = (entry: any, store = linux(), onLaunch = vi.fn()) => {
+    render(<Provider store={store}><GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch} /></Provider>);
+    return onLaunch;
+  };
+
+  it('offers Manage with Loadkit for a Heroic-installed Epic game on Linux', async () => {
+    const api = mockApi(null);
+    view(heroic());
+    fireEvent.click(await screen.findByRole('button', { name: 'Manage with Loadkit' }));
+    expect(api.adopt).toHaveBeenCalledWith('Sugar');
+    expect(screen.getByText("Loadkit will check the game files and copy your saves. Heroic's copy is left as it is.")).toBeInTheDocument();
+  });
+
+  it('offers Install with Loadkit for an owned, uninstalled Epic game and focuses it', async () => {
+    const api = mockApi(null);
+    view(owned());
+    const button = await screen.findByRole('button', { name: 'Install with Loadkit' });
+    await waitFor(() => expect(button).toHaveClass('is-focused'));
+    fireEvent.click(button);
+    expect(api.start).toHaveBeenCalledWith('Sugar');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('shows the adopting and verifying copy', async () => {
+    mockApi(epicJob({ state: 'adopting' }));
+    view(owned());
+    expect(await screen.findByRole('button', { name: 'Taking over…' })).toBeInTheDocument();
+    expect(screen.getByText('Registering the Heroic installation.')).toBeInTheDocument();
+  });
+
+  it('asks which save to keep when the cloud is newer', async () => {
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'adopted' }), { resolveCloud: vi.fn(async () => epicJob({ cloud: 'remote-newer', origin: 'adopted' })) });
+    view(owned());
+    expect(await screen.findByText('Your Epic cloud save is newer than the save copied from Heroic. Choose which one to keep.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep my Heroic save' }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use cloud save' })).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(screen.getByRole('button', { name: 'Use cloud save' }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'use-cloud');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('a downloaded game\'s cloud choice keeps this device\'s save, not Heroic\'s', async () => {
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'download' }));
+    view(owned());
+    expect(await screen.findByText('Your Epic cloud save is newer than the save on this device. Choose which one to keep.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep my Heroic save' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: "Keep this device's save" }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
+  });
+
+  it('shows Repair for recovery-needed', async () => {
+    const api = mockApi(epicJob({ state: 'recovery-needed', message: 'Game files changed.' }));
+    view(owned());
+    expect(await screen.findByText('Game files changed.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Repair' }));
+    expect(api.repair).toHaveBeenCalledWith('job-1');
+  });
+
+  it('a failed Epic job offers Repair next to Retry and calls repair(jobId)', async () => {
+    const api = mockApi(epicJob({ state: 'failed', message: 'Some game files are damaged or missing. Use Repair to fix them.' }));
+    view(owned());
+    expect(await screen.findByRole('button', { name: 'Retry installation' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Repair' }));
+    expect(api.repair).toHaveBeenCalledWith('job-1');
+    expect(api.retry).not.toHaveBeenCalled();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('an interrupted Epic job offers Repair too', async () => {
+    mockApi(epicJob({ state: 'interrupted' }));
+    view(owned());
+    expect(await screen.findByRole('button', { name: 'Repair' })).toBeInTheDocument();
+  });
+
+  it('shows Play for a ready managed Epic game and launches with store epic', async () => {
+    mockApi(epicJob({ origin: 'adopted' }));
+    const onLaunch = view(owned());
+    expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
+    expect(screen.getByText("Also in Heroic — update this game from Loadkit only. Don't uninstall it from Heroic — that deletes the game files Loadkit uses.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
+    expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
+      installed: { appId: 'Sugar', name: 'Epic Fixture', installDir: '/games/epic/Fixture', store: 'epic' },
+    }));
+  });
+
+  it('a busy Epic launch from the controls says Epic is busy', async () => {
+    mockApi(epicJob());
+    const onLaunch = vi.fn(async () => ({ ok: false, reason: 'busy' }));
+    view(heroic(), linux(), onLaunch);
+    expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Play' }).pop()!);
+    expect(await screen.findByText('Epic is busy installing another game. Try again when it finishes.')).toBeInTheDocument();
+  });
+
+  it('offers an Update button when a newer version exists', async () => {
+    const api = mockApi(epicJob({ updateAvailable: '1.2.3' }));
+    view(owned());
+    fireEvent.click(await screen.findByRole('button', { name: 'Update to 1.2.3' }));
+    expect(api.update).toHaveBeenCalledWith('job-1');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('on the installed screen, a held Heroic twin shows both save buttons and no Play', async () => {
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'adopted' }));
+    view(heroic());
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep my Heroic save' }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
+    expect(screen.getByRole('button', { name: 'Use cloud save' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+    expect(screen.getByText('Choose which save to keep below.')).toBeInTheDocument();
+  });
+
+  it('moves controller focus to Use cloud save when the cloud choice replaces Play', async () => {
+    let push: ((job: any) => void) | undefined;
+    mockApi(epicJob({ origin: 'adopted' }), { onChanged: vi.fn((cb) => { push = cb; return () => {}; }) });
+    const entry = heroic(); entry.installed.managed = true;
+    view(entry);
+    await screen.findByText('Installed and ready to play.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toHaveClass('is-focused'));
+    act(() => push!(epicJob({ origin: 'adopted', cloud: 'remote-newer' })));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use cloud save' })).toHaveClass('is-focused'));
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+  });
+
+  it('on the installed screen, a ready Heroic twin offers Play from the controls', async () => {
+    mockApi(epicJob());
+    const onLaunch = view(heroic());
+    expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
+    expect(screen.queryByText('Choose which save to keep below.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Play' }).pop()!);
+    expect(onLaunch).toHaveBeenCalled();
+  });
+
+  it('on the installed screen, a managed copy keeps its own Play and shows only the update', async () => {
+    mockApi(epicJob({ updateAvailable: '2.0' }));
+    const entry = heroic(); entry.installed.managed = true;
+    view(entry);
+    expect(await screen.findByRole('button', { name: 'Update to 2.0' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Play' })).toHaveLength(1);
+  });
+
+  it('applies a pushed update and is not overwritten by a late initial read', async () => {
+    let push: ((job: any) => void) | undefined; let resolveGet!: (job: any) => void;
+    mockApi(null, { get: vi.fn(() => new Promise(r => { resolveGet = r; })), onChanged: vi.fn((cb) => { push = cb; return () => {}; }) });
+    view(owned());
+    act(() => push!(epicJob({ updateAvailable: '3.0' })));
+    await act(async () => { resolveGet(null); });
+    expect(await screen.findByRole('button', { name: 'Update to 3.0' })).toBeInTheDocument();
+  });
+
+  it('unsubscribes from job updates on unmount', async () => {
+    const unsubscribe = vi.fn();
+    mockApi(null, { onChanged: vi.fn(() => unsubscribe) });
+    const { unmount } = render(<Provider store={linux()}><GameDetails entry={owned()} onOpenRecipe={vi.fn()} onBack={vi.fn()} /></Provider>);
+    await screen.findByRole('button', { name: 'Install with Loadkit' });
+    unmount();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
+  it('does not show Epic install controls on macOS', () => {
+    const api = mockApi(null);
+    const store = createStore();
+    store.set(platformAtom, { os: 'macos', nodePlatform: 'darwin', isSteamDeck: false, isGameMode: false,
+      deviceClass: 'generic-desktop', screen: { width: 1440, height: 900 } });
+    view(owned(), store);
+    expect(screen.queryByRole('button', { name: 'Install with Loadkit' })).not.toBeInTheDocument();
+    expect(screen.getByText(/Install this game with Heroic/)).toBeInTheDocument();
+    expect(api.get).not.toHaveBeenCalled();
+  });
+
+  it('keeps the GOG controls rendering the same status table and progress bar', async () => {
+    const job = { id: 'g1', store: 'gog' as const, gameId: '123', name: 'GOG Fixture', state: 'downloading' as const,
+      installDir: '/g', progress: { writtenBytes: 5, totalBytes: 10, percent: 50 } };
+    window.loadkit.gameInstall = { get: vi.fn(async () => job), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) };
+    view({ ...game([]), installed: null, owned: { store: 'gog', appId: '123', name: 'GOG Fixture' }, storeMetadata: { platforms: ['windows'] } });
+    expect(await screen.findByText('Downloaded 50%.')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: 'Installing GOG Fixture' })).toHaveAttribute('aria-valuenow', '50');
+    expect(screen.getByRole('button', { name: 'Installing 50%' })).toBeInTheDocument();
+  });
+});

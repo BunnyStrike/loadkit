@@ -126,7 +126,7 @@ export function createRunnerService(d: RunnerServiceDependencies) {
     const runtime = await ensureInstance(job, signal); if (!runtime) throw new Error('Runtime unavailable.');
     const p = paths(job);
     await runtime.preparePrefix({ jobId: job.id, gameId: job.identity.gameId, installDir: job.identity.installDir,
-      storageRoot: job.identity.storage.path, prefixPath: p.prefixPath, signal });
+      storageRoot: job.identity.storage.path, prefixPath: p.prefixPath, signal, store: job.identity.store });
     await saveReceipt(job);
     return { ...verifiedContent, kind: 'umu', runnerPath: runtime.launcherPath, runnerSha256: runtime.launcherSha256,
       protonPath: runtime.protonPath, protonSha256: runtime.protonSha256, prefixPath: p.prefixPath,
@@ -145,7 +145,7 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       || route.protonSha256 !== release.components.find(c => c.id === 'proton')!.entrypoint.sha256) throw new Error('The saved runtime route is invalid.');
     return { command: p.componentPaths.launcher, args: [route.executable, ...route.args], cwd: route.workingDir,
       env: managedUmuEnvironment(d.env, { dataRoot: p.dataRoot, cacheRoot: p.cacheRoot, protonPath,
-        prefixPath: p.prefixPath, storageRoot: job.identity.storage.path, gameId: job.identity.gameId }, release.configuration.inheritedEnvironment) };
+        prefixPath: p.prefixPath, storageRoot: job.identity.storage.path, gameId: job.identity.gameId, store: job.identity.store }, release.configuration.inheritedEnvironment) };
   }
   async function inspectInstallation(job: InstallJob) {
     try {
@@ -172,9 +172,11 @@ export function createRunnerService(d: RunnerServiceDependencies) {
     } catch { return { status: 'recovery', message: 'The existing game or legacy runner could not be verified. Restore its original files and configuration before retrying.' }; }
   }
   return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, planLaunch, inspectInstallation, verifyLegacy,
-    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn) => {
+    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = []) => {
       if (job.state !== 'ready') return Promise.reject(new Error('The installation is not ready.'));
-      return processes.launch(job.id, () => planLaunch(job), signal, beforeSpawn);
+      // Transient args (e.g. a one-time Epic exchange code) live only in this closure: never stored or logged.
+      const transient = [...extraArgs];
+      return processes.launch(job.id, async () => { const plan = await planLaunch(job); return { ...plan, args: [...plan.args, ...transient] }; }, signal, beforeSpawn);
     } };
 }
 export type RunnerService = ReturnType<typeof createRunnerService>;

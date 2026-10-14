@@ -9,7 +9,8 @@ interface Dependencies {
   spawn?: RuntimeSpawn;
   env?: NodeJS.ProcessEnv;
 }
-export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' };
+/** `busy`: another Epic install, adoption or verification holds the single Epic lease. */
+export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' | 'busy' };
 /** Runtime service owns registry authorization, revalidation and the full child lifetime. */
 export async function launchManagedGogGame(job: InstallJob | undefined, d: Dependencies): Promise<ManagedLaunchResult> {
   if (!job || job.state !== 'ready' || !job.launch) return { ok: false, reason: 'not-found' };

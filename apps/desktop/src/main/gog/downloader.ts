@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { createReadStream, writeFileSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, readdir, lstat, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { credentialSchema, type GogCredentials } from './provider';
+import { BackendCommandError, runBackendCommand } from '../game-install/backend-process';
 import { GOGDL_REVISION, gogDiscoveryArgs, gogDownloadArgs, gogInfoArgs } from './preflight';
 
 export class GogDownloadError extends Error {
@@ -28,63 +28,16 @@ interface Command {
   executable: string; args: string[]; env: NodeJS.ProcessEnv; signal: AbortSignal;
   timeoutMs: number; capture: boolean; verified?: () => void; started?: (pid: number) => void; progress?: (value: GogProgress) => void;
 }
-/** Real subprocess boundary: shell disabled, bounded output, TERM then group KILL on POSIX.
- * Windows is deliberately unqualified until process-tree cancellation is implemented there.
- */
+/** GOG adapter over the shared bounded runner. Only numeric progress and the verified marker cross the boundary. */
 export function runGogCommand(command: Command): Promise<string> {
-  if (process.platform === 'win32') return Promise.reject(new GogDownloadError('backend'));
-  return new Promise((resolve, reject) => {
-    if (command.signal.aborted) { reject(new GogDownloadError('cancelled')); return; }
-    let oversized = false;
-    let result = '', pending = '', reason: GogDownloadError | undefined;
-    let force: ReturnType<typeof setTimeout> | undefined;
-    const child = spawn(command.executable, command.args, { env: command.env, shell: false, detached: true, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const killGroup = (signal: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try { process.kill(-child.pid, signal); } catch { /* already exited */ }
-    };
-    const stop = (code: GogDownloadError['code']) => {
-      if (reason) return;
-      reason = new GogDownloadError(code);
-      killGroup('SIGTERM');
-      force = setTimeout(() => killGroup('SIGKILL'), 5000);
-    };
-    const abort = () => stop('cancelled');
-    command.signal.addEventListener('abort', abort, { once: true });
-    // Covers abort between the initial check and listener registration.
-    if (command.signal.aborted) abort();
-    const deadline = setTimeout(() => stop('timeout'), command.timeoutMs);
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
-      if (!command.capture || reason) return;
-      if (result.length + chunk.length > 4 * 1024 * 1024) { result = ''; stop('output'); return; }
-      result += chunk;
-    });
-    child.stderr.on('data', (chunk: string) => {
-      if (reason || (!command.progress && !command.verified)) return;
-      for (const char of chunk) {
-        if (char === '\n' || char === '\r') {
-          const progress = oversized ? null : gogProgress(pending);
-          if (!oversized && /^\[V[12]\] INFO: All files look good$/.test(pending)) command.verified?.();
-          pending = ''; oversized = false;
-          if (progress) { try { command.progress?.(progress); } catch { stop('failed'); } }
-        } else if (!oversized && pending.length < 4096) pending += char;
-        // Oversized lines are discarded, not retained or logged.
-        else { pending = ''; oversized = true; }
-      }
-    });
-    const cleanup = () => { clearTimeout(deadline); if (force) clearTimeout(force); command.signal.removeEventListener('abort', abort); };
-    child.on('spawn', () => { try { if (child.pid) command.started?.(child.pid); } catch { stop('storage'); } });
-    child.on('error', () => { reason ??= new GogDownloadError('backend'); });
-    child.on('close', (code, signal) => {
-      // Parent may exit before workers: do not leave its process group writing files.
-      killGroup('SIGKILL');
-      cleanup();
-      if (reason) reject(reason);
-      else if (code !== 0 || signal) reject(new GogDownloadError('failed'));
-      else resolve(result);
-    });
-  });
+  return runBackendCommand({ executable: command.executable, args: command.args, env: command.env, signal: command.signal,
+    timeoutMs: command.timeoutMs, capture: command.capture, started: command.started,
+    line: (command.progress || command.verified) ? (line) => {
+      if (/^\[V[12]\] INFO: All files look good$/.test(line)) command.verified?.();
+      const progress = gogProgress(line);
+      if (progress) command.progress?.(progress);
+    } : undefined,
+  }).catch(error => { throw error instanceof BackendCommandError ? new GogDownloadError(error.code) : error; });
 }
 
 export interface GogBackendArtifact {

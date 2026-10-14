@@ -140,3 +140,43 @@ it('recovers crash-rotated credentials before refreshing live ownership', async 
   expect(s.provider.refresh).toHaveBeenCalledWith(expect.objectContaining({ refreshToken: 'crash-rotation' }), expect.any(AbortSignal));
   lease.release();
 });
+it('reads an offline lease from the stored record without network, refresh or the busy slot', async () => {
+  const s = setup(); await connect(s);
+  s.store.write({ ...s.store.read()!, credentials: { ...credentials, expiresAt: 1 }, status: 'error' });
+  s.provider.refresh.mockClear(); s.provider.library.mockClear();
+  s.getSession.mockRejectedValue(new Error('offline'));
+  const lease = await s.service.readOfflineLease('user1', '7');
+  expect(lease.credentials).toMatchObject({ userId: '7', refreshToken: 'fixture-refresh' });
+  expect(s.provider.refresh).not.toHaveBeenCalled(); expect(s.provider.library).not.toHaveBeenCalled();
+  lease.assertCurrent();
+  await expect(lease.saveCredentials(credentials)).rejects.toThrow();
+  expect(s.store.read()?.credentials.refreshToken).toBe('fixture-refresh');
+  s.getSession.mockResolvedValue({ userId: 'user1' });
+  await expect(s.service.refresh()).resolves.toBeDefined(); // the offline lease holds no busy slot
+  lease.release();
+  expect(() => lease.assertCurrent()).toThrow();
+});
+it('refuses an offline lease for another owner, account, session or after disconnect', async () => {
+  const s = setup(); await connect(s);
+  await expect(s.service.readOfflineLease('other', '7')).rejects.toMatchObject({ code: 'session' });
+  await expect(s.service.readOfflineLease('user1', 'different')).rejects.toMatchObject({ code: 'session' });
+  s.setToken('another-session');
+  await expect(s.service.readOfflineLease('user1', '7')).rejects.toMatchObject({ code: 'session' });
+  s.setToken('loadkit-token');
+  const lease = await s.service.readOfflineLease('user1', '7');
+  await s.service.disconnect();
+  expect(() => lease.assertCurrent()).toThrow();
+  await expect(s.service.readOfflineLease('user1', '7')).rejects.toMatchObject({ code: 'session' });
+  s.setToken(null);
+  await expect(s.service.readOfflineLease('user1', '7')).rejects.toMatchObject({ code: 'session' });
+});
+it('resolves the owner from the live session, else from the stored record bound to this session, else null', async () => {
+  const s = setup(); await connect(s);
+  expect(await s.service.resolveOwner()).toBe('user1');
+  s.getSession.mockRejectedValue(new Error('offline'));
+  expect(await s.service.resolveOwner()).toBe('user1');
+  s.setToken('different-session');
+  expect(await s.service.resolveOwner()).toBeNull();
+  s.setToken(null);
+  expect(await s.service.resolveOwner()).toBeNull();
+});

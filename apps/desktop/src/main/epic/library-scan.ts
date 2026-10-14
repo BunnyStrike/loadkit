@@ -43,7 +43,7 @@ function standaloneConfigDir(deps: EpicScanDeps): string {
  *  deliberately does not share Legendary's config directory (its own source comment: "so
  *  user-made changes to Legendary's main config file don't affect us"), so both must be
  *  checked — a user can have either or both. */
-function candidateDirs(deps: EpicScanDeps): string[] {
+export function candidateDirs(deps: EpicScanDeps): string[] {
   const home = deps.homeDir();
   const appData = deps.appDataDir?.() ?? join(home, '.config');
   return [...new Set([
@@ -52,6 +52,15 @@ function candidateDirs(deps: EpicScanDeps): string[] {
     join(home, '.config', 'heroic', 'legendaryConfig', 'legendary'),
     join(home, '.var', 'app', 'com.heroicgameslauncher.hgl', 'config', 'heroic', 'legendaryConfig', 'legendary'),
   ])];
+}
+
+/** The Heroic config roots (the `heroic` directory holding `legendaryConfig/` and `GamesConfig/`),
+ *  derived from the Heroic entries of candidateDirs. Excludes standalone Legendary. */
+export function heroicConfigRoots(deps: EpicScanDeps): string[] {
+  const standalone = standaloneConfigDir(deps);
+  return candidateDirs(deps)
+    .filter(dir => dir !== standalone)
+    .map(dir => join(dir, '..', '..'));
 }
 
 /** Parse one installed.json-shaped file into its raw records. Never throws: a missing file

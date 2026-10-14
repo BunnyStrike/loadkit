@@ -68,3 +68,15 @@ it('filters credentials from native launch environment while preserving normal h
   expect(plan.env).toMatchObject({ HOME: '/home/user', PATH: '/usr/bin', XAUTHORITY: '/display' });
   expect(JSON.stringify(plan.env)).not.toContain('secret');
 });
+it('launch appends transient args to the planned argv without changing job.launch', async () => {
+  const f = await fixture();
+  const { EventEmitter } = await import('node:events');
+  const child = Object.assign(new EventEmitter(), { pid: 4242 });
+  f.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+  const before = JSON.stringify(f.job.launch);
+  const { exited } = await f.service.launch(f.job, undefined, undefined, ['-AUTH_PASSWORD=X']);
+  const argv = f.spawn.mock.calls[0]![1] as string[];
+  expect(argv[argv.length - 1]).toBe('-AUTH_PASSWORD=X');
+  expect(JSON.stringify(f.job.launch)).toBe(before);
+  child.emit('exit', 0); await exited;
+});

@@ -57,6 +57,22 @@ const baseApi: LoadkitApi = {
       return () => ipcRenderer.removeListener('loadkit:gameInstall:changed', listener);
     },
   },
+  epicInstall: {
+    get: (appName) => ipcRenderer.invoke('loadkit:epicInstall:get', appName),
+    start: (appName) => ipcRenderer.invoke('loadkit:epicInstall:start', appName),
+    adopt: (appName) => ipcRenderer.invoke('loadkit:epicInstall:adopt', appName),
+    retry: (jobId) => ipcRenderer.invoke('loadkit:epicInstall:retry', jobId),
+    cancel: (jobId) => ipcRenderer.invoke('loadkit:epicInstall:cancel', jobId),
+    update: (jobId) => ipcRenderer.invoke('loadkit:epicInstall:update', jobId),
+    repair: (jobId) => ipcRenderer.invoke('loadkit:epicInstall:repair', jobId),
+    resolveCloud: (jobId, choice) => ipcRenderer.invoke('loadkit:epicInstall:resolveCloud', jobId, choice),
+    adoptable: () => ipcRenderer.invoke('loadkit:epicInstall:adoptable'),
+    onChanged: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, job: Parameters<typeof cb>[0]) => cb(job);
+      ipcRenderer.on('loadkit:epicInstall:changed', listener);
+      return () => ipcRenderer.removeListener('loadkit:epicInstall:changed', listener);
+    },
+  },
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
   getGuides: () => ipcRenderer.invoke('loadkit:getGuides'),
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),

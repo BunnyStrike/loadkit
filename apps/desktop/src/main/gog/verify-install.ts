@@ -37,7 +37,7 @@ export function hasWindowsExecutable(header: Buffer): boolean {
   return machine === 0x014c || machine === 0x8664;
 }
 
-async function readHeader(path: string) {
+export async function readHeader(path: string) {
   const handle = await open(path, 'r');
   try {
     const buffer = Buffer.alloc(4096);
@@ -46,7 +46,7 @@ async function readHeader(path: string) {
   } finally { await handle.close(); }
 }
 
-async function verifiedRelative(root: string, value: string) {
+export async function verifiedRelative(root: string, value: string) {
   if (/^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.includes('\0'))
     throw new Error('Launch target points outside the game.');
   const path = await realpath(resolve(root, value.replaceAll('\\', '/')));

@@ -15,22 +15,28 @@ export type RuntimeDiagnostic = { event: 'spawn' | 'exit' | 'failure'; code: 'st
 /** One shared service per application. Leases cover validation, execution and all mutations. */
 export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: LifetimeStore; diagnostic?(event: RuntimeDiagnostic): void }) {
   const active = new Set<string>();
-  const acquire = async (id: string) => {
+  /** Installations whose game Loadkit itself is launching or running (a subset of `active`). */
+  const launched = new Set<string>();
+  const acquire = async (id: string, launching = false) => {
     if (active.has(id)) throw new Error('This installation is in use.');
-    active.add(id);
+    active.add(id); if (launching) launched.add(id);
+    const forget = () => { active.delete(id); launched.delete(id); };
     try {
       const durable = await d.lifetime?.acquire(id); let releasePromise: Promise<void> | undefined;
       return { started: (pid: number | undefined) => durable?.started(pid) ?? Promise.resolve(),
-        release: () => releasePromise ??= (async () => { try { await durable?.release(); } finally { active.delete(id); } })() };
-    } catch (error) { active.delete(id); throw error; }
+        release: () => releasePromise ??= (async () => { try { await durable?.release(); } finally { forget(); } })() };
+    } catch (error) { forget(); throw error; }
   };
+  // Never include argv in diagnostics: Epic launches carry one-time auth codes.
   const emit = (event: RuntimeDiagnostic) => { try { d.diagnostic?.(event); } catch { /* diagnostics cannot own lifetime */ } };
   return {
+    /** True while Loadkit's own launch of this installation is starting or its game is running. */
+    isLaunched: (id: string) => launched.has(id),
     async withMutation<T>(id: string, operation: () => Promise<T>): Promise<T> {
       const lease = await acquire(id); try { return await operation(); } finally { await lease.release(); }
     },
     async launch(id: string, plan: () => Promise<LaunchPlan>, signal?: AbortSignal, beforeSpawn?: BeforeSpawn) {
-      const lease = await acquire(id);
+      const lease = await acquire(id, true);
       try {
         signal?.throwIfAborted();
         let planned = await plan();

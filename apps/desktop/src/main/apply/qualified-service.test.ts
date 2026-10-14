@@ -140,3 +140,22 @@ it('a recipe marked automaticApply:false is never applied automatically, even if
   expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false });
   expect(apply).not.toHaveBeenCalled();
 });
+
+it('reports launcher loadkit for a managed Epic install and heroic otherwise', async () => {
+ const profile = (launcher: string) => ({ ...p, store: 'epic', appId: 'e1', launcher });
+ const epicRecipe = (launcher: string): RecipeEntry => ({ ...recipe, qualification: { version: 1, profiles: [profile(launcher)] } });
+ const run = async (launcher: string, isManaged?: (install: { store: string }) => boolean) => {
+  const { deps, apply } = setup();
+  const service = createQualifiedRecipeService({ ...deps, isManaged: isManaged as never,
+   installed: () => [{ store: 'epic' as const, appId: 'e1', name: 'Game', installDir: '/games/a' }],
+   games: async () => [{ id: 'game', name: 'Game', art: {}, epicId: 'e1', recipes: [epicRecipe(launcher)] }] });
+  const result = await service.apply({ recipe: epicRecipe(launcher), gameKey: 'epic:e1', installDir: '/games/a' });
+  return { ok: result.ok, applied: apply.mock.calls.length };
+ };
+ expect(await run('loadkit', () => true)).toEqual({ ok: true, applied: 1 });
+ expect(await run('heroic', () => true)).toMatchObject({ ok: false });
+ expect(await run('heroic', () => false)).toEqual({ ok: true, applied: 1 });
+ expect(await run('heroic')).toEqual({ ok: true, applied: 1 }); // absent isManaged -> not managed
+ expect(await run('loadkit', () => false)).toMatchObject({ ok: false });
+ expect(await run('loadkit')).toMatchObject({ ok: false });
+});

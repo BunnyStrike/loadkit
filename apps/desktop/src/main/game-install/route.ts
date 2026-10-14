@@ -13,8 +13,11 @@ export function routeForRelease(release: RunnerRelease) {
         configurationHash: configurationDigest(release) } : {}) } };
 }
 /** Defaults select new installations only. Retries resolve their saved registry identity. */
-export function managedGogRoute(platform: NodeJS.Platform, arch: string, registry: RunnerRegistry = builtInRunnerRegistry) {
+export function managedRoute(platform: NodeJS.Platform, arch: string, registry: RunnerRegistry = builtInRunnerRegistry) {
   const host = runnerHost(platform, arch), release = host && registry.defaultFor(host);
   return release ? routeForRelease(release) : null;
 }
-export type ManagedGogRoute = NonNullable<ReturnType<typeof managedGogRoute>>;
+/** Alias kept for the GOG service; the route is store-agnostic. */
+export const managedGogRoute = managedRoute;
+export type ManagedRoute = NonNullable<ReturnType<typeof managedRoute>>;
+export type ManagedGogRoute = ManagedRoute;
