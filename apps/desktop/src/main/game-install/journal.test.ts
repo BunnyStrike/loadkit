@@ -293,9 +293,9 @@ it('stores epic identities in a store-scoped journal', async () => {
 });
 it('rejects a GOG identity in the epic journal and vice versa', async () => {
   const epic = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
-  await expect(epic.create(identity)).rejects.toThrow();
+  await expect(epic.create(identity)).rejects.toThrow(/another store/);
   const gog = await openInstallJournal(await tempFile('jobs.json'));
-  await expect(gog.create(epicIdentity())).rejects.toThrow();
+  await expect(gog.create(epicIdentity())).rejects.toThrow(/another store/);
 });
 it('walks the adoption states', async () => {
   const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
@@ -326,5 +326,32 @@ it('leaves an existing GOG journal byte-identical when opened and listed', async
   await gog.create(identity);
   const before = await readFile(file, 'utf8');
   await openInstallJournal(file);
+  expect(await readFile(file, 'utf8')).toBe(before);
+});
+it('rejects replanning into the other store', async () => {
+  const epic = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  const job = await epic.create(epicIdentity());
+  await epic.transition(job.id, job.attempt, 'preflight');
+  const failed = await epic.transition(job.id, 1, 'failed');
+  await expect(epic.replan(failed.id, failed.attempt, { ...identity, installDir: failed.identity.installDir })).rejects.toThrow(/another store/);
+});
+it('rejects invalid adoption transitions', async () => {
+  const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  const job = await journal.create(epicIdentity());
+  await expect(journal.transition(job.id, job.attempt, 'adopting')).rejects.toThrow('changed');
+  const pre = await journal.transition(job.id, job.attempt, 'preflight');
+  const adopting = await journal.transition(pre.id, pre.attempt, 'adopting');
+  await expect(journal.transition(adopting.id, adopting.attempt, 'downloading')).rejects.toThrow('changed');
+});
+it.each([['gog', 'epic'], ['epic', 'gog']] as const)('keeps %s rows in a %s journal as damaged, verbatim, and blocks create', async (rowStore, openStore) => {
+  const file = await tempFile('jobs.json');
+  const writer = await openInstallJournal(file, { store: rowStore });
+  await writer.create(rowStore === 'gog' ? identity : epicIdentity());
+  const before = await readFile(file, 'utf8');
+  const other = await openInstallJournal(file, { store: openStore });
+  expect(other.list()).toEqual([]);
+  expect(other.listRecoveries()).toHaveLength(1);
+  expect(other.listRecoveries()[0].code).toBe('damaged-record');
+  await expect(other.create(openStore === 'gog' ? { ...identity, installDir: '/games/New' } : epicIdentity('/games/New'))).rejects.toThrow(/damaged/);
   expect(await readFile(file, 'utf8')).toBe(before);
 });

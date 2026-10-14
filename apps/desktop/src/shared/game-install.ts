@@ -53,6 +53,8 @@ export interface ManagedGameInstall {
   installDir: string;
   progress: { writtenBytes: number; totalBytes: number; percent: number } | null;
   message?: string;
+  cloud?: 'remote-newer';
+  origin?: 'download' | 'adopted';
 }
 export interface ManagedGameInstallApi {
   get(gameId: string): Promise<ManagedGameInstall | null>;
