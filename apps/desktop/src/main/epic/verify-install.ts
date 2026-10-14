@@ -1,20 +1,11 @@
-import { open, realpath, stat } from 'node:fs/promises';
+import { realpath, stat } from 'node:fs/promises';
 import { dirname, relative, resolve } from 'node:path';
 import type { InstallJob } from '../game-install/journal';
 import type { VerifiedContent } from '../runtime/paths';
-import { hasWindowsExecutable, verifiedRelative } from '../gog/verify-install';
+import { hasWindowsExecutable, readHeader, verifiedRelative } from '../gog/verify-install';
 
 export class ContentChangedError extends Error {
   constructor() { super('The game was changed outside Loadkit. Verify it before playing.'); this.name = 'ContentChangedError'; }
-}
-
-async function readHeader(path: string) {
-  const handle = await open(path, 'r');
-  try {
-    const buffer = Buffer.alloc(4096);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally { await handle.close(); }
 }
 
 /** Verify an Epic install folder against Legendary's installed record and return a umu route.

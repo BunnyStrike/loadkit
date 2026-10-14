@@ -16,13 +16,24 @@ const installedFile = `${flatpak}/legendaryConfig/legendary/installed.json`;
 describe('findHeroicInstall', () => {
   it('reads the Flatpak record and the GamesConfig prefix', () => {
     const result = findHeroicInstall(deps({ [installedFile]: installed,
-      [`${flatpak}/GamesConfig/${app}.json`]: JSON.stringify({ [app]: { winePrefix: '/home/deck/Games/Heroic/Prefixes/Alan Wake 2' } }) }), app);
+      [`${flatpak}/GamesConfig/${app}.json`]: JSON.stringify({ [app]: { winePrefix: '/home/deck/Games/Heroic/Prefixes/Alan Wake 2' } }) },
+      ['/home/deck/Games/Heroic/Prefixes/Alan Wake 2']), app);
     expect(result).toMatchObject({ installPath: '/home/deck/Games/Heroic/AlanWake2', prefix: '/home/deck/Games/Heroic/Prefixes/Alan Wake 2', version: '1.2.10' });
   });
   it('falls back to the title-named prefix when GamesConfig is empty', () => {
     const result = findHeroicInstall(deps({ [installedFile]: installed, [`${flatpak}/GamesConfig/${app}.json`]: '{}' },
       ['/home/deck/Games/Heroic/Prefixes/Alan Wake 2']), app);
     expect(result?.prefix).toBe('/home/deck/Games/Heroic/Prefixes/Alan Wake 2');
+  });
+  it('falls back when the GamesConfig winePrefix is relative or missing on disk', () => {
+    const pre = '/home/deck/Games/Heroic/Prefixes/Alan Wake 2';
+    const cfg = (v: string) => ({ [installedFile]: installed, [`${flatpak}/GamesConfig/${app}.json`]: JSON.stringify({ [app]: { winePrefix: v } }) });
+    expect(findHeroicInstall(deps(cfg('relative/prefix'), [pre]), app)?.prefix).toBe(pre);
+    expect(findHeroicInstall(deps(cfg('/nowhere/prefix'), []), app)?.prefix).toBeNull();
+  });
+  it('keeps the install when isDirectory throws', () => {
+    const d = { ...deps({ [installedFile]: installed }), isDirectory: () => { throw new Error('EACCES'); } };
+    expect(findHeroicInstall(d, app)).toMatchObject({ version: '1.2.10', prefix: null });
   });
   it('has a null prefix when none exists', () => {
     expect(findHeroicInstall(deps({ [installedFile]: installed }), app)?.prefix).toBeNull();

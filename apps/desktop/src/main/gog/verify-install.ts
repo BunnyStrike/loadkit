@@ -37,7 +37,7 @@ export function hasWindowsExecutable(header: Buffer): boolean {
   return machine === 0x014c || machine === 0x8664;
 }
 
-async function readHeader(path: string) {
+export async function readHeader(path: string) {
   const handle = await open(path, 'r');
   try {
     const buffer = Buffer.alloc(4096);

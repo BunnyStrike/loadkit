@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, realpath, writeFile } from 'node:fs/promises';
+import { mkdtemp, realpath, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -26,13 +26,20 @@ describe('verifyEpicInstall', () => {
     const { dir, job: j } = await job();
     await expect(verifyEpicInstall(j, rec(dir, { executable: '../evil.exe' }))).rejects.toThrow(/outside/);
   });
+  it('refuses a symlink inside the install that points outside it', async () => {
+    const { dir, job: j } = await job();
+    const outside = await realpath(await mkdtemp(join(tmpdir(), 'lk-epic-outside-')));
+    await writeFile(join(outside, 'evil.exe'), pe());
+    await symlink(join(outside, 'evil.exe'), join(dir, 'link.exe'));
+    await expect(verifyEpicInstall(j, rec(dir, { executable: 'link.exe' }))).rejects.toThrow(/outside/);
+  });
   it('refuses a missing record, other path, non-Windows platform, non-PE file and non-canonical dir', async () => {
     const { dir, job: j } = await job();
-    await expect(verifyEpicInstall(j, null)).rejects.toThrow();
-    await expect(verifyEpicInstall(j, rec(dir, { install_path: `${dir}x` }))).rejects.toThrow();
-    await expect(verifyEpicInstall(j, rec(dir, { platform: 'Mac' }))).rejects.toThrow();
-    await expect(verifyEpicInstall(j, rec(dir, { executable: 'notpe.exe' }))).rejects.toThrow();
+    await expect(verifyEpicInstall(j, null)).rejects.toThrow(/not installed/);
+    await expect(verifyEpicInstall(j, rec(dir, { install_path: `${dir}x` }))).rejects.toThrow(/location changed/);
+    await expect(verifyEpicInstall(j, rec(dir, { platform: 'Mac' }))).rejects.toThrow(/could not be verified/);
+    await expect(verifyEpicInstall(j, rec(dir, { executable: 'notpe.exe' }))).rejects.toThrow(/could not be verified/);
     const odd = { id: 'j', identity: { store: 'epic', installDir: `${dir}/.`, buildId: '1.2.10' } } as never;
-    await expect(verifyEpicInstall(odd, rec(`${dir}/.`))).rejects.toThrow();
+    await expect(verifyEpicInstall(odd, rec(`${dir}/.`))).rejects.toThrow(/location changed/);
   });
 });

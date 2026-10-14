@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { heroicConfigRoots, type EpicScanDeps } from './library-scan';
 import { epicAppId } from './provider';
 
@@ -20,10 +20,11 @@ function readJson(deps: EpicScanDeps, path: string): unknown {
   } catch { return null; }
 }
 
-function configuredPrefix(deps: EpicScanDeps, root: string, appName: string): string | null {
+function configuredPrefix(deps: EpicScanDeps & { isDirectory(p: string): boolean }, root: string, appName: string): string | null {
   const config = obj(readJson(deps, join(root, 'GamesConfig', `${appName}.json`)));
   if (!config) return null;
-  return str(obj(config[appName])?.winePrefix) ?? str(config.winePrefix);
+  const value = str(obj(config[appName])?.winePrefix) ?? str(config.winePrefix);
+  try { return value && isAbsolute(value) && !value.includes('\0') && deps.isDirectory(value) ? value : null; } catch { return null; }
 }
 
 /** Find one Heroic-installed Epic game. Only Heroic locations are consulted. Never throws. */
@@ -41,7 +42,7 @@ export function findHeroicInstall(deps: EpicScanDeps & { isDirectory(p: string):
       let prefix = configuredPrefix(deps, root, appName);
       if (!prefix) {
         const guess = join(deps.homeDir(), 'Games', 'Heroic', 'Prefixes', title);
-        prefix = title.includes('/') || title === '.' || title === '..' ? null : deps.isDirectory(guess) ? guess : null;
+        try { prefix = title.includes('/') || title === '.' || title === '..' ? null : deps.isDirectory(guess) ? guess : null; } catch { prefix = null; }
       }
       return { appName, title, installPath, executable, version, platform, prefix };
     }
