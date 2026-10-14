@@ -21,7 +21,7 @@ const RETRY_FOCUS_KEY = 'library-retry';
 function CatalogError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
     <div className="rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
-      <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load your library.</p>
+      <p className="font-display text-[1.05em] text-fg">Couldn&rsquo;t load apps.</p>
       <p className="mt-1 text-[0.85em] text-muted">{message}</p>
       {onRetry && <RetryButton onRetry={onRetry} />}
     </div>
@@ -149,7 +149,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
           <div className="mb-8">
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Apps</h1>
             <p className="mt-2 text-[0.85em] text-muted">
-              {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
+              {loading ? 'Loading apps…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
             </p>
           </div>
         )}

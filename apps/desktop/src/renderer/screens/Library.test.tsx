@@ -74,12 +74,12 @@ describe('Library', () => {
   it('Home has no page title and none of the catalog loading text while the catalog loads', () => {
     render(<Library entries={[]} loading onOpen={() => {}} />);
     expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
-    expect(screen.queryByText(/Loading your library/)).toBeNull();
+    expect(screen.queryByText(/Loading apps/)).toBeNull();
   });
 
   it('a catalog failure on Home shows no error screen and does not hide Home', () => {
     render(<Library entries={[]} loading={false} error="offline" onRetry={() => {}} onOpen={() => {}} />);
-    expect(screen.queryByText(/Couldn.t load your library/)).toBeNull();
+    expect(screen.queryByText(/Couldn.t load apps/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
     expect(setFocus).not.toHaveBeenCalledWith('library-retry');
     expect(nodelessFocusableKeys()).toEqual([]);
@@ -185,7 +185,7 @@ describe('Library', () => {
   describe('failed catalog load', () => {
     it('with no onRetry, registers no node-less focusable for the absent button', () => {
       render(<Library browse="apps" entries={[]} loading={false} error="offline" onOpen={() => {}} />);
-      expect(screen.getByText(/Couldn.t load your library/)).toBeInTheDocument();
+      expect(screen.getByText(/Couldn.t load apps/)).toBeInTheDocument();
       expect(nodelessFocusableKeys()).toEqual([]);
     });
 
@@ -197,7 +197,7 @@ describe('Library', () => {
       render(<Library browse="apps" entries={[]} loading={false} error="The catalog didn't respond within 10 seconds."
         onRetry={onRetry} onOpen={() => {}} />);
 
-      expect(screen.getByText(/Couldn’t load your library/)).toBeTruthy();
+      expect(screen.getByText(/Couldn’t load apps/)).toBeTruthy();
       expect(screen.getByText(/didn't respond within 10 seconds/)).toBeTruthy();
       expect(setFocus).toHaveBeenCalledWith('library-retry');
 
@@ -207,12 +207,12 @@ describe('Library', () => {
 
     it('does not show the error while the load is still in flight', () => {
       render(<Library browse="apps" entries={[]} loading error="stale" onOpen={() => {}} />);
-      expect(screen.queryByText(/Couldn’t load your library/)).toBeNull();
+      expect(screen.queryByText(/Couldn’t load apps/)).toBeNull();
     });
 
     it('does not show the error when entries arrived despite one (seed fallback)', () => {
       render(<Library browse="apps" entries={entries} loading={false} error="live fetch failed" onOpen={() => {}} />);
-      expect(screen.queryByText(/Couldn’t load your library/)).toBeNull();
+      expect(screen.queryByText(/Couldn’t load apps/)).toBeNull();
       expect(screen.getByText('Netflix')).toBeTruthy();
     });
   });

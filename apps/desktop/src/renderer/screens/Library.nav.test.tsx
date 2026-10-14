@@ -47,8 +47,8 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
     ];
     render(<Library browse="apps" entries={motionEntries} onOpen={() => {}} />);
 
-    // Scoped to shelf tiles ([data-shelf-track]): browse is Home now, whose shelves are the only
-    // place motion art can mount. The invariant this test actually guards — Norigin's single
+    // Scoped to shelf tiles ([data-shelf-track]): the Apps tab's shelves are the only place
+    // motion art can mount here. The invariant this test actually guards — Norigin's single
     // global current-focus-key meaning at most one TILE plays motion at a time — is scoped to
     // the shelf regardless.
     const videos = () => Array.from(document.querySelectorAll('[data-shelf-track] [data-testid="motion"]'));

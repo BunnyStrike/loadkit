@@ -53,7 +53,7 @@ function renderHome(props: Partial<Parameters<typeof Home>[0]> = {}, store = cre
 describe('Home, games first', () => {
   // On the Steam Machine the launch log was empty (games are started from Steam), so Home showed
   // no games at all. Steam's own LastPlayed now counts.
-  it('leads with a game last played from Steam, with nothing in LoadKit’s own launch log', async () => {
+  it('leads with a game last played from Steam, with nothing in Loadkit’s own launch log', async () => {
     const played = { ...LIBRARY[2], installed: { ...LIBRARY[2].installed, lastPlayedAt: MINUTES_AGO(90) } } as GameLibraryEntry;
     win.loadkit = {
       getGameLibrary: vi.fn(async () => [LIBRARY[0], LIBRARY[1], played]),
@@ -66,7 +66,7 @@ describe('Home, games first', () => {
     expect(hero).toHaveTextContent(/Last played 1 h ago/);
   });
 
-  it('takes the newer of LoadKit’s launch log and Steam’s LastPlayed for each game', async () => {
+  it('takes the newer of Loadkit’s launch log and Steam’s LastPlayed for each game', async () => {
     // Hades II: logged 2 h ago, but Steam saw it 10 min ago. Balatro: logged 1 h ago only.
     const hades = { ...LIBRARY[0], installed: { ...LIBRARY[0].installed, lastPlayedAt: MINUTES_AGO(10) } } as GameLibraryEntry;
     win.loadkit = {
