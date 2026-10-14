@@ -1,4 +1,5 @@
-import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomBytes } from 'node:crypto';
+import { chmod, copyFile, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { validateLayer, type LaunchProfile, type ProfileLayer } from '../../shared/launch-profile';
@@ -33,11 +34,12 @@ const profileSchema = z.object({
   layers: z.array(layerSchema),
   lastRunBy: z.object({ runner: z.string(), order: z.number(), at: z.string() }).optional(),
 });
-const fileSchema = z.object({ version: z.literal(1), profiles: z.record(profileSchema) });
-type FileData = { version: 1; profiles: Record<string, LaunchProfile> };
+const envelopeSchema = z.object({ version: z.literal(1), profiles: z.record(z.unknown()) });
+const installationIdSchema = z.string().uuid();
+type Loaded = { profiles: Map<string, LaunchProfile>; dropped: string[]; hadDropped: boolean };
 
-const emptyData = (): FileData => ({ version: 1, profiles: {} });
 const fail = (message: string): never => { throw new Error(message); };
+const badId = () => Promise.reject(new Error('Invalid installation id.'));
 
 export function createLaunchProfileStore(file: string, now: () => number = Date.now): LaunchProfileStore {
   let tail: Promise<unknown> = Promise.resolve();
@@ -47,37 +49,54 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
     return run;
   };
   let resetHappened = false;
-  const noticed = new Set<string>();
+  const affected = new Set<string>(); // ids whose profile was dropped as malformed
+  const noticed = new Set<string>(); // only `get` consumes a notice
+  let preserved = false;
 
-  async function load(): Promise<FileData> {
+  const aside = () => `${file}.corrupt-${now()}-${randomBytes(4).toString('hex')}`;
+
+  async function load(): Promise<Loaded> {
     let raw: string;
     try {
       if ((await stat(file)).size > MAX_FILE_BYTES) return await quarantine();
       raw = await readFile(file, 'utf8');
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptyData();
-      return await quarantine();
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { profiles: new Map(), dropped: [], hadDropped: false };
+      return fail('Could not read launch profiles.');
     }
+    let envelope: z.infer<typeof envelopeSchema> | null = null;
     try {
-      const parsed = fileSchema.safeParse(JSON.parse(raw));
-      if (parsed.success) return parsed.data as FileData;
-    } catch { /* fall through to quarantine */ }
-    return await quarantine();
+      const parsed = envelopeSchema.safeParse(JSON.parse(raw));
+      if (parsed.success) envelope = parsed.data;
+    } catch { /* quarantine below */ }
+    if (!envelope) return await quarantine();
+    const profiles = new Map<string, LaunchProfile>();
+    const dropped: string[] = [];
+    for (const [id, value] of Object.entries(envelope.profiles)) {
+      const parsed = profileSchema.safeParse(value);
+      if (installationIdSchema.safeParse(id).success && parsed.success && parsed.data.installationId === id) profiles.set(id, parsed.data as LaunchProfile);
+      else { dropped.push(id); affected.add(id); }
+    }
+    return { profiles, dropped, hadDropped: dropped.length > 0 };
   }
 
-  async function quarantine(): Promise<FileData> {
+  async function quarantine(): Promise<Loaded> {
+    try { await rename(file, aside()); } catch { fail('Could not read launch profiles.'); }
     resetHappened = true;
-    try { await rename(file, `${file}.corrupt-${now()}`); } catch { /* best effort; the next save overwrites it */ }
-    return emptyData();
+    return { profiles: new Map(), dropped: [], hadDropped: false };
   }
 
-  async function save(data: FileData): Promise<void> {
-    const text = JSON.stringify(data);
+  async function save(data: Loaded): Promise<void> {
+    const text = JSON.stringify({ version: 1, profiles: Object.fromEntries(data.profiles) });
     if (Buffer.byteLength(text) > MAX_FILE_BYTES) fail('Launch profile data is too large.');
     const dir = path.dirname(file);
-    const tmp = `${file}.tmp-${process.pid}-${now()}`;
+    const tmp = `${file}.tmp-${process.pid}-${randomBytes(4).toString('hex')}`;
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 });
+      if (data.hadDropped && !preserved) {
+        await copyFile(file, aside());
+        preserved = true;
+      }
       await writeFile(tmp, text, { mode: 0o600 });
       await chmod(tmp, 0o600);
       await rename(tmp, file);
@@ -87,39 +106,51 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
     }
   }
 
-  const mutate = <T>(installationId: string, change: (data: FileData) => T): Promise<T> => enqueue(async () => {
+  const mutate = <T>(change: (data: Loaded) => T): Promise<T> => enqueue(async () => {
     const data = await load();
     const result = change(data);
     await save(data);
-    noticed.add(installationId);
     return result;
   });
 
-  const profileOf = (data: FileData, id: string): LaunchProfile => data.profiles[id] ??= { installationId: id, layers: [] };
-  const tidy = (data: FileData, id: string) => {
-    const profile = data.profiles[id];
-    if (profile && profile.layers.length === 0 && !profile.lastRunBy) delete data.profiles[id];
+  const profileOf = (data: Loaded, id: string): LaunchProfile => {
+    let profile = data.profiles.get(id);
+    if (!profile) { profile = { installationId: id, layers: [] }; data.profiles.set(id, profile); }
+    return profile;
+  };
+  const tidy = (data: Loaded, id: string) => {
+    const profile = data.profiles.get(id);
+    if (profile && profile.layers.length === 0 && !profile.lastRunBy) data.profiles.delete(id);
   };
   const userIndex = (layers: ProfileLayer[]) => layers.findIndex(l => l.source.kind === 'user');
+  const validId = (id: unknown) => installationIdSchema.safeParse(id).success;
 
   return {
-    get: id => enqueue(async () => {
-      const data = await load();
-      const profile = data.profiles[id] ?? null;
-      if (resetHappened && !noticed.has(id)) {
-        noticed.add(id);
-        return { profile, notice: 'corrupt-reset' as const };
-      }
-      return { profile };
-    }),
+    /**
+     * Returns the stored layers as-is. Shape-valid layers that break safety rules are kept on purpose so the panel can list them;
+     * callers MUST go through `effectiveProfile` and must not trust raw layers.
+     */
+    get: id => {
+      if (!validId(id)) return badId();
+      return enqueue(async () => {
+        const data = await load();
+        const profile = data.profiles.get(id) ?? null;
+        if ((resetHappened || affected.has(id)) && !noticed.has(id)) {
+          noticed.add(id);
+          return { profile, notice: 'corrupt-reset' as const };
+        }
+        return { profile };
+      });
+    },
 
     setUserLayer: (id, layer) => {
+      if (!validId(id)) return badId();
       const full: ProfileLayer | null = layer === null ? null : { ...layer, source: { kind: 'user' } };
       if (full) {
         const errors = validateLayer(full);
         if (errors.length > 0) return Promise.reject(new Error(errors.map(e => e.message).join(' ')));
       }
-      return mutate(id, data => {
+      return mutate(data => {
         const profile = profileOf(data, id);
         profile.layers = profile.layers.filter(l => l.source.kind !== 'user');
         if (full) profile.layers.push(full);
@@ -130,8 +161,9 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
     },
 
     putRecipeLayer: (id, layer) => {
+      if (!validId(id)) return badId();
       if (layer?.source?.kind !== 'recipe' || validateLayer(layer).length > 0) return Promise.reject(new Error('Recipe layer is invalid.'));
-      return mutate(id, data => {
+      return mutate(data => {
         const profile = profileOf(data, id);
         const key = layer.source.journalKey;
         const existing = profile.layers.findIndex(l => l.source.kind === 'recipe' && l.source.journalKey === key);
@@ -143,26 +175,34 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
       });
     },
 
-    removeRecipeLayer: (id, journalKey) => enqueue(async () => {
-      const data = await load();
-      const profile = data.profiles[id];
-      const index = profile?.layers.findIndex(l => l.source.kind === 'recipe' && l.source.journalKey === journalKey) ?? -1;
-      if (!profile || index < 0) return false;
-      profile.layers.splice(index, 1);
-      tidy(data, id);
-      await save(data);
-      return true;
-    }),
+    removeRecipeLayer: (id, journalKey) => {
+      if (!validId(id)) return Promise.reject(new Error('Invalid installation id.'));
+      return enqueue(async () => {
+        const data = await load();
+        const profile = data.profiles.get(id);
+        const index = profile?.layers.findIndex(l => l.source.kind === 'recipe' && l.source.journalKey === journalKey) ?? -1;
+        if (!profile || index < 0) return false;
+        profile.layers.splice(index, 1);
+        tidy(data, id);
+        await save(data);
+        return true;
+      });
+    },
 
-    recordRun: (id, run) => mutate(id, data => {
-      profileOf(data, id).lastRunBy = { runner: run.runner, order: run.order, at: new Date(now()).toISOString() };
-    }),
+    recordRun: (id, run) => {
+      if (!validId(id)) return badId();
+      return mutate(data => {
+        profileOf(data, id).lastRunBy = { runner: run.runner, order: run.order, at: new Date(now()).toISOString() };
+      });
+    },
 
-    deleteInstallation: id => enqueue(async () => {
-      const data = await load();
-      if (!(id in data.profiles)) return;
-      delete data.profiles[id];
-      await save(data);
-    }),
+    deleteInstallation: id => {
+      if (!validId(id)) return badId();
+      return enqueue(async () => {
+        const data = await load();
+        if (!data.profiles.delete(id)) return;
+        await save(data);
+      });
+    },
   };
 }
