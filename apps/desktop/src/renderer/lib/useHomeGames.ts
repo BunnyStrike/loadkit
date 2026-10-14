@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { helpWithGames } from './gameHelp';
+import { withoutCatalogGuidance } from './unavailable-catalog';
 import { isInstalledLibraryGame, libraryGameKey, type GameLibraryEntry, type LibraryGame } from '@shared/types';
 
 export interface RecentGame {
@@ -60,6 +61,9 @@ function snapshot(c: { library: GameLibraryEntry[]; recents: Recents }): HomeGam
  *
  * Window focus (a player coming back from a game) refreshes only the launch log, which is a
  * small local file, so the banner shows what was just played without rescanning every store.
+ * A game catalog change (a new signed catalog, or guidance turning read-only) rescans, since it
+ * changes which games "Loadkit can help with" and their fix counts. A failed scan keeps the games
+ * but drops their catalog guidance, as the Games tab does, and marks the cache stale.
  * Loads are sequenced: a slower, older answer never overwrites a newer one. No bridge (tests, an
  * older preload) reads as "no games", which leaves Home exactly as it was before games joined it.
  */
@@ -85,7 +89,12 @@ export function useHomeGames(): HomeGames {
           cache = { library, libraryAt: Date.now(), recents };
           publish(my);
         })
-        .catch(() => { if (live && my === seq) setState((s) => ({ ...s, loaded: true })); });
+        .catch(() => {
+          if (!live || my !== seq) return;
+          if (!cache) { setState((s) => ({ ...s, loaded: true })); return; }
+          cache = { ...cache, library: cache.library.map((row) => withoutCatalogGuidance(row)), libraryAt: 0 };
+          publish(my);
+        });
     };
     const loadRecents = () => {
       if (!cache) return loadAll();
@@ -101,7 +110,8 @@ export function useHomeGames(): HomeGames {
     if (!cache || Date.now() - cache.libraryAt > LIBRARY_MAX_AGE_MS) loadAll();
     else loadRecents();
     window.addEventListener('focus', loadRecents);
-    return () => { live = false; window.removeEventListener('focus', loadRecents); };
+    const offCatalog = window.loadkit.onGameCatalogChanged?.(loadAll);
+    return () => { live = false; window.removeEventListener('focus', loadRecents); offCatalog?.(); };
   }, [hasApi]);
 
   return hasApi ? state : NONE;

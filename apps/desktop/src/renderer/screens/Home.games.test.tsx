@@ -226,4 +226,50 @@ describe('Home, games first', () => {
     expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull();
     expect(nodelessFocusableKeys()).toEqual([]);
   });
+
+  // Counts on the shelf come from the cached library scan, which Home keeps for minutes. A new
+  // signed catalog changes which games have fixes; a failed rescan means none of the shown fixes
+  // can be trusted (the Games tab drops them the same way, via withoutCatalogGuidance).
+  describe('"Loadkit can help with" stays current', () => {
+    const fix = (id: string) => ({ id, title: id, category: 'fix', riskClass: 'standard', steps: [], appliesTo: [], provenance: [], verifiedOn: [] } as never);
+    const signed = { mode: 'signed', source: 'live' } as never;
+    const withFixes = (n: number) => [{ ...LIBRARY[2], catalogStatus: signed, applicableRecipes: Array.from({ length: n }, (_, i) => fix(`f${i}`)) }];
+    let changed: (() => void) | undefined;
+    const bridge = (library: () => Promise<GameLibraryEntry[]>) => {
+      mockBridge();
+      Object.assign(win.loadkit as object, {
+        getGameLibrary: vi.fn(library),
+        onGameCatalogChanged: vi.fn((l: () => void) => { changed = l; return () => { changed = undefined; }; }),
+      });
+    };
+
+    it('rescans when the game catalog changes', async () => {
+      let lib = withFixes(2);
+      bridge(async () => lib);
+      renderHome();
+      expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
+      lib = withFixes(3);
+      changed!();
+      expect(await screen.findByText('3 FIXES')).toBeInTheDocument();
+    });
+
+    it('drops the shelf when a rescan fails, rather than showing fixes it can no longer vouch for', async () => {
+      let fail = false;
+      bridge(async () => { if (fail) throw new Error('scan failed'); return withFixes(2); });
+      renderHome();
+      expect(await screen.findByText('2 FIXES')).toBeInTheDocument();
+      fail = true;
+      changed!();
+      await waitFor(() => expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull());
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
+    it('stops listening on unmount', async () => {
+      bridge(async () => withFixes(2));
+      const { unmount } = render(<Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={() => {}} />);
+      await screen.findByText('2 FIXES');
+      unmount();
+      expect(changed).toBeUndefined();
+    });
+  });
 });
