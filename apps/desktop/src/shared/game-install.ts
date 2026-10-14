@@ -54,6 +54,8 @@ export interface ManagedGameInstall {
   progress: { writtenBytes: number; totalBytes: number; percent: number } | null;
   message?: string;
   cloud?: 'remote-newer';
+  /** A newer Epic build exists than the installed one (checked at most hourly). */
+  updateAvailable?: string;
   origin?: 'download' | 'adopted';
 }
 export interface ManagedGameInstallApi {

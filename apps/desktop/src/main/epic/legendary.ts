@@ -84,7 +84,7 @@ export function createLegendaryBackend(d: { backend: { path: string; sha256: str
     launchParams: async (app: string, offline: boolean, o: LegendaryOptions) =>
       json(await invoke(legendaryArgs.launchParams(app, offline), o, { capture: true, timeoutMs: SHORT }), launchParametersSchema),
     syncSaves: async (app: string, savePath: string, mode: 'report' | 'download' | 'upload' | 'force-upload', o: LegendaryOptions) => {
-      let status: 'same' | 'remote-newer' | 'local-newer' | 'none' | 'unknown' = 'unknown';
+      let status = 'unknown' as 'same' | 'remote-newer' | 'local-newer' | 'none' | 'unknown';
       await invoke(legendaryArgs.syncSaves(app, savePath, mode), o, { capture: false, timeoutMs: LONG,
         line: l => { const s = parseSaveStatus(l); if (s) status = s; } });
       return status;
