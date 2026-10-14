@@ -785,3 +785,19 @@ it('quiesce waits for a background check that already started Legendary instead 
   expect(quiet).toBe(true);
   expect((await f.service.get(APP))?.updateAvailable).toBe('1.2.11');
 });
+
+it('copies Heroic saves from both Epic\'s save folder and the researched fallback folder', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  const epicDir = join(heroic.prefix, 'drive_c', 'users', 'deck', 'Documents', 'AW2');
+  await mkdir(epicDir, { recursive: true }); await writeFile(join(epicDir, 'cloud.sav'), 'epic-folder');
+  f.backend.info.mockImplementation((async () => ({ game: { app_name: APP, title: 'Alan Wake 2', cloud_saves_supported: true, cloud_save_folder: '{UserDir}/AW2' },
+    manifest: { disk_size: 1, download_size: 1, launch_exe: 'AlanWake2.exe', build_version: '1.2.10' } })) as never);
+  vi.mocked(migrateSaves).mockClear();
+  const ready = await f.service.adopt(APP);
+  expect(vi.mocked(migrateSaves).mock.calls[0][0].templates).toEqual(['{UserDir}/AW2', '{AppData}/Remedy/AlanWake2']);
+  expect(ready.message).toMatch(/Copied 2 save files/);
+  const prefix = f.journal.list()[0].launch!.kind === 'umu' ? (f.journal.list()[0].launch as { prefixPath: string }).prefixPath : '';
+  expect(await readFile(join(prefix, 'drive_c', 'users', 'steamuser', 'Documents', 'AW2', 'cloud.sav'), 'utf8')).toBe('epic-folder');
+  expect(await readFile(join(prefix, 'drive_c', 'users', 'steamuser', 'AppData', 'Local', 'Remedy', 'AlanWake2', 'slot1.sav'), 'utf8')).toBe('deck-save');
+});

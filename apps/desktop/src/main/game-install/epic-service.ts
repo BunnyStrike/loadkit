@@ -359,7 +359,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     if (adoptions().get(job.id)?.savesMigrated) return;
     const heroic = heroicFor(job);
     if (!heroic?.prefix) { await setSavesNote(job.id, 'No Heroic Wine prefix was found, so no saves were copied.'); await setAdoption(job.id, { savesMigrated: true }); return; }
-    const templates = info.game.cloud_save_folder ? [info.game.cloud_save_folder] : FALLBACK_SAVE_FOLDERS[job.identity.gameId] ?? [];
+    // Spec 3a: Epic's folder AND the researched fallbacks (Epic's metadata can name a folder the game no longer uses).
+    const templates = [...new Set([info.game.cloud_save_folder, ...(FALLBACK_SAVE_FOLDERS[job.identity.gameId] ?? [])]
+      .filter((template): template is string => !!template))];
     let result: Awaited<ReturnType<typeof migrateSaves>>;
     try {
       result = await migrateSaves({ templates, sourcePrefix: heroic.prefix, targetPrefix: launch.prefixPath,
