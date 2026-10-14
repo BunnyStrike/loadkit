@@ -12,6 +12,10 @@ describe('legendaryArgs', () => {
       '--game-folder', 'AlanWake2', '--platform', 'Windows', '--skip-sdl', '--skip-dlcs']);
     expect(legendaryArgs.importGame(app, '/home/deck/Games/Heroic/AlanWake2')).toEqual(['-y', 'import', app,
       '/home/deck/Games/Heroic/AlanWake2', '--platform', 'Windows', '--skip-dlcs']);
+    expect(legendaryArgs.repair(app)).toEqual(['-y', 'repair', app]);
+    expect(legendaryArgs.repairAndUpdate(app)).toEqual(['-y', 'repair', app, '--repair-and-update']);
+    expect(legendaryArgs.uninstallKeepFiles(app)).toEqual(['-y', 'uninstall', app, '--keep-files']);
+    expect(() => legendaryArgs.uninstallKeepFiles('-x')).toThrow();
     expect(legendaryArgs.launchParams(app, false)).toEqual(['launch', app, '--json', '--skip-version-check']);
     expect(legendaryArgs.launchParams(app, true)).toEqual(['launch', app, '--json', '--skip-version-check', '--offline']);
     expect(legendaryArgs.syncSaves(app, '/p/s', 'report')).toEqual(['-y', 'sync-saves', app, '--save-path', '/p/s', '--skip-upload', '--skip-download']);

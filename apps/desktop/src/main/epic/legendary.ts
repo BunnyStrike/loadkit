@@ -81,6 +81,9 @@ export function createLegendaryBackend(d: { backend: { path: string; sha256: str
     },
     repair: async (app: string, o: LegendaryOptions) => { await invoke(legendaryArgs.repair(app), o,
       { capture: false, timeoutMs: LONG, line: l => { const p = parseLegendaryProgress(l); if (p) o.progress?.(p); } }); },
+    repairAndUpdate: async (app: string, o: LegendaryOptions) => { await invoke(legendaryArgs.repairAndUpdate(app), o,
+      { capture: false, timeoutMs: LONG, line: l => { const p = parseLegendaryProgress(l); if (p) o.progress?.(p); } }); },
+    uninstallKeepFiles: async (app: string, o: LegendaryOptions) => { await invoke(legendaryArgs.uninstallKeepFiles(app), o, { capture: false, timeoutMs: SHORT }); },
     launchParams: async (app: string, offline: boolean, o: LegendaryOptions) =>
       json(await invoke(legendaryArgs.launchParams(app, offline), o, { capture: true, timeoutMs: SHORT }), launchParametersSchema),
     syncSaves: async (app: string, savePath: string, mode: 'report' | 'download' | 'upload' | 'force-upload', o: LegendaryOptions) => {

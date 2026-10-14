@@ -149,6 +149,13 @@ describe.skipIf(process.platform === 'win32')('createLegendaryBackend', () => {
     expect(args[0]).toBe('-y');
     expect(args).not.toContain('-I');
   });
+  it('passes the repair-and-update and keep-files uninstall argv inside the isolated config dir', async () => {
+    const { backend, o, stateRoot } = await setup();
+    await backend.repairAndUpdate(app, o);
+    expect(JSON.parse(await readFile(join(stateRoot, account, 'last-args.json'), 'utf8'))).toEqual(legendaryArgs.repairAndUpdate(app));
+    await backend.uninstallKeepFiles(app, o);
+    expect(JSON.parse(await readFile(join(stateRoot, account, 'last-args.json'), 'utf8'))).toEqual(['-y', 'uninstall', app, '--keep-files']);
+  });
   it('passes the child exactly the allowlisted environment', async () => {
     const { backend, o, stateRoot } = await setup();
     process.env.LOADKIT_SECRET = 'sentinel';

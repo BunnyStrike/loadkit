@@ -26,6 +26,10 @@ export const legendaryArgs = {
   importGame: (a: string, installDir: string) => ['-y', 'import', app(a), absolute(installDir), '--platform', 'Windows', '--skip-dlcs'],
   verify: (a: string) => ['verify', app(a)],
   repair: (a: string) => ['-y', 'repair', app(a)],
+  /** Repairs to Epic's LATEST build instead of the recorded one (cli.py: repair_online / repair_use_latest). */
+  repairAndUpdate: (a: string) => ['-y', 'repair', app(a), '--repair-and-update'],
+  /** Drops only Loadkit's own record (LEGENDARY_CONFIG_PATH); the game files stay (cli.py --keep-files). */
+  uninstallKeepFiles: (a: string) => ['-y', 'uninstall', app(a), '--keep-files'],
   launchParams: (a: string, offline: boolean) => ['launch', app(a), '--json', '--skip-version-check', ...(offline ? ['--offline'] : [])],
   syncSaves: (a: string, savePath: string, mode: 'report' | 'download' | 'upload' | 'force-upload') =>
     ['-y', 'sync-saves', app(a), '--save-path', absolute(savePath),
