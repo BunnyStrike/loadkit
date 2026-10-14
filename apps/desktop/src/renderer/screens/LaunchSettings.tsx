@@ -168,6 +168,8 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     return apply(tidied, false, focusKey);
   };
   const currentLabel = view.runners.find(r => r.current)?.label ?? 'the current build';
+  // The build the player has chosen (what the next Play will run), which is the installed one until a switch is pending.
+  const chosenRunner = view.pendingRunner ?? view.runners.find(r => r.current)?.id;
   const userOwns = (source: LayerSource | { kind: 'default' } | undefined) => source?.kind === 'user';
 
   const checkEnv = (): LayerError[] => {
@@ -197,7 +199,8 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     <section className="mt-5" aria-label="Launch settings" data-testid="launch-settings">
       <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Launch settings</h2>
       <p className="mt-1 text-[0.82em] text-muted">Applies the next time you play.</p>
-      {disabled ? <p role="status" className="mt-1 text-[0.82em] text-muted">Settings can&apos;t change while the game is running or installing.</p> : null}
+      {/* Only when the game really is running or installing; a save in flight just disables the controls for a moment. */}
+      {!view.editable ? <p role="status" className="mt-1 text-[0.82em] text-muted">Settings can&apos;t change while the game is running or installing.</p> : null}
       {view.notice ? <p role="status" className="mt-1 text-[0.82em] text-muted">{NOTICES[view.notice](view)}</p> : null}
       {message ? <p role="alert" className={`mt-1 text-[0.82em] ${WARN}`}>{message}</p> : null}
 
@@ -208,9 +211,16 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
           <div role="radiogroup" aria-label="Proton build" className="mt-1.5 space-y-1.5">
             {view.runners.map(r => (
               <div role="none" key={r.id} className="flex flex-wrap items-center gap-2">
-                <RunnerOption id={r.id} label={r.label} selected={r.current}
+                <RunnerOption id={r.id} label={r.label} selected={r.id === chosenRunner}
                   disabled={disabled || !!view.runnerPickerDisabled}
-                  onPick={() => { if (!r.current) void change(l => { l.runner = r.id; }, r.downgrade, FK(`runner::${r.id}`)); }} />
+                  onPick={() => {
+                    if (r.id === chosenRunner) return;
+                    // Back to the installed build while another is waiting: pin the installed one, which cancels the pending
+                    // switch (nothing to switch, and never a downgrade prompt for undoing an upgrade that has not happened).
+                    void change(l => { l.runner = r.id; }, r.current ? false : r.downgrade, FK(`runner::${r.id}`));
+                  }} />
+                {r.current ? <span className="text-[0.75em] text-muted-2">Installed</span> : null}
+                {r.id === view.pendingRunner ? <span className="text-[0.75em] text-muted-2">Switches at next Play</span> : null}
                 {r.interim ? <span className="rounded-sm2 border border-line px-1.5 py-0.5 text-[0.7em] uppercase text-muted">· interim</span> : null}
                 {r.capabilities.map(c => (
                   <span key={c} className="rounded-sm2 border border-line px-1.5 py-0.5 text-[0.7em] text-muted">{c === 'fsr4-upgrade' ? 'FSR 4 upgrade' : c}</span>

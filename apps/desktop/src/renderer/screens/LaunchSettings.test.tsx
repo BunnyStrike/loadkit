@@ -80,6 +80,40 @@ describe('LaunchSettings', () => {
     await waitFor(() => expect((screen.getByRole('button', { name: 'FSR 4 upgrade' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
+  it('after a pick the chosen build is highlighted and marked "Switches at next Play"; the installed one stays labelled Installed', async () => {
+    const pending = view({ pendingRunner: 'ge-10', effective: { ...view().effective, runner: { value: 'ge-10', source: { kind: 'user' } } } });
+    await mount(pending);
+    expect(screen.getByRole('radio', { name: 'GE-Proton 10' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: 'Proton 10' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('Switches at next Play')).toBeTruthy();
+    expect(screen.getByText('Installed')).toBeTruthy();
+  });
+
+  it('shows the installed build as chosen, with no pending label, when nothing is waiting', async () => {
+    await mount();
+    expect(screen.getByRole('radio', { name: 'Proton 10' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.queryByText('Switches at next Play')).toBeNull();
+  });
+
+  it('picking the installed build while another is pending cancels the pending choice with no downgrade prompt', async () => {
+    const pending = view({ pendingRunner: 'ge-10', runners: runners([{ downgrade: true }]) });
+    await mount(pending);
+    fireEvent.click(screen.getByRole('radio', { name: 'Proton 10' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { runner: 'proton-10' }, undefined));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+  });
+
+  it('does not claim the game is running while a save is merely in flight', async () => {
+    let finish: (v: unknown) => void = () => {};
+    setUser.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalled());
+    expect((screen.getByRole('button', { name: 'MangoHud overlay' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByText(/can't change while the game is running/)).toBeNull();
+    finish({ ok: true, view: view() });
+  });
+
   it('toggling saves a toggles layer', async () => {
     await mount();
     fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));

@@ -494,6 +494,18 @@ describe('pendingRunner', () => {
     expect((await service.view('gog', '1207'))!.pendingRunner).toBeUndefined();
   });
 
+  it('pinning the installed build cancels a pending switch without a downgrade prompt, and the next launch switches nothing', async () => {
+    current = gogJob(NEW);
+    await store.recordRun(A, { runner: NEW, order: 1100 });
+    const service = make();
+    const picked = await service.setUser('gog', '1207', { runner: OLD }, { allowDowngrade: true });
+    expect(picked.pendingRunner).toBe(OLD);
+    const cancelled = await service.setUser('gog', '1207', { runner: NEW });
+    expect(cancelled.pendingRunner).toBeUndefined();
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).not.toHaveBeenCalled();
+  });
+
   it('shows the default build as pending after the user clears a switched choice', async () => {
     const service = make();
     await service.setUser('gog', '1207', { runner: NEW });
