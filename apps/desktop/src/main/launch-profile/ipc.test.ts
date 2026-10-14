@@ -50,6 +50,12 @@ describe('launch profile IPC', () => {
     expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', null, undefined);
   });
 
+  it('passes on only known layer fields', async () => {
+    const { call, service } = setup();
+    await call('setUser', 'gog', '1207', { runner: 'x', source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, confirmedDowngrade: true, extra: 1 });
+    expect(service.setUser).toHaveBeenLastCalledWith('gog', '1207', { runner: 'x' }, undefined);
+  });
+
   it('returns layer problems as data without calling the service', async () => {
     const { call, service } = setup();
     const result = await call('setUser', 'gog', '1207', { env: { LD_PRELOAD: '/x' } });

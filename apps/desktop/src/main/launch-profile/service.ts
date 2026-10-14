@@ -27,13 +27,14 @@ export interface LaunchProfileService {
   setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }): Promise<LaunchProfileView>;
   /** Reconciles the runner under the installation lease, then returns the effective profile (undefined when there are no layers).
    * Rejects when the profile cannot be read: the caller launches without a profile. */
-  effectiveForLaunch(job: InstallJob): Promise<EffectiveProfile | undefined>;
+  effectiveForLaunch(job: InstallJob, signal?: AbortSignal): Promise<EffectiveProfile | undefined>;
   recordRun(job: InstallJob): Promise<void>;
 }
+const IN_USE = /in use/i;
 
 export interface LaunchProfileServiceDependencies {
   store: Pick<LaunchProfileStore, 'get' | 'peek' | 'setUserLayer' | 'recordRun' | 'recordPrefixTouched'>;
-  registry: Pick<RunnerRegistry, 'byReleaseId'>;
+  registry: Pick<RunnerRegistry, 'byReleaseId' | 'defaultFor'>;
   metadata?: readonly RunnerMetadata[];
   /** The installation behind a store/game id for the signed-in owner, in any non-canceled state. */
   findJob(store: StoreKind, gameId: string): Promise<InstallJob | undefined>;
@@ -41,7 +42,7 @@ export interface LaunchProfileServiceDependencies {
   refresh(job: InstallJob): InstallJob | undefined;
   isLaunched(jobId: string): boolean;
   /** Must be backed by switchInstallationRunner. */
-  switchRunner(job: InstallJob, releaseId: string, options: SwitchOptions): Promise<{ job: InstallJob; preparedOrder: number }>;
+  switchRunner(job: InstallJob, releaseId: string, options: SwitchOptions, signal?: AbortSignal): Promise<{ job: InstallJob; preparedOrder: number }>;
 }
 
 const GAME_ID = { gog: /^\d+$/, epic: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ } as const;
@@ -61,6 +62,15 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     profile?.lastRunBy?.order ?? 0, profile?.prefixTouchedOrder ?? 0, meta(currentRelease(job) ?? '')?.order ?? 0);
   const isDowngrade = (job: InstallJob, profile: LaunchProfile | null, target: RunnerMetadata) =>
     target.releaseId !== currentRelease(job) && target.order < reference(job, profile);
+  /** The build a new installation of this kind gets: where a runner choice falls back to when no layer names one. */
+  const defaultRunner = (job: InstallJob): string | undefined => {
+    const release = d.registry.byReleaseId(currentRelease(job) ?? '');
+    const found = release && d.registry.defaultFor(release.host, release.content)?.releaseId;
+    return found && runnerKnown(found) ? found : undefined;
+  };
+  /** A user layer that exists only to remember a confirmed downgrade (reset to the default build). */
+  const loneConfirmation = (layer: ProfileLayer | undefined) => !!layer && layer.confirmedDowngrade === true
+    && Object.keys(layer).every(key => key === 'source' || key === 'confirmedDowngrade');
   const runnerKnown = (releaseId: string) => !!d.registry.byReleaseId(releaseId) && !!meta(releaseId);
 
   async function locate(store: StoreKind, gameId: string) {
@@ -77,7 +87,7 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     const effective = effectiveProfile(profile, id => capabilities(id ?? currentRelease(job)));
     const user = profile?.layers.find(layer => layer.source.kind === 'user');
     let userLayer: LaunchProfileView['userLayer'] = null;
-    if (user) { const { source: _source, ...rest } = user; userLayer = rest; }
+    if (user && !loneConfirmation(user)) { const { source: _source, ...rest } = user; userLayer = rest; }
     const chooser = canChooseRunner(job);
     const runners = chooser ? table.filter(entry => d.registry.byReleaseId(entry.releaseId)?.adapterId === 'umu').map(entry => ({
       id: entry.releaseId, label: entry.label, capabilities: [...entry.capabilities], interim: !!entry.interim,
@@ -109,60 +119,79 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     if (!job) throw new LaunchProfileError('not-found', NOT_FOUND);
     if (busy(job)) throw new LaunchProfileError('busy', BUSY);
     let stored: Omit<ProfileLayer, 'source'> | null = null;
+    const { profile: before } = await d.store.peek(job.id);
+    const existing = before?.layers.find(layer => layer.source.kind === 'user');
+    let input: Omit<ProfileLayer, 'source'> | null = null;
     if (layer !== null) {
       // The confirmation is the service's to set, never the renderer's.
-      const { confirmedDowngrade: _ignored, ...input } = layer as UserLayerInput & { confirmedDowngrade?: unknown };
-      const errors = validateLayer({ ...input, source: { kind: 'user' } });
+      const { confirmedDowngrade: _ignored, ...rest } = layer as UserLayerInput & { confirmedDowngrade?: unknown };
+      const errors = validateLayer({ ...rest, source: { kind: 'user' } });
       if (errors.length > 0) throw new LaunchProfileError('invalid', 'Some launch settings are not valid.', errors);
-      stored = input;
-      if (input.runner !== undefined) {
-        const target = meta(input.runner);
+      input = rest;
+      if (rest.runner !== undefined) {
         if (job.selection?.layout === 'legacy') throw new LaunchProfileError('invalid', 'Some launch settings are not valid.', [{ field: 'runner', message: LEGACY_RUNNER_TEXT }]);
-        if (!target || !runnerKnown(input.runner) || !canChooseRunner(job) || d.registry.byReleaseId(input.runner)?.adapterId !== 'umu')
+        if (!meta(rest.runner) || !runnerKnown(rest.runner) || !canChooseRunner(job) || d.registry.byReleaseId(rest.runner)?.adapterId !== 'umu')
           throw new LaunchProfileError('invalid', 'Some launch settings are not valid.', [{ field: 'runner', message: UNKNOWN_RUNNER }]);
-        const { profile } = await d.store.peek(job.id);
-        if (isDowngrade(job, profile, target) && options?.allowDowngrade !== true)
-          throw new LaunchProfileError('downgrade', new RunnerDowngradeError(table.find(entry => entry.order === reference(job, profile))?.label ?? 'A newer Proton build').message);
-        if (options?.allowDowngrade === true) stored = { ...input, confirmedDowngrade: true };
       }
+    }
+    stored = input;
+    // The build this save leaves in charge: the user's own choice, else (no recipe names one) the default build.
+    const recipeRunner = [...(before?.layers ?? [])].reverse().find(l => l.source.kind === 'recipe' && l.runner !== undefined)?.runner;
+    const after = input?.runner ?? (recipeRunner === undefined && canChooseRunner(job) ? defaultRunner(job) : undefined);
+    const target = after ? meta(after) : undefined;
+    // Falling back to the default only matters once a profile has switched this prefix.
+    const relevant = input?.runner !== undefined || before?.prefixTouchedOrder !== undefined;
+    if (target && relevant && isDowngrade(job, before, target)) {
+      const carried = existing?.confirmedDowngrade === true && existing.runner !== undefined && existing.runner === input?.runner;
+      if (options?.allowDowngrade !== true && !carried)
+        throw new LaunchProfileError('downgrade', new RunnerDowngradeError(table.find(entry => entry.order === reference(job, before))?.label ?? 'A newer Proton build').message);
+      stored = { ...(input ?? {}), confirmedDowngrade: true };
     }
     await d.store.setUserLayer(job.id, stored);
     pending.delete(job.id);
-    const { profile } = await d.store.get(job.id);
+    const { profile } = await d.store.peek(job.id);
     return buildView(job, profile);
   }
 
-  async function reconcileRunner(job: InstallJob, profile: LaunchProfile, effective: EffectiveProfile): Promise<InstallJob> {
-    const desired = effective.runner;
+  async function reconcileRunner(job: InstallJob, profile: LaunchProfile, effective: EffectiveProfile, signal?: AbortSignal): Promise<InstallJob> {
+    const user = profile.layers.find(layer => layer.source.kind === 'user');
+    let desired: { value: string; source: { kind: string } } | null = effective.runner;
+    // No layer names a runner: a prefix a profile once switched goes back to the default build.
+    if (!desired && profile.prefixTouchedOrder !== undefined && canChooseRunner(job)) {
+      const fallback = defaultRunner(job);
+      if (fallback) desired = { value: fallback, source: { kind: 'default' } };
+    }
     if (!desired || desired.value === currentRelease(job)) return job;
     if (!runnerKnown(desired.value) || !canChooseRunner(job) || d.registry.byReleaseId(desired.value)?.adapterId !== 'umu') {
       notify(job.id, 'runner-unavailable');
       return job;
     }
-    const user = profile.layers.find(layer => layer.source.kind === 'user');
-    // Only a runner the user chose AND confirmed at save time may go backwards; recipes never downgrade.
-    const allowDowngrade = desired.source.kind === 'user' && user?.confirmedDowngrade === true;
+    // Only a user-chosen runner (or the default after a confirmed reset) may go backwards; recipes never downgrade.
+    const allowDowngrade = (desired.source.kind === 'user' || desired.source.kind === 'default') && user?.confirmedDowngrade === true;
     let switched: { job: InstallJob; preparedOrder: number };
     try {
-      switched = await d.switchRunner(job, desired.value, { allowDowngrade, lastRunOrder: profile.lastRunBy?.order, prefixTouchedOrder: profile.prefixTouchedOrder });
+      switched = await d.switchRunner(job, desired.value, { allowDowngrade, lastRunOrder: profile.lastRunBy?.order, prefixTouchedOrder: profile.prefixTouchedOrder }, signal);
     } catch (error) {
-      notify(job.id, error instanceof RunnerDowngradeError ? 'runner-downgrade-blocked' : 'runner-unavailable');
+      notify(job.id, error instanceof RunnerDowngradeError ? 'runner-downgrade-blocked'
+        : error instanceof Error && IN_USE.test(error.message) ? 'runner-busy' : 'runner-unavailable');
       return job;
     }
     // The switch ran the target Proton over the prefix: remember how new it was (the downgrade reference only rises).
     await d.store.recordPrefixTouched(job.id, switched.preparedOrder).catch(() => undefined);
+    if (desired.source.kind === 'default' && loneConfirmation(user)) await d.store.setUserLayer(job.id, null).catch(() => undefined);
     return switched.job;
   }
 
-  async function effectiveForLaunch(job: InstallJob) {
+  async function effectiveForLaunch(job: InstallJob, signal?: AbortSignal) {
     const live = d.refresh(job) ?? job;
     pending.delete(live.id);
     let profile: LaunchProfile | null;
     try { profile = (await d.store.peek(live.id)).profile; }
     catch (error) { notify(live.id, 'profile-unavailable'); throw error; }
-    if (!profile || profile.layers.length === 0) return undefined;
+    if (!profile) return undefined;
     const wanted = effectiveProfile(profile, id => capabilities(id ?? currentRelease(live)));
-    const ran = await reconcileRunner(live, profile, wanted);
+    const ran = await reconcileRunner(live, profile, wanted, signal);
+    if (profile.layers.length === 0) return undefined;
     const actual = currentRelease(ran);
     if (wanted.runner && wanted.runner.value !== actual) {
       // The launch runs on the current build: judge toggles against it and keep the hash honest.

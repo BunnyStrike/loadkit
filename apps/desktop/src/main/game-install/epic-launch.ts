@@ -35,7 +35,7 @@ export interface EpicLaunchDependencies {
   signal?: AbortSignal;
   beforeSpawn?: BeforeSpawn;
   /** The effective launch profile for this install, if any. A lookup failure launches without one. */
-  profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
+  profile?(job: InstallJob, signal?: AbortSignal): Promise<EffectiveProfile | undefined>;
   /** Called after a successful spawn. Failures are swallowed. */
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
   /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
@@ -59,7 +59,12 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   let exited: Promise<void>;
   let launchedOnline = false;
   let live = job;
+  let profile: EffectiveProfile | undefined;
   try {
+    // Resolve the profile first: reconciling the runner can download a Proton build and prepare the prefix (minutes), which must
+    // not happen while the single Epic lease is held or after the one-time exchange code has been fetched.
+    profile = await profileSafely(job, d, () => emit('profile-unavailable'), signal);
+    live = d.refresh?.(job) ?? job;
     // Heroic-updated or changed content must not launch (and background checks must not hold the lease).
     await d.quiesce();
     const content = await d.checkContent(job);
@@ -80,8 +85,6 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       }
       const params = await d.backend.launchParams(app, !online, { lease, signal });
       const extraArgs = [...params.game_parameters, ...params.user_parameters, ...params.egl_parameters];
-      const profile = await profileSafely(job, d, () => emit('profile-unavailable'));
-      live = d.refresh?.(job) ?? job;
       ({ exited } = profile ? await d.runner.launch(live, signal, d.beforeSpawn, extraArgs, profile) : await d.runner.launch(live, signal, d.beforeSpawn, extraArgs));
     } finally {
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).

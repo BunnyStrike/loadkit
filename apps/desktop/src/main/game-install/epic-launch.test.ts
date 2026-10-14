@@ -86,6 +86,19 @@ describe('launchManagedEpicGame', () => {
     expect(t.runner.launch.mock.calls[0]![0]).toBe(fresh);
     expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
   });
+  it('resolves the profile (and any runner switch) before the lease and the exchange code, and passes the launch signal', async () => {
+    const t = deps();
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const controller = new AbortController();
+    const resolve = vi.fn(async (_j: unknown, _s?: unknown) => { t.order.push('profile'); return profile; });
+    const result = launchManagedEpicGame(job, { ...t.d, signal: controller.signal, profile: resolve } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.order.indexOf('profile')).toBeLessThan(t.order.indexOf('lease'));
+    expect(t.order.indexOf('profile')).toBeLessThan(t.order.indexOf('params'));
+    expect(resolve.mock.calls[0]![1]).toBe(controller.signal);
+    expect(t.runner.launch.mock.calls[0]![4]).toBe(profile);
+  });
   it('launches offline without syncing', async () => {
     const t = deps(false);
     const result = launchManagedEpicGame(job, t.d as never);

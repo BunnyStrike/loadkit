@@ -11,7 +11,7 @@ interface Dependencies {
   spawn?: RuntimeSpawn;
   env?: NodeJS.ProcessEnv;
   /** The effective launch profile for this install, if any. A lookup failure launches without one. */
-  profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
+  profile?(job: InstallJob, signal?: AbortSignal): Promise<EffectiveProfile | undefined>;
   /** Called after a successful spawn. Failures are swallowed. */
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
   /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
@@ -28,8 +28,8 @@ export async function recordRunSafely(job: InstallJob, d: Pick<Dependencies, 're
   catch { try { onFailure?.(); } catch { /* best effort */ } }
 }
 
-export async function profileSafely(job: InstallJob, d: Pick<Dependencies, 'profile'>, onFailure?: () => void): Promise<EffectiveProfile | undefined> {
-  try { return await d.profile?.(job); } catch { try { onFailure?.(); } catch { /* best effort */ } return undefined; }
+export async function profileSafely(job: InstallJob, d: Pick<Dependencies, 'profile'>, onFailure?: () => void, signal?: AbortSignal): Promise<EffectiveProfile | undefined> {
+  try { return await d.profile?.(job, signal); } catch { try { onFailure?.(); } catch { /* best effort */ } return undefined; }
 }
 /** `busy`: another Epic install, adoption or verification holds the single Epic lease. */
 export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' | 'busy' };
@@ -40,7 +40,7 @@ export async function launchManagedGogGame(job: InstallJob | undefined, d: Depen
   const emit = (code: string) => { try { d.diagnostic?.({ event: 'launch', code }); } catch { /* diagnostics are best effort */ } };
   let live = job;
   try {
-    const profile = await profileSafely(job, d, () => emit('profile-unavailable'));
+    const profile = await profileSafely(job, d, () => emit('profile-unavailable'), d.signal);
     live = d.refresh?.(job) ?? job;
     // Without a profile the call is exactly what it was before profiles existed.
     if (profile) await d.runnerService.launch(live, d.signal, d.beforeSpawn, undefined, profile);

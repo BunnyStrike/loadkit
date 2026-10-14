@@ -1341,10 +1341,10 @@ else {
       refresh: currentJob,
       isLaunched: id => runner.processes.isLaunched(id),
       // The only way to switch a Proton build: it holds the installation lease and heals an interrupted earlier switch.
-      switchRunner: (job, releaseId, options) => {
+      switchRunner: (job, releaseId, options, signal) => {
         const journal = journalOf(job);
         if (!journal) return Promise.reject(new Error('Install history is unavailable.'));
-        return switchInstallationRunner({ runner, journal, jobId: job.id, releaseId, options });
+        return switchInstallationRunner({ runner, journal, jobId: job.id, releaseId, options, signal });
       },
     });
     registerLaunchProfileIpc(ipcMain, launchProfiles, sender => loadkitWindows.has(sender.id));
@@ -2093,7 +2093,7 @@ else {
         cloud: managedEpic.cloudSaves,
         beforeSpawn: () => managedAccess.authorize(job, { offline: leases.isOffline() }),
         diagnostic: ({ event, code }) => console.info('[loadkit] epic', event, code),
-        profile: current => launchProfiles.effectiveForLaunch(current),
+        profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal),
         recordRun: current => launchProfiles.recordRun(current),
         refresh: currentJob,
       });
@@ -2104,7 +2104,7 @@ else {
         const session = await auth.getSession();
         const job = managedGog.readyJob(installed.appId, session?.userId);
         return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined,
-          profile: current => launchProfiles.effectiveForLaunch(current), recordRun: current => launchProfiles.recordRun(current),
+          profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal), recordRun: current => launchProfiles.recordRun(current),
           refresh: currentJob, diagnostic: ({ event, code }) => console.info('[loadkit] gog', event, code) });
       }
       if (installed?.store === 'epic') {

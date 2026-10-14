@@ -16,8 +16,9 @@ const metadata: RunnerMetadata[] = [
   { releaseId: NEW, label: 'New 11', protonVersion: '11', order: 1100, capabilities: ['fsr4-upgrade'], interim: { removeWhen: 'later' } },
   { releaseId: NATIVE, label: 'Native', protonVersion: '', order: 1, capabilities: [] },
 ];
-const releases: Record<string, { adapterId: string }> = { [OLD]: { adapterId: 'umu' }, [NEW]: { adapterId: 'umu' }, [NATIVE]: { adapterId: 'native' } };
-const registry = { byReleaseId: (id: string) => releases[id] as never };
+const host = { os: 'linux', arch: 'x64' }, content = { os: 'windows', arch: 'x64' };
+const releases: Record<string, { adapterId: string }> = { [OLD]: { adapterId: 'umu', host, content } as never, [NEW]: { adapterId: 'umu', host, content } as never, [NATIVE]: { adapterId: 'native', host, content } as never };
+const registry = { byReleaseId: (id: string) => releases[id] as never, defaultFor: () => ({ releaseId: OLD }) as never };
 
 let current: InstallJob;
 const gogJob = (releaseId = OLD, extra: Record<string, unknown> = {}): InstallJob => ({
@@ -206,7 +207,7 @@ describe('effectiveForLaunch', () => {
     const service = make();
     const first = await service.effectiveForLaunch(current);
     expect(switchRunner).toHaveBeenCalledTimes(1);
-    expect(switchRunner).toHaveBeenCalledWith(expect.objectContaining({ id: A }), NEW, { allowDowngrade: false, lastRunOrder: undefined, prefixTouchedOrder: undefined });
+    expect(switchRunner).toHaveBeenCalledWith(expect.objectContaining({ id: A }), NEW, { allowDowngrade: false, lastRunOrder: undefined, prefixTouchedOrder: undefined }, undefined);
     expect(first!.runner?.value).toBe(NEW);
     expect((await store.peek(A)).profile!.prefixTouchedOrder).toBe(1100);
     await service.effectiveForLaunch(current);
@@ -220,7 +221,7 @@ describe('effectiveForLaunch', () => {
     await store.recordPrefixTouched(A, 1100);
     await store.setUserLayer(A, { runner: OLD, confirmedDowngrade: true });
     await make().effectiveForLaunch(current);
-    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, { allowDowngrade: true, lastRunOrder: 1100, prefixTouchedOrder: 1100 });
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, { allowDowngrade: true, lastRunOrder: 1100, prefixTouchedOrder: 1100 }, undefined);
   });
 
   it('never downgrades for a recipe-chosen runner and tells the panel', async () => {
@@ -229,7 +230,7 @@ describe('effectiveForLaunch', () => {
     switchRunner.mockRejectedValueOnce(new RunnerDowngradeError('New 11'));
     const service = make();
     const effective = await service.effectiveForLaunch(current);
-    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }));
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }), undefined);
     expect(effective!.runner).toBeNull();
     expect((await service.view('gog', '1207'))!.notice).toBe('runner-downgrade-blocked');
   });
@@ -239,7 +240,7 @@ describe('effectiveForLaunch', () => {
     await store.setUserLayer(A, { runner: OLD });
     switchRunner.mockRejectedValueOnce(new RunnerDowngradeError('New 11'));
     await make().effectiveForLaunch(current);
-    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }));
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }), undefined);
   });
 
   it('keeps the current runner on a failed switch and the launch continues', async () => {
@@ -288,6 +289,73 @@ describe('effectiveForLaunch', () => {
     fail = false;
     expect((await service.view('gog', '1207'))!.notice).toBe('profile-unavailable');
     expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+});
+
+describe('reset and fallback', () => {
+  it('a reset falls back to the default build on the next launch (confirmed downgrade)', async () => {
+    const service = make();
+    await service.setUser('gog', '1207', { runner: NEW });
+    await service.effectiveForLaunch(current);
+    expect(current.selection!.releaseId).toBe(NEW);
+    // Going back to the default is a downgrade: it needs the same confirmation.
+    expect(await service.setUser('gog', '1207', null).catch(e => e)).toMatchObject({ code: 'downgrade' });
+    const view = await service.setUser('gog', '1207', null, { allowDowngrade: true });
+    expect(view.userLayer).toBeNull();
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenLastCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: true }), undefined);
+    expect(current.selection!.releaseId).toBe(OLD);
+    expect((await store.peek(A)).profile!.layers).toEqual([]);
+  });
+
+  it('a reset falls back to the recipe runner instead when a recipe names one', async () => {
+    const service = make();
+    await store.putRecipeLayer(A, { source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, runner: NEW });
+    await service.setUser('gog', '1207', { runner: OLD });
+    await service.effectiveForLaunch(gogJob(NEW));
+    await service.setUser('gog', '1207', null);
+    current = gogJob(OLD);
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenLastCalledWith(expect.anything(), NEW, expect.objectContaining({ allowDowngrade: false }), undefined);
+  });
+
+  it('never switches an install that no profile has ever switched', async () => {
+    await store.recordRun(A, { runner: OLD, order: 1000 });
+    current = gogJob(NEW);
+    expect(await make().effectiveForLaunch(current)).toBeUndefined();
+    expect(switchRunner).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stored confirmation for the same runner when unrelated fields change', async () => {
+    current = gogJob(NEW);
+    const service = make();
+    await service.setUser('gog', '1207', { runner: OLD }, { allowDowngrade: true });
+    const view = await service.setUser('gog', '1207', { runner: OLD, toggles: { mangohud: true } });
+    expect(view.userLayer).toEqual({ runner: OLD, toggles: { mangohud: true }, confirmedDowngrade: true });
+  });
+
+  it('does not consume the corrupt-reset notice when saving', async () => {
+    const get = vi.fn().mockResolvedValue({ profile: null, notice: 'corrupt-reset' });
+    const spy = { ...store, get };
+    const service = createLaunchProfileService({ store: spy as never, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never });
+    await service.setUser('gog', '1207', { toggles: { mangohud: true } });
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('reports a distinct notice when the switch is refused because the game is running', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    switchRunner.mockRejectedValueOnce(new RunnerSwitchError('This installation is in use.'));
+    const service = make();
+    await service.effectiveForLaunch(current);
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-busy');
+  });
+
+  it('passes the launch signal to the switch', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    const signal = new AbortController().signal;
+    await make().effectiveForLaunch(current, signal);
+    expect(switchRunner.mock.calls[0]![3]).toBe(signal);
   });
 });
 
