@@ -79,3 +79,18 @@ describe('claimAdoptedFolder', () => {
     await expect(lstat(gone.identity.installDir)).rejects.toThrow(/ENOENT/);
   });
 });
+
+describe('createInstallExecutor fetch resolution', () => {
+  it('resolves a function fetch per job at attempt time', async () => {
+    const { journal, job } = await adoptedJob();
+    const run = vi.fn(async () => {});
+    const pick = vi.fn(() => ({ state: 'adopting' as const, run }));
+    const steps = { authorize: vi.fn(async () => lease()), checkPlan: vi.fn(), recover: vi.fn(async () => {}),
+      requiredBytes: vi.fn(async () => null), fetch: pick,
+      verifyAndConfigure: vi.fn(async () => ({ kind: 'native' as const, executable: '/x', args: [], workingDir: '/', confidence: 'not-launched' as const })) };
+    const done = await createInstallExecutor({ journal, steps, safeError: () => false }).start(job.id, 'u');
+    expect(done.state).toBe('ready');
+    expect(pick).toHaveBeenCalledWith(expect.objectContaining({ id: job.id }));
+    expect(run).toHaveBeenCalledOnce();
+  });
+});

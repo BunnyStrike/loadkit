@@ -27,9 +27,10 @@ export const legendaryArgs = {
   verify: (a: string) => ['verify', app(a)],
   repair: (a: string) => ['-y', 'repair', app(a)],
   launchParams: (a: string, offline: boolean) => ['launch', app(a), '--json', '--skip-version-check', ...(offline ? ['--offline'] : [])],
-  syncSaves: (a: string, savePath: string, mode: 'report' | 'download' | 'upload') =>
+  syncSaves: (a: string, savePath: string, mode: 'report' | 'download' | 'upload' | 'force-upload') =>
     ['-y', 'sync-saves', app(a), '--save-path', absolute(savePath),
-      ...(mode === 'upload' ? [] : ['--skip-upload']), ...(mode === 'download' ? [] : ['--skip-download'])],
+      ...(mode === 'force-upload' ? ['--force-upload']
+        : [...(mode === 'upload' ? [] : ['--skip-upload']), ...(mode === 'download' ? [] : ['--skip-download'])])],
 };
 
 export const legendaryInfoSchema = z.object({

@@ -217,6 +217,17 @@ export async function openInstallJournal(file: string, options: { store?: 'gog' 
         throw new Error('This install folder already belongs to a job. Resume that job or choose another folder.');
       return replace({ ...job, identity, state: 'queued', attempt: attempt + 1, updatedAt: new Date().toISOString() });
     }),
+    /** The only way out of `ready`: a newer build was found. Back to queued with the new build id and no launch route. */
+    beginUpdate: (id: string, attempt: number, buildId: string) => serialize(async () => {
+      if (damaged.size) throw new Error('Install history has damaged records. Recover them before changing an installation.');
+      const job = current(id, attempt);
+      if (job.state !== 'ready') throw new Error('Install job changed. Reload its current state.');
+      if (job.recovery) throw new Error('Install job requires recovery.');
+      const identity = installIdentitySchema.parse({ ...job.identity, buildId });
+      const next: InstallJob = { ...job, identity, state: 'queued', attempt: attempt + 1, updatedAt: new Date().toISOString() };
+      delete next.launch;
+      return replace(next);
+    }),
     /** Main-process verifier only: adopting the exact selection also clears a recovery hold. */
     adoptSelection: (id: string, attempt: number, input: InstallationSelection, options: { finalized?: boolean } = {}) => serialize(async () => {
       const job = current(id, attempt), selection = installationSelectionSchema.parse(input);

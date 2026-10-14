@@ -137,6 +137,7 @@ export async function claimAdoptedFolder(job: InstallJob) {
 }
 
 export interface StoreLease { assertCurrent(): void; release(): void }
+export interface FetchStep<L extends StoreLease> { state: 'downloading' | 'adopting'; run(job: InstallJob, lease: L, signal: AbortSignal): Promise<void> }
 export interface InstallSteps<L extends StoreLease> {
   /** Recheck live ownership; return a lease for this exact identity. */
   authorize(job: InstallJob, signal: AbortSignal): Promise<L>;
@@ -146,8 +147,8 @@ export interface InstallSteps<L extends StoreLease> {
   recover(job: InstallJob, lease: L, signal: AbortSignal): Promise<void>;
   /** Bytes to reserve, or null for "no folder preparation" (adoption: the folder already exists). */
   requiredBytes(job: InstallJob, lease: L, signal: AbortSignal): Promise<number | null>;
-  /** 'downloading' or 'adopting', then do it. */
-  fetch: { state: 'downloading' | 'adopting'; run(job: InstallJob, lease: L, signal: AbortSignal): Promise<void> };
+  /** 'downloading' or 'adopting', then do it. A function picks the step per attempt (fresh download, adopt, update). */
+  fetch: FetchStep<L> | ((job: InstallJob) => FetchStep<L>);
   verifyAndConfigure(job: InstallJob, lease: L, signal: AbortSignal): Promise<ManagedLaunch>;
 }
 /** Main-only execution. Cancellation holds the active slot until all backend workers stop. */
@@ -194,9 +195,10 @@ export function createInstallExecutor<L extends StoreLease>(d: {
           .catch(() => guard.abort())
           .finally(() => { checkingDrive = false; });
       }, 500);
-      job = await d.journal.transition(id, job.attempt, d.steps.fetch.state);
+      const fetch = typeof d.steps.fetch === 'function' ? d.steps.fetch(job) : d.steps.fetch;
+      job = await d.journal.transition(id, job.attempt, fetch.state);
       d.changed?.(job);
-      await d.steps.fetch.run(job, acquired, combined);
+      await fetch.run(job, acquired, combined);
       check();
       job = await d.journal.transition(id, job.attempt, 'verifying');
       d.changed?.(job);

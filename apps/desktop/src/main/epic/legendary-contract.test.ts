@@ -17,6 +17,7 @@ describe('legendaryArgs', () => {
     expect(legendaryArgs.syncSaves(app, '/p/s', 'report')).toEqual(['-y', 'sync-saves', app, '--save-path', '/p/s', '--skip-upload', '--skip-download']);
     expect(legendaryArgs.syncSaves(app, '/p/s', 'download')).toEqual(['-y', 'sync-saves', app, '--save-path', '/p/s', '--skip-upload']);
     expect(legendaryArgs.syncSaves(app, '/p/s', 'upload')).toEqual(['-y', 'sync-saves', app, '--save-path', '/p/s', '--skip-download']);
+    expect(legendaryArgs.syncSaves(app, '/p/s', 'force-upload')).toEqual(['-y', 'sync-saves', app, '--save-path', '/p/s', '--force-upload']);
   });
   it('rejects app names, folders and paths that could become flags or escape', () => {
     expect(() => legendaryArgs.info('-x')).toThrow();

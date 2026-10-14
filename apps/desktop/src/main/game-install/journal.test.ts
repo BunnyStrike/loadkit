@@ -355,3 +355,33 @@ it.each([['gog', 'epic'], ['epic', 'gog']] as const)('keeps %s rows in a %s jour
   await expect(other.create(openStore === 'gog' ? { ...identity, installDir: '/games/New' } : epicIdentity('/games/New'))).rejects.toThrow(/damaged/);
   expect(await readFile(file, 'utf8')).toBe(before);
 });
+const launch = { kind: 'native' as const, executable: '/games/AlanWake2/AW2.exe', args: [], workingDir: '/games/AlanWake2', confidence: 'not-launched' as const };
+async function readyEpic(file?: string) {
+  const journal = await openInstallJournal(file ?? await tempFile('epic-jobs.json'), { store: 'epic' });
+  let job = await journal.create(epicIdentity());
+  job = await journal.transition(job.id, job.attempt, 'preflight');
+  job = await journal.transition(job.id, job.attempt, 'adopting');
+  job = await journal.transition(job.id, job.attempt, 'verifying');
+  job = await journal.transition(job.id, job.attempt, 'configuring');
+  job = await journal.complete(job.id, job.attempt, launch);
+  return { journal, job };
+}
+it('beginUpdate moves a ready job back to queued with the new build', async () => {
+  const { journal, job } = await readyEpic();
+  const updated = await journal.beginUpdate(job.id, job.attempt, '1.2.11');
+  expect(updated).toMatchObject({ state: 'queued', attempt: job.attempt + 1, identity: { buildId: '1.2.11' } });
+  expect(updated.launch).toBeUndefined();
+  const next = await journal.transition(updated.id, updated.attempt, 'preflight');
+  expect(next.state).toBe('preflight');
+});
+it('beginUpdate refuses a job that is not ready', async () => {
+  const journal = await openInstallJournal(await tempFile('epic-jobs.json'), { store: 'epic' });
+  const queued = await journal.create(epicIdentity());
+  await expect(journal.beginUpdate(queued.id, queued.attempt, '1.2.11')).rejects.toThrow('changed');
+});
+it('beginUpdate refuses a ready job that needs recovery or a stale attempt', async () => {
+  const { journal, job } = await readyEpic();
+  await expect(journal.beginUpdate(job.id, job.attempt + 5, '1.2.11')).rejects.toThrow('changed');
+  const marked = await journal.markRecovery(job.id, job.attempt, { code: 'content-changed', message: 'Verify before playing.' });
+  await expect(journal.beginUpdate(marked.id, marked.attempt, '1.2.11')).rejects.toThrow('requires recovery');
+});
