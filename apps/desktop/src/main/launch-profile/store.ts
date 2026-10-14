@@ -14,6 +14,8 @@ export interface LaunchProfileStore {
   putRecipeLayer(installationId: string, layer: ProfileLayer & { source: { kind: 'recipe' } }): Promise<void>;
   removeRecipeLayer(installationId: string, journalKey: string): Promise<boolean>;
   recordRun(installationId: string, run: { runner: string; order: number }): Promise<void>;
+  /** Raises the prefix high-water mark (the newest runner order that ever ran over this prefix); never lowers it. */
+  recordPrefixTouched(installationId: string, order: number): Promise<void>;
   deleteInstallation(installationId: string): Promise<void>;
 }
 
@@ -35,6 +37,7 @@ const profileSchema = z.object({
   installationId: z.string(),
   layers: z.array(layerSchema),
   lastRunBy: z.object({ runner: z.string(), order: z.number(), at: z.string() }).optional(),
+  prefixTouchedOrder: z.number().optional(),
 });
 const envelopeSchema = z.object({ version: z.literal(1), profiles: z.record(z.unknown()) });
 const installationIdSchema = z.string().uuid();
@@ -122,7 +125,7 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
   };
   const tidy = (data: Loaded, id: string) => {
     const profile = data.profiles.get(id);
-    if (profile && profile.layers.length === 0 && !profile.lastRunBy) data.profiles.delete(id);
+    if (profile && profile.layers.length === 0 && !profile.lastRunBy && profile.prefixTouchedOrder === undefined) data.profiles.delete(id);
   };
   const userIndex = (layers: ProfileLayer[]) => layers.findIndex(l => l.source.kind === 'user');
   const validId = (id: unknown) => installationIdSchema.safeParse(id).success;
@@ -200,6 +203,15 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
       if (!validId(id)) return badId();
       return mutate(data => {
         profileOf(data, id).lastRunBy = { runner: run.runner, order: run.order, at: new Date(now()).toISOString() };
+      });
+    },
+
+    recordPrefixTouched: (id, order) => {
+      if (!validId(id)) return badId();
+      if (!Number.isFinite(order) || order < 0) return Promise.reject(new Error('Invalid runner order.'));
+      return mutate(data => {
+        const profile = profileOf(data, id);
+        profile.prefixTouchedOrder = Math.max(profile.prefixTouchedOrder ?? 0, order);
       });
     },
 

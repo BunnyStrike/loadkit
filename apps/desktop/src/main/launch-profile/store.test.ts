@@ -113,6 +113,25 @@ describe('launch profile store', () => {
     expect(profile?.lastRunBy).toEqual({ runner: 'GE-1', order: 2, at: '2026-10-14T00:00:00.000Z' });
   });
 
+  it('records the prefix high-water mark, keeping the maximum, and survives a layerless profile', async () => {
+    const store = createLaunchProfileStore(file);
+    await store.recordPrefixTouched(A, 1109);
+    await store.recordPrefixTouched(A, 1000);
+    expect((await createLaunchProfileStore(file).peek(A)).profile).toEqual({ installationId: A, layers: [], prefixTouchedOrder: 1109 });
+    await store.setUserLayer(A, { runner: 'x' });
+    await store.setUserLayer(A, null);
+    expect((await store.peek(A)).profile?.prefixTouchedOrder).toBe(1109);
+    await store.recordPrefixTouched(A, 1200);
+    expect((await store.peek(A)).profile?.prefixTouchedOrder).toBe(1200);
+  });
+
+  it('rejects an invalid prefix order and a bad id', async () => {
+    const store = createLaunchProfileStore(file);
+    await expect(store.recordPrefixTouched(A, Number.NaN)).rejects.toThrow('Invalid runner order.');
+    await expect(store.recordPrefixTouched(A, -1)).rejects.toThrow('Invalid runner order.');
+    await expect(store.recordPrefixTouched('../x', 1)).rejects.toThrow('Invalid installation id.');
+  });
+
   it('deletes an installation', async () => {
     const store = createLaunchProfileStore(file);
     await store.setUserLayer(A, { runner: 'x' });

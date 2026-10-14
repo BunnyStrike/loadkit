@@ -21,6 +21,8 @@ export interface LaunchProfile {
   installationId: string;
   layers: ProfileLayer[];
   lastRunBy?: { runner: string; order: number; at: string };
+  /** Newest runner order that ever ran Proton over this installation's prefix (a runner switch prepares the prefix). Only rises. */
+  prefixTouchedOrder?: number;
 }
 
 export interface ToggleDef { id: string; label: string; env: Record<string, string>; requires?: string }
