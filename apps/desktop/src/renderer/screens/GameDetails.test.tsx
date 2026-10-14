@@ -625,6 +625,22 @@ describe('Epic managed install controls', () => {
     expect(api.repair).toHaveBeenCalledWith('job-1');
   });
 
+  it('a failed Epic job offers Repair next to Retry and calls repair(jobId)', async () => {
+    const api = mockApi(epicJob({ state: 'failed', message: 'Some game files are damaged or missing. Use Repair to fix them.' }));
+    view(owned());
+    expect(await screen.findByRole('button', { name: 'Retry installation' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Repair' }));
+    expect(api.repair).toHaveBeenCalledWith('job-1');
+    expect(api.retry).not.toHaveBeenCalled();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('an interrupted Epic job offers Repair too', async () => {
+    mockApi(epicJob({ state: 'interrupted' }));
+    view(owned());
+    expect(await screen.findByRole('button', { name: 'Repair' })).toBeInTheDocument();
+  });
+
   it('shows Play for a ready managed Epic game and launches with store epic', async () => {
     mockApi(epicJob({ origin: 'adopted' }));
     const onLaunch = view(owned());

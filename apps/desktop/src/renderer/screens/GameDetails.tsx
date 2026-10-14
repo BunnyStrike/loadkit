@@ -597,6 +597,9 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, onChoos
       </> : play && !showPlay ? null
         : <InstallActionButton focusKey="game-details::install" label={label} onPress={press} busy={preparing || active} disabled={preparing || active} />}
       {active && job.state !== 'adopting' && <CancelInstallButton onPress={cancel} />}
+      {/* Damaged or mismatched files fail the same way on every Retry: Repair is always one press away. */}
+      {job && (job.state === 'failed' || job.state === 'interrupted') && <InstallActionButton focusKey="game-details::repair" primary={false}
+        label="Repair" disabled={preparing} busy={preparing} onPress={() => void run(() => api.repair(job.id), 'The game could not be repaired. Try again.')} />}
       {play && job.updateAvailable && <InstallActionButton focusKey="game-details::update" primary={false} disabled={preparing}
         label={`Update to ${job.updateAvailable}`} onPress={() => void run(() => api.update(job.id), 'The update could not start. Try again.')} />}
     </div>
