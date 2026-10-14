@@ -27,6 +27,9 @@ export interface ScheduleDeps {
   readLastSent(): number | null;
   writeLastSent(at: number): void;
   now(): number;
+  /** Outcome queue flush, on the same ticks. Runs on every tick (even while disabled, so the
+   *  consent-off path can wipe the queue) and never throws into the timer. */
+  flush?(): Promise<unknown>;
 }
 
 /** The consent check happens at every tick, not at start: turning the report off in Settings
@@ -44,7 +47,9 @@ export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(
     const outcome = await d.send(d.build());
     if (outcome === 'sent') d.writeLastSent(d.now());
   };
+  const flush = () => { if (d.flush) void d.flush().catch(() => { /* flushOutcomes logs its own failures */ }); };
   const tick = () => {
+    flush();
     if (!d.isEnabled()) return;
     if (d.now() - (d.readLastSent() ?? 0) < MIN_GAP_MS) return;
     void send();
@@ -63,6 +68,7 @@ export function createTelemetrySchedule(d: ScheduleDeps): { start(): void; stop(
     },
     sendNow() {
       if (!d.isEnabled()) return;
+      flush();
       void send();
     },
   };

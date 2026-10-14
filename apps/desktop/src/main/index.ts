@@ -97,6 +97,8 @@ import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
+import { buildOutcome } from './telemetry/outcomes';
+import { outcomeErrorCode } from '@rig/catalog/content-checks';
 import { registerTelemetryIpc } from './telemetry/ipc';
 import { buildTipContext } from './submission/context';
 import { createTipReporter, SUBMISSION_ENDPOINT } from './submission/reporter';
@@ -1520,7 +1522,28 @@ else {
       },
     });
     ipcMain.handle('loadkit:planRecipeApply', (event, input) => { guardGameRequest(event); return qualifiedRecipes.plan(input); });
-    ipcMain.handle('loadkit:applyRecipe', (event, input) => { guardGameRequest(event); return qualifiedRecipes.apply(input); });
+    // Content health: with the user's telemetry consent only, remember how a signed-catalog recipe
+    // apply/revert went. Never throws and never delays the result; see telemetry/outcomes.ts.
+    const recordRecipeOutcome = async (check: 'apply' | 'revert', recipeId: unknown, gameKey: unknown, result: { ok: boolean; reason?: string }) => {
+      try {
+        if (!signedCatalog || !telemetry.isReporting() || typeof recipeId !== 'string' || typeof gameKey !== 'string') return;
+        const releaseVersion = (await signedCatalog.status())?.version;
+        if (typeof releaseVersion !== 'number') return;
+        let runtime: { runner?: string; runnerVersion?: string } | null = null;
+        try {
+          const install = (await recipeInstalls()).find(g => `${g.store}:${g.appId}` === gameKey);
+          runtime = install ? await managedAccess.runtimeFacts(install) : null;
+        } catch { /* runner info is optional */ }
+        const item = buildOutcome({ check, result, recipeId, gameKey, releaseVersion, runtime, errorCodeFor: outcomeErrorCode });
+        if (item) telemetry.recordOutcome(item);
+      } catch { /* Reporting must never affect an apply or revert. */ }
+    };
+    ipcMain.handle('loadkit:applyRecipe', async (event, input) => {
+      guardGameRequest(event);
+      const result = await qualifiedRecipes.apply(input);
+      void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
+      return result;
+    });
     ipcMain.handle('loadkit:listRecipeRecovery', (event, gameKey: string) => {
       guardGameRequest(event);
       return listRecipeRecovery(gameKey, {
@@ -1537,7 +1560,9 @@ else {
       guardGameRequest(event);
       try { return await managedAccess.withMutation(gameKey, async context => {
         await context?.beforeWrite(); context?.assertCurrent();
-        return revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
+        const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
+        void recordRecipeOutcome('revert', recipeId, gameKey, result);
+        return result;
       }); }
       catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE
         ? LEGACY_RECIPE_RECOVERY_MESSAGE : 'The installation could not be confirmed for recovery. Refresh your account and game folder.' }; }
@@ -1703,7 +1728,7 @@ else {
       decide() { throw new Error('telemetry unavailable'); },
       setEnabled() { throw new Error('telemetry unavailable'); },
       resetInstallId() { throw new Error('telemetry unavailable'); },
-      start() {}, onQuit() {}, recordUpdate() {},
+      start() {}, onQuit() {}, recordUpdate() {}, recordOutcome() {}, isReporting: () => false,
     };
     try {
       const telemetryPlatform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());

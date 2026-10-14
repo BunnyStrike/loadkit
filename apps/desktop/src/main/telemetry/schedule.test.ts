@@ -80,3 +80,20 @@ describe('createTelemetrySchedule', () => {
     expect(MIN_GAP_MS).toBe(20 * 3_600_000);
   });
 });
+
+describe('createTelemetrySchedule flush hook', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+  it('flushes on each tick, even while disabled, and swallows flush errors', async () => {
+    const flush = vi.fn(async () => { throw new Error('boom'); });
+    const s = createTelemetrySchedule({
+      isEnabled: () => false, build: () => ({}) as Heartbeat, send: async () => 'sent' as SendOutcome,
+      setTimeout, setInterval, clearTimeout, clearInterval, readLastSent: () => null, writeLastSent: () => {}, now: () => Date.now(), flush,
+    });
+    s.start();
+    await vi.advanceTimersByTimeAsync(INITIAL_DELAY_MS);
+    expect(flush).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(INTERVAL_MS);
+    expect(flush).toHaveBeenCalledTimes(2);
+  });
+});

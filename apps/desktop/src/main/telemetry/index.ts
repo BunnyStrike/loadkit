@@ -11,6 +11,8 @@ import { buildHeartbeat } from './heartbeat';
 import { TELEMETRY_ENDPOINT, createTelemetryReporter } from './reporter';
 import { createTelemetrySchedule, lastSentPath } from './schedule';
 import type { TelemetryIpcDeps } from './ipc';
+import { createOutcomeQueue, flushOutcomes, type QueuedOutcome } from './outcomes';
+import { join } from 'node:path';
 
 export interface TelemetryOptions {
   userData: string;
@@ -29,6 +31,10 @@ export type TelemetryHandle = TelemetryIpcDeps & {
   start(): void;
   onQuit(): void;
   recordUpdate(e: { to: string | null; result: 'ok' | 'failed' }): void;
+  /** Queues a recipe outcome. A no-op unless the user has turned reporting on. */
+  recordOutcome(o: QueuedOutcome): void;
+  /** Whether reporting is currently on (for callers that skip work when it is off). */
+  isReporting(): boolean;
 };
 
 const readText = (p: string): string | null => (existsSync(p) ? readFileSync(p, 'utf8') : null);
@@ -49,9 +55,20 @@ export function initTelemetry(o: TelemetryOptions): TelemetryHandle {
   const { markerExisted } = markSessionStart({ exists: existsSync, write: writeText }, markerPath, o.sessionId);
   const cleanExit = cleanExitFrom({ markerExisted, firstRun: minted });
 
+  const isReporting = () => consent.decided && consent.enabled;
+  const outcomes = createOutcomeQueue({
+    path: join(o.userData, 'loadkit', 'content-outcomes.json'),
+    fs: { readText, writeText }, log: o.log,
+  });
+  // Bumped whenever queued outcomes stop being valid for the current id/consent.
+  let outcomeEpoch = 0;
   const reporter = createTelemetryReporter({ endpoint: TELEMETRY_ENDPOINT, fetchImpl: o.fetchImpl ?? fetch, log: o.log });
   const schedule = createTelemetrySchedule({
-    isEnabled: () => consent.decided && consent.enabled,
+    isEnabled: isReporting,
+    flush: () => flushOutcomes({
+      queue: outcomes, consentEnabled: isReporting, epoch: () => outcomeEpoch, fetchImpl: o.fetchImpl ?? fetch, log: o.log,
+      envelope: () => ({ installId, appVersion: o.appVersion, platform: o.platform === 'darwin' || o.platform === 'win32' ? o.platform : 'linux', deviceClass: o.deviceClass }),
+    }),
     build: () => buildHeartbeat({
       installId, appVersion: o.appVersion, platform: o.platform, deviceClass: o.deviceClass, fullscreen: o.fullscreen,
       cleanExit, lastUpdate: readLastUpdate(readText, updatePath),
@@ -72,9 +89,12 @@ export function initTelemetry(o: TelemetryOptions): TelemetryHandle {
   const getState = (): TelemetryState => ({ decided: consent.decided, enabled: consent.decided ? consent.enabled : false, installId });
   return {
     getState,
-    decide(on) { consent = saveConsent(writeText, statePath, on, now); if (on) schedule.sendNow(); },
-    setEnabled(on) { consent = saveConsent(writeText, statePath, on, now); if (on) schedule.sendNow(); },
-    resetInstallId() { installId = resetInstallId({ write: (id) => writeText(idPath, id), generate: randomUUID }); },
+    decide(on) { consent = saveConsent(writeText, statePath, on, now); if (!on) { outcomeEpoch++; outcomes.clear(); } if (on) schedule.sendNow(); },
+    setEnabled(on) { consent = saveConsent(writeText, statePath, on, now); if (!on) { outcomeEpoch++; outcomes.clear(); } if (on) schedule.sendNow(); },
+    // Outcomes recorded under the old id must never be sent under the new one.
+    resetInstallId() { outcomeEpoch++; outcomes.clear(); installId = resetInstallId({ write: (id) => writeText(idPath, id), generate: randomUUID }); },
+    isReporting,
+    recordOutcome(item) { if (isReporting()) outcomes.record(item); },
     start: () => schedule.start(),
     onQuit() { schedule.stop(); markSessionEnd({ remove: unlinkSync }, markerPath); },
     recordUpdate: (e) => writeLastUpdate(writeText, updatePath, { from: o.appVersion, to: e.to, result: e.result, at: now() }),
