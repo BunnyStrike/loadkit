@@ -644,6 +644,51 @@ describe('Epic managed install controls', () => {
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 
+  it('on the installed screen, a held Heroic twin shows both save buttons and no Play', async () => {
+    const api = mockApi(epicJob({ cloud: 'remote-newer' }));
+    view(heroic());
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep my Heroic save' }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
+    expect(screen.getByRole('button', { name: 'Use cloud save' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
+    expect(screen.getByText('Choose which save to keep below.')).toBeInTheDocument();
+  });
+
+  it('on the installed screen, a ready Heroic twin offers Play from the controls', async () => {
+    mockApi(epicJob());
+    const onLaunch = view(heroic());
+    expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
+    expect(screen.queryByText('Choose which save to keep below.')).not.toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: 'Play' }).pop()!);
+    expect(onLaunch).toHaveBeenCalled();
+  });
+
+  it('on the installed screen, a managed copy keeps its own Play and shows only the update', async () => {
+    mockApi(epicJob({ updateAvailable: '2.0' }));
+    const entry = heroic(); entry.installed.managed = true;
+    view(entry);
+    expect(await screen.findByRole('button', { name: 'Update to 2.0' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: 'Play' })).toHaveLength(1);
+  });
+
+  it('applies a pushed update and is not overwritten by a late initial read', async () => {
+    let push: ((job: any) => void) | undefined; let resolveGet!: (job: any) => void;
+    mockApi(null, { get: vi.fn(() => new Promise(r => { resolveGet = r; })), onChanged: vi.fn((cb) => { push = cb; return () => {}; }) });
+    view(owned());
+    act(() => push!(epicJob({ updateAvailable: '3.0' })));
+    await act(async () => { resolveGet(null); });
+    expect(await screen.findByRole('button', { name: 'Update to 3.0' })).toBeInTheDocument();
+  });
+
+  it('unsubscribes from job updates on unmount', async () => {
+    const unsubscribe = vi.fn();
+    mockApi(null, { onChanged: vi.fn(() => unsubscribe) });
+    const { unmount } = render(<Provider store={linux()}><GameDetails entry={owned()} onOpenRecipe={vi.fn()} onBack={vi.fn()} /></Provider>);
+    await screen.findByRole('button', { name: 'Install with Loadkit' });
+    unmount();
+    expect(unsubscribe).toHaveBeenCalled();
+  });
+
   it('does not show Epic install controls on macOS', () => {
     const api = mockApi(null);
     const store = createStore();

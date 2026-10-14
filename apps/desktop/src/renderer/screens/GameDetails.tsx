@@ -208,6 +208,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
   const [epicHint, setEpicHint] = useState<string | null>(null);
+  const [epicChoosing, setEpicChoosing] = useState(false);
   const openPressPlay = useSetAtom(pressPlayAtom);
   // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
   // and TabStrip hides the single tab.
@@ -325,7 +326,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
               one they are about to change. */}
           <div className="mt-0.5 break-all font-mono text-[0.72em] text-muted-2">{installed.installDir}</div>
           <div className="mt-4 flex items-center gap-2">
-            {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch ? <PlayButton onPress={launch} /> : null}
+            {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch && !epicChoosing ? <PlayButton onPress={launch} /> : null}
             {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <button
@@ -344,7 +345,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
               choice, repair and update controls. Its Play is the button above. */}
           {installed.store === 'epic' && os === 'linux' && !!window.loadkit?.epicInstall && (!installed.alsoIn || installed.managed) ? <>
             <EpicInstallControls entry={installed} launchEntry={entry} heroicInstalled={!installed.managed}
-              showPlay={!installed.managed} onLaunch={onLaunch} onHint={setEpicHint} />
+              showPlay={!installed.managed} onLaunch={onLaunch} onHint={setEpicHint} onChoosing={setEpicChoosing} />
+            {epicChoosing && <p role="status" className="mt-2 text-muted">Choose which save to keep below.</p>}
             {epicHint && <p role="status" className="mt-2 text-muted">{epicHint}</p>}
           </> : null}
         </GameHero>
@@ -530,8 +532,8 @@ const EPIC_CLOUD_NOTE = 'Your Epic cloud save is newer than the save copied from
 /** Managed Epic install, adopt, cloud-choice, repair, update and Play. The primary slot always
  *  owns the `game-details::install` focus key so the screen can aim initial focus at it whatever
  *  state the job is in. `showPlay` is off where the surrounding screen already has its own Play. */
-function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, showPlay = true, launchEntry }: {
-  entry: { appId: string; name: string }; heroicInstalled: boolean; showPlay?: boolean;
+function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, onChoosing, showPlay = true, launchEntry }: {
+  entry: { appId: string; name: string }; heroicInstalled: boolean; showPlay?: boolean; onChoosing?: (choosing: boolean) => void;
   onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; onHint: (value: string | null) => void;
   launchEntry: LibraryGame | OwnedLibraryGame;
 }) {
@@ -551,8 +553,9 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, showPla
   }, [onHint, preparing]);
   useEffect(() => {
     let live = true;
-    void api.get(appName).then(value => { if (live) setJob(value); }).catch(() => {});
-    const unsubscribe = api.onChanged(value => { if (value.gameId === appName) setJob(value); });
+    let pushed = false; // a pushed update is newer than the initial read, which must not overwrite it
+    void api.get(appName).then(value => { if (live && !pushed) setJob(value); }).catch(() => {});
+    const unsubscribe = api.onChanged(value => { if (value.gameId === appName) { pushed = true; setJob(value); } });
     return () => { live = false; unsubscribe(); };
   }, [api, appName]);
   const cancel = useCallback(async () => {
@@ -585,6 +588,7 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, showPla
     : choosing ? EPIC_CLOUD_NOTE
       : job.state === 'ready' ? undefined : EPIC_STATUS[job.state];
   const play = job?.state === 'ready' && !choosing;
+  useEffect(() => { onChoosing?.(choosing); return () => onChoosing?.(false); }, [choosing, onChoosing]);
   return <div className="mt-3">
     <div className="flex flex-wrap gap-2">
       {choosing ? <>
