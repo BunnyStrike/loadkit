@@ -1,7 +1,7 @@
 import { applyManagedRecipe } from './managed-apply';
 import type { RecipeMutationContext } from './qualified-service';
 import { dirname, resolve, sep } from 'node:path';
-import { configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
+import { assertContained, configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
 import { hashSteps, stepsHashMatches, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
@@ -67,7 +67,7 @@ export interface ApplyDeps extends PlanRecipeDeps, ProfileDeps {
 }
 
 export type ApplyResult =
-  | { ok: true; appliedCount: number; manualCount: number }
+  | { ok: true; appliedCount: number; manualCount: number; waitingReason?: string }
   | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 export interface RevertDeps extends Pick<ProfileDeps, 'installationId'> {
@@ -171,6 +171,11 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
   return { planned, waiting, manual, refused };
 }
 
+/** The containment root of every prefix file a record changed, by path. */
+function containmentRoots(changes: PlannedChange[]): Map<string, string> {
+  return new Map(changes.flatMap((c) => c.kind === 'config-edit' && c.containmentRoot ? [[c.targetPath, c.containmentRoot] as const] : []));
+}
+
 function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes' | 'deleteFile'>): void {
   if (backup.base64 === null) {
     deps.deleteFile(backup.path);
@@ -201,7 +206,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
   // nor an apply, so no journal record is made and the next launch plans the recipe again.
   const first = plan();
   if (first.planned.length === 0 && first.refused.length === 0 && (first.waiting?.length ?? 0) > 0)
-    return { ok: true, appliedCount: 0, manualCount: first.manual.length };
+    return { ok: true, appliedCount: 0, manualCount: first.manual.length, waitingReason: first.waiting![0].reason };
   if (deps.authority) return applyManagedRecipe(recipe, deps, plan);
   const { planned, manual, refused } = plan();
 
@@ -271,7 +276,13 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
       }
     }
   } catch (err) {
-    for (const backup of backups) restoreBackup(backup, deps);
+    const roots = containmentRoots(planned);
+    for (const backup of backups) {
+      // Best effort: a path that no longer verifies is left alone rather than written through.
+      const root = roots.get(backup.path);
+      if (root) { try { assertContained(backup.path, root); } catch { continue; } }
+      restoreBackup(backup, deps);
+    }
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 
@@ -358,6 +369,11 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
     try { await deps.profiles.removeRecipeLayer(deps.installationId, record.profileLayer.journalKey); }
     catch { return { ok: false }; }
   }
+  // A prefix file must still resolve inside its prefix: check them all before restoring any, so a
+  // swapped directory refuses the revert instead of redirecting the write.
+  const roots = containmentRoots(record.changes);
+  try { for (const backup of record.backups) { const root = roots.get(backup.path); if (root) assertContained(backup.path, root); } }
+  catch { return { ok: false }; }
   for (const backup of record.backups) restoreBackup(backup, deps);
   // Then the directories those files lived in, innermost first, bounded by the archive's target.
   if (deps.removeDirIfEmpty) {

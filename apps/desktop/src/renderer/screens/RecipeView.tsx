@@ -558,7 +558,9 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
         {applyResult && (
           <p className={`mt-2 text-[0.82em] ${applyResult.ok ? 'text-accent' : WARN}`} data-testid="recipe-apply-result">
             {applyResult.ok
-              ? `${applyResult.appliedCount} applied, ${applyResult.manualCount} for you`
+              ? (applyResult.waitingReason && applyResult.appliedCount === 0
+                ? applyResult.waitingReason
+                : `${applyResult.appliedCount} applied, ${applyResult.manualCount} for you`)
               : applyResult.reason}
           </p>
         )}

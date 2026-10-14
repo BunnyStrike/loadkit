@@ -227,7 +227,7 @@ export interface LoadkitApi {
 // renderer boundary only ever needs this JSON-serializable shape, never the apply engine's own
 // module — see main/apply/index.ts's PlanRecipeResult/ApplyResult for the source of truth.
 export type AppliedChange =
-  | { kind: 'config-edit'; stepIndex: number; targetPath: string; before: string | null; after: string; summary: string }
+  | { kind: 'config-edit'; stepIndex: number; targetPath: string; before: string | null; after: string; summary: string; containmentRoot?: string }
   | {
       kind: 'artifact';
       stepIndex: number;
@@ -274,7 +274,8 @@ export interface PlanRecipeApplyResult {
 }
 
 export type ApplyRecipeResult =
-  | { ok: true; appliedCount: number; manualCount: number }
+  /** `waitingReason` is set when nothing was written because every remaining step waits on the game's first launch. */
+  | { ok: true; appliedCount: number; manualCount: number; waitingReason?: string }
   | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 /** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can

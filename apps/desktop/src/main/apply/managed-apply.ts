@@ -1,3 +1,4 @@
+import { assertContained } from './config-edit';
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { prepareArtifact } from './artifact';
@@ -61,8 +62,8 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
   const reconcileLayer = patch !== null || !!previous?.profileLayer;
 
   const writes = snapshot.planned.flatMap(change => change.kind === 'config-edit'
-    ? [{ path: change.targetPath, data: Buffer.from(change.after), config: true }]
-    : (prepared.get(change.stepIndex) ?? []).map(file => ({ ...file, config: false })));
+    ? [{ path: change.targetPath, data: Buffer.from(change.after), config: true, root: change.containmentRoot }]
+    : (prepared.get(change.stepIndex) ?? []).map(file => ({ ...file, config: false, root: undefined as string | undefined })));
   const attemptBackups: FileBackup[] = [];
   const temporaryPaths = new Map<string, string>();
   const directoryPaths = new Set<string>();
@@ -99,7 +100,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
   };
   try {
     for (const write of writes) {
-      if (write.config) mutate(() => deps.writeFile(write.path, write.data.toString()), write.path);
+      if (write.config) mutate(() => { if (write.root) assertContained(write.path, write.root); deps.writeFile(write.path, write.data.toString()); }, write.path);
       else {
         const temp = temporaryPaths.get(write.path)!;
         mutate(() => {

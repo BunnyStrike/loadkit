@@ -36,4 +36,14 @@ describe('prefix-userprofile steps in the pre-launch policy', () => {
     expect(apply).toHaveBeenCalledTimes(1);
     expect(result.pending).toEqual([]);
   });
+
+  it.each<[string, Partial<RecipeEntry>]>([
+    ['automaticApply is false', { automaticApply: false }],
+    ['the risk class is not standard', { riskClass: 'drm-adjacent' as const }],
+  ])('does not auto-apply a resumable recipe when %s', async (_name, override) => {
+    const apply = vi.fn();
+    await prepareRecipesForLaunch([{ ...recipe, ...override }], { gameKey: 'g', installDir: '/i', apply,
+      status: async () => ({ ...base, installState: 'partial', canRevert: true, removedSinceApplied: true, automatable: true, resumable: true }) });
+    expect(apply).not.toHaveBeenCalled();
+  });
 });

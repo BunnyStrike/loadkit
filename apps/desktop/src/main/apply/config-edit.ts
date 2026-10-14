@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { StepEntry } from '../../shared/types';
 import { AUTOMATABLE_CONFIG_ROOTS } from '../../shared/recipe-automation';
@@ -32,6 +32,22 @@ function resolveInstallDirTarget(installDir: string, configFile: string): string
   return full;
 }
 
+class UnreadablePathError extends Error {}
+const ESCAPED_MESSAGE = "A recipe file moved outside the game's Wine prefix, so nothing was written.";
+
+/** Throws unless `path` still resolves inside `root` (a canonical directory): the parent directory,
+ *  and the file itself when it exists, are re-resolved NOW. Called immediately before every write
+ *  and restore of a prefix file, because the running game can swap a directory for a symlink. */
+export function assertContained(path: string, root: string): void {
+  let inside = false;
+  try {
+    const parent = canonicalDeepest(dirname(path));
+    inside = parent !== null && (parent === root || parent.startsWith(root + sep));
+    if (inside && existsSync(path)) { const real = realpathSync(path); inside = real.startsWith(root + sep); }
+  } catch { inside = false; }
+  if (!inside) throw new Error(ESCAPED_MESSAGE);
+}
+
 /** `path` with its deepest EXISTING ancestor resolved through the filesystem (symlinks followed)
  *  and the not-yet-existing remainder appended. Null when nothing on the path can be resolved. */
 function canonicalDeepest(path: string): string | null {
@@ -40,7 +56,9 @@ function canonicalDeepest(path: string): string | null {
   for (;;) {
     try { return join(realpathSync(existing), ...rest); }
     catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+      // Only "not there" walks up. Anything else (permission, symlink loop) is not an answer about
+      // containment either way, and is reported as unreadable rather than as an escape.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new UnreadablePathError(path);
       const parent = dirname(existing);
       if (parent === existing) return null;
       rest.unshift(relative(parent, existing));
@@ -53,7 +71,7 @@ function canonicalDeepest(path: string): string | null {
  *  check rejects a symlinked directory (or file) that leads out, by comparing the real path of the
  *  deepest existing ancestor with the real prefix user dir. Returns the canonical path, so what is
  *  later written is exactly what was verified. */
-function resolvePrefixTarget(prefixUserDir: string, configFile: string): { path: string } | { waiting: true } | null {
+function resolvePrefixTarget(prefixUserDir: string, configFile: string): { path: string; root: string } | { waiting: true } | null {
   const lexical = resolveInstallDirTarget(prefixUserDir, configFile);
   if (lexical === null) return null;
   const root = canonicalDeepest(prefixUserDir);
@@ -61,7 +79,7 @@ function resolvePrefixTarget(prefixUserDir: string, configFile: string): { path:
   if (root === null || !pathExists(root)) return { waiting: true };
   const full = canonicalDeepest(lexical);
   if (full === null || !full.startsWith(root + sep)) return null;
-  return { path: full };
+  return { path: full, root };
 }
 
 function pathExists(p: string): boolean {
@@ -145,16 +163,23 @@ export function planConfigEdit(
     };
   }
   let targetPath: string;
+  let containmentRoot: string | undefined;
   if (configPathRoot === 'prefix-userprofile') {
     if (!facts.prefixUserDir) {
       return { status: 'manual', reason: 'configPathRoot "prefix-userprofile" needs a Loadkit-managed Wine prefix' };
     }
-    const target = resolvePrefixTarget(facts.prefixUserDir, configFile);
+    let target: ReturnType<typeof resolvePrefixTarget>;
+    try { target = resolvePrefixTarget(facts.prefixUserDir, configFile); }
+    catch (err) {
+      if (!(err instanceof UnreadablePathError)) throw err;
+      return { status: 'refused', reason: `configFile "${configFile}" can't be read (check the Wine prefix's permissions)` };
+    }
     if (target === null) {
       return { status: 'refused', reason: `configFile "${configFile}" escapes the game's Wine prefix` };
     }
     if ('waiting' in target || !deps.exists(target.path)) return { status: 'waiting', reason: WAITING_REASON };
     targetPath = target.path;
+    containmentRoot = target.root;
   } else {
     const resolved = resolveInstallDirTarget(facts.installDir, configFile);
     if (resolved === null) {
@@ -206,6 +231,7 @@ export function planConfigEdit(
     before,
     after,
     summary: `Set ${configKey}=${configValue} in ${configFile}`,
+    ...(containmentRoot ? { containmentRoot } : {}),
   };
   return { status: 'planned', change };
 }
@@ -242,5 +268,6 @@ export function configEditPresent(step: StepEntry, content: string | null): bool
 }
 
 export function writeConfigEdit(change: ConfigEditChange, deps: ConfigEditWriteDeps): void {
+  if (change.containmentRoot) assertContained(change.targetPath, change.containmentRoot);
   deps.writeFile(change.targetPath, change.after);
 }

@@ -92,3 +92,53 @@ describe('prefix-userprofile steps waiting for the first launch', () => {
     expect(await status(r)).toMatchObject({ installState: 'partial', resumable: true, automatable: true });
   });
 });
+
+describe('containment is re-verified at write and revert time', () => {
+  const swapToSymlink = async () => {
+    const outside = join(root, 'outside');
+    await mkdir(join(outside, 'X'), { recursive: true });
+    await writeFile(join(outside, 'X/renderer.ini'), 'VSync=1\n');
+    rmSync(join(user, 'AppData/Local'), { recursive: true });
+    fs.symlinkSync(outside, join(user, 'AppData/Local'));
+    return outside;
+  };
+
+  it('refuses a write when a directory became a symlink after planning, writing nothing outside', async () => {
+    await gameFirstLaunch();
+    const r = recipe([step()]);
+    const plan = planRecipe(r, facts, deps());
+    expect(plan.planned).toHaveLength(1);
+    const { writeConfigEdit } = await import('./config-edit');
+    const outside = await swapToSymlink();
+    const change = plan.planned[0];
+    if (change.kind !== 'config-edit') throw new Error('x');
+    expect(() => writeConfigEdit(change, { writeFile: (p, s) => writeFileSync(p, s) })).toThrow(/outside the game's Wine prefix/);
+    expect(readFileSync(join(outside, 'X/renderer.ini'), 'utf8')).toBe('VSync=1\n');
+  });
+
+  it('refuses to revert through a swapped symlink and leaves the outside target untouched', async () => {
+    await gameFirstLaunch();
+    const r = recipe([step()]);
+    expect(await applyRecipe(r, facts, deps())).toMatchObject({ ok: true, appliedCount: 1 });
+    const outside = await swapToSymlink();
+    const { revertRecipe } = await import('./index');
+    const d = deps();
+    expect(await revertRecipe('r', { gameKey: 'g', writeFileBytes: d.writeFileBytes, deleteFile: d.deleteFile, journal: d.journal })).toEqual({ ok: false });
+    expect(readFileSync(join(outside, 'X/renderer.ini'), 'utf8')).toBe('VSync=1\n');
+  });
+
+  it('reverts normally when nothing moved', async () => {
+    await gameFirstLaunch();
+    const r = recipe([step()]);
+    await applyRecipe(r, facts, deps());
+    const { revertRecipe } = await import('./index');
+    const d = deps();
+    expect(await revertRecipe('r', { gameKey: 'g', writeFileBytes: d.writeFileBytes, deleteFile: d.deleteFile, journal: d.journal })).toEqual({ ok: true });
+    expect(readFileSync(target(), 'utf8')).toBe('VSync=1\n');
+  });
+
+  it('a manual apply with only waiting steps carries the reason', async () => {
+    expect(await applyRecipe(recipe([step()]), facts, deps())).toMatchObject({
+      ok: true, appliedCount: 0, waitingReason: 'Launch the game once so it creates its settings.' });
+  });
+});

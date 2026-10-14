@@ -20,6 +20,10 @@ export type PlannedChange =
       before: string | null;
       after: string;
       summary: string;
+      /** Set for a file inside the Wine prefix: the canonical directory the file must stay inside.
+       *  The game (and Wine) can swap a directory for a symlink at any time, so the write and the
+       *  revert re-verify against this immediately before touching the file. */
+      containmentRoot?: string;
     }
   | {
       kind: 'artifact';

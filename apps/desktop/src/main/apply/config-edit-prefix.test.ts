@@ -84,3 +84,12 @@ describe('planConfigEdit prefix-userprofile', () => {
     expect(r.status).toBe('planned');
   });
 });
+
+describe('unreadable paths', () => {
+  it('reports a symlink loop as unreadable, not as an escape', async () => {
+    await symlink(join(user, 'loop'), join(user, 'loop'));
+    const r = planConfigEdit(step({ configFile: 'loop/x.ini' }), 0, facts(), deps);
+    expect(r.status).toBe('refused');
+    if (r.status === 'refused') expect(r.reason).toMatch(/can't be read/);
+  });
+});
