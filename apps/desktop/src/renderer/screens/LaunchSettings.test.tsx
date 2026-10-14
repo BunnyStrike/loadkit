@@ -1,8 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import * as nav from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileView } from '@shared/launch-profile-api';
 import { LaunchSettings } from './LaunchSettings';
+
+vi.mock('@noriginmedia/norigin-spatial-navigation', async (orig) => {
+  const actual = await orig<typeof import('@noriginmedia/norigin-spatial-navigation')>();
+  return { ...actual, setFocus: vi.fn(actual.setFocus) };
+});
 
 init({ debug: false, visualDebug: false });
 
@@ -28,6 +34,7 @@ const view = (over: Partial<LaunchProfileView> = {}): LaunchProfileView => ({
 let viewFn: ReturnType<typeof vi.fn>;
 let setUser: ReturnType<typeof vi.fn>;
 beforeEach(() => {
+  vi.mocked(nav.setFocus).mockClear();
   viewFn = vi.fn(async () => view());
   setUser = vi.fn(async () => ({ ok: true, view: view() }));
   (window as any).loadkit = { launchProfile: { view: viewFn, setUser } };
@@ -59,7 +66,7 @@ describe('LaunchSettings', () => {
   it('picking GE-Proton saves the runner; unsupported toggle says why', async () => {
     await mount();
     expect(screen.getByText('Not supported by Proton 10')).toBeTruthy();
-    expect((screen.getByRole('button', { name: /FSR 4 upgrade: Off/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'FSR 4 upgrade' }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('radio', { name: 'GE-Proton 10' }));
     await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { runner: 'ge-10' }, undefined));
   });
@@ -70,12 +77,12 @@ describe('LaunchSettings', () => {
     setUser.mockResolvedValue({ ok: true, view: after });
     await mount();
     fireEvent.click(screen.getByRole('radio', { name: 'GE-Proton 10' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: /FSR 4 upgrade: Off/ }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'FSR 4 upgrade' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('toggling saves a toggles layer', async () => {
     await mount();
-    fireEvent.click(screen.getByRole('button', { name: /MangoHud overlay: Off/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
     await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { toggles: { mangohud: true } }, undefined));
   });
 
@@ -104,6 +111,7 @@ describe('LaunchSettings', () => {
     await mount(view({ userLayer: { runner: 'proton-9', confirmedDowngrade: true } }));
     fireEvent.click(screen.getByRole('button', { name: 'Reset all my changes' }));
     await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', null, undefined));
+    expect(await screen.findByText('Resetting returns this game to Proton 10, an older Proton build. Your saves stay in place.')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
     await waitFor(() => expect(setUser).toHaveBeenLastCalledWith('gog', '123', null, { allowDowngrade: true }));
   });
@@ -149,7 +157,7 @@ describe('LaunchSettings', () => {
   it('disables everything while not editable', async () => {
     await mount(view({ editable: false, userLayer: { toggles: { mangohud: true } } }));
     expect(screen.getByText("Settings can't change while the game is running or installing.")).toBeTruthy();
-    expect((screen.getByRole('button', { name: /MangoHud overlay: / }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'MangoHud overlay' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'Reset all my changes' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('radio', { name: 'GE-Proton 10' }) as HTMLButtonElement).disabled).toBe(true);
   });
@@ -171,5 +179,100 @@ describe('LaunchSettings', () => {
   ] as const)('notice %s', async (notice, text) => {
     await mount(view({ notice }));
     expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  describe('fix round 1', () => {
+    const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
+
+    it('disables controls while a save is in flight and ignores a second change', async () => {
+      const d = deferred<any>();
+      setUser.mockReturnValueOnce(d.promise);
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+      await waitFor(() => expect((screen.getByRole('button', { name: 'DXVK FPS counter' }) as HTMLButtonElement).disabled).toBe(true));
+      fireEvent.click(screen.getByRole('button', { name: 'DXVK FPS counter' }));
+      expect(setUser).toHaveBeenCalledTimes(1);
+      d.resolve({ ok: true, view: view({ userLayer: { toggles: { mangohud: true } } }) });
+      await waitFor(() => expect((screen.getByRole('button', { name: 'DXVK FPS counter' }) as HTMLButtonElement).disabled).toBe(false));
+    });
+
+    it('keeps typed input and routes the server error to the field when setUser rejects', async () => {
+      setUser.mockResolvedValueOnce({ ok: false, code: 'invalid', message: 'bad', errors: [{ field: 'env.DXVK_ASYNC', message: 'Server says no.' }] });
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+      fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'DXVK_ASYNC' } });
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: '1' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+      expect((await screen.findByRole('alert')).textContent).toBe('Server says no.');
+      expect((screen.getByLabelText('Variable name') as HTMLInputElement).value).toBe('DXVK_ASYNC');
+      expect((screen.getByLabelText('Value') as HTMLInputElement).value).toBe('1');
+      fireEvent.change(screen.getByLabelText('Value'), { target: { value: '2' } });
+      expect(screen.queryByRole('alert')).toBeNull();
+    });
+
+    it('clears inputs only after a successful save', async () => {
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+      fireEvent.change(screen.getByLabelText('Arguments to add'), { target: { value: '-windowed' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Add argument' }));
+      await waitFor(() => expect((screen.getByLabelText('Arguments to add') as HTMLInputElement).value).toBe(''));
+    });
+
+    it('re-fetches the view after a refused save', async () => {
+      setUser.mockResolvedValueOnce({ ok: false, code: 'busy', message: 'busy' });
+      await mount();
+      viewFn.mockResolvedValue(view({ editable: false }));
+      fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+      expect(await screen.findByText("Settings can't change while the game is running or installing.")).toBeTruthy();
+      expect(viewFn).toHaveBeenCalledTimes(2);
+    });
+
+    it('re-fetches the view after a thrown save', async () => {
+      setUser.mockRejectedValueOnce(new Error('ipc'));
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+      await waitFor(() => expect(viewFn).toHaveBeenCalledTimes(2));
+      expect(screen.getByText("Launch settings couldn't be saved.")).toBeTruthy();
+    });
+
+    it('moves focus to the confirmation and back to the runner afterwards', async () => {
+      await mount();
+      fireEvent.click(screen.getByRole('radio', { name: 'Proton 9' }));
+      await screen.findByRole('button', { name: 'Use it anyway' });
+      expect(nav.setFocus).toHaveBeenCalledWith('launch-settings::confirm');
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await waitFor(() => expect(nav.setFocus).toHaveBeenLastCalledWith('launch-settings::runner::proton-9'));
+    });
+
+    it('refocuses a stable control after a Reset button unmounts', async () => {
+      await mount(view({ userLayer: { toggles: { mangohud: true } },
+        toggles: view().toggles.map(t => t.id === 'mangohud' ? { ...t, on: true } : t) }));
+      setUser.mockResolvedValueOnce({ ok: true, view: view() });
+      fireEvent.click(screen.getByRole('button', { name: 'Reset MangoHud overlay' }));
+      await waitFor(() => expect(nav.setFocus).toHaveBeenCalledWith('launch-settings::toggle::mangohud'));
+    });
+
+    it('Escape leaves a text field and refocuses its key', async () => {
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+      const input = screen.getByLabelText('Variable name');
+      input.focus();
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(document.activeElement).not.toBe(input);
+      expect(nav.setFocus).toHaveBeenCalledWith('launch-settings::env::name');
+    });
+
+    it('shows a short line when the view cannot be loaded', async () => {
+      viewFn.mockRejectedValue(new Error('x'));
+      render(<LaunchSettings store="gog" gameId="123" />);
+      expect(await screen.findByText("Launch settings couldn't be loaded.")).toBeTruthy();
+    });
+
+    it('Advanced uses aria-expanded', async () => {
+      await mount();
+      expect(screen.getByRole('button', { name: 'Advanced (show)' }).getAttribute('aria-expanded')).toBe('false');
+      fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+      expect(screen.getByRole('button', { name: 'Advanced (hide)' }).getAttribute('aria-expanded')).toBe('true');
+    });
   });
 });

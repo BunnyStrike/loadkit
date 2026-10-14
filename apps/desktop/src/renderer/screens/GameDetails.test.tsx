@@ -780,4 +780,12 @@ describe('GameDetails launch settings', () => {
     expect(view).not.toHaveBeenCalled();
     expect(screen.queryByText('Applies the next time you play.')).toBeNull();
   });
+
+  it('shows Launch settings for a managed Epic install', async () => {
+    const view = vi.fn(async () => managedView);
+    (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
+    render(<GameDetails entry={{ ...game([]), installed: { appId: 'Sugar', name: 'E', installDir: '/e', store: 'epic', managed: true } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
+    expect(view).toHaveBeenCalledWith('epic', 'Sugar');
+  });
 });
