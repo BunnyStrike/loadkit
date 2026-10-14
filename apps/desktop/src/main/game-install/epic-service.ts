@@ -36,7 +36,7 @@ const NO_BUILD = 'Epic has no Windows build of this game for Loadkit.';
 const UNSUPPORTED_HOST = 'Managed Epic installs need an x64 Linux system.';
 
 /** Fixed, user-safe text only: never backend output or raw filesystem errors. */
-class EpicInstallError extends Error {
+export class EpicInstallError extends Error {
   constructor(message: string) { super(message); this.name = 'EpicInstallError'; }
 }
 /** Same recovery as the shared plan-changed error, with Epic wording. */
@@ -97,6 +97,27 @@ function baseLanguage(locale: string) {
 function folderName(title: string, appName: string) {
   const cleaned = title.replace(/[^A-Za-z0-9 ._()-]/g, '').trim().replace(/[. ]+$/, '').slice(0, 200).trim();
   return /^[A-Za-z0-9][A-Za-z0-9 ._()-]*$/.test(cleaned) && !cleaned.includes('..') ? cleaned : appName;
+}
+
+/** The game's cloud-save folder inside its Wine prefix, or null when unknown. */
+export function epicSavePath(info: LegendaryInfo, job: InstallJob, launch: ManagedLaunch): string | null {
+  if (launch.kind !== 'umu') return null;
+  const template = info.game.cloud_save_folder || FALLBACK_SAVE_FOLDERS[job.identity.gameId]?.[0];
+  if (!template) return null;
+  return resolveSaveFolder(template, { userDir: join(launch.prefixPath, 'drive_c', 'users', 'steamuser'),
+    installDir: job.identity.installDir, accountId: job.identity.storeAccountId });
+}
+
+/** Stand-in when the Epic install journal cannot be read: nothing launches from it and mutations explain why. */
+export function createUnavailableManagedEpicInstallService(): ManagedEpicInstallService {
+  const unavailable = async (): Promise<never> => {
+    throw new EpicInstallError('Managed Epic installation history could not be read. Your existing game files were left alone.');
+  };
+  return {
+    get: async () => null, start: unavailable, adopt: unavailable, retry: unavailable, cancel: unavailable, update: unavailable,
+    repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', quiesce: async () => {},
+    installed: () => [], readyJob: () => undefined, adoptable: async () => [],
+  };
 }
 
 export function createManagedEpicInstallService(d: ManagedEpicInstallDependencies): ManagedEpicInstallService {
@@ -275,13 +296,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   const modeOf = (job: InstallJob): Mode => modes.get(job.id) ?? (job.identity.store === 'epic' && job.identity.origin === 'adopted' ? 'adopt' : 'download');
 
   // ---- cloud saves -------------------------------------------------------------------------
-  function savePathFor(info: LegendaryInfo, job: InstallJob, launch: ManagedLaunch): string | null {
-    if (launch.kind !== 'umu') return null;
-    const template = info.game.cloud_save_folder || FALLBACK_SAVE_FOLDERS[job.identity.gameId]?.[0];
-    if (!template) return null;
-    return resolveSaveFolder(template, { userDir: join(launch.prefixPath, 'drive_c', 'users', 'steamuser'),
-      installDir: job.identity.installDir, accountId: job.identity.storeAccountId });
-  }
+  const savePathFor = epicSavePath;
   function heroicFor(job: InstallJob): HeroicInstall | null {
     const found = findHeroicInstall(d.heroic, job.identity.gameId);
     return found && found.installPath === job.identity.installDir ? found : null;

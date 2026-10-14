@@ -65,6 +65,16 @@ export interface ManagedGameInstallApi {
   cancel(jobId: string): Promise<void>;
 }
 
+/** Renderer-facing managed Epic API. Errors reaching the renderer carry only fixed, user-safe wording. */
+export interface ManagedEpicInstallApi extends ManagedGameInstallApi {
+  adopt(appName: string): Promise<ManagedGameInstall>;
+  update(jobId: string): Promise<ManagedGameInstall>;
+  repair(jobId: string): Promise<ManagedGameInstall>;
+  resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud'): Promise<ManagedGameInstall>;
+  /** Heroic-installed games Loadkit can take over. */
+  adoptable(): Promise<{ appName: string; title: string }[]>;
+}
+
 function evidenceMatches(r: GameInstallRequest): boolean {
   const e = r.evidence;
   return !!e && e.game.store === r.game.store && e.game.id === r.game.id
