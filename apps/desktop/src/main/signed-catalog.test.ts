@@ -36,14 +36,14 @@ it('strict config, final symlink, directory, old config and oversized bytes neve
 it('real cache revalidates second-process withdrawal and corruption without seed fallback', async () => {
  const f=await fixture(); await f.cache().refresh(); const seed=vi.fn().mockResolvedValue([]);
  const s=track(createSignedCatalog({cache:f.cache(),readSeed:seed,now:f.now}));
- const first=await s.read();expect(first.games[0].readOnlyCatalog?.recipes).toHaveLength(1);expect(first.games[0].recipes).toEqual([]);
- expect(Object.isFrozen(first.games[0].readOnlyCatalog?.recipes[0].downloads[0])).toBe(true);
- expect(JSON.stringify(first)).not.toMatch(/releaseKeys|privateKey|sourceUrl|qualification/);
- f.revoke();await f.cache().refresh(); expect((await s.read()).games[0].readOnlyCatalog?.recipes).toEqual([]);
+ const first=await s.read();expect(first.games[0].recipes).toHaveLength(1);expect(first.games[0].readOnlyCatalog).toBeUndefined();expect(first.status.mode).toBe('verified');
+ expect(Object.isFrozen(first.games[0].recipes[0].steps[0])).toBe(true);
+ expect(JSON.stringify(first)).not.toMatch(/releaseKeys|privateKey|sourceUrl/);
+ f.revoke();await f.cache().refresh(); expect((await s.read()).games[0].recipes).toEqual([]);
  const directory=join(f.root,'loadkit','public-catalog-v3',readdirSync(join(f.root,'loadkit','public-catalog-v3'))[0]);
  const snapshots=join(directory,'snapshots');const name=readdirSync(snapshots).find(n=>n.endsWith('.sqlite'))!;writeFileSync(join(snapshots,name),'damaged');
  expect((await s.read()).status.source).toBe('unavailable');expect(seed).not.toHaveBeenCalled();
- expect((await s.refresh()).games[0].readOnlyCatalog?.recipes).toEqual([]);
+ expect((await s.refresh()).games[0].recipes).toEqual([]);
 });
 it('authenticates offline restart, expiry, raised minima, key removal and stable namespace', async () => {
  const f=await fixture(); await f.cache().refresh(); const ns=()=>readdirSync(join(f.root,'loadkit','public-catalog-v3'));
@@ -71,7 +71,7 @@ it('post-refresh reads reflect committed data even if refresh rejects, with unch
  const f=await fixture();let accepted=await f.cache().refresh();let changed=0;
  const current=vi.fn(async()=>accepted);const s=track(createSignedCatalog({cache:{current,refresh:async()=>{f.revoke();accepted=await f.cache().refresh();throw Error('after commit');}},readSeed:async()=>[],now:f.now,onChanged:()=>{changed++;if(changed<8)void s.status();}}));
  await s.read();await tick();expect(changed).toBe(1);expect(current.mock.calls.length).toBeLessThanOrEqual(2);
- const view=await s.refresh();await tick();expect(view.games[0].readOnlyCatalog?.recipes).toEqual([]);expect(changed).toBeLessThanOrEqual(3);
+ const view=await s.refresh();await tick();expect(view.games[0].recipes).toEqual([]);expect(changed).toBeLessThanOrEqual(3);
 });
 it('quit aborts active and queued work, suppresses late publication and retries',async()=>{
  vi.useFakeTimers(); const gate=barrier<null>();let signal:AbortSignal|undefined;const changed=vi.fn();
@@ -105,4 +105,23 @@ it('unavailable status covers owned stores and manual identities; valid empty is
  const f=await fixture(true);await f.cache().refresh();const s=track(createSignedCatalog({cache:f.cache(),readSeed:async()=>[],now:f.now}));const view=await s.read();
  const identities=joinLibrary([{appId:'manual',name:'Manual',installDir:'/fixture',store:'manual'}],[], 'generic-desktop',[{appId:'steam',name:'Steam'}],[{appId:'gog',name:'GOG'}],[{appId:'epic',name:'Epic'}]);
  const rows=attachCatalogStatus(identities,view.status);expect(rows).toHaveLength(4);expect(rows.every(r=>r.game===null&&r.catalogStatus?.source==='signed-cache'&&r.applicableRecipes.length===0)).toBe(true);
+});
+
+it('first run with no accepted copy and no network shows the unavailable catalog from seed metadata only; it never reaches for another source', async () => {
+ const f=await fixture(); f.offline(); const seed=vi.fn().mockResolvedValue([{id:'seed',name:'Seed',art:{},steamAppId:'1',recipes:[{id:'x'}]}]);
+ const legacy=vi.fn(); const original=globalThis.fetch; globalThis.fetch=legacy as never;
+ try {
+  const s=track(createSignedCatalog({cache:f.cache(),readSeed:seed,now:f.now}));
+  const first=await s.read(); expect(first.status).toMatchObject({source:'bundled-seed',snapshotVerified:false,mode:'read-only'});
+  expect(first.games.map(g=>g.id)).toEqual(['seed']); expect(first.games[0].recipes).toEqual([]); expect(first.games[0].readOnlyCatalog?.recipes).toEqual([]);
+  const after=await s.refresh(); expect(after.status).toMatchObject({source:'bundled-seed',errorCode:'network'}); expect(after.games[0].recipes).toEqual([]);
+ } finally { globalThis.fetch=original; }
+ expect(legacy).not.toHaveBeenCalled();
+});
+it('once a verified copy exists, a failing network keeps serving it, installable, with the failure surfaced', async () => {
+ const f=await fixture(); await f.cache().refresh(); f.offline();
+ const s=track(createSignedCatalog({cache:f.cache(),readSeed:vi.fn().mockRejectedValue(Error('seed unused')),now:f.now}));
+ const view=await s.refresh();
+ expect(view.status).toMatchObject({source:'signed-cache',mode:'verified',snapshotVerified:true,policyFresh:true,errorCode:'network'});
+ expect(view.games[0].recipes).toHaveLength(1); expect(view.games[0].recipes[0].id).toBe('synthetic-guide');
 });

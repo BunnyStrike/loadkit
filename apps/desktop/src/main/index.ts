@@ -77,7 +77,9 @@ import { launchGame, launchManualGame } from './launch/game-launch';
 import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
-import { configuredCatalog, attachCatalogStatus } from './signed-catalog';
+import { resolveCatalogConfigPath } from './catalog-config';
+import { configuredCatalog, attachCatalogStatus, readCatalogConfig } from './signed-catalog';
+import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
@@ -1193,10 +1195,16 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
-    const signedCatalog = process.env.LOADKIT_CATALOG_CONFIG === undefined ? null
-      : configuredCatalog(app.getPath('userData'), process.env.LOADKIT_CATALOG_CONFIG, readBundledGameMetadata, () => {
+    // Signed (operator-approved) catalog for packaged builds by default; LOADKIT_CATALOG_CONFIG
+    // overrides; an unpackaged dev run without the variable keeps the legacy feed. Once signed mode
+    // is selected there is NO path back to the unsigned feed: failures degrade to the last verified
+    // cache, then to "temporarily unavailable" (see signed-catalog.ts).
+    const catalogConfigPath = resolveCatalogConfigPath({ env: process.env.LOADKIT_CATALOG_CONFIG, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+    const signedCatalog = catalogConfigPath === null ? null
+      : configuredCatalog(app.getPath('userData'), catalogConfigPath, readBundledGameMetadata, () => {
         for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
       });
+    const signedCatalogOrigin = (() => { try { return catalogConfigPath === null ? null : readCatalogConfig(catalogConfigPath).catalogOrigin; } catch { return null; } })();
     const loadGames = async () => signedCatalog ? (await signedCatalog.read()).games : loadLegacyGames();
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
@@ -1357,6 +1365,12 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } };
     };
+    const signedDownloader = createSignedArtifactDownloader({
+      stagingDir: join(app.getPath('userData'), 'loadkit', 'download-staging'),
+      // An unreadable trust leaves no origin: hosted downloads then fail closed (the catalog is
+      // unavailable in that case anyway).
+      catalogOrigin: signedCatalogOrigin ?? 'https://invalid.invalid',
+    });
     const applyEngineDeps = (gameKey: string): ApplyDeps => ({
       ...applyPlanDeps(),
       readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
@@ -1366,7 +1380,12 @@ else {
       // actually happened can't throw.
       deleteFile: (p) => rmSync(p, { force: true }),
       writeFile: (p, s) => writeFileSync(p, s),
-      fetch: (url) => recipeFetch(url),
+      // Signed mode: recipes install ONLY through the pinned, size-capped, hash-verified signed
+      // download. The plain fetch is made unreachable so no code path can fetch an unpinned URL.
+      fetch: signedCatalog
+        ? () => Promise.reject(new Error('Unsigned downloads are disabled while the signed catalog is active.'))
+        : (url) => recipeFetch(url),
+      ...(signedCatalog ? { downloadVerified: signedDownloader } : {}),
       sha256: (b) => createHash('sha256').update(b).digest('hex'),
       mkdirSync: (p, o) => mkdirSync(p, o),
       rename: (from, to) => renameSync(from, to),
@@ -1413,6 +1432,16 @@ else {
       installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
+      // Signed mode refuses a NEW apply while the catalog's revocation policy is out of date: a
+      // recipe withdrawn since the last refresh must not be applied. One refresh is attempted first.
+      applyBlocked: signedCatalog ? async () => {
+        const refused = 'The game catalog could not be verified as current, so nothing was applied. Connect to the internet and try again.';
+        try {
+          let view = await signedCatalog.read();
+          if (view.status.source === 'signed-cache' && !view.status.policyFresh) view = await signedCatalog.refresh();
+          return view.status.source === 'signed-cache' && view.status.policyFresh ? null : refused;
+        } catch { return refused; }
+      } : undefined,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
         deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),

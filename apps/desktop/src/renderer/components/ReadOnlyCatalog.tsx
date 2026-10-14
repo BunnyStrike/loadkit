@@ -16,9 +16,9 @@ export function CatalogNotice({ status }: { status: GameCatalogStatus }) {
   }
   const fresh = status.policyFresh && inWindow && downgradedObservation !== status;
   return <div role="status" className="my-3 rounded-sm2 border border-line p-3 text-[0.85em] text-muted">
-    <p>{status.source === 'signed-cache' ? `Saved signed catalog · Release ${status.version}` : status.source === 'bundled-seed' ? 'Bundled game catalog · No verified download available' : status.errorCode === 'checking' ? 'Checking saved catalog' : 'Catalog guidance is unavailable'}.</p>
-    <p>Read-only guidance. Loadkit cannot apply changes from this catalog.</p>
-    {status.source === 'signed-cache' && <p>{fresh ? 'Catalog policy is current.' : 'Catalog policy is out of date. Guidance may have changed or been withdrawn; refresh before following it.'}</p>}
+    <p>{status.source === 'signed-cache' ? `Verified catalog · Release ${status.version}` : status.source === 'bundled-seed' ? 'Game catalog temporarily unavailable · Fixes and patches appear once Loadkit can verify it' : status.errorCode === 'checking' ? 'Checking saved catalog' : 'Catalog guidance is unavailable'}.</p>
+    {status.mode === 'read-only' && <p>Read-only guidance. Loadkit cannot apply changes from this catalog.</p>}
+    {status.source === 'signed-cache' && <p>{fresh ? 'Catalog policy is current.' : 'Catalog policy is out of date. Fixes may have changed or been withdrawn; Loadkit will not apply anything until it has refreshed.'}</p>}
     {status.refreshing && <p>Checking for catalog updates…</p>}
     {status.error && <p>{status.error}</p>}
   </div>;

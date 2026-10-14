@@ -27,7 +27,9 @@ export function stepIsAutomatable(step: StepEntry): boolean {
 }
 
 /** A recipe that may apply itself before launch with nobody watching: standard risk, and every
- *  step one the engine executes. Never drm-adjacent, never a manual or prefix-exec step. */
+ *  step one the engine executes. Never drm-adjacent, never a manual or prefix-exec step, never a
+ *  recipe from the signed catalog (its policy forbids unattended apply). */
 export function isAutomaticRecipe(recipe: RecipeEntry): boolean {
-  return recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
+  // The signed catalog's policy is `automaticApply: false`; honour it before anything else.
+  return recipe.automaticApply !== false && recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
 }

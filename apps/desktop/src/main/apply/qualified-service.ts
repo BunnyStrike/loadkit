@@ -15,6 +15,9 @@ export interface QualifiedServiceDeps {
   installed(): InstalledGame[] | Promise<InstalledGame[]>;
   alreadyApplied?(recipe: RecipeEntry, install: InstalledGame, gameKey: string): boolean | Promise<boolean>;
   games(): Promise<GameEntry[]>;
+  /** Called before any apply. A string refuses the apply with that reason (e.g. the signed catalog's
+   *  revocation policy is out of date); status and revert are never blocked by it. */
+  applyBlocked?(): Promise<string | null>;
   environment(): { os: string; arch: string; deviceClass: string };
   runtimeFacts?(install: InstalledGame): Promise<{ runner: string; runnerVersion?: string }>;
   withMutation?<T>(gameKey: string, operation: (context?: RecipeMutationContext) => Promise<T>): Promise<T>;
@@ -93,6 +96,8 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       if (applying) return { ok: false, reason: 'Another recipe is being applied. Wait for it to finish.' };
       applying = true;
       try {
+        const blocked = await deps.applyBlocked?.();
+        if (blocked) return { ok: false, reason: blocked };
         const operation = async (context?: RecipeMutationContext) => {
           const { recipe, install, journalKey, refreshQualification, refreshFingerprints } = await prepare(input);
           if (context && context.journalKey !== journalKey) throw new Error('The installation changed during recipe qualification.');

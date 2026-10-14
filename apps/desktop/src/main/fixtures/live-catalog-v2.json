@@ -1,0 +1,204 @@
+{
+ "schemaVersion": 2,
+ "games": [
+  {
+   "id": "0d063e87-d073-5f70-a31b-5ee0663b0cba",
+   "name": "Dead Space (2023)",
+   "slug": "dead-space-remake",
+   "summary": "The 2023 Motive remake of Dead Space. The Steam build is Windows-only, so on SteamOS it always runs under Proton. Valve's own Deck test results flag its default configuration as not performant.",
+   "steamAppId": "1693980",
+   "recipes": []
+  },
+  {
+   "id": "76acb501-70e5-50cc-a4dd-4f4eb28ac7bd",
+   "name": "Alien: Isolation",
+   "slug": "alien-isolation",
+   "summary": "",
+   "steamAppId": "214490",
+   "recipes": []
+  },
+  {
+   "id": "834af789-7aa8-528c-a1c6-03a353ab4cff",
+   "name": "Diablo IV",
+   "slug": "diablo-iv",
+   "summary": "",
+   "steamAppId": "2344520",
+   "battleNetId": "fenris",
+   "recipes": []
+  },
+  {
+   "id": "9294ce41-348f-53a3-a091-ae8a05646797",
+   "name": "Dead Space 2",
+   "slug": "dead-space-2",
+   "summary": "The 2011 Visceral title. Windows-only, so on SteamOS it always runs under Proton, where ProtonDB reports platinum across 85 reports — the game runs well once it runs at all. What breaks is TAGES SolidShield activation, capped at five machines and still present in the copy sold today.",
+   "steamAppId": "47780",
+   "recipes": [
+    {
+     "title": "XTEAther — restore access to a copy locked out by the activation limit",
+     "slug": "dead-space-2-xteather",
+     "category": "patch",
+     "riskClass": "drm-adjacent",
+     "problem": "",
+     "intro": "If your five activations are spent and the machines that hold them are gone, no publisher route remains. XTEAther is a fan-made, open-source (GPL-2.0) tool that removes the TAGES DRM from the Steam build so a copy you own will start again.\n\nIt is unambiguously a DRM circumvention tool — its README describes stripping the protection out of the executable. Loadkit links to the author's release and publishes the hash so you can verify what you downloaded. It does not host it and does not run it.\n\nTry the de-authorisation route first if any machine holding a slot still exists, and open an EA support case before concluding nothing else is possible.",
+     "prerequisites": "",
+     "caveats": "This rewrites deadspace2.exe. The original is renamed to deadspace2.exe.bak — do not delete that file.\n\nSteam's 'Verify integrity of game files' will restore the original executable and undo this, and so will a game update. That usually reads as the fix having stopped working.\n\nIt targets the Steam release and may not work against an executable something else has already modified. If you use MarkerPatch, leave its CheckLAAPatch at 0.\n\nVerified by Loadkit on a Steam Machine (SteamOS 3.8.26, Proton 11.0) on 2026-09-07, on a copy whose activations were already exhausted: run inside the game's own Proton prefix, it rewrote deadspace2.exe, kept the .bak, and the game reached its menu. It is the only Proton run of this tool we know of; no other source describes one.\n\nExpect Steam's own activation dialog anyway. Steam's first-launch install script runs Activation.exe before the game and, on a locked-out copy, shows 'The activation limit for this serial number has been exceeded'. Press OK: Steam then starts the patched executable. Because that step keeps failing, the dialog comes back on every launch.\n\nThat dialog can fail to appear at all in SteamOS Game Mode, and then the launch hangs forever on 'Running install script (Activation Manager)'. The window is created but never drawn, so there is nothing to press and Activation.exe waits indefinitely. It looks like the controller has died: the Steam button still opens the menu, but the D-pad does nothing, because input is going to a window that cannot accept it. Both launches on 2026-09-08 hung this way, so treat it as likely rather than rare.\n\nTo get out of it, end the Activation.exe process, or abort the game from the Steam menu and launch again. Ending that one process is enough: Steam finishes the install script and the game starts within seconds. Measured twice on 2026-09-08 — the game came up 2 s after the process was ended.\n\nThe tool may not exit on its own when run from a terminal (it waits at a console prompt you may not see). If deadspace2.exe.bak exists and deadspace2.exe changed size, the work is done and it is safe to close it.\n\nRemoving DRM from software is legally contested in some jurisdictions regardless of whether you own the copy. That decision is yours, not Loadkit's.\n\nThis does not fix the game's other PC-port problems, and on Linux it may not be enough on its own: a user running XTEAther was still blocked by a per-launch EA online check that MarkerPatch's DisableOnlineFeatures addresses.",
+     "steps": [
+      {
+       "kind": "artifact",
+       "artifact": {
+        "id": "e61bb480-b8fa-5fda-aae7-fd56e84dad2d",
+        "revision": 1
+       },
+       "artifactDest": "<downloads>/XTEAther-standalone.zip",
+       "note": "Verify the sha256 before extracting or running anything."
+      },
+      {
+       "kind": "manual",
+       "manualText": "Extract the archive somewhere outside the game folder, and back up deadspace2.exe yourself before running anything — the tool makes its own .bak, but a second copy costs nothing."
+      },
+      {
+       "kind": "prefix-exec",
+       "prefixExecArtifact": {
+        "id": "e61bb480-b8fa-5fda-aae7-fd56e84dad2d",
+        "revision": 1
+       },
+       "prefixExecArgs": "deadspace2.exe",
+       "prefixExecWorkingDir": {
+        "kind": "unresolved-instruction",
+        "text": "<install dir>"
+       },
+       "note": "A Windows executable that must run inside the game's Proton prefix. Loadkit does not run this for you — these are instructions, and you are running a downloaded binary, which is why its hash is printed above."
+      },
+      {
+       "kind": "manual",
+       "manualText": "Launch the game. If it starts, deadspace2.exe.bak is your original — keep it. If it does not, restore the .bak or use Steam's 'Verify integrity of game files' to get back to a clean install."
+      }
+     ],
+     "appliesTo": [
+      "steam-machine"
+     ],
+     "provenance": [
+      {
+       "url": "https://www.pcgamingwiki.com/w/api.php?action=parse&page=Dead%20Space%202&prop=wikitext&format=json",
+       "title": "PCGamingWiki — Dead Space 2 (raw wikitext)",
+       "supports": "Lists XTEAther as the answer for removing the TAGES DRM on the Steam version, records that it backs up the original executable, and warns it may not work with other releases or already-modified executables."
+      },
+      {
+       "url": "https://github.com/Wemino/XTEAther/releases/download/1.0.0/XTEAther-standalone.zip",
+       "title": "XTEAther 1.0.0 standalone release asset",
+       "supports": "The artifact itself: 5,543,703 bytes, sha256 computed locally and matching GitHub's published release digest."
+      },
+      {
+       "url": "https://github.com/Wemino/MarkerPatch/issues/57",
+       "title": "MarkerPatch issue #57",
+       "supports": "A first-hand report, 2026-07-03, of a Linux user with XTEAther already applied who was still blocked by a per-launch EA online check — evidence the two tools address different problems."
+      },
+      {
+       "url": "https://consumerrights.wiki/w/Dead_Space_2_activation_limit_lockout",
+       "title": "Consumer Rights Wiki — Dead Space 2 activation limit lockout (secondary)",
+       "supports": "That the lockout is real and that EA reportedly has no tool to reset it — the situation this recipe exists for. Secondary source."
+      }
+     ],
+     "verifiedOn": [
+      {
+       "deviceClass": "steam-machine",
+       "date": "2026-09-07",
+       "versions": "SteamOS 3.8.26 (build 20260827.1); Proton 11.0-100 (prefix compatdata/47780); Mesa 26.1.2.221562.radeonsi_26.1.2-1.1; Steam build 21478 of the game",
+       "observed": "Copy with its activation limit already exhausted (cumulative across earlier PCs). XTEAther-standalone.zip downloaded from the GitHub release, sha256 matched the recorded value, and XTEAther.exe was run inside the game's own Proton prefix via `proton run` with deadspace2.exe as its argument. It rewrote deadspace2.exe in place (48,444,416 -> 32,001,536 bytes) and left the original as deadspace2.exe.bak, whose sha256 matched the pre-run hash byte for byte. The tool itself never exited (a console prompt nobody was at; killed after 5 minutes with the work already done). On the next Steam launch, Steam's first-launch install script ran Activation.exe -activatesilent first and showed \"The activation limit for this serial number has been exceeded! Contact customer support for more information.\" Pressing OK let Steam continue into the patched executable, which reached the main menu under Proton 11.0. The same dialog came back on the second launch (the install script re-runs while its activation step fails) and OK continued into the game again. Not observed: gameplay beyond the menu."
+      }
+     ],
+     "qualification": null,
+     "id": "228d2f98-70e6-5e5e-a512-b4d73ff21825",
+     "automaticApply": false,
+     "downloads": [
+      {
+       "kind": "origin",
+       "artifact": {
+        "id": "e61bb480-b8fa-5fda-aae7-fd56e84dad2d",
+        "revision": 1
+       },
+       "originUrl": "https://github.com/Wemino/XTEAther/releases/download/1.0.0/XTEAther-standalone.zip",
+       "sha256": "d00fd6a9dc45e927fae08b104dd137de1b676017674b42fea05e486bbdfa0dfd"
+      }
+     ]
+    },
+    {
+     "title": "MarkerPatch — fix the PC port's physics, VSync, mouse and crashes",
+     "slug": "dead-space-2-markerpatch",
+     "category": "patch",
+     "riskClass": "standard",
+     "problem": "",
+     "intro": "MarkerPatch is a fan-made, open-source patch for the Dead Space 2 PC port, by the same author as XTEAther. It is the single highest-value thing you can install for this game.\n\nIt stabilises Havok physics at high framerates (the flying corpses), fixes the crash on CPUs with more than ten cores, makes VSync use your chosen refresh rate instead of forcing 30 FPS, adds raw mouse input decoupled from framerate, adds SDL controller support with gyro aiming, scales subtitles above 720p, and suppresses the dead-server connection errors. Everything is configurable in MarkerPatch.ini.\n\nIt does not touch the game's DRM. If you are locked out by the activation limit, that is a separate problem with a separate tool.",
+     "prerequisites": "",
+     "caveats": "This does NOT fix the activation limit. MarkerPatch and the DRM are unrelated — its own README points elsewhere for that.\n\nOn Linux, use regular Proton or Proton Experimental and set NO WINEDLLOVERRIDES. This is the opposite of the advice you will find by searching: in both reported Proton failures the override was the thing breaking it, and GE-Proton was implicated in one. The author's position is that dinput8.dll loads natively and nothing special is needed.\n\nSteam's 'Verify integrity of game files' will remove these files, and so will some game updates. If the fixes stop working, that is usually why.\n\nLeave CheckLAAPatch at 0 (its shipped default) if you also intend to use XTEAther. At 1 it prompts to modify deadspace2.exe and at 2 it does so silently, and XTEAther may not work against an already-modified executable.\n\nVerified by Loadkit on a Steam Machine (SteamOS 3.8.26, Proton 11.0) on 2026-09-07: extracted next to deadspace2.exe with no override set, the game reached its menu with the patch's dinput8.dll loaded. The fixes themselves were not exercised in play.",
+     "steps": [
+      {
+       "kind": "archive",
+       "artifact": {
+        "id": "f3bb467f-4bf0-531c-ad13-513e0bdc6576",
+        "revision": 1
+       },
+       "artifactDest": "",
+       "note": "Extracts dinput8.dll, MarkerPatch.ini and the achievements/ folder next to deadspace2.exe. Loadkit verifies the download's hash before extracting anything."
+      },
+      {
+       "kind": "manual",
+       "manualText": "On Linux/SteamOS: make sure the game is set to regular Proton or Proton Experimental, and that you have NOT set WINEDLLOVERRIDES for dinput8 or version. If you added one earlier while trying to make this work, remove it — it is what prevents the patch from loading."
+      },
+      {
+       "kind": "manual",
+       "manualText": "Optional: open MarkerPatch.ini and adjust settings. The defaults are sensible and already enable the physics, CPU, VSync and raw-mouse fixes, plus DisableOnlineFeatures."
+      }
+     ],
+     "appliesTo": [
+      "steam-machine"
+     ],
+     "provenance": [
+      {
+       "url": "https://www.pcgamingwiki.com/w/api.php?action=parse&page=Dead%20Space%202&prop=wikitext&format=json",
+       "title": "PCGamingWiki — Dead Space 2 (raw wikitext; the rendered page returns 403)",
+       "supports": "Lists MarkerPatch under 'Essential improvements' above every other fix, with the feature list and the install instruction to extract into the game folder."
+      },
+      {
+       "url": "https://github.com/Wemino/MarkerPatch/releases/download/2.6.0/MarkerPatch.zip",
+       "title": "MarkerPatch 2.6.0 release asset",
+       "supports": "The artifact itself: 3,855,986 bytes, sha256 computed locally and matching GitHub's published digest. Its 61 files are dinput8.dll, MarkerPatch.ini and achievements art — no patcher, so the install is additive at default settings."
+      },
+      {
+       "url": "https://github.com/Wemino/MarkerPatch/issues/57",
+       "title": "MarkerPatch issue #57 — dinput8.dll not loading as native under GE-Proton",
+       "supports": "The author's resolution: use regular Proton, no WINEDLLOVERRIDES needed because dinput8.dll loads natively. The reporter rolled back every override and it worked."
+      },
+      {
+       "url": "https://github.com/Wemino/MarkerPatch/issues/23",
+       "title": "MarkerPatch issue #23 — does not work on Steam Deck",
+       "supports": "A Steam Deck failure that followed the WINEDLLOVERRIDES instructions, resolved by the author with the latest version on Proton Experimental."
+      }
+     ],
+     "verifiedOn": [
+      {
+       "deviceClass": "steam-machine",
+       "date": "2026-09-07",
+       "versions": "SteamOS 3.8.26 (build 20260827.1); Proton 11.0-100 (prefix compatdata/47780); Mesa 26.1.2.221562.radeonsi_26.1.2-1.1; Steam build 21478 of the game",
+       "observed": "MarkerPatch.zip (2.6.0) downloaded from the GitHub release, sha256 matched the recorded value, 61 zip entries. Extracted into the install directory by hand as the archive step does: 58 files added (dinput8.dll, MarkerPatch.ini, achievements/), zero existing files overwritten, all 1,417 hashed baseline files unchanged. Shipped ini defaults read off disk: VSyncRefreshRateFix=1, DisableOnlineFeatures=1, RawMouseInput=1, CheckLAAPatch=0. On the next Steam launch (Proton 11.0, no WINEDLLOVERRIDES for dinput8 set by the user; Proton's own default override list does not name it) the game reached the main menu and its process memory map showed the game folder's dinput8.dll loaded, chain-loading Proton's built-in dinput8.dll. The game had already been made launchable by XTEAther on this copy. Not observed: the physics, VSync or mouse fixes in play; the achievements art; revert by Steam's Verify integrity (expected to remove the files)."
+      }
+     ],
+     "qualification": null,
+     "id": "8fb03a0e-8012-5b8c-a78b-79d913d84f1e",
+     "automaticApply": false,
+     "downloads": [
+      {
+       "kind": "origin",
+       "artifact": {
+        "id": "f3bb467f-4bf0-531c-ad13-513e0bdc6576",
+        "revision": 1
+       },
+       "originUrl": "https://github.com/Wemino/MarkerPatch/releases/download/2.6.0/MarkerPatch.zip",
+       "sha256": "1740628396226db8dd10179b5421337f8a287449950a3516b02237e63b0badf0"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

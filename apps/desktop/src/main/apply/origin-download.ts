@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { dirname, join, basename } from 'node:path';
-import { MAX_DOWNLOAD_BYTES, originDownloadDescriptorV2Schema, type OriginDownloadV2 } from '@rig/catalog/catalog-format-v2';
+import { MAX_DOWNLOAD_BYTES, hostedDownloadDescriptorV2Schema, originDownloadDescriptorV2Schema, type HostedDownloadV2, type OriginDownloadV2 } from '@rig/catalog/catalog-format-v2';
 import { fetchHttpsOnly } from '../fetch-https';
 
 /**
@@ -37,7 +37,33 @@ export async function downloadVerifiedOrigin(
   if (!parsed.success) throw new OriginDownloadError('invalid-descriptor', 'origin download descriptor is not valid');
   const { originUrl, sha256, byteLength } = parsed.data;
   if (new URL(originUrl).protocol !== 'https:') throw new OriginDownloadError('not-https', 'origin download URL must be https');
-  const cap = Math.min(byteLength ?? Infinity, deps.maxBytes ?? MAX_DOWNLOAD_BYTES);
+  return downloadPinned({ url: originUrl, sha256, byteLength }, targetPath, deps);
+}
+
+/** A hosted signed-catalog file: served from the catalog's own origin at the signed canonical
+ *  `downloadPath`, trusted only because its bytes match the signed SHA-256 and byteLength. */
+export async function downloadVerifiedHosted(
+  descriptor: HostedDownloadV2,
+  catalogOrigin: string,
+  targetPath: string,
+  deps: OriginDownloadDeps = {},
+): Promise<OriginDownloadResult> {
+  const parsed = hostedDownloadDescriptorV2Schema.safeParse(descriptor);
+  if (!parsed.success) throw new OriginDownloadError('invalid-descriptor', 'hosted download descriptor is not valid');
+  let url: URL;
+  try { url = new URL(parsed.data.downloadPath, catalogOrigin); } catch { throw new OriginDownloadError('invalid-descriptor', 'hosted download origin is not valid'); }
+  if (url.protocol !== 'https:') throw new OriginDownloadError('not-https', 'hosted download URL must be https');
+  if (url.origin !== new URL(catalogOrigin).origin) throw new OriginDownloadError('invalid-descriptor', 'hosted download is not on the catalog origin');
+  return downloadPinned({ url: url.href, sha256: parsed.data.sha256, byteLength: parsed.data.byteLength }, targetPath, deps);
+}
+
+async function downloadPinned(
+  pinned: { url: string; sha256: string; byteLength?: number },
+  targetPath: string,
+  deps: OriginDownloadDeps,
+): Promise<OriginDownloadResult> {
+  const { url: originUrl, sha256, byteLength } = pinned;
+  const cap =Math.min(byteLength ?? Infinity, deps.maxBytes ?? MAX_DOWNLOAD_BYTES);
   const fetchHttps = deps.fetchHttps ?? fetchHttpsOnly;
 
   const temp = join(dirname(targetPath), deps.tempName ?? `.${basename(targetPath)}.${randomBytes(6).toString('hex')}.part`);

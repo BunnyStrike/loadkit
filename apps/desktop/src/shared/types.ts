@@ -228,14 +228,14 @@ export type AppliedChange =
       kind: 'artifact';
       stepIndex: number;
       targetPath: string;
-      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      artifact: ArtifactRef;
       summary: string;
     }
   | {
       kind: 'archive';
       stepIndex: number;
       targetPath: string;
-      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      artifact: ArtifactRef;
       summary: string;
     };
 
@@ -379,7 +379,15 @@ export interface ArtifactRef {
   hostedUrl?: string;
   mutates?: { path: string; condition?: string }[];
   undo?: string;
+  /** Set ONLY on artifacts adapted from the operator-signed catalog. It carries the signed pin
+   *  (artifact id + revision) and, for a hosted download, the signed delivery identity, so main can
+   *  rebuild the exact signed download descriptor and fetch it with `downloadVerified*`. The
+   *  signed sha256 stays in `sha256`. Absent on unsigned legacy-feed artifacts. */
+  signed?: SignedArtifactSource;
 }
+export type SignedArtifactSource =
+  | { kind: 'origin'; artifact: { id: string; revision: number }; byteLength?: number }
+  | { kind: 'hosted'; artifact: { id: string; revision: number }; deliveryId: string; downloadPath: string; byteLength: number };
 
 export interface StepEntry {
   // Wire data from an independently-deployed service (apps/loadkit-catalog) — a literal union
@@ -461,6 +469,12 @@ export interface RecipeEntry {
   appliesTo: string[];
   provenance: { url: string; title?: string; supports: string }[];
   verifiedOn: { deviceClass: string; date: string; versions?: string; observed: string }[];
+  /** Signed catalog only: the catalog's own recipe UUID. `id` stays the stable slug the legacy feed
+   *  used, because the apply journal, revert records and per-recipe UI preferences are keyed by it. */
+  catalogRecipeId?: string;
+  /** Signed catalog only: the signed policy forbids unattended apply, so the pre-launch auto-apply
+   *  never treats this recipe as automatic (see isAutomaticRecipe). */
+  automaticApply?: false;
 }
 
 export interface RecipeRecoveryEntry { recipeId: string; appliedAt: string; recoveryNeeded: boolean }
@@ -472,7 +486,9 @@ export interface ReadOnlyRecipe extends Pick<PublicRecipe, 'id' | 'title' | 'cat
 }
 export interface CatalogView { games: GameEntry[]; status: GameCatalogStatus }
 export interface GameCatalogStatus {
-  mode: 'read-only';
+  /** `verified`: an accepted operator-signed catalog whose recipes the apply engine may use.
+   *  `read-only`: nothing installable (first use before a verified copy, or unavailable). */
+  mode: 'read-only' | 'verified';
   source: 'signed-cache' | 'bundled-seed' | 'unavailable';
   automaticApply: false;
   snapshotVerified: boolean;

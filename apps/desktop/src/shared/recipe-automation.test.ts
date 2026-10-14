@@ -45,5 +45,7 @@ describe('isAutomaticRecipe', () => {
     expect(isAutomaticRecipe(recipe([{ kind: 'archive', artifact }, config({ configFormat: 'xml' })]))).toBe(false);
     expect(isAutomaticRecipe(recipe([{ kind: 'archive', artifact }], { riskClass: 'drm-adjacent' }))).toBe(false);
     expect(isAutomaticRecipe(recipe([]))).toBe(false);
+    // The signed catalog's policy forbids unattended apply.
+    expect(isAutomaticRecipe(recipe([{ kind: 'archive', artifact }], { automaticApply: false }))).toBe(false);
   });
 });

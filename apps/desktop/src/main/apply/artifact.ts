@@ -1,5 +1,5 @@
 import { dirname, join, resolve, sep } from 'node:path';
-import type { StepEntry } from '../../shared/types';
+import type { ArtifactRef, StepEntry } from '../../shared/types';
 import type { MachineFacts, PlanResult, PlannedChange } from './types';
 
 type ArtifactChange = Extract<PlannedChange, { kind: 'artifact' }>;
@@ -27,6 +27,10 @@ export interface ArtifactWriteDeps {
   // the final path was the bug it fixed). Injected — same reason appimage.ts injects it — so a
   // test can assert temp+rename without touching a real filesystem.
   rename: (from: string, to: string) => void;
+  /** When set (signed-catalog mode) this is the ONLY way bytes arrive: `fetch` is never called, the
+   *  artifact must carry its signed pin, and the bytes are checked against the signed sha256 (and
+   *  byteLength, capped) before they are returned. See apply/signed-download.ts. */
+  downloadVerified?: (artifact: ArtifactRef) => Promise<Buffer>;
 }
 
 /** The one placeholder `artifactDest` understands. `<downloads>/x.zip` means the OS Downloads
@@ -120,17 +124,22 @@ function assertHttps(url: string, context: string): void {
  *  the disposable `.tmp` file is ever at risk), same atomic rename to publish. Unlike an
  *  AppImage, an artifact dropped into a game's install dir is not expected to be independently
  *  executable, so this never chmods it. */
-export async function prepareArtifact(change: ArtifactChange, deps: Pick<ArtifactWriteDeps, 'fetch' | 'sha256'>): Promise<Buffer> {
-  const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
-  assertHttps(url, 'artifact download URL');
+export async function prepareArtifact(change: ArtifactChange, deps: Pick<ArtifactWriteDeps, 'fetch' | 'sha256' | 'downloadVerified'>): Promise<Buffer> {
+  let bytes: Buffer;
+  if (deps.downloadVerified) {
+    bytes = await deps.downloadVerified(change.artifact);
+  } else {
+    const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
+    assertHttps(url, 'artifact download URL');
 
-  const res = await deps.fetch(url);
-  if (!res.ok) {
-    throw new Error(`artifact download failed (${res.status})`);
+    const res = await deps.fetch(url);
+    if (!res.ok) {
+      throw new Error(`artifact download failed (${res.status})`);
+    }
+    assertHttps(res.url, 'artifact download URL (after redirect)');
+
+    bytes = Buffer.from(await res.arrayBuffer());
   }
-  assertHttps(res.url, 'artifact download URL (after redirect)');
-
-  const bytes = Buffer.from(await res.arrayBuffer());
   const digest = deps.sha256(bytes);
   if (digest.toLowerCase() !== change.artifact.sha256.toLowerCase()) {
     // Verified BEFORE writing: no write of any kind (temp or final) has happened yet, so a

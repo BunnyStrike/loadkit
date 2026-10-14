@@ -3,7 +3,9 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from '
 import { isAbsolute } from 'node:path';
 import { CatalogCacheV3, CacheFailureV3, CacheStorageFailureV3, CacheTransportFailureV3, parseCacheTrustV3, type CacheTrustV3 } from '@rig/catalog/cache-v3';
 import type { CatalogReadV3 } from '@rig/catalog/cache-v3';
-import type { CatalogView, GameCatalogStatus, GameEntry, GameLibraryEntry, ReadOnlyRecipe } from '../shared/types';
+import type { CatalogV2 } from '@rig/catalog/catalog-format-v2';
+import type { CatalogView, GameCatalogStatus, GameEntry, GameLibraryEntry } from '../shared/types';
+import { adaptCatalog } from './catalog-adapter';
 
 /** Deliberate main-process configuration only. Never follows a final-component symlink. */
 export function readCatalogConfig(path: string): CacheTrustV3 {
@@ -24,20 +26,8 @@ function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
 }
-function adapt(accepted: CatalogReadV3, status: GameCatalogStatus): GameEntry[] {
-  return accepted.catalog.games.map(game => ({
-    id: game.slug, name: game.name, summary: game.summary, steamAppId: game.steamAppId,
-    epicId: game.epicId, gogId: game.gogId, battleNetId: game.battleNetId, art: {}, recipes: [],
-    readOnlyCatalog: { ...status, gameId: game.id, recipes: game.recipes.map(recipe => ({
-      id: recipe.id, title: recipe.title, category: recipe.category, riskClass: recipe.riskClass,
-      problem: recipe.problem, introText: recipe.intro, prerequisitesText: recipe.prerequisites,
-      caveatsText: recipe.caveats, appliesTo: [...recipe.appliesTo], provenance: recipe.provenance.map(v => ({ ...v })),
-      verifiedOn: recipe.verifiedOn.map(v => ({ ...v })), automaticApply: false,
-      downloads: recipe.downloads.map(v => ({ ...v, artifact: { ...v.artifact } })),
-      steps: recipe.steps.map(step => step.kind === 'prefix-dependency'
-        ? { ...step, depComponents: step.depComponents.map(c => c.value) } : structuredClone(step)),
-    } satisfies ReadOnlyRecipe)) },
-  }));
+function adapt(accepted: CatalogReadV3): GameEntry[] {
+  return adaptCatalog(accepted.catalog as CatalogV2, accepted.manifest.approval.payload.catalogOrigin);
 }
 export function attachCatalogStatus(rows: GameLibraryEntry[], status?: GameCatalogStatus): GameLibraryEntry[] {
   return status ? rows.map(row => ({ ...row, catalogStatus: freeze(structuredClone(status)) })) : rows;
@@ -84,7 +74,7 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
     const key = createHash('sha256').update(JSON.stringify([
       view.status.source, view.status.version, view.status.issuedAt, view.status.expiresAt, view.status.policyFresh, view.status.freshnessReason,
       view.status.errorCode, view.status.refreshing,
-      view.games.map(g => [g.id, g.readOnlyCatalog]),
+      view.games.map(g => [g.id, g.recipes, g.readOnlyCatalog]),
     ], (key, value) => ['lastCheckedAt', 'nextRefreshAt'].includes(key) ? undefined : value)).digest('hex');
     if (key !== fingerprint && !disposed) { fingerprint = key; changed(); }
   }
@@ -108,11 +98,11 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
         const policy = accepted.manifest.policy.payload;
         const clock = now();
         const reason = clock < policy.issuedAt - 300000 ? 'clock-behind' : clock >= policy.expiresAt ? 'policy-expired' : accepted.freshnessReason;
-        const status: GameCatalogStatus = { ...baseStatus(), source: 'signed-cache', snapshotVerified: true,
+        const status: GameCatalogStatus = { ...baseStatus(), mode: 'verified', source: 'signed-cache', snapshotVerified: true,
           version: accepted.manifest.approval.payload.version, issuedAt: policy.issuedAt, expiresAt: policy.expiresAt,
           policyFresh: accepted.policyFresh && reason === 'fresh', freshnessReason: reason,
           error: networkError, errorCode: networkError ? 'network' : null };
-        return { games: adapt(accepted, status), status };
+        return { games: adapt(accepted), status };
       }
       const seed = await deps.readSeed(); signal.throwIfAborted();
       const status: GameCatalogStatus = { ...baseStatus(), source: 'bundled-seed', freshnessReason: 'first-use', error: networkError, errorCode: networkError ? 'network' : null };

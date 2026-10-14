@@ -10,6 +10,12 @@ files: ["out/**/*", "package.json"]
 extraResources:
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
   - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
+  # Production trust for the operator-signed game catalog (public keys + minima only). `to` MUST
+  # stay "catalog-trust.json": catalog-config.ts resolves it against process.resourcesPath, and a
+  # packaged build that cannot read it shows the catalog as unavailable (it never uses the unsigned
+  # legacy feed). Derived from docs/hosting/catalog-release-public-config.production.json by
+  # scripts/sync-catalog-trust.ts; catalog-config.test.ts keeps the two in sync.
+  - { from: "src/main/catalog-trust.production.json", to: "catalog-trust.json" }
   # Loadkit's own Steam library art. `to` MUST stay "steamart" - it is the prefix in
   # self-art.ts's relative urls, which resolve against process.resourcesPath when packaged.
   - { from: "src/renderer/steamart", to: "steamart" }

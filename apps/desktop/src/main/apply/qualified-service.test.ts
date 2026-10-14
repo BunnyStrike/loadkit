@@ -117,3 +117,26 @@ it('refuses canonical read-only games even if executable recipes and renderer qu
   expect(await service.status(request)).toMatchObject({ automatable: false, canRevert: true });
   expect(deps.plan).not.toHaveBeenCalled(); expect(deps.apply).not.toHaveBeenCalled(); expect(deps.fingerprint).not.toHaveBeenCalled();
 });
+
+it('a signed-catalog policy block refuses apply (and automatic apply) but never status or plan', async () => {
+  const { deps, apply } = setup();
+  const blocked = vi.fn(async () => 'The game catalog could not be verified as current, so nothing was applied.');
+  const service = createQualifiedRecipeService({ ...deps, applyBlocked: blocked });
+  expect(await service.apply(request)).toEqual({ ok: false, reason: expect.stringContaining('could not be verified as current') });
+  expect(await service.apply({ ...request, automatic: true })).toMatchObject({ ok: false });
+  expect(apply).not.toHaveBeenCalled();
+  expect((await service.status(request)).installState).toBe('not-installed');
+  expect((await service.plan(request)).refused).toEqual([]);
+  blocked.mockResolvedValue(null as never);
+  expect((await service.apply(request)).ok).toBe(true);
+  expect(apply).toHaveBeenCalledTimes(1);
+});
+
+it('a recipe marked automaticApply:false is never applied automatically, even if it looks automatic', async () => {
+  const { deps, apply } = setup();
+  const auto: RecipeEntry = { ...recipe, id: 'auto', automaticApply: false, steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+  const service = createQualifiedRecipeService({ ...deps, games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }] });
+  deps.plan.mockReturnValue({ planned: [{ kind: 'archive', stepIndex: 0, targetPath: '/games/a', artifact: auto.steps[0].artifact!, summary: '' }], refused: [], manual: [] } as never);
+  expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false });
+  expect(apply).not.toHaveBeenCalled();
+});

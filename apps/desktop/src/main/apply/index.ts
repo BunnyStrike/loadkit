@@ -4,7 +4,8 @@ import { dirname, resolve, sep } from 'node:path';
 import { configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
-import { hashSteps, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
+import { hashSteps, stepsHashMatches, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
+import type { ArtifactRef } from '../../shared/types';
 import type { AppliedOutput, FileBackup, JournalRecord, MachineFacts, PlannedChange, RecipeEntry } from './types';
 
 /** Deps `planRecipe` needs — just the config-edit planner's read surface. `planArtifact` takes
@@ -37,6 +38,8 @@ export interface ApplyDeps extends PlanRecipeDeps {
   deleteFile: (p: string) => void;
   writeFile: (p: string, s: string) => void;
   fetch: (url: string) => Promise<ArtifactFetchResponse>;
+  /** Signed-catalog mode: the only download path; `fetch` must not be reachable. */
+  downloadVerified?: (artifact: ArtifactRef) => Promise<Buffer>;
   sha256: (b: Buffer) => string;
   mkdirSync: (p: string, o: { recursive: boolean }) => void;
   rename: (from: string, to: string) => void;
@@ -200,6 +203,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
         // all-or-nothing guarantee across a step whose footprint is not known in advance.
         outputPaths.push(...await writeArchive(change, {
           fetch: deps.fetch,
+          downloadVerified: deps.downloadVerified,
           sha256: deps.sha256,
           writeFile: deps.writeFileBytes,
           readFileBytes: deps.readFileBytes,
@@ -210,6 +214,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
       } else {
         await writeArtifact(change, {
           fetch: deps.fetch,
+          downloadVerified: deps.downloadVerified,
           sha256: deps.sha256,
           writeFile: deps.writeFileBytes,
           mkdirSync: deps.mkdirSync,
@@ -341,7 +346,7 @@ export function archiveFootprints(record: JournalRecord): { change: Extract<Plan
 export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): Promise<RecipeApplyStatus> {
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
   if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
-  const updatedUpstream = !!record && record.stepsHash !== hashSteps(recipe.steps);
+  const updatedUpstream = !!record && !stepsHashMatches(record.stepsHash, recipe.steps);
   const { planned, manual, refused } = planRecipe(recipe, deps.facts, deps);
   const automatable = planned.length > 0 && manual.length === 0 && refused.length === 0;
   if (refused.length > 0 || planned.length === 0) {

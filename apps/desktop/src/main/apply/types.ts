@@ -1,4 +1,4 @@
-import type { RecipeEntry, StepEntry } from '../../shared/types';
+import type { ArtifactRef, RecipeEntry, StepEntry } from '../../shared/types';
 
 // Re-exported for convenience — every apply-engine module (planners, writers, core, IPC) needs
 // these wire types alongside the apply-engine's own. StepEntry/RecipeEntry themselves are NOT
@@ -24,7 +24,7 @@ export type PlannedChange =
       kind: 'artifact';
       stepIndex: number;
       targetPath: string;
-      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      artifact: ArtifactRef;
       summary: string;
     }
   | {
@@ -36,7 +36,7 @@ export type PlannedChange =
       kind: 'archive';
       stepIndex: number;
       targetPath: string;
-      artifact: { name: string; originUrl: string; sha256: string; hostedUrl?: string };
+      artifact: ArtifactRef;
       summary: string;
     };
 

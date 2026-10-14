@@ -1,5 +1,5 @@
 import { dirname, join, resolve, sep } from 'node:path';
-import type { StepEntry } from '../../shared/types';
+import type { ArtifactRef, StepEntry } from '../../shared/types';
 import type { FileBackup, MachineFacts, PlanResult, PlannedChange } from './types';
 import { readZip, ZipRefused, DEFAULT_ZIP_LIMITS, type ZipLimits } from './zip';
 import type { ArtifactFetchResponse } from './artifact';
@@ -26,9 +26,11 @@ export interface ArchiveWriteDeps {
   mkdirSync: (p: string, o: { recursive: boolean }) => void;
   rename: (from: string, to: string) => void;
   limits?: ZipLimits;
+  /** Signed-catalog mode: the only download path (see ArtifactWriteDeps.downloadVerified). */
+  downloadVerified?: (artifact: ArtifactRef) => Promise<Buffer>;
 }
 
-type ArchiveReadDeps = Pick<ArchiveWriteDeps, 'fetch' | 'sha256' | 'limits'>;
+type ArchiveReadDeps = Pick<ArchiveWriteDeps, 'fetch' | 'sha256' | 'limits' | 'downloadVerified'>;
 
 /** Same containment check as artifact.ts's resolveArtifactTarget and config-edit.ts's
  *  resolveInstallDirTarget: catalog data comes from an independently-deployed service and cannot
@@ -93,16 +95,21 @@ function assertHttps(url: string, context: string): void {
  *  Files that did NOT exist are reported as `{base64: null}` backups, which revert deletes — that
  *  is how the engine already represents "this file was created by the apply". */
 export async function verifiedArchiveFiles(change: ArchiveChange, deps: ArchiveReadDeps): Promise<{ path: string; data: Buffer }[]> {
-  const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
-  assertHttps(url, 'archive download URL');
+  let bytes: Buffer;
+  if (deps.downloadVerified) {
+    bytes = await deps.downloadVerified(change.artifact);
+  } else {
+    const url = change.artifact.hostedUrl ?? change.artifact.originUrl;
+    assertHttps(url, 'archive download URL');
 
-  const res = await deps.fetch(url);
-  if (!res.ok) throw new Error(`archive download failed (${res.status})`);
-  // Checked again after redirects: a same-origin https request can still 30x to an http mirror,
-  // and an attacker only needs to control one hop.
-  assertHttps(res.url, 'archive download URL (after redirect)');
+    const res = await deps.fetch(url);
+    if (!res.ok) throw new Error(`archive download failed (${res.status})`);
+    // Checked again after redirects: a same-origin https request can still 30x to an http mirror,
+    // and an attacker only needs to control one hop.
+    assertHttps(res.url, 'archive download URL (after redirect)');
 
-  const bytes = Buffer.from(await res.arrayBuffer());
+    bytes = Buffer.from(await res.arrayBuffer());
+  }
   if (deps.sha256(bytes).toLowerCase() !== change.artifact.sha256.toLowerCase()) {
     throw new Error('archive sha256 mismatch');
   }
