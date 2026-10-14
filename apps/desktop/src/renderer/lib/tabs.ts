@@ -11,15 +11,16 @@
 /** The routes that are top-bar tabs, in TopBar.tsx's rendering order. `minecraft` is present
  *  only when its feature flag is on (TopBar hides the button otherwise, so it must not be a
  *  bumper stop either). */
-export type TabName = 'library' | 'games' | 'guides' | 'minecraft' | 'settings' | 'account';
+export type TabName = 'library' | 'games' | 'apps' | 'guides' | 'minecraft' | 'settings' | 'account';
 
 /** Every route the app has, mapped to the tab it lives under — the same mapping TopBar uses for
  *  its `active` highlight. A nested screen (an app's Detail page, a recipe, a game's details, the
- *  pre-launch interstitial, the login form) counts as its parent tab, so RB from a Detail page
- *  goes to Games, not back to Library. */
+ *  pre-launch interstitial, the login form) counts as its parent tab, so RB from an app's Detail
+ *  page goes to Guides (the next tab after Apps), not back to Library. */
 const TAB_OF: Record<string, TabName> = {
   library: 'library',
-  detail: 'library',
+  apps: 'apps',
+  detail: 'apps',
   games: 'games',
   recipe: 'games',
   'game-details': 'games',
@@ -40,10 +41,12 @@ export function tabForRoute(routeName: string): TabName | null {
   return TAB_OF[routeName] ?? null;
 }
 
+/** The bumper stops: content tabs only. Settings and Account are icon buttons in the top bar
+ *  (Settings also on Start), not stops, so a couch player cycles what they came for. */
 export function tabOrder(opts: { minecraftEnabled: boolean }): TabName[] {
   return opts.minecraftEnabled
-    ? ['library', 'games', 'guides', 'minecraft', 'settings', 'account']
-    : ['library', 'games', 'guides', 'settings', 'account'];
+    ? ['library', 'games', 'apps', 'guides', 'minecraft']
+    : ['library', 'games', 'apps', 'guides'];
 }
 
 /**
