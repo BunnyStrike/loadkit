@@ -24,7 +24,8 @@ import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
-import { launchFailureHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
+import { LaunchSettings } from './LaunchSettings';
+import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -108,7 +109,9 @@ function RecipeRow({
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
           {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
           {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
+          {applied?.installState === 'finishing' ? <Badge>Finishing a fix you applied</Badge> : null}
           {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
+          {applied?.installState === 'waiting-first-launch' ? <Badge>Waiting for first launch</Badge> : null}
           {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
@@ -262,8 +265,17 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
   // The same one line the Games tile shows under a launch: "Couldn't launch", or that an
   // automatic fix could not be applied and the game launched anyway.
-  const { hint: launchHint, run: runLaunch } = useLaunchHint();
-  const launch = useCallback(() => runLaunch(() => onLaunch?.(entry)), [runLaunch, onLaunch, entry]);
+  const { hint: launchHint, run: runLaunch, announce } = useLaunchHint();
+  const launch = useCallback(() => {
+    runLaunch(() => onLaunch?.(entry));
+    // A Proton build switch is waiting for this Play (it may download for a while): say so while the launch prepares.
+    const { store, appId, installDir } = entry.installed;
+    if (store !== 'gog' && store !== 'epic') return;
+    void Promise.resolve(window.loadkit?.launchProfile?.view(store, appId, installDir)).then((view) => {
+      const next = view?.pendingRunner ? view.runners.find((r) => r.id === view.pendingRunner) : undefined;
+      if (next) announce(switchingHint(next.label, next.downloadBytes));
+    }).catch(() => {});
+  }, [runLaunch, announce, onLaunch, entry]);
   const { ref: backRef, focused: backFocused } = useFocusable({
     focusKey: 'game-details::back',
     onEnterPress: onBack,
@@ -384,6 +396,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           <>
             <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
             {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
+            {(installed.store === 'gog' || installed.store === 'epic') && <LaunchSettings key={ctx.gameKey} store={installed.store} gameId={installed.appId} installDir={installed.installDir} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
             <Section title="Mods" recipes={mods} ctx={ctx}

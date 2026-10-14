@@ -12,6 +12,8 @@ import { migrateSaves } from '../epic/save-migration';
 import { createRunnerService, type RunnerService } from '../runtime/service';
 import { createManagedEpicInstallService } from './epic-service';
 import { openInstallJournal } from './journal';
+import { commitRunnerSwitch } from './runner-switch';
+import { GE_PROTON_RUNNER_RELEASE } from '../runtime/registry';
 
 vi.mock('../epic/save-migration', async original => {
   const real = await original<typeof import('../epic/save-migration')>();
@@ -245,6 +247,23 @@ it('update replans the build and downloads with --update-only', async () => {
   const marker = JSON.parse(await readFile(join(f.root, 'Alan Wake 2', '.loadkit-install.json'), 'utf8'));
   expect(marker.identity.buildId).toBe('1.2.11');
   expect(f.service.readyJob(APP, 'owner')?.identity.buildId).toBe('1.2.11');
+});
+
+it('a job switched to another Proton build still passes the plan check and updates in place', async () => {
+  const f = await fixture();
+  const ready = await f.service.start(APP);
+  const job = f.journal.list()[0];
+  const selection = { ...f.runner.selectionFor(job.id, GE_PROTON_RUNNER_RELEASE), generation: 2, prefixId: job.selection!.prefixId };
+  await commitRunnerSwitch(job, { selection, launch: job.launch!, preparedOrder: 1109, restorePrefix: async () => {} }, { journal: f.journal });
+  const switched = f.journal.list()[0];
+  expect(switched.identity.runtimeProfile).toBe(GE_PROTON_RUNNER_RELEASE.releaseId);
+  f.setBuild('1.2.11');
+  const updated = await f.service.update(ready.id);
+  expect(updated.state).toBe('ready');
+  expect(f.journal.list()[0]).toMatchObject({ identity: { buildId: '1.2.11', runtimeProfile: GE_PROTON_RUNNER_RELEASE.releaseId }, selection: { releaseId: GE_PROTON_RUNNER_RELEASE.releaseId, generation: 2 } });
+  const marker = JSON.parse(await readFile(join(f.root, 'Alan Wake 2', '.loadkit-install.json'), 'utf8'));
+  expect(marker.identity.runtimeProfile).toBe(GE_PROTON_RUNNER_RELEASE.releaseId);
+  expect(f.service.readyJob(APP, 'owner')?.id).toBe(ready.id);
 });
 
 /** Resolves on the next change notification matching `match`; no timers involved. */

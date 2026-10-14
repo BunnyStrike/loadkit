@@ -2,7 +2,9 @@ import type { InstallJob } from './journal';
 import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn } from '../runtime/process';
 import type { LegendaryBackend, LegendaryLease } from '../epic/legendary';
-import type { ManagedLaunchResult } from './launch';
+import { launchNoticeOf, profileSafely, recordRunSafely, type ManagedLaunchResult } from './launch';
+import { LaunchBlockedError } from '../launch-profile/launch-blocked';
+import type { EffectiveProfile } from '../../shared/launch-profile';
 import { GogError } from '../gog/provider';
 
 type Lease = LegendaryLease & { release(): void };
@@ -33,6 +35,14 @@ export interface EpicLaunchDependencies {
   cloud: EpicCloudSaveState;
   signal?: AbortSignal;
   beforeSpawn?: BeforeSpawn;
+  /** The effective launch profile for this install, if any. A lookup failure launches without one. */
+  profile?(job: InstallJob, signal?: AbortSignal): Promise<EffectiveProfile | undefined>;
+  /** Called after a successful spawn. Failures are swallowed. */
+  recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
+  /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
+  refresh?(job: InstallJob): InstallJob | undefined;
+  /** A fixed sentence about what launch-time preparation did, handed out once after `profile` ran; rides on the result. */
+  launchNotice?(job: InstallJob): string | undefined;
   /** Event and code only: never argv, params, paths or error messages. */
   diagnostic?(event: { event: string; code: string }): void;
 }
@@ -51,7 +61,16 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   const app = job.identity.gameId;
   let exited: Promise<void>;
   let launchedOnline = false;
+  let live = job;
+  let profile: EffectiveProfile | undefined;
   try {
+    // Deliberately before the content and cloud checks (not just before the lease): an exchange code is short-lived, so a slow
+    // runner switch must finish before one is fetched. A switch touches only the runner and prefix; the game's files are
+    // untouched, so the content check below is still valid afterwards.
+    // Resolve the profile first: reconciling the runner can download a Proton build and prepare the prefix (minutes), which must
+    // not happen while the single Epic lease is held or after the one-time exchange code has been fetched.
+    profile = await profileSafely(job, d, () => emit('profile-unavailable'), signal);
+    live = d.refresh?.(job) ?? job;
     // Heroic-updated or changed content must not launch (and background checks must not hold the lease).
     await d.quiesce();
     const content = await d.checkContent(job);
@@ -72,7 +91,7 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       }
       const params = await d.backend.launchParams(app, !online, { lease, signal });
       const extraArgs = [...params.game_parameters, ...params.user_parameters, ...params.egl_parameters];
-      ({ exited } = await d.runner.launch(job, signal, d.beforeSpawn, extraArgs));
+      ({ exited } = profile ? await d.runner.launch(live, signal, d.beforeSpawn, extraArgs, profile) : await d.runner.launch(live, signal, d.beforeSpawn, extraArgs));
     } finally {
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).
       try { lease.release(); } catch { emit('lease-release-failed'); }
@@ -80,10 +99,13 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   } catch (error) {
     // Another install, adoption or verification holds the single Epic lease: say so instead of a generic failure.
     if (error instanceof GogError && error.code === 'busy') { emit('busy'); return { ok: false, reason: 'busy' }; }
+    // The Proton build the player chose could not be put in place: say why instead of a generic failure.
+    if (error instanceof LaunchBlockedError) { emit('runner-switch-blocked'); return { ok: false, reason: 'open-failed', notice: error.message }; }
     return { ok: false, reason: 'open-failed' };
   }
+  await recordRunSafely(live, d, () => emit('record-run-failed'));
   void afterExit(job, exited, d, emit, launchedOnline);
-  return { ok: true };
+  return { ok: true, ...launchNoticeOf(live, d) };
 }
 
 /** `upload` only sends a newer local save; these outcomes mean device and cloud now agree. */

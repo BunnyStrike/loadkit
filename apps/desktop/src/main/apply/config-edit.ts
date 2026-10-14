@@ -1,6 +1,7 @@
-import { join, resolve, sep } from 'node:path';
+import { lstatSync, realpathSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { StepEntry } from '../../shared/types';
-import { AUTOMATABLE_CONFIG_ROOT } from '../../shared/recipe-automation';
+import { AUTOMATABLE_CONFIG_ROOTS } from '../../shared/recipe-automation';
 import type { MachineFacts, PlanResult, PlannedChange } from './types';
 
 export interface ConfigEditPlanDeps {
@@ -14,12 +15,11 @@ export interface ConfigEditWriteDeps {
 
 type ConfigEditChange = Extract<PlannedChange, { kind: 'config-edit' }>;
 
-// v1 only knows how to resolve a config file relative to the install dir. Every other root
-// (Proton compatdata prefix, Steam userdata, XDG config) needs machine facts this planner
-// doesn't have — guessing a path would risk writing the wrong file, so those render as manual
-// (see StepEntry.configPathRoot's comment in shared/types.ts for why install-dir alone isn't
-// enough in general; this planner just declines the ones it can't safely resolve).
-const SUPPORTED_ROOT = AUTOMATABLE_CONFIG_ROOT;
+// A config file is resolved against the install dir, or against the Wine prefix's user directory
+// when the caller knows one (managed installs only). Every other root (Steam userdata, XDG config)
+// needs machine facts this planner doesn't have — guessing a path would risk writing the wrong
+// file, so those render as manual (see StepEntry.configPathRoot's comment in shared/types.ts).
+const WAITING_REASON = 'Launch the game once so it creates its settings.';
 
 /** Resolve `configFile` under `installDir` and guard against it escaping that directory —
  *  mirrors installer/appimage.ts's appImagePath containment check (resolve + startsWith(base+sep)).
@@ -30,6 +30,64 @@ function resolveInstallDirTarget(installDir: string, configFile: string): string
   const full = resolve(join(base, configFile));
   if (full !== base + sep + configFile && !full.startsWith(base + sep)) return null;
   return full;
+}
+
+class UnreadablePathError extends Error {}
+const ESCAPED_MESSAGE = "A recipe file moved outside the game's Wine prefix, so nothing was written.";
+
+/** Throws unless `path` still resolves inside `root` (a canonical directory): the parent directory,
+ *  and the file itself when it exists, are re-resolved NOW. Called immediately before every write
+ *  and restore of a prefix file, because the running game can swap a directory for a symlink. */
+export function assertContained(path: string, root: string): void {
+  let inside = false;
+  try {
+    const parent = canonicalDeepest(dirname(path));
+    inside = parent !== null && (parent === root || parent.startsWith(root + sep));
+    // lstat, not exists: exists follows symlinks, so a dangling link out of the prefix would read
+    // as "not there" and the write would create the file outside. No prefix file is a symlink.
+    let leaf: ReturnType<typeof lstatSync> | null = null;
+    try { leaf = lstatSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    if (inside && leaf) inside = !leaf.isSymbolicLink() && realpathSync(path).startsWith(root + sep);
+  } catch { inside = false; }
+  if (!inside) throw new Error(ESCAPED_MESSAGE);
+}
+
+/** `path` with its deepest EXISTING ancestor resolved through the filesystem (symlinks followed)
+ *  and the not-yet-existing remainder appended. Null when nothing on the path can be resolved. */
+function canonicalDeepest(path: string): string | null {
+  let existing = resolve(path);
+  const rest: string[] = [];
+  for (;;) {
+    try { return join(realpathSync(existing), ...rest); }
+    catch (err) {
+      // Only "not there" walks up. Anything else (permission, symlink loop) is not an answer about
+      // containment either way, and is reported as unreadable rather than as an escape.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw new UnreadablePathError(path);
+      const parent = dirname(existing);
+      if (parent === existing) return null;
+      rest.unshift(relative(parent, existing));
+      existing = parent;
+    }
+  }
+}
+
+/** Resolve `configFile` under the prefix user dir. The lexical check rejects `..`; the canonical
+ *  check rejects a symlinked directory (or file) that leads out, by comparing the real path of the
+ *  deepest existing ancestor with the real prefix user dir. Returns the canonical path, so what is
+ *  later written is exactly what was verified. */
+function resolvePrefixTarget(prefixUserDir: string, configFile: string): { path: string; root: string } | { waiting: true } | null {
+  const lexical = resolveInstallDirTarget(prefixUserDir, configFile);
+  if (lexical === null) return null;
+  const root = canonicalDeepest(prefixUserDir);
+  // A prefix whose user dir is not there yet has not been created by a run: nothing to edit.
+  if (root === null || !pathExists(root)) return { waiting: true };
+  const full = canonicalDeepest(lexical);
+  if (full === null || !full.startsWith(root + sep)) return null;
+  return { path: full, root };
+}
+
+function pathExists(p: string): boolean {
+  try { realpathSync(p); return true; } catch { return false; }
 }
 
 /** A line that sets `key`, as both the writer and the presence check read it. */
@@ -102,15 +160,36 @@ export function planConfigEdit(
   if (!configFile || !configKey || configValue === undefined || !configFormat) {
     return { status: 'manual', reason: 'config-edit step is missing configFile/configKey/configValue/configFormat' };
   }
-  if (configPathRoot !== SUPPORTED_ROOT) {
+  if (!configPathRoot || !AUTOMATABLE_CONFIG_ROOTS.includes(configPathRoot)) {
     return {
       status: 'manual',
-      reason: `configPathRoot "${configPathRoot ?? '(none)'}" is not supported in v1 (only "${SUPPORTED_ROOT}")`,
+      reason: `configPathRoot "${configPathRoot ?? '(none)'}" is not supported (only ${AUTOMATABLE_CONFIG_ROOTS.map((r) => `"${r}"`).join(', ')})`,
     };
   }
-  const targetPath = resolveInstallDirTarget(facts.installDir, configFile);
-  if (targetPath === null) {
-    return { status: 'refused', reason: `configFile "${configFile}" escapes the install directory` };
+  let targetPath: string;
+  let containmentRoot: string | undefined;
+  if (configPathRoot === 'prefix-userprofile') {
+    if (!facts.prefixUserDir) {
+      return { status: 'manual', reason: 'configPathRoot "prefix-userprofile" needs a Loadkit-managed Wine prefix' };
+    }
+    let target: ReturnType<typeof resolvePrefixTarget>;
+    try { target = resolvePrefixTarget(facts.prefixUserDir, configFile); }
+    catch (err) {
+      if (!(err instanceof UnreadablePathError)) throw err;
+      return { status: 'refused', reason: `configFile "${configFile}" can't be read (check the Wine prefix's permissions)` };
+    }
+    if (target === null) {
+      return { status: 'refused', reason: `configFile "${configFile}" escapes the game's Wine prefix` };
+    }
+    if ('waiting' in target || !deps.exists(target.path)) return { status: 'waiting', reason: WAITING_REASON };
+    targetPath = target.path;
+    containmentRoot = target.root;
+  } else {
+    const resolved = resolveInstallDirTarget(facts.installDir, configFile);
+    if (resolved === null) {
+      return { status: 'refused', reason: `configFile "${configFile}" escapes the install directory` };
+    }
+    targetPath = resolved;
   }
 
   const before = deps.exists(targetPath) ? deps.readFile(targetPath) : null;
@@ -156,6 +235,7 @@ export function planConfigEdit(
     before,
     after,
     summary: `Set ${configKey}=${configValue} in ${configFile}`,
+    ...(containmentRoot ? { containmentRoot } : {}),
   };
   return { status: 'planned', change };
 }
@@ -192,5 +272,6 @@ export function configEditPresent(step: StepEntry, content: string | null): bool
 }
 
 export function writeConfigEdit(change: ConfigEditChange, deps: ConfigEditWriteDeps): void {
+  if (change.containmentRoot) assertContained(change.targetPath, change.containmentRoot);
   deps.writeFile(change.targetPath, change.after);
 }

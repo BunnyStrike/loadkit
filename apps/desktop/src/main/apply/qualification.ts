@@ -16,9 +16,12 @@ export async function qualifyRecipe(recipe: Recipe, facts: QualificationFacts,
     p.os === facts.os && p.arch === facts.arch && p.launcher === facts.launcher);
   if (!profiles.length) return fail('No tested recipe profile matches this store, platform and launcher.');
   if (recipe.steps.some(s => (s.target?.startsWith('steam-') && facts.launcher !== 'steam') ||
-    (s.target?.startsWith('heroic-') && facts.launcher !== 'heroic')))
+    (s.target?.startsWith('heroic-') && facts.launcher !== 'heroic') ||
+    (s.target?.startsWith('loadkit-') && facts.launcher !== 'loadkit')))
     return fail('The recipe settings target a different launcher.');
   const independent = recipe.steps.every(s => {
+    // Launch settings configure Loadkit itself, not any particular runner build.
+    if (s.target?.startsWith('loadkit-')) return true;
     if (s.target) return false;
     if (s.kind === 'config-edit') return s.configPathRoot === 'install-dir';
     if (s.kind === 'artifact') return !!s.artifactDest && !s.artifactDest.startsWith('<downloads>/');

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRunnerService } from './service';
+import { createProcessService } from './process';
 import { NATIVE_RUNNER_RELEASE, RunnerRegistry, UMU_RUNNER_RELEASE } from './registry';
 import { manifestDigest } from './manifest';
 import type { InstallJob } from '../game-install/journal';
@@ -79,4 +80,40 @@ it('launch appends transient args to the planned argv without changing job.launc
   expect(argv[argv.length - 1]).toBe('-AUTH_PASSWORD=X');
   expect(JSON.stringify(f.job.launch)).toBe(before);
   child.emit('exit', 0); await exited;
+});
+
+it('launch applies the profile, keeps required env, and puts only the hash in the spawn diagnostic', async () => {
+  const f = await fixture();
+  const { EventEmitter } = await import('node:events');
+  const { profileHash } = await import('../launch-profile/profile-hash');
+  const diagnostics: unknown[] = [];
+  const service = createRunnerService({ root: f.runtimeRoot, host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43', env: { PATH: '/usr/bin' },
+    spawn: f.spawn, fetch: f.fetch, processService: createProcessService({ spawn: f.spawn, diagnostic: e => diagnostics.push(e) }) });
+  const child = Object.assign(new EventEmitter(), { pid: 4243 });
+  f.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+  const src = { kind: 'user' as const };
+  const profile = { runner: null, env: { SECRET_MARKER_ENV: { value: 'secret-value', source: src } },
+    addArgs: [{ value: '-secret-arg', source: src }], removeArgs: [], toggles: {}, ignored: [] };
+  const { exited } = await service.launch(f.job, undefined, undefined, [], profile);
+  const [, argv, options] = f.spawn.mock.calls[0] as [string, string[], { env: Record<string, string> }];
+  expect(argv).toContain('-secret-arg');
+  expect(options.env.SECRET_MARKER_ENV).toBe('secret-value');
+  const spawned = diagnostics.find(e => (e as { event: string }).event === 'spawn');
+  expect(spawned).toEqual({ event: 'spawn', code: 'started', profileHash: profileHash(profile) });
+  expect(JSON.stringify(diagnostics)).not.toMatch(/secret/);
+  child.emit('exit', 0); await exited;
+});
+
+it('forwards the diagnostic sink to the process service it creates', async () => {
+  const f = await fixture();
+  const { EventEmitter } = await import('node:events');
+  const diagnostics: unknown[] = [];
+  const service = createRunnerService({ root: f.runtimeRoot, host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43', env: { PATH: '/usr/bin' },
+    spawn: f.spawn, fetch: f.fetch, diagnostic: e => diagnostics.push(e) });
+  const child = Object.assign(new EventEmitter(), { pid: 4244 });
+  f.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+  const { exited } = await service.launch(f.job);
+  child.emit('exit', 0); await exited;
+  expect(diagnostics).toContainEqual({ event: 'spawn', code: 'started' });
+  expect(diagnostics).toContainEqual({ event: 'exit', code: 'finished', exitCode: 0 });
 });

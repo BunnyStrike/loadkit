@@ -17,7 +17,7 @@ function deps(online = true) {
     launchParams: vi.fn(async () => { order.push('params'); return { game_parameters: ['-dx12'], user_parameters: [], egl_parameters: ['-AUTH_PASSWORD=SECRET', '-EpicPortal'],
       game_executable: 'AlanWake2.exe', game_directory: '/g', launch_command: ['wine'], working_directory: '/g', environment: {}, pre_launch_command: '', pre_launch_wait: false }; }),
   };
-  const runner = { launch: vi.fn(async (_j: unknown, _s: unknown, _b: unknown, extra: string[]) => { order.push(`spawn:${extra.join(' ')}`); return { exited }; }) };
+  const runner = { launch: vi.fn(async (_j: unknown, _s: unknown, _b: unknown, extra: string[], _profile?: unknown) => { order.push(`spawn:${extra.join(' ')}`); return { exited }; }) };
   const release = vi.fn(() => { order.push('release'); });
   const diagnostics: unknown[] = [];
   const quiesce = vi.fn(async () => { order.push('quiesce'); });
@@ -51,6 +51,68 @@ describe('launchManagedEpicGame', () => {
     expect(JSON.stringify(job)).toBe(before);
     expect(JSON.stringify(t.diagnostics)).not.toContain('AUTH_PASSWORD');
     expect(t.quiesce.mock.calls.length).toBe(2);
+  });
+  it('passes the profile to the runner and records the run after the spawn', async () => {
+    const t = deps();
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const recordRun = vi.fn(async () => { t.order.push('record'); });
+    const withSelection = { ...(job as object), selection: { releaseId: 'r1' } } as never;
+    const result = launchManagedEpicGame(withSelection, { ...t.d, profile: async () => profile, recordRun } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![4]).toBe(profile);
+    expect(recordRun).toHaveBeenCalledWith(withSelection, { runner: 'r1', order: 0 });
+    expect(t.order.indexOf('record')).toBeGreaterThan(t.order.findIndex(x => x.startsWith('spawn:')));
+  });
+  it('still launches when the profile lookup or recordRun fails, reporting only codes', async () => {
+    const t = deps();
+    const withSelection = { ...(job as object), selection: { releaseId: 'r1' } } as never;
+    const result = launchManagedEpicGame(withSelection, { ...t.d, profile: async () => { throw new Error('PROFILE-SECRET'); },
+      recordRun: async () => { throw new Error('RECORD-SECRET'); } } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![4]).toBeUndefined();
+    expect(JSON.stringify(t.diagnostics)).not.toContain('SECRET');
+  });
+  it('launches and records the journal copy of the job after the profile may have switched the runner', async () => {
+    const t = deps();
+    const stale = { ...(job as object), selection: { releaseId: 'old' } } as never;
+    const fresh = { ...(job as object), selection: { releaseId: 'new' } } as never;
+    const recordRun = vi.fn(async () => {});
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const result = launchManagedEpicGame(stale, { ...t.d, profile: async () => profile, refresh: () => fresh, recordRun } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![0]).toBe(fresh);
+    expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
+  });
+  it('a launch blocked by a failed Proton build switch stops before the lease and exchange code, and carries the reason', async () => {
+    const t = deps();
+    const { LaunchBlockedError } = await import('../launch-profile/launch-blocked');
+    const result = await launchManagedEpicGame(job, { ...t.d, profile: async () => { throw new LaunchBlockedError("Couldn't prepare X. Check your connection and try again, or pick another Proton build in Launch settings."); } } as never);
+    expect(result).toEqual({ ok: false, reason: 'open-failed', notice: "Couldn't prepare X. Check your connection and try again, or pick another Proton build in Launch settings." });
+    expect(t.runner.launch).not.toHaveBeenCalled();
+    expect(t.order).not.toContain('lease');
+    expect(t.order).not.toContain('params');
+  });
+  it('hands the launch preparation notice to the result of a launch that went ahead', async () => {
+    const t = deps();
+    const result = launchManagedEpicGame(job, { ...t.d, launchNotice: () => 'Heads up.' } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true, notice: 'Heads up.' });
+  });
+  it('resolves the profile (and any runner switch) before the lease and the exchange code, and passes the launch signal', async () => {
+    const t = deps();
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const controller = new AbortController();
+    const resolve = vi.fn(async (_j: unknown, _s?: unknown) => { t.order.push('profile'); return profile; });
+    const result = launchManagedEpicGame(job, { ...t.d, signal: controller.signal, profile: resolve } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.order.indexOf('profile')).toBeLessThan(t.order.indexOf('lease'));
+    expect(t.order.indexOf('profile')).toBeLessThan(t.order.indexOf('params'));
+    expect(resolve.mock.calls[0]![1]).toBe(controller.signal);
+    expect(t.runner.launch.mock.calls[0]![4]).toBe(profile);
   });
   it('launches offline without syncing', async () => {
     const t = deps(false);

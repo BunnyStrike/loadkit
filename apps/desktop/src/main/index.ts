@@ -8,7 +8,7 @@ import { scanBattleNet, battleNetLauncher, openBattleNet, type BattleNetDeps } f
 import { createGameMetadata } from './game-metadata';
 import { registerGameStorageIpc } from './game-storage/ipc';
 import { inspectGameFolder } from './game-storage';
-import { openInstallJournal } from './game-install/journal';
+import { openInstallJournal, type InstallJob, type InstallJournal } from './game-install/journal';
 import { createManagedGogInstallService, createUnavailableManagedGogInstallService,
   type ManagedGogInstallService } from './game-install/service';
 import { registerManagedGameInstallIpc } from './game-install/ipc';
@@ -18,6 +18,13 @@ import { gogBackendArtifact } from './gog/backend-artifact';
 import { createGogDownloader } from './gog/downloader';
 import { verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './gog/verify-install';
 import { createRunnerService } from './runtime/service';
+import { builtInRunnerRegistry } from './runtime/registry';
+import { runnerMetadata } from './runtime/runner-metadata';
+import { pickInstallJob } from './launch-profile/find-job';
+import { reconcileInstallationRunner, switchInstallationRunner } from './game-install/runner-switch';
+import { createLaunchProfileStore } from './launch-profile/store';
+import { createLaunchProfileService } from './launch-profile/service';
+import { registerLaunchProfileIpc } from './launch-profile/ipc';
 import type { RunnerPlatform } from './runtime/manifest';
 import { runnerHost } from './game-install/route';
 import { migrateLegacyInstallJobs } from './runtime/migration';
@@ -1235,10 +1242,17 @@ else {
           body: response.body as unknown as AsyncIterable<Uint8Array> | null, url: response.url };
       },
       spawn: (command, args, options) => spawn(command, args, options),
+      // {event, code, exitCode?, profileHash?} only: never argv, env or paths. `diagnostics` is created later in this
+      // function; the process service swallows a throw from here, so an early event is lost rather than fatal.
+      diagnostic: ({ event, code, exitCode, profileHash }) => diagnostics.log.info('runtime.process',
+        { event, code, ...(exitCode !== undefined ? { exitCode } : {}), ...(profileHash ? { profileHash } : {}) }),
     });
     let managedGog: ManagedGogInstallService;
+    let gogJobJournal: InstallJournal | undefined;
+    let epicJobJournal: InstallJournal | undefined;
     try {
       const installJournal = await openInstallJournal(join(installStateRoot, 'jobs.json'));
+      gogJobJournal = installJournal;
       await migrateLegacyInstallJobs(installJournal, { verifyReady: runner.verifyLegacy });
       managedGog = createManagedGogInstallService({
         runner, platform: process.platform, arch: process.arch, locale: app.getLocale(), journal: installJournal, local: gogLocal,
@@ -1290,9 +1304,10 @@ else {
     })().catch(error => { epicBackendPromise = undefined; throw error; });
     let managedEpic: ManagedEpicInstallService;
     try {
+      epicJobJournal = await openInstallJournal(join(installStateRoot, 'epic-jobs.json'), { store: 'epic' });
       managedEpic = createManagedEpicInstallService({
         runner, platform: process.platform, arch: process.arch, locale: app.getLocale(),
-        journal: await openInstallJournal(join(installStateRoot, 'epic-jobs.json'), { store: 'epic' }), local: epicLocal,
+        journal: epicJobJournal, local: epicLocal,
         getSession: auth.getSession, resolveOwner: () => epicLocal.resolveOwner(), getStorage: gameStorage.get,
         inspectStorage: (path, expected) => inspectGameFolder(path, expected),
         backend: epicBackend, heroic: epicHeroicDeps, processes: { listProcesses: listProcfsProcesses },
@@ -1312,6 +1327,33 @@ else {
       // Invoked by later recipe requests after applyJournalDeps has been initialized.
       hasUnscopedRecipeHistory: gameKey => readJournal(applyJournalDeps()).some(record => record.gameKey === gameKey),
     });
+    // Per-game launch profiles (managed GOG and Epic installations only). The store is keyed by the installation job id.
+    const launchProfileStore = createLaunchProfileStore(join(app.getPath('userData'), 'loadkit', 'launch-profiles.json'));
+    const journalOf = (job: InstallJob) => job.identity.store === 'epic' ? epicJobJournal : gogJobJournal;
+    const currentJob = (job: InstallJob) => journalOf(job)?.list().find(value => value.id === job.id);
+    const launchProfiles = createLaunchProfileService({
+      store: launchProfileStore, registry: builtInRunnerRegistry,
+      findJob: async (kind, gameId, installDir) => {
+        const owner = kind === 'gog' ? (await auth.getSession().catch(() => null))?.userId
+          : await managedEpicOwner({ getSession: () => auth.getSession(), resolveOwner: () => epicLocal.resolveOwner() });
+        if (!owner) return undefined;
+        return pickInstallJob((kind === 'gog' ? gogJobJournal : epicJobJournal)?.list() ?? [], { store: kind, owner, gameId, installDir });
+      },
+      refresh: currentJob,
+      isLaunched: id => runner.processes.isLaunched(id),
+      // The only way to switch a Proton build: it holds the installation lease and heals an interrupted earlier switch.
+      switchRunner: (job, releaseId, options, signal) => {
+        const journal = journalOf(job);
+        if (!journal) return Promise.reject(new Error('Install history is unavailable.'));
+        return switchInstallationRunner({ runner, journal, jobId: job.id, releaseId, options, signal });
+      },
+      // Every launch of a managed umu install heals an interrupted earlier switch first, even when no switch is wanted.
+      reconcile: async job => {
+        const journal = journalOf(job);
+        if (journal) await reconcileInstallationRunner({ runner, journal, jobId: job.id });
+      },
+    });
+    registerLaunchProfileIpc(ipcMain, launchProfiles, sender => loadkitWindows.has(sender.id));
     registerManagedGameInstallIpc(ipcMain, managedGog, sender => loadkitWindows.has(sender.id));
     registerManagedEpicInstallIpc(ipcMain, managedEpic, sender => loadkitWindows.has(sender.id), async () => (await auth.getSession())?.userId);
     registerGogIpc(ipcMain, gogAccount, sender => loadkitWindows.has(sender.id));
@@ -1453,8 +1495,9 @@ else {
       gameKey,
       now: () => new Date().toISOString(),
     });
-    const applyRevertDeps = (gameKey: string): RevertDeps => ({
+    const applyRevertDeps = (gameKey: string, installationId?: string): RevertDeps => ({
       gameKey,
+      ...(installationId ? { profiles: launchProfileStore, installationId } : {}),
       writeFileBytes: (p, b) => writeFileSync(p, b),
       deleteFile: (p) => rmSync(p, { force: true }),
       // `rmdir` WITHOUT recursive: it fails on a non-empty directory, which is exactly the
@@ -1466,12 +1509,32 @@ else {
     // `downloadsDir` is resolved HERE, never taken from the renderer: it's where a
     // `<downloads>/…` artifactDest lands, and the renderer shouldn't get to pick that.
     const machineFacts = (installDir: string) => ({ installDir, downloadsDir: app.getPath('downloads') });
+    // The ready managed job behind a scanned install. `install` already came from the signed-in owner's list; Steam, Heroic
+    // and every other install have no job, so they get no launch-profile support and no prefix facts.
+    const managedJobOf = (install: { store: string; appId: string; installDir: string }) =>
+      (install.store === 'gog' ? gogJobJournal : install.store === 'epic' ? epicJobJournal : undefined)?.list().find(job =>
+        job.state === 'ready' && !job.recovery && !!job.launch && job.identity.store === install.store
+        && job.identity.gameId === install.appId && job.identity.installDir === install.installDir);
+    const profileSupport = { knownRunner: (releaseId: string) => !!builtInRunnerRegistry.byReleaseId(releaseId) && !!runnerMetadata(releaseId) };
+    /** With a journal key (apply, status) the key must have been scoped to this very installation. */
+    const managedProfileDeps = (install: { store: string; appId: string; installDir: string }, journalKey?: string) => {
+      const job = managedJobOf(install);
+      if (!job || (journalKey !== undefined && installationOfKey(journalKey) !== job.id)) return {};
+      return { profileSupport, profiles: launchProfileStore, installationId: job.id };
+    };
+    const installFacts = (install: { store: string; appId: string; installDir: string }) => {
+      const launch = managedJobOf(install)?.launch;
+      return { ...machineFacts(install.installDir),
+        ...(launch?.kind === 'umu' ? { prefixUserDir: join(launch.prefixPath, 'drive_c', 'users', 'steamuser') } : {}) };
+    };
+    /** The installation id a managed journal key was scoped to (`<gameKey>:installation:<job id>`). */
+    const installationOfKey = (journalKey: string) => /:installation:([0-9a-f-]{36})$/i.exec(journalKey)?.[1];
     // Only apply downloads (status never does — see recipeApplyStatus), each one bounded by
     // RECIPE_DOWNLOAD_TIMEOUT_MS so Play can never hang on a stalled CDN.
     const recipeFetch = createRecipeFetch((url, init) => fetch(url, init));
     const manifestCacheDeps = () => ({ userDataDir: app.getPath('userData'), fs: { existsSync, readFileSync, writeFileSync, mkdirSync } });
-    const applyStatusDeps = (gameKey: string, installDir: string): StatusDeps => ({
-      ...applyPlanDeps(), gameKey, journal: applyJournalDeps(), facts: machineFacts(installDir),
+    const applyStatusDeps = (gameKey: string, install: { store: string; appId: string; installDir: string }): StatusDeps => ({
+      ...applyPlanDeps(), ...managedProfileDeps(install, gameKey), gameKey, journal: applyJournalDeps(), facts: installFacts(install),
       readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
       sha256: (b) => createHash('sha256').update(b).digest('hex'),
       // Cache only. A miss is answered from the journal (see recipeApplyStatus), never by download.
@@ -1491,7 +1554,7 @@ else {
       runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
       isManaged: install => install.managed === true,
       installed: async () => recipeInstalls(),
-      alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
+      alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install))).applied,
       games: loadGames,
       // Signed mode refuses a NEW apply while the catalog's revocation policy is out of date: a
       // recipe withdrawn since the last refresh must not be applied. One refresh is attempted first.
@@ -1505,12 +1568,12 @@ else {
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
         deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),
       fingerprint: (install, file) => fingerprintExecutable(install.installDir, file),
-      plan: (recipe, install) => planRecipe(recipe, machineFacts(install.installDir), applyPlanDeps()),
-      status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir)),
+      plan: (recipe, install) => planRecipe(recipe, installFacts(install), { ...applyPlanDeps(), ...('profileSupport' in managedProfileDeps(install) ? { profileSupport } : {}) }),
+      status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install)),
       hasRevertRecord: (recipeId, gameKey) => hasRevertRecord(applyJournalDeps(), recipeId, gameKey),
       apply: async (recipe, install, gameKey, context, { automatic }) => {
         const deps = applyEngineDeps(gameKey);
-        const result = await applyRecipe(recipe, machineFacts(install.installDir), { ...deps, authority: context, automatic,
+        const result = await applyRecipe(recipe, installFacts(install), { ...deps, ...managedProfileDeps(install, gameKey), authority: context, automatic,
           removeDirIfEmpty: p => {
             try { rmdirSync(p); } catch (error) {
               if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
@@ -1561,7 +1624,7 @@ else {
       try { return await managedAccess.withMutation(gameKey, async context => {
         await context?.beforeWrite(); context?.assertCurrent();
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
-        const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
+        const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
         return result;
       }); }
@@ -2060,6 +2123,10 @@ else {
         cloud: managedEpic.cloudSaves,
         beforeSpawn: () => managedAccess.authorize(job, { offline: leases.isOffline() }),
         diagnostic: ({ event, code }) => console.info('[loadkit] epic', event, code),
+        profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal),
+        launchNotice: current => launchProfiles.takeLaunchNotice(current.id),
+        recordRun: current => launchProfiles.recordRun(current),
+        refresh: currentJob,
       });
     }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- same untyped IPC payload as before this wrapper existed
@@ -2067,7 +2134,10 @@ else {
       if (installed?.store === 'gog') {
         const session = await auth.getSession();
         const job = managedGog.readyJob(installed.appId, session?.userId);
-        return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined });
+        return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined,
+          profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal),
+          launchNotice: current => launchProfiles.takeLaunchNotice(current.id), recordRun: current => launchProfiles.recordRun(current),
+          refresh: currentJob, diagnostic: ({ event, code }) => console.info('[loadkit] gog', event, code) });
       }
       if (installed?.store === 'epic') {
         // Offline there is no session; the owner then comes from the stored Epic account bound to this token.

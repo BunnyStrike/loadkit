@@ -1,19 +1,35 @@
 import { applyManagedRecipe } from './managed-apply';
 import type { RecipeMutationContext } from './qualified-service';
 import { dirname, resolve, sep } from 'node:path';
-import { configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
+import { assertContained, configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
 import { hashSteps, stepsHashMatches, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
+import { isProfileStep, layerMatchesPatch, mergeProfilePatches, planProfileStep, profileChanges, profileLayerKey, profilePatchProblem, type ProfilePlanSupport } from './profile-steps';
+import type { LaunchProfileStore } from '../launch-profile/store';
 import type { ArtifactRef } from '../../shared/types';
 import type { AppliedOutput, FileBackup, JournalRecord, MachineFacts, PlannedChange, RecipeEntry } from './types';
 
 /** Deps `planRecipe` needs — just the config-edit planner's read surface. `planArtifact` takes
  *  no deps at all (see artifact.ts), so this is the full plan-time surface for both kinds. */
-export type PlanRecipeDeps = ConfigEditPlanDeps;
+export type PlanRecipeDeps = ConfigEditPlanDeps & {
+  /** Present only for a Loadkit-managed installation, the only kind that has a launch profile. Without
+   *  it a launch-setting step plans as `manual`, exactly like a step kind the engine does not run. */
+  profileSupport?: ProfilePlanSupport;
+};
+
+/** Where a recipe's launch-setting layer lives. `installationId` is the store key (the installation
+ *  job's id); the layer itself is keyed by profileLayerKey(deps.gameKey, recipe.id). */
+export interface ProfileDeps {
+  profiles?: Pick<LaunchProfileStore, 'putRecipeLayer' | 'removeRecipeLayer' | 'peek'>;
+  installationId?: string;
+}
 
 export interface PlanRecipeResult {
   planned: PlannedChange[];
+  /** Steps that are fine but whose target the game has not created yet. Not applied, not failed,
+   *  and not left to a person: they are planned again on the next call. */
+  waiting?: { stepIndex: number; reason: string }[];
   manual: { stepIndex: number; reason: string }[];
   refused: { stepIndex: number; reason: string }[];
 }
@@ -24,7 +40,7 @@ export interface PlanRecipeResult {
  *  backup/restore surface (a config file can be non-UTF8-safe to round-trip as a string, and an
  *  artifact's bytes always are binary) — kept distinct on purpose, mirroring config-edit.ts's own
  *  string writeFile vs. artifact.ts's Buffer writeFile. */
-export interface ApplyDeps extends PlanRecipeDeps {
+export interface ApplyDeps extends PlanRecipeDeps, ProfileDeps {
   authority?: RecipeMutationContext;
   /** The pre-launch auto-apply: refuse unless every step is executable (see applyRecipe). */
   automatic?: boolean;
@@ -51,10 +67,11 @@ export interface ApplyDeps extends PlanRecipeDeps {
 }
 
 export type ApplyResult =
-  | { ok: true; appliedCount: number; manualCount: number }
+  | { ok: true; appliedCount: number; manualCount: number; waitingReason?: string }
   | { ok: false; reason: string; recoveryNeeded?: boolean };
 
-export interface RevertDeps {
+export interface RevertDeps extends Pick<ProfileDeps, 'installationId'> {
+  profiles?: Pick<LaunchProfileStore, 'removeRecipeLayer'>;
   gameKey: string;
   writeFileBytes: (p: string, b: Buffer) => void;
   /** Same idempotent-on-missing contract as `ApplyDeps.deleteFile` — see its doc comment. */
@@ -66,7 +83,8 @@ export interface RevertDeps {
   journal: JournalDeps;
 }
 
-export interface StatusDeps extends PlanRecipeDeps {
+export interface StatusDeps extends PlanRecipeDeps, Pick<ProfileDeps, 'installationId'> {
+  profiles?: Pick<LaunchProfileStore, 'peek'>;
   gameKey: string;
   journal: JournalDeps;
   facts: MachineFacts;
@@ -77,7 +95,7 @@ export interface StatusDeps extends PlanRecipeDeps {
   archiveManifest: (change: Extract<PlannedChange, { kind: 'archive' }>) => Promise<AppliedOutput[] | null>;
 }
 
-export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch' | 'finishing';
 export interface RecipeApplyStatus {
   applied: boolean;
   canRevert: boolean;
@@ -86,6 +104,9 @@ export interface RecipeApplyStatus {
   updatedUpstream: boolean;
   /** Every step is executable by the engine on this disk right now: no manual, no refused step. */
   automatable: boolean;
+  /** Applied before, with the SAME steps, and a step that was waiting on the game's first launch can
+   *  now be planned. Always reported together with `installState: 'finishing'`. */
+  resumable?: boolean;
 }
 
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
@@ -105,6 +126,7 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
   const planned: PlannedChange[] = [];
   const manual: { stepIndex: number; reason: string }[] = [];
   const refused: { stepIndex: number; reason: string }[] = [];
+  const waiting: { stepIndex: number; reason: string }[] = [];
 
   const overlay = new Map<string, string>();
   const overlayDeps: PlanRecipeDeps = {
@@ -120,11 +142,15 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
           ? planArtifact(step, stepIndex, facts)
           : step.kind === 'archive'
             ? planArchive(step, stepIndex, facts)
-            : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
+            : isProfileStep(step)
+              ? planProfileStep(step, stepIndex, deps.profileSupport)
+                : { status: 'manual' as const, reason: `step kind "${step.kind}" is not automated in v1 — apply it manually` };
 
     if (result.status === 'planned') {
       planned.push(result.change);
       if (result.change.kind === 'config-edit') overlay.set(result.change.targetPath, result.change.after);
+    } else if (result.status === 'waiting') {
+      waiting.push({ stepIndex, reason: result.reason });
     } else if (result.status === 'manual') {
       manual.push({ stepIndex, reason: result.reason });
     } else {
@@ -132,7 +158,23 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
     }
   });
 
-  return { planned, manual, refused };
+  // The profile steps become ONE layer, so what is validated is the merged result (list-size limits
+  // apply to the layer, not to a single step).
+  const problem = profilePatchProblem(mergeProfilePatches(profileChanges(planned)));
+  if (problem) {
+    const first = profileChanges(planned)[0];
+    const kept = planned.filter((change) => change.kind !== 'profile');
+    planned.length = 0;
+    planned.push(...kept);
+    refused.push({ stepIndex: first.stepIndex, reason: problem });
+  }
+
+  return { planned, waiting, manual, refused };
+}
+
+/** The containment root of every prefix file a record changed, by path. */
+function containmentRoots(changes: PlannedChange[]): Map<string, string> {
+  return new Map(changes.flatMap((c) => c.kind === 'config-edit' && c.containmentRoot ? [[c.targetPath, c.containmentRoot] as const] : []));
 }
 
 function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes' | 'deleteFile'>): void {
@@ -161,8 +203,19 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     return { ...result, refused: [...result.refused, ...result.manual.map((m) => ({
       stepIndex: m.stepIndex, reason: `needs a person, so it cannot apply automatically (${m.reason})` }))] };
   };
+  // Nothing to write yet, only steps waiting on the game's first launch: that is neither a failure
+  // nor an apply, so no journal record is made and the next launch plans the recipe again.
+  const first = plan();
+  if (first.planned.length === 0 && first.refused.length === 0 && (first.waiting?.length ?? 0) > 0)
+    return { ok: true, appliedCount: 0, manualCount: first.manual.length, waitingReason: first.waiting![0].reason };
   if (deps.authority) return applyManagedRecipe(recipe, deps, plan);
   const { planned, manual, refused } = plan();
+
+  // Launch settings live in the installation's profile, which only the managed path keeps in step
+  // with the journal. Planning already leaves them manual without managed support; this is the
+  // backstop for a caller that wires `profileSupport` without `authority`.
+  if (planned.some((change) => change.kind === 'profile'))
+    return { ok: false, reason: 'Launch settings can only be changed on a Loadkit-managed installation.' };
 
   if (refused.length > 0) {
     return {
@@ -185,7 +238,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     // earlier change already wrote would capture that change's OUTPUT as if it were the original.
     if (!backups.some((existing) => existing.path === b.path)) backups.push(b);
   };
-  for (const path of new Set(planned.filter((c) => c.kind !== 'archive').map((c) => c.targetPath))) {
+  for (const path of new Set(planned.flatMap((c) => c.kind === 'config-edit' || c.kind === 'artifact' ? [c.targetPath] : []))) {
     const bytes = deps.exists(path) ? deps.readFileBytes(path) : null;
     recordBackup({ path, base64: bytes ? bytes.toString('base64') : null });
   }
@@ -211,7 +264,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
           mkdirSync: deps.mkdirSync,
           rename: deps.rename,
         }, recordBackup));
-      } else {
+      } else if (change.kind === 'artifact') {
         await writeArtifact(change, {
           fetch: deps.fetch,
           downloadVerified: deps.downloadVerified,
@@ -224,7 +277,13 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
       }
     }
   } catch (err) {
-    for (const backup of backups) restoreBackup(backup, deps);
+    const roots = containmentRoots(planned);
+    for (const backup of backups) {
+      // Best effort: a path that no longer verifies is left alone rather than written through.
+      const root = roots.get(backup.path);
+      if (root) { try { assertContained(backup.path, root); } catch { continue; } }
+      restoreBackup(backup, deps);
+    }
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
 
@@ -302,11 +361,25 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipeId && r.gameKey === deps.gameKey);
   if (!record || record.recovery) return { ok: false };
 
+  // The launch-setting layer goes first. It is the one step that can fail without having changed
+  // anything on disk, so a failure leaves the whole recipe applied and revertible; removing it is
+  // idempotent, so a retry after a later failure is safe.
+  // No store or installation id means the installation (and its profile) is gone: the layer is
+  // already gone with it, so the file revert still completes rather than failing forever.
+  if (record.profileLayer && deps.profiles && deps.installationId) {
+    try { await deps.profiles.removeRecipeLayer(deps.installationId, record.profileLayer.journalKey); }
+    catch { return { ok: false }; }
+  }
+  // A prefix file must still resolve inside its prefix: check them all before restoring any, so a
+  // swapped directory refuses the revert instead of redirecting the write.
+  const roots = containmentRoots(record.changes);
+  try { for (const backup of record.backups) { const root = roots.get(backup.path); if (root) assertContained(backup.path, root); } }
+  catch { return { ok: false }; }
   for (const backup of record.backups) restoreBackup(backup, deps);
   // Then the directories those files lived in, innermost first, bounded by the archive's target.
   if (deps.removeDirIfEmpty) {
     const created = record.backups.filter((b) => b.base64 === null).map((b) => b.path);
-    const archiveTargets = record.changes.filter((c) => c.kind === 'archive').map((c) => c.targetPath);
+    const archiveTargets = record.changes.flatMap((c) => c.kind === 'archive' ? [c.targetPath] : []);
     pruneEmptyDirs(created, archiveTargets, deps.removeDirIfEmpty);
   }
   removeJournal(deps.journal, recipeId, deps.gameKey);
@@ -318,7 +391,7 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
  *  game rewrites its own config, so that file's hash says nothing about the archive: archive state
  *  comes only from the files the archive itself wrote, and the edit is judged by its own check. */
 function nonArchivePaths(changes: PlannedChange[]): Set<string> {
-  return new Set(changes.filter((change) => change.kind !== 'archive').map((change) => resolve(change.targetPath)));
+  return new Set(changes.flatMap((change) => change.kind === 'config-edit' || change.kind === 'artifact' ? [resolve(change.targetPath)] : []));
 }
 
 function outputsUnder(outputs: AppliedOutput[] | undefined, targetDir: string, exclude: Set<string>): AppliedOutput[] {
@@ -347,8 +420,12 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
   if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
   const updatedUpstream = !!record && !stepsHashMatches(record.stepsHash, recipe.steps);
-  const { planned, manual, refused } = planRecipe(recipe, deps.facts, deps);
+  const { planned, waiting = [], manual, refused } = planRecipe(recipe, deps.facts, deps);
   const automatable = planned.length > 0 && manual.length === 0 && refused.length === 0;
+  if (planned.length === 0 && waiting.length > 0 && manual.length === 0 && refused.length === 0) {
+    // Everything left is waiting on the game's first launch; nothing is wrong and nothing to do yet.
+    return { applied: false, canRevert: !!record, installState: 'waiting-first-launch', removedSinceApplied: false, updatedUpstream, automatable: false };
+  }
   if (refused.length > 0 || planned.length === 0) {
     return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
   }
@@ -362,7 +439,7 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     } else if (change.kind === 'artifact') {
       const bytes = deps.readFileBytes(change.targetPath);
       checks.push(!!bytes && deps.sha256(bytes).toLowerCase() === change.artifact.sha256.toLowerCase());
-    } else {
+    } else if (change.kind === 'archive') {
       const recorded = !updatedUpstream ? outputsUnder(record?.outputs, change.targetPath, fileStepPaths) : [];
       // `archiveManifest` is a local cache read. Status runs for every recipe on every Play press,
       // so it NEVER downloads: an archive's footprint comes from the journal or that cache only.
@@ -385,6 +462,19 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     }
   }
 
+  const profilePatch = profileChanges(planned).length ? mergeProfilePatches(profileChanges(planned)) : null;
+  if (profilePatch) {
+    // Present iff the store holds this recipe's layer and it says what the current steps say. A
+    // store that cannot be read is not evidence of absence, so that is `unknown`, not `not installed`.
+    try {
+      if (!deps.profiles || !deps.installationId) throw new Error('no profile store');
+      const { profile } = await deps.profiles.peek(deps.installationId);
+      const key = profileLayerKey(deps.gameKey, recipe.id);
+      const layer = profile?.layers.find((l) => l.source.kind === 'recipe' && l.source.journalKey === key);
+      checks.push(!!layer && layerMatchesPatch(layer, profilePatch));
+    } catch { unknown = true; }
+  }
+
   // `filesState` is what the engine-executable steps left on disk; "removed since applied" is judged
   // from that alone. The recipe as a whole is never `installed` while a step still needs a person:
   // Loadkit cannot see whether that step was done, and reading "Installed" would stop it prompting.
@@ -393,7 +483,16 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   else if (!unknown && checks.every(Boolean)) filesState = 'installed';
   else if (!unknown && checks.every((v) => !v)) filesState = 'not-installed';
   else filesState = 'partial';
-  const installState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial' : filesState;
-  const removedSinceApplied = !!record && (filesState === 'not-installed' || filesState === 'partial');
-  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable };
+  // Everything that can be done is done, and the rest is only waiting on the game's first launch.
+  const baseState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial'
+    : filesState === 'installed' && waiting.length > 0 ? 'waiting-first-launch' : filesState;
+  // A step that was waiting when the recipe was applied has since become plannable. The steps hash
+  // must be unchanged (`!updatedUpstream`): an updated recipe is something the user has not seen,
+  // so it shows the normal update UI instead of finishing by itself. This is a distinct state, not
+  // "removed since applied": nothing was removed, the game simply created its settings.
+  const resumable = baseState === 'partial' && !!record && !updatedUpstream &&
+    planned.some((change) => !record.changes.some((done) => done.stepIndex === change.stepIndex));
+  const installState: RecipeInstallState = resumable ? 'finishing' : baseState;
+  const removedSinceApplied = !!record && !resumable && (filesState === 'not-installed' || filesState === 'partial');
+  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable, ...(resumable ? { resumable } : {}) };
 }

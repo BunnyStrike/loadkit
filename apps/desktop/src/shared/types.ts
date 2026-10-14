@@ -1,4 +1,5 @@
 import type { CatalogV2 } from "@rig/catalog/catalog-format-v2";
+import type { ProfileLayer } from './launch-profile';
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
@@ -109,6 +110,7 @@ export interface LoadkitApi {
   epicInstall: import('./game-install').ManagedEpicInstallApi & {
     onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
   };
+  launchProfile: import('./launch-profile-api').LaunchProfileApi;
   accountSync: import('./account-sync').AccountSyncApi;
   steam: import('./steam').SteamAccountApi;
   gog: import('./gog').GogAccountApi;
@@ -198,7 +200,7 @@ export interface LoadkitApi {
   battleNetStatus(): Promise<{ supported: boolean; installed: boolean }>;
   openBattleNet(): Promise<{ ok: boolean; reason?: string }>;
   getBattleNet(): Promise<void>;
-  launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
+  launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string; notice?: string }>;
   // Manual add-a-game (Task 3): the native file dialog is the ONLY source of an exec path
   // (security — no free-text path entry), `addManualGame` re-validates it exists server-side
   // regardless, and the returned/persisted record feeds getGameLibrary's merge (manual-add.ts).
@@ -226,7 +228,7 @@ export interface LoadkitApi {
 // renderer boundary only ever needs this JSON-serializable shape, never the apply engine's own
 // module — see main/apply/index.ts's PlanRecipeResult/ApplyResult for the source of truth.
 export type AppliedChange =
-  | { kind: 'config-edit'; stepIndex: number; targetPath: string; before: string | null; after: string; summary: string }
+  | { kind: 'config-edit'; stepIndex: number; targetPath: string; before: string | null; after: string; summary: string; containmentRoot?: string }
   | {
       kind: 'artifact';
       stepIndex: number;
@@ -240,7 +242,8 @@ export type AppliedChange =
       targetPath: string;
       artifact: ArtifactRef;
       summary: string;
-    };
+    }
+  | { kind: 'profile'; stepIndex: number; layerPatch: Omit<ProfileLayer, 'source'>; summary: string };
 
 export interface RecipeApplyRequest {
   recipe: RecipeEntry; installDir: string; gameKey: string;
@@ -248,7 +251,7 @@ export interface RecipeApplyRequest {
    *  (see shared/recipe-automation.ts) or whose plan leaves any step to a person. */
   automatic?: boolean;
 }
-export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch' | 'finishing';
 export interface RecipeApplyStatus {
   applied: boolean;
   canRevert?: boolean;
@@ -258,16 +261,23 @@ export interface RecipeApplyStatus {
   /** True only when the engine can execute every step on this disk right now (a real plan with no
    *  manual or refused step). A recipe that is not automatable never reports `installed`. */
   automatable: boolean;
+  /** Loadkit applied this recipe before (same steps), and a step that was waiting on the game's
+   *  first launch can now be planned: the automatic apply may finish it. Reported with
+   *  `installState: 'finishing'`. */
+  resumable?: boolean;
 }
 
 export interface PlanRecipeApplyResult {
   planned: AppliedChange[];
+  /** Steps whose target the game has not created yet; planned again on the next launch. */
+  waiting?: { stepIndex: number; reason: string }[];
   manual: { stepIndex: number; reason: string }[];
   refused: { stepIndex: number; reason: string }[];
 }
 
 export type ApplyRecipeResult =
-  | { ok: true; appliedCount: number; manualCount: number }
+  /** `waitingReason` is set when nothing was written because every remaining step waits on the game's first launch. */
+  | { ok: true; appliedCount: number; manualCount: number; waitingReason?: string }
   | { ok: false; reason: string; recoveryNeeded?: boolean };
 
 /** Manual presentation override. Kept here (not just in main/window.ts) so the renderer can
@@ -403,6 +413,9 @@ export interface StepEntry {
   kind: string;
   note?: string;
   launchOption?: string;
+  /** With target `loadkit-args`: whether `launchOption` is added to or removed from Loadkit's launch
+   *  arguments. Optional and wire data: older catalogs never send it. */
+  argAction?: 'add' | 'remove';
   // Where a launch-option/proton-setting step actually applies (steam-launch-options |
   // heroic-env | heroic-wine-version | prefix-env). Wire data — same reasoning as
   // StepEntry.kind: not narrowed to a literal union. See apps/loadkit-catalog/lib/game-entry.ts

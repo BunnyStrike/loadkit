@@ -73,6 +73,14 @@ const baseApi: LoadkitApi = {
       return () => ipcRenderer.removeListener('loadkit:epicInstall:changed', listener);
     },
   },
+  launchProfile: {
+    view: (store, gameId, installDir) => installDir === undefined
+      ? ipcRenderer.invoke('loadkit:launchProfile:view', store, gameId)
+      : ipcRenderer.invoke('loadkit:launchProfile:view', store, gameId, installDir),
+    setUser: (store, gameId, layer, options, installDir) => installDir === undefined
+      ? ipcRenderer.invoke('loadkit:launchProfile:setUser', store, gameId, layer, options)
+      : ipcRenderer.invoke('loadkit:launchProfile:setUser', store, gameId, layer, options ?? null, installDir),
+  },
   getCatalog: () => ipcRenderer.invoke('loadkit:getCatalog'),
   getGuides: () => ipcRenderer.invoke('loadkit:getGuides'),
   getPlatformInfo: () => ipcRenderer.invoke('loadkit:getPlatformInfo'),

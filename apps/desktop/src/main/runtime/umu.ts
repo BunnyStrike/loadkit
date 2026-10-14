@@ -21,6 +21,15 @@ export const UMU_PROTON = {
   archiveSha256: '62e99e029a18fa313e6fa63d42390918101730a940e3491c54d9d58cab887c69',
   executableSha256: 'da9bfb62b0326536c4dfdb2a145993d31e987cd46b8acf341ce05160b8775a25',
 } as const;
+/** Interim second Proton build (FSR 4). Not a default; delivered by the signed catalog later. */
+export const GE_PROTON = {
+  version: 'GE-Proton11-9',
+  directory: 'GE-Proton11-9-x86_64',
+  url: 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-9/GE-Proton11-9-x86_64.tar.gz',
+  size: 564_697_280,
+  archiveSha256: 'b2cf4a632a70ec321cdb9904fa396a2a45d4061129f9fdc89d8a27ea5ceeb9d6',
+  executableSha256: '907e63fe43e8f10b2c35bce4b3c6f382f6b72254891d97ae29c52ed58508a59f',
+} as const;
 export const UMU_RUNTIME_PROFILE = `umu-${UMU_LAUNCHER.version}/UMU-Proton-${UMU_PROTON.version}`;
 export const UMU_CONFIGURATION_HASH = createHash('sha256').update(JSON.stringify({
   launcher: UMU_LAUNCHER.archiveSha256,
@@ -74,6 +83,8 @@ export interface ManagedUmuRuntime {
   cacheRoot: string;
   preparePrefix(input: {
     jobId: string; gameId: string; installDir: string; storageRoot: string; prefixPath: string; signal: AbortSignal; store?: 'gog' | 'epic';
+    /** Runner switch only: also accept this one saved marker profile, then move the marker to this runner once the prefix is verified. */
+    previousProfile?: string;
   }): Promise<void>;
 }
 
@@ -233,6 +244,11 @@ const PASSTHROUGH = [
   'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PULSE_SERVER', 'PIPEWIRE_RUNTIME_DIR',
 ] as const;
 const PREFIXES = ['STEAM', 'Steam', 'SDL_', 'GAMESCOPE', 'MANGOHUD', 'VK_', '__GL_'];
+/** Every variable `managedUmuEnvironment` sets explicitly: a launch profile can never override these. */
+export const REQUIRED_UMU_ENV: readonly string[] = Object.freeze([
+  'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'WINEPREFIX', 'PROTONPATH', 'GAMEID', 'STORE', 'UMU_RUNTIME_UPDATE',
+  'STEAM_COMPAT_LIBRARY_PATHS', 'LOADKIT_EPIC_APP_NAME', 'LOADKIT_GOG_GAME_ID',
+]);
 export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string; store?: 'gog' | 'epic';
 }, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {
@@ -300,11 +316,16 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       });
+      const profile = d.profile ?? UMU_RUNTIME_PROFILE;
+      let moveMarker = false;
       try {
         if (await realpath(marker) !== marker || !(await lstat(marker)).isFile()) throw new Error();
         const saved = JSON.parse(await readFile(marker, 'utf8')) as Record<string, unknown>;
-        if (saved.jobId !== input.jobId || saved.gameId !== input.gameId || saved.installDir !== input.installDir
-          || saved.profile !== (d.profile ?? UMU_RUNTIME_PROFILE)) throw new Error();
+        if (saved.jobId !== input.jobId || saved.gameId !== input.gameId || saved.installDir !== input.installDir) throw new Error();
+        if (saved.profile !== profile) {
+          if (input.previousProfile === undefined || saved.profile !== input.previousProfile) throw new Error();
+          moveMarker = true;
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('The managed prefix belongs to another installation.');
         if (existing) throw new Error('The managed prefix belongs to another installation.');
@@ -319,6 +340,14 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
       await waitForChild(child, input.signal);
       if (!(await stat(input.prefixPath)).isDirectory() || await realpath(input.prefixPath) !== input.prefixPath)
         throw new Error('The managed Proton prefix could not be verified.');
+      // Last step, so any earlier failure leaves the previous runner's marker untouched. Rename replaces the entry itself.
+      if (moveMarker) {
+        const temporary = `${marker}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(temporary, JSON.stringify({ jobId: input.jobId, gameId: input.gameId, installDir: input.installDir, profile }), { flag: 'wx', mode: 0o600 });
+          await rename(temporary, marker);
+        } finally { await rm(temporary, { force: true }); }
+      }
     },
   };
 }

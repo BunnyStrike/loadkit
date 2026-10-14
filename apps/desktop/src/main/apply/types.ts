@@ -1,3 +1,4 @@
+import type { ProfileLayer } from '../../shared/launch-profile';
 import type { ArtifactRef, RecipeEntry, StepEntry } from '../../shared/types';
 
 // Re-exported for convenience — every apply-engine module (planners, writers, core, IPC) needs
@@ -19,6 +20,10 @@ export type PlannedChange =
       before: string | null;
       after: string;
       summary: string;
+      /** Set for a file inside the Wine prefix: the canonical directory the file must stay inside.
+       *  The game (and Wine) can swap a directory for a symlink at any time, so the write and the
+       *  revert re-verify against this immediately before touching the file. */
+      containmentRoot?: string;
     }
   | {
       kind: 'artifact';
@@ -37,6 +42,15 @@ export type PlannedChange =
       stepIndex: number;
       targetPath: string;
       artifact: ArtifactRef;
+      summary: string;
+    }
+  | {
+      /** A launch setting for the installation (env, argument or runner), written to its launch
+       *  profile rather than to a file. A recipe's profile changes together form ONE recipe layer;
+       *  the layer is applied and rolled back with the recipe's file changes. */
+      kind: 'profile';
+      stepIndex: number;
+      layerPatch: Omit<ProfileLayer, 'source'>;
       summary: string;
     };
 
@@ -69,6 +83,9 @@ export interface JournalRecord {
   backups: FileBackup[];
   /** Optional for journals written before disk-state tracking shipped. */
   outputs?: AppliedOutput[];
+  /** The recipe layer this apply put in the installation's launch profile (its journalKey in the
+   *  profile store), so revert and recovery know to remove it. Absent when the recipe has none. */
+  profileLayer?: { journalKey: string };
   /** Managed write-ahead record. Never automatically apply/revert while this is present. */
   recovery?: { temporaryPaths: string[]; directoryPaths: string[]; attemptBackups: FileBackup[] };
 }
@@ -83,6 +100,10 @@ export interface MachineFacts {
    *  then falls back to `manual` rather than landing in a literal `<downloads>` directory inside
    *  the game — which is exactly what 0.1.29 did on the Steam Machine on 2026-09-07. */
   downloadsDir?: string;
+  /** The Windows user directory inside the install's Wine prefix (`<prefix>/drive_c/users/steamuser`).
+   *  Provided by the caller for Loadkit-managed installs only; without it a `prefix-userprofile`
+   *  config edit plans as manual. */
+  prefixUserDir?: string;
 }
 
 /** The result of planning ONE step. `manual` covers both "this step kind is out of scope for
@@ -90,7 +111,10 @@ export interface MachineFacts {
  *  unsupported configPathRoot) — either way it renders as the existing manual checklist, never
  *  a crash. `refused` is reserved for a planned-but-unsafe result (e.g. a path-traversal
  *  target) — the caller must NOT proceed with a partial apply when any step is refused. */
-export type PlanResult =
-  | { status: 'planned'; change: PlannedChange }
+export type PlanResult<C extends PlannedChange = PlannedChange> =
+  | { status: 'planned'; change: C }
   | { status: 'manual'; reason: string }
+  /** The step is fine but its target does not exist yet (a game writes its settings on first run).
+   *  Not applied, not failed, not a person's job: it is planned again next time. */
+  | { status: 'waiting'; reason: string }
   | { status: 'refused'; reason: string };

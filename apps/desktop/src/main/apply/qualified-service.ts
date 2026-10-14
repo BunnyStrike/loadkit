@@ -110,7 +110,12 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
           const automatic = input.automatic === true;
           if (automatic) {
             const plan = deps.plan(recipe, install);
-            if (!isAutomaticRecipe(recipe) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
+            // A recipe with automaticApply:false still finishes the steps that were waiting on the
+            // game's first launch, but only when main itself reports `finishing`: applied before
+            // and unchanged since (the status compares the steps hash against the journal).
+            const finishing = recipe.automaticApply === false
+              && (await deps.status(recipe, install, journalKey)).installState === 'finishing';
+            if (!isAutomaticRecipe(recipe, { finishingApplied: finishing }) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
               return { ok: false as const, reason: 'This fix needs a person to apply it, so it was not applied automatically.' };
           }
           await context?.beforeWrite();

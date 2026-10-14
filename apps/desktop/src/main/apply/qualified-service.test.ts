@@ -141,6 +141,27 @@ it('a recipe marked automaticApply:false is never applied automatically, even if
   expect(apply).not.toHaveBeenCalled();
 });
 
+it('lets an approved catalog recipe finish automatically only when main reports it finishing', async () => {
+  const { deps, apply } = setup();
+  const auto: RecipeEntry = { ...recipe, id: 'auto', automaticApply: false, steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+  const service = createQualifiedRecipeService({ ...deps, games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }] });
+  deps.plan.mockReturnValue({ planned: [{ kind: 'archive', stepIndex: 0, targetPath: '/games/a', artifact: auto.steps[0].artifact!, summary: '' }], refused: [], manual: [] } as never);
+  deps.status.mockResolvedValue({ applied: false, canRevert: true, installState: 'finishing' as never, removedSinceApplied: false, updatedUpstream: false, automatable: true, resumable: true } as never);
+  expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: true });
+  expect(apply).toHaveBeenCalledTimes(1);
+  // Updated recipe (main reports a plain partial): refused again.
+  apply.mockClear();
+  deps.status.mockResolvedValue({ applied: false, canRevert: true, installState: 'partial', removedSinceApplied: true, updatedUpstream: true, automatable: true } as never);
+  expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false });
+  expect(apply).not.toHaveBeenCalled();
+  // Non-standard risk never finishes by itself, whatever the status says.
+  deps.status.mockResolvedValue({ applied: false, canRevert: true, installState: 'finishing' as never, removedSinceApplied: false, updatedUpstream: false, automatable: true } as never);
+  const drm: RecipeEntry = { ...auto, riskClass: 'drm-adjacent' };
+  const drmService = createQualifiedRecipeService({ ...deps, games: async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [drm] }] });
+  expect(await drmService.apply({ ...request, recipe: drm, automatic: true })).toMatchObject({ ok: false });
+  expect(apply).not.toHaveBeenCalled();
+});
+
 it('reports launcher loadkit for a managed Epic install and heroic otherwise', async () => {
  const profile = (launcher: string) => ({ ...p, store: 'epic', appId: 'e1', launcher });
  const epicRecipe = (launcher: string): RecipeEntry => ({ ...recipe, qualification: { version: 1, profiles: [profile(launcher)] } });
