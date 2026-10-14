@@ -531,3 +531,33 @@ it('replaces cloud wording on each verification instead of appending', async () 
   const message = f.journal.list()[0] && (await f.service.get(APP))?.message;
   expect(message?.match(/upload after you play/g)).toHaveLength(1);
 });
+
+it('refuses to retry an adopted update while Heroic runs the game', async () => {
+  const f = await fixture();
+  const { heroic, ready } = await adoptedReady(f);
+  f.setBuild('1.2.11');
+  f.backend.update.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.update(ready.id)).rejects.toThrow();
+  f.processes.listProcesses.mockReturnValue([{ pid: 9, cmdline: `wine ${heroic.installDir}/AlanWake2.exe` }]);
+  await expect(f.service.retry(ready.id)).rejects.toThrow(/Close the game in Heroic/);
+  expect(f.backend.update).toHaveBeenCalledTimes(1);
+  f.processes.listProcesses.mockReturnValue([]);
+  expect((await f.service.retry(ready.id)).state).toBe('ready');
+  expect(f.backend.update).toHaveBeenCalledTimes(2);
+});
+
+it('an interrupted outdated adoption that meets a newer build re-adopts and repairs instead of updating', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  f.setBuild('1.2.11');
+  f.backend.repair.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.adopt(APP)).rejects.toThrow();
+  expect(f.journal.list()[0]).toMatchObject({ state: 'failed', identity: { buildId: '1.2.11' } });
+  f.setBuild('1.2.12');
+  const done = await f.service.retry(f.journal.list()[0].id);
+  expect(done.state).toBe('ready');
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
+  expect(f.backend.importGame).toHaveBeenCalledTimes(2);
+  expect(f.backend.repair).toHaveBeenCalledTimes(2);
+  expect(f.backend.update).not.toHaveBeenCalled();
+});

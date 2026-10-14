@@ -158,11 +158,11 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     await holdStore.save();
   }
   /** What Heroic had when Loadkit took the game over, so a later Heroic update is noticed. */
-  interface Adoption { heroicVersion: string; savesMigrated: boolean; note?: string }
+  interface Adoption { heroicVersion: string; savesMigrated: boolean; note?: string; completed?: boolean }
   const adoptionStore = persisted<Adoption>('adoptions.json', v => {
     const o = v as Partial<Adoption> | null;
     return o && typeof o === 'object' && typeof o.heroicVersion === 'string' && typeof o.savesMigrated === 'boolean'
-      ? { heroicVersion: o.heroicVersion, savesMigrated: o.savesMigrated, ...(typeof o.note === 'string' ? { note: o.note } : {}) } : null;
+      ? { heroicVersion: o.heroicVersion, savesMigrated: o.savesMigrated, ...(typeof o.note === 'string' ? { note: o.note } : {}), ...(o.completed === true ? { completed: true } : {}) } : null;
   });
   const adoptions = adoptionStore.load;
   async function setAdoption(id: string, patch: Partial<Adoption>) {
@@ -383,9 +383,13 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
           // Import records the newest build; bring older Heroic files up to it in place.
           if (outdated) await backend.repair(app, o);
         } };
+        // Every write path into an adopted folder proves Heroic is idle immediately before writing.
+        const idle = (current: InstallJob) => { if (isAdopted(current)) assertHeroicIdle(current); };
         if (mode === 'update') return { state: 'downloading', run: async (current, lease, signal) => {
+          idle(current);
           await (await d.backend()).update(app, optionsFor(current, lease, signal)); } };
         if (mode === 'repair') return { state: 'downloading', run: async (current, lease, signal) => {
+          idle(current);
           await (await d.backend()).repair(app, optionsFor(current, lease, signal)); } };
         return { state: 'downloading', run: async (current, lease, signal) => {
           await (await d.backend()).install(app, current.identity.storage.path, basename(current.identity.installDir), optionsFor(current, lease, signal)); } };
@@ -406,6 +410,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         await migrate(job, info, launch);
         await syncCloud(job, info, launch, backend, o);
         content.set(job.id, 'ok');
+        if (isAdopted(job)) await setAdoption(job.id, { completed: true });
         return launch;
       },
     },
@@ -435,8 +440,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
     const recorded = !!record && record.install_path === job.identity.installDir;
     if (isAdopted(job)) {
-      // Re-import while adoption is unfinished (no record yet, or the record already holds the planned build).
-      // A record on another build means an update was begun after adoption: finish it as an update.
+      // Until adoption has completed once, always re-import (and repair): Epic's record may name a build the files never reached.
+      // After that, a record on another build means an update was begun later: finish it as an update.
+      if (!adoptions().get(job.id)?.completed) return 'adopt';
       return !recorded || record!.version === job.identity.buildId ? 'adopt' : 'update';
     }
     return recorded ? 'update' : 'download';
@@ -512,7 +518,10 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   /** Re-plan only a stopped download job whose plan can never resume as saved. Callers hold the planning queue. */
   async function replanIfStale(job: InstallJob): Promise<InstallJob> {
     if (job.recovery || runs.has(job.id) || !replannable.has(job.state)) return job;
-    if (!planChanged.has(job.id) && job.identity.backendRevision === LEGENDARY_REVISION) return job;
+    const stale = planChanged.has(job.id) || job.identity.backendRevision !== LEGENDARY_REVISION;
+    // An unfinished adoption may be many builds behind by the time it is retried: look before running.
+    const unfinishedAdoption = isAdopted(job) && !adoptions().get(job.id)?.completed;
+    if (!stale && !unfinishedAdoption) return job;
     const pinned = selectedRoute(job);
     const { session, connection } = await context();
     if (job.identity.store !== 'epic' || connection.userId !== job.identity.storeAccountId) return job;
@@ -521,6 +530,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       (backend, o) => backend.info(job.identity.gameId, o));
     if (!info.manifest) throw new EpicInstallError(NO_BUILD);
     const buildId = info.manifest.build_version;
+    if (!stale && buildId === job.identity.buildId) return job;
     const identity = { ...job.identity, buildId, backendRevision: LEGENDARY_REVISION, runtimeProfile: pinned.runtime.profile } as InstallIdentity;
     await rewriteMarkerIfPresent(job, identity);
     const replanned = await d.journal.replan(job.id, job.attempt, identity);
