@@ -54,9 +54,22 @@ const MAX_RUNNER_LENGTH = 256;
 const ENV_NAME = /^[A-Z][A-Z0-9_]{0,63}$/;
 /** Copy of `credentialVariable` in src/main/runtime/environment.ts (shared code cannot import main). Keep in sync. */
 const CREDENTIAL_PATTERN = /(token|secret|password|credential|api.?key|private.?key|access.?key|auth|cookie)/i;
-const DENIED_PREFIXES = ['LD_', 'DYLD_', 'WINE', 'STEAM_COMPAT_', 'XDG_', 'UMU_', 'LOADKIT_', 'PYTHON'];
-const DENIED_NAMES = new Set(['PATH', 'HOME', 'USER', 'SHELL', 'PROTONPATH', 'GAMEID', 'STORE']);
+// `__EGL_*` / `__GLX_*` start with underscores so they already fail ENV_NAME; listed anyway so the intent survives a regex change.
+const DENIED_PREFIXES = [
+  'LD_', 'DYLD_', 'WINE', 'STEAM_COMPAT_', 'XDG_', 'UMU_', 'LOADKIT_', 'PYTHON',
+  'VK_', '__EGL_', '__GLX_', 'LIBGL_', 'GST_', 'GIO_', 'PERL', 'RUBY', 'NODE_', 'GIT_', 'BASH_', 'MESA_LOADER', 'MALLOC_',
+];
+const DENIED_NAMES = new Set([
+  'PATH', 'HOME', 'USER', 'SHELL', 'PROTONPATH', 'GAMEID', 'STORE',
+  'ENV', 'IFS', 'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'TERMINFO', 'TZDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'HOSTALIASES', 'RESOLV_HOST_CONF',
+]);
 const WINE_ALLOWED = new Set(['WINEDLLOVERRIDES']);
+/** Recipe layers (shipped content) may only touch these. Anything the denylist rejects stays rejected. */
+const RECIPE_ALLOWED_NAMES = new Set([
+  'WINEDLLOVERRIDES', 'MANGOHUD', 'MANGOHUD_CONFIG', 'DXVK_HUD', 'DXVK_FRAME_RATE', 'DXVK_ASYNC', 'DXIL_SPIRV_CONFIG',
+  'RADV_PERFTEST', 'RADV_DEBUG', 'MESA_VK_WSI_PRESENT_MODE', 'ENABLE_GAMESCOPE_WSI', 'SDL_GAMECONTROLLERCONFIG',
+]);
+const RECIPE_ALLOWED_PREFIXES = ['PROTON_', 'DXVK_', 'VKD3D_'];
 const PROTECTED_ARG_PREFIXES = ['-auth_login=', '-auth_password=', '-auth_type=', '-epicapp=', '-epicenv=', '-epicusername=', '-epicuserid=', '-epiclocale=', '-epicsandboxid=', '-epicovt='];
 
 export function isDeniedEnvName(name: string): boolean {
@@ -66,17 +79,27 @@ export function isDeniedEnvName(name: string): boolean {
   return name !== 'XAUTHORITY' && CREDENTIAL_PATTERN.test(name);
 }
 
+/** Recipe-tier check: on the allowlist AND not rejected by the denylist. */
+export function isAllowedRecipeEnvName(name: string): boolean {
+  if (!ENV_NAME.test(name) || isDeniedEnvName(name)) return false;
+  return RECIPE_ALLOWED_NAMES.has(name) || RECIPE_ALLOWED_PREFIXES.some(prefix => name.startsWith(prefix));
+}
+
 export function isProtectedArg(arg: string): boolean {
   const lower = arg.toLowerCase();
   return PROTECTED_ARG_PREFIXES.some(prefix => lower.startsWith(prefix));
 }
 
-function envNameProblem(name: string): string | null {
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
+
+function envNameProblem(name: string, source: LayerSource): string | null {
   if (!ENV_NAME.test(name)) return 'Variable names must be upper-case letters, digits and underscores, starting with a letter.';
   if (isDeniedEnvName(name)) return 'This variable is managed by Loadkit and cannot be set.';
+  if (source.kind === 'recipe' && !isAllowedRecipeEnvName(name)) return 'Recipes may only set compatibility and overlay variables.';
   return null;
 }
-function envValueProblem(value: string): string | null {
+function envValueProblem(value: unknown): string | null {
+  if (typeof value !== 'string') return 'Values must be text or null.';
   if (value.length > MAX_ENV_VALUE) return `Values are limited to ${MAX_ENV_VALUE} characters.`;
   if (value.includes('\0')) return 'Values cannot contain NUL characters.';
   return null;
@@ -93,80 +116,134 @@ function runnerProblem(runner: unknown): string | null {
   if (runner.length > MAX_RUNNER_LENGTH || runner.includes('\0')) return 'Runner id is invalid.';
   return null;
 }
+function sourceProblem(source: unknown): string | null {
+  if (!isObject(source)) return 'Layer source is missing.';
+  if (source.kind === 'user') return null;
+  if (source.kind === 'recipe' && typeof source.recipeId === 'string' && typeof source.journalKey === 'string') return null;
+  return 'Layer source is invalid.';
+}
 const toggleIds = new Set(TOGGLES.map(t => t.id));
 
 export function validateLayer(layer: ProfileLayer): LayerError[] {
   const errors: LayerError[] = [];
   const add = (field: string, message: string | null) => { if (message) errors.push({ field, message }); };
+  if (!isObject(layer)) return [{ field: 'layer', message: 'Layer must be an object.' }];
+  const sourceIssue = sourceProblem(layer.source);
+  if (sourceIssue) return [{ field: 'source', message: sourceIssue }];
+  const source = layer.source;
   if (layer.runner !== undefined) add('runner', runnerProblem(layer.runner));
-  if (layer.confirmedDowngrade !== undefined && layer.source.kind !== 'user') add('confirmedDowngrade', 'Only the user layer can confirm a downgrade.');
-  if (layer.env) {
-    const entries = Object.entries(layer.env);
-    if (entries.length > MAX_ENV_VARS) add('env', `At most ${MAX_ENV_VARS} variables per layer.`);
-    for (const [name, value] of entries) {
-      add(`env.${name}`, envNameProblem(name));
-      if (value !== null) add(`env.${name}`, typeof value === 'string' ? envValueProblem(value) : 'Values must be text or null.');
+  if (layer.confirmedDowngrade !== undefined) {
+    if (source.kind !== 'user') add('confirmedDowngrade', 'Only the user layer can confirm a downgrade.');
+    else if (typeof layer.confirmedDowngrade !== 'boolean') add('confirmedDowngrade', 'Must be true or false.');
+  }
+  if (layer.env !== undefined) {
+    if (!isObject(layer.env)) add('env', 'Environment must be an object.');
+    else {
+      const entries = Object.entries(layer.env);
+      if (entries.length > MAX_ENV_VARS) add('env', `At most ${MAX_ENV_VARS} variables per layer.`);
+      for (const [name, value] of entries) {
+        add(`env.${name}`, envNameProblem(name, source));
+        if (value !== null) add(`env.${name}`, envValueProblem(value));
+      }
     }
   }
   for (const key of ['addArgs', 'removeArgs'] as const) {
-    const list = layer[key];
-    if (!list) continue;
+    const list: unknown = layer[key];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) { add(key, 'Must be a list of text arguments.'); continue; }
     if (list.length > MAX_ARGS) add(key, `At most ${MAX_ARGS} arguments per list.`);
     list.forEach((arg, i) => add(`${key}[${i}]`, argProblem(arg)));
   }
-  if (layer.toggles) for (const id of Object.keys(layer.toggles)) if (!toggleIds.has(id)) add(`toggles.${id}`, 'Unknown toggle.');
+  if (layer.toggles !== undefined) {
+    if (!isObject(layer.toggles)) add('toggles', 'Toggles must be an object.');
+    else for (const [id, on] of Object.entries(layer.toggles)) {
+      if (!toggleIds.has(id)) add(`toggles.${id}`, 'Unknown toggle.');
+      else if (typeof on !== 'boolean') add(`toggles.${id}`, 'Toggle values must be true or false.');
+    }
+  }
   return errors;
 }
 
-type Source = LayerSource;
-
 export function effectiveProfile(profile: LaunchProfile | null, capabilities: (runnerId: string | null) => readonly string[]): EffectiveProfile {
   const out: EffectiveProfile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
-  if (!profile) return out;
-  const layers = profile.layers.filter((layer, i, all) => layer.source.kind !== 'user' || all.findIndex(l => l.source.kind === 'user') === i);
-  const label = (layer: ProfileLayer, i: number) => layer.source.kind === 'user' ? 'user' : `recipe ${layer.source.recipeId} (layer ${i})`;
+  if (!profile || !Array.isArray(profile.layers)) return out;
   const ignore = (where: string, reason: string) => out.ignored.push({ where, reason });
-  const ordered = [...layers.filter(l => l.source.kind === 'recipe'), ...layers.filter(l => l.source.kind === 'user')];
+  const name = (layer: ProfileLayer, index: number) => layer.source.kind === 'user' ? `user layer ${index}` : `recipe ${(layer.source as { recipeId: string }).recipeId} (layer ${index})`;
+
+  const recipes: { layer: ProfileLayer; index: number }[] = [];
+  let userLayer: { layer: ProfileLayer; index: number } | null = null;
+  profile.layers.forEach((layer, index) => {
+    const issue = !isObject(layer) ? 'Layer must be an object.' : sourceProblem(layer.source);
+    if (issue) { ignore(`layers[${index}]`, issue); return; }
+    if (layer.source.kind === 'recipe') recipes.push({ layer, index });
+    else if (userLayer) ignore(`layers[${index}]`, 'Only one user layer is allowed; extra user layers are ignored.');
+    else userLayer = { layer, index };
+  });
+  const ordered = userLayer ? [...recipes, userLayer as { layer: ProfileLayer; index: number }] : recipes;
 
   // Pre-pass: the final valid runner decides toggle support.
-  for (const [i, layer] of ordered.entries()) {
+  for (const { layer, index } of ordered) {
     if (layer.runner === undefined) continue;
     const problem = runnerProblem(layer.runner);
-    if (problem) ignore(`${label(layer, i)}.runner`, problem);
+    if (problem) ignore(`${name(layer, index)}.runner`, problem);
     else out.runner = { value: layer.runner, source: layer.source };
   }
   const supported = (def: ToggleDef) => !def.requires || capabilities(out.runner?.value ?? null).includes(def.requires);
 
-  const added = new Map<string, Source>();
-  const removed = new Map<string, Source>();
-  for (const [i, layer] of ordered.entries()) {
-    const where = label(layer, i);
-    if (layer.confirmedDowngrade !== undefined && layer.source.kind !== 'user') ignore(`${where}.confirmedDowngrade`, 'Only the user layer can confirm a downgrade.');
-
-    for (const [id, on] of Object.entries(layer.toggles ?? {})) {
-      const def = TOGGLES.find(t => t.id === id);
-      if (!def || typeof on !== 'boolean') { ignore(`${where}.toggles.${id}`, 'Unknown toggle.'); continue; }
-      const ok = supported(def);
-      out.toggles[id] = { value: on, source: layer.source, supported: ok };
-      if (on && ok) for (const [name, value] of Object.entries(def.env)) out.env[name] = { value, source: layer.source };
+  const toggleOrigin = new Map<string, string>(); // env name -> toggle id that currently owns the value
+  const added = new Map<string, LayerSource>();
+  const removed = new Map<string, LayerSource>();
+  for (const { layer, index } of ordered) {
+    const where = name(layer, index);
+    if (layer.confirmedDowngrade !== undefined) {
+      if (layer.source.kind !== 'user') ignore(`${where}.confirmedDowngrade`, 'Only the user layer can confirm a downgrade.');
+      else if (typeof layer.confirmedDowngrade !== 'boolean') ignore(`${where}.confirmedDowngrade`, 'Must be true or false.');
     }
 
-    let count = 0;
-    for (const [name, value] of Object.entries(layer.env ?? {})) {
-      const problem = envNameProblem(name) ?? (value === null ? null : typeof value === 'string' ? envValueProblem(value) : 'Values must be text or null.');
-      if (problem) { ignore(`${where}.env.${name}`, problem); continue; }
-      if (++count > MAX_ENV_VARS) { ignore(`${where}.env.${name}`, `At most ${MAX_ENV_VARS} variables per layer.`); continue; }
-      if (value === null) delete out.env[name];
-      else out.env[name] = { value, source: layer.source };
+    if (layer.toggles !== undefined) {
+      if (!isObject(layer.toggles)) ignore(`${where}.toggles`, 'Toggles must be an object.');
+      else for (const [id, on] of Object.entries(layer.toggles)) {
+        const def = TOGGLES.find(t => t.id === id);
+        if (!def) { ignore(`${where}.toggles.${id}`, 'Unknown toggle.'); continue; }
+        if (typeof on !== 'boolean') { ignore(`${where}.toggles.${id}`, 'Toggle values must be true or false.'); continue; }
+        const ok = supported(def);
+        out.toggles[id] = { value: on, source: layer.source, supported: ok };
+        for (const [envName, value] of Object.entries(def.env)) {
+          if (on && ok) {
+            if (envNameProblem(envName, layer.source)) { ignore(`${where}.toggles.${id}`, 'Toggle variable is not allowed here.'); continue; }
+            out.env[envName] = { value, source: layer.source };
+            toggleOrigin.set(envName, id);
+          } else if (toggleOrigin.get(envName) === id) {
+            // Turned off (or unsupported) later: undo only what this toggle set, never an explicit env.
+            delete out.env[envName];
+            toggleOrigin.delete(envName);
+          }
+        }
+      }
+    }
+
+    if (layer.env !== undefined) {
+      if (!isObject(layer.env)) ignore(`${where}.env`, 'Environment must be an object.');
+      else Object.entries(layer.env).forEach(([envName, value], n) => {
+        const problem = envNameProblem(envName, layer.source) ?? (value === null ? null : envValueProblem(value));
+        if (problem) { ignore(`${where}.env.${envName}`, problem); return; }
+        if (n >= MAX_ENV_VARS) { ignore(`${where}.env.${envName}`, `At most ${MAX_ENV_VARS} variables per layer.`); return; }
+        toggleOrigin.delete(envName);
+        if (value === null) delete out.env[envName];
+        else out.env[envName] = { value: value as string, source: layer.source };
+      });
     }
 
     const argList = (key: 'removeArgs' | 'addArgs') => {
+      const list: unknown = layer[key];
+      if (list === undefined) return [];
+      if (!Array.isArray(list)) { ignore(`${where}.${key}`, 'Must be a list of text arguments.'); return []; }
       const accepted: string[] = [];
-      (layer[key] ?? []).forEach((arg, n) => {
+      list.forEach((arg, n) => {
         const problem = argProblem(arg);
         if (problem) ignore(`${where}.${key}[${n}]`, problem);
-        else if (accepted.length >= MAX_ARGS) ignore(`${where}.${key}[${n}]`, `At most ${MAX_ARGS} arguments per list.`);
-        else accepted.push(arg);
+        else if (n >= MAX_ARGS) ignore(`${where}.${key}[${n}]`, `At most ${MAX_ARGS} arguments per list.`);
+        else accepted.push(arg as string);
       });
       return accepted;
     };
@@ -182,51 +259,4 @@ export function effectiveProfile(profile: LaunchProfile | null, capabilities: (r
   out.addArgs = [...added].map(([value, source]) => ({ value, source }));
   out.removeArgs = [...removed].map(([value, source]) => ({ value, source }));
   return out;
-}
-
-export function profileHash(effective: EffectiveProfile): string {
-  const env = Object.fromEntries(Object.keys(effective.env).sort().map(k => [k, effective.env[k].value]));
-  const canonical = JSON.stringify({
-    runner: effective.runner?.value ?? null,
-    env,
-    addArgs: effective.addArgs.map(a => a.value),
-    removeArgs: effective.removeArgs.map(a => a.value).sort(),
-  });
-  return sha256Hex(canonical);
-}
-
-/** Synchronous SHA-256 so this module stays free of node builtins (the renderer imports it too). */
-function sha256Hex(text: string): string {
-  const K = new Uint32Array([
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-  ]);
-  const bytes = new TextEncoder().encode(text);
-  const padded = new Uint8Array(((bytes.length + 9 + 63) >> 6) << 6);
-  padded.set(bytes);
-  padded[bytes.length] = 0x80;
-  const view = new DataView(padded.buffer);
-  view.setUint32(padded.length - 8, Math.floor((bytes.length * 8) / 0x100000000));
-  view.setUint32(padded.length - 4, (bytes.length * 8) >>> 0);
-  const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]);
-  const w = new Uint32Array(64);
-  const rotr = (x: number, n: number) => (x >>> n) | (x << (32 - n));
-  for (let off = 0; off < padded.length; off += 64) {
-    for (let i = 0; i < 16; i++) w[i] = view.getUint32(off + i * 4);
-    for (let i = 16; i < 64; i++) {
-      const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
-      const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
-      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
-    }
-    let [a, b, c, d, e, f, g, hh] = h;
-    for (let i = 0; i < 64; i++) {
-      const t1 = (hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0;
-      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
-      hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
-    }
-    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh;
-  }
-  return [...h].map(x => x.toString(16).padStart(8, '0')).join('');
 }

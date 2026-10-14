@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { effectiveProfile, isDeniedEnvName, isProtectedArg, profileHash, validateLayer, type LaunchProfile, type ProfileLayer } from './launch-profile';
+import { effectiveProfile, isAllowedRecipeEnvName, isDeniedEnvName, isProtectedArg, validateLayer, type LaunchProfile, type ProfileLayer } from './launch-profile';
 
 const recipe = (id: string, rest: Partial<ProfileLayer> = {}): ProfileLayer => ({ source: { kind: 'recipe', recipeId: id, journalKey: `${id}:1` }, ...rest });
 const user = (rest: Partial<ProfileLayer> = {}): ProfileLayer => ({ source: { kind: 'user' }, ...rest });
@@ -12,13 +12,13 @@ describe('effectiveProfile', () => {
     expect(eff).toEqual({ runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] });
   });
   it('lets the user layer override recipe env and attributes the winner', () => {
-    const eff = effectiveProfile(profile(recipe('r1', { env: { FOO: 'a', BAR: 'x' } }), user({ env: { FOO: 'b' } })), none);
-    expect(eff.env.FOO).toEqual({ value: 'b', source: { kind: 'user' } });
-    expect(eff.env.BAR.source).toMatchObject({ kind: 'recipe', recipeId: 'r1' });
+    const eff = effectiveProfile(profile(recipe('r1', { env: { PROTON_FOO: 'a', PROTON_BAR: 'x' } }), user({ env: { PROTON_FOO: 'b' } })), none);
+    expect(eff.env.PROTON_FOO).toEqual({ value: 'b', source: { kind: 'user' } });
+    expect(eff.env.PROTON_BAR.source).toMatchObject({ kind: 'recipe', recipeId: 'r1' });
   });
   it('removes a recipe variable when the user layer sets it to null', () => {
-    const eff = effectiveProfile(profile(recipe('r1', { env: { FOO: 'a' } }), user({ env: { FOO: null } })), none);
-    expect(eff.env).not.toHaveProperty('FOO');
+    const eff = effectiveProfile(profile(recipe('r1', { env: { PROTON_FOO: 'a' } }), user({ env: { PROTON_FOO: null } })), none);
+    expect(eff.env).not.toHaveProperty('PROTON_FOO');
   });
   it('marks fsr4-upgrade unsupported and sets no env when the runner lacks the capability', () => {
     const eff = effectiveProfile(profile(user({ runner: 'old', toggles: { 'fsr4-upgrade': true } })), id => (id === 'new' ? ['fsr4-upgrade'] : []));
@@ -61,28 +61,39 @@ describe('effectiveProfile', () => {
 });
 
 describe('validateLayer', () => {
-  const bad = ['LD_PRELOAD', 'WINEPREFIX', 'PROTONPATH', 'STEAM_COMPAT_DATA_PATH', 'XDG_DATA_HOME', 'UMU_ID', 'GAMEID', 'LOADKIT_X', 'PYTHONPATH', 'MY_TOKEN', 'lowercase'];
-  for (const name of bad) it(`rejects env name ${name}`, () => {
-    expect(validateLayer(user({ env: { [name]: '1' } })).length).toBeGreaterThan(0);
+  const bad = ['LD_PRELOAD', 'WINEPREFIX', 'PROTONPATH', 'STEAM_COMPAT_DATA_PATH', 'XDG_DATA_HOME', 'UMU_ID', 'GAMEID', 'LOADKIT_X', 'PYTHONPATH', 'MY_TOKEN', 'lowercase',
+    'VK_LAYER_PATH', 'BASH_ENV', 'NODE_OPTIONS', 'GIT_DIR', 'LIBGL_DRIVERS_PATH', 'GCONV_PATH', 'SSL_CERT_FILE', 'IFS', 'MALLOC_CONF', '__EGL_VENDOR_LIBRARY_DIRS'];
+  for (const name of bad) it(`rejects user env name ${name}`, () => {
+    expect(validateLayer(user({ env: { [name]: '1' } })).map(e => e.field)).toContain(`env.${name}`);
   });
-  it('rejects a 4097-char value', () => expect(validateLayer(user({ env: { A: 'x'.repeat(4097) } })).length).toBeGreaterThan(0));
+  it('accepts an ordinary user variable', () => expect(validateLayer(user({ env: { MY_SETTING: '1' } }))).toEqual([]));
+  for (const name of ['VK_ICD_FILENAMES', 'GCONV_PATH', 'SOMETHING_ELSE', 'LD_PRELOAD', 'PROTON_TOKEN'])
+    it(`rejects recipe env name ${name}`, () => {
+      expect(validateLayer(recipe('r', { env: { [name]: '1' } })).map(e => e.field)).toContain(`env.${name}`);
+    });
+  for (const name of ['PROTON_ENABLE_HDR', 'DXVK_HUD', 'WINEDLLOVERRIDES', 'VKD3D_CONFIG', 'MANGOHUD'])
+    it(`accepts recipe env name ${name}`, () => {
+      expect(validateLayer(recipe('r', { env: { [name]: '1' } }))).toEqual([]);
+      expect(isAllowedRecipeEnvName(name)).toBe(true);
+    });
+  it('rejects a 4097-char value', () => expect(validateLayer(user({ env: { A: 'x'.repeat(4097) } })).map(e => e.field)).toContain('env.A'));
   it('accepts a 4096-char value', () => expect(validateLayer(user({ env: { A: 'x'.repeat(4096) } }))).toEqual([]));
-  it('rejects NUL in a value', () => expect(validateLayer(user({ env: { A: 'a\0b' } })).length).toBeGreaterThan(0));
+  it('rejects NUL in a value', () => expect(validateLayer(user({ env: { A: 'a\0b' } })).map(e => e.field)).toContain('env.A'));
   it('rejects 65 vars', () => {
     const env = Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`V${i}`, '1']));
-    expect(validateLayer(user({ env })).length).toBeGreaterThan(0);
+    expect(validateLayer(user({ env })).map(e => e.field)).toContain('env');
   });
-  it('rejects 33 args', () => expect(validateLayer(user({ addArgs: Array.from({ length: 33 }, (_, i) => `-a${i}`) })).length).toBeGreaterThan(0));
-  it('rejects a 1025-char arg', () => expect(validateLayer(user({ addArgs: ['-' + 'x'.repeat(1024)] })).length).toBeGreaterThan(0));
+  it('rejects 33 args', () => expect(validateLayer(user({ addArgs: Array.from({ length: 33 }, (_, i) => `-a${i}`) })).map(e => e.field)).toContain('addArgs'));
+  it('rejects a 1025-char arg', () => expect(validateLayer(user({ addArgs: ['-' + 'x'.repeat(1024)] })).map(e => e.field)).toContain('addArgs[0]'));
   it('rejects protected args in addArgs and removeArgs', () => {
-    expect(validateLayer(user({ addArgs: ['-AUTH_PASSWORD=x'] })).length).toBeGreaterThan(0);
-    expect(validateLayer(user({ removeArgs: ['-AUTH_PASSWORD=x'] })).length).toBeGreaterThan(0);
+    expect(validateLayer(user({ addArgs: ['-AUTH_PASSWORD=x'] })).map(e => e.field)).toEqual(['addArgs[0]']);
+    expect(validateLayer(user({ removeArgs: ['-AUTH_PASSWORD=x'] })).map(e => e.field)).toEqual(['removeArgs[0]']);
   });
   it('accepts allowed names and removing -EpicPortal', () => {
     expect(validateLayer(user({ env: { WINEDLLOVERRIDES: 'a=n', MANGOHUD: '1', PROTON_FSR4_UPGRADE: '1' }, removeArgs: ['-EpicPortal'] }))).toEqual([]);
   });
   it('rejects confirmedDowngrade on a recipe layer but accepts it on the user layer', () => {
-    expect(validateLayer(recipe('r', { confirmedDowngrade: true })).length).toBeGreaterThan(0);
+    expect(validateLayer(recipe('r', { confirmedDowngrade: true })).map(e => e.field)).toEqual(['confirmedDowngrade']);
     expect(validateLayer(user({ confirmedDowngrade: true }))).toEqual([]);
   });
   it('exposes the predicates', () => {
@@ -91,24 +102,64 @@ describe('validateLayer', () => {
     expect(isDeniedEnvName('WINEDLLOVERRIDES')).toBe(false);
     expect(isDeniedEnvName('WINEDEBUG')).toBe(true);
   });
-});
-
-describe('profileHash', () => {
-  it('is stable across key order and changes with values', () => {
-    const a = effectiveProfile(profile(user({ env: { A: '1', B: '2' } })), none);
-    const b = effectiveProfile(profile(user({ env: { B: '2', A: '1' } })), none);
-    const c = effectiveProfile(profile(user({ env: { A: '1', B: '3' } })), none);
-    expect(profileHash(a)).toBe(profileHash(b));
-    expect(profileHash(a)).not.toBe(profileHash(c));
-    expect(profileHash(a)).toMatch(/^[0-9a-f]{64}$/);
+  it('rejects malformed shapes without throwing', () => {
+    const f = (l: unknown) => validateLayer(l as ProfileLayer).map(e => e.field);
+    expect(f(user({ addArgs: '-x' as never }))).toEqual(['addArgs']);
+    expect(f(user({ env: [] as never }))).toEqual(['env']);
+    expect(f(user({ toggles: [] as never }))).toEqual(['toggles']);
+    expect(f({})).toEqual(['source']);
+    expect(f(null)).toEqual(['layer']);
+    expect(f(user({ toggles: { mangohud: 'yes' as never } }))).toEqual(['toggles.mangohud']);
+    expect(f(user({ toggles: { nope: true } }))).toEqual(['toggles.nope']);
   });
 });
 
-describe('profileHash sha256', () => {
-  it('matches node crypto', async () => {
-    const { createHash } = await import('node:crypto');
-    const eff = effectiveProfile(profile(user({ runner: 'r', env: { A: 'é☃'.repeat(40) }, addArgs: ['-x'] })), none);
-    const canonical = JSON.stringify({ runner: 'r', env: { A: 'é☃'.repeat(40) }, addArgs: ['-x'], removeArgs: [] });
-    expect(profileHash(eff)).toBe(createHash('sha256').update(canonical).digest('hex'));
+describe('effectiveProfile hardening', () => {
+  it('lets a later layer turn off an earlier toggle and removes its env', () => {
+    const eff = effectiveProfile(profile(recipe('r1', { toggles: { mangohud: true } }), user({ toggles: { mangohud: false } })), none);
+    expect(eff.toggles.mangohud.value).toBe(false);
+    expect(eff.env).not.toHaveProperty('MANGOHUD');
+  });
+  it('removes the toggle value when off, even over an earlier explicit value it overwrote', () => {
+    const eff = effectiveProfile(profile(recipe('r1', { env: { MANGOHUD: '2' } }), recipe('r2', { toggles: { mangohud: true } }), user({ toggles: { mangohud: false } })), none);
+    expect(eff.env).not.toHaveProperty('MANGOHUD');
+  });
+  it('keeps an explicit env set after the toggle when the toggle is turned off later', () => {
+    const eff = effectiveProfile(profile(recipe('r1', { toggles: { mangohud: true } }), recipe('r2', { env: { MANGOHUD: '2' } }), user({ toggles: { mangohud: false } })), none);
+    expect(eff.env.MANGOHUD.value).toBe('2');
+  });
+  it('removes toggle env when the toggle is on but unsupported by the final runner', () => {
+    const caps = (id: string | null) => (id === 'new' ? ['fsr4-upgrade'] : []);
+    const eff = effectiveProfile(profile(recipe('r1', { runner: 'new', toggles: { 'fsr4-upgrade': true } }), user({ runner: 'old' })), caps);
+    expect(eff.env).not.toHaveProperty('PROTON_FSR4_UPGRADE');
+  });
+  it('ignores malformed layers without throwing', () => {
+    const bad = { installationId: 'i', layers: [
+      { source: { kind: 'user' }, addArgs: '-x', env: [], toggles: { mangohud: 'yes' } },
+      { env: { A: '1' } },
+      null,
+    ] } as unknown as LaunchProfile;
+    const eff = effectiveProfile(bad, none);
+    expect(eff.addArgs).toEqual([]);
+    expect(eff.ignored.map(i => i.where)).toEqual(expect.arrayContaining(['layers[1]', 'layers[2]', 'user layer 0.addArgs', 'user layer 0.env', 'user layer 0.toggles.mangohud']));
+  });
+  it('reports extra user layers and uses original layer indexes', () => {
+    const eff = effectiveProfile(profile(recipe('r1'), user({ env: { A: '1' } }), user({ env: { B: '1' } }), recipe('r2', { env: { LD_PRELOAD: 'x' } })), none);
+    expect(eff.env).toHaveProperty('A');
+    expect(eff.env).not.toHaveProperty('B');
+    expect(eff.ignored.map(i => i.where)).toEqual(expect.arrayContaining(['layers[2]', 'recipe r2 (layer 3).env.LD_PRELOAD']));
+  });
+  it('applies recipe allowlist in the merge', () => {
+    const eff = effectiveProfile(profile(recipe('r1', { env: { VK_ICD_FILENAMES: '/x', PROTON_ENABLE_HDR: '1' } })), none);
+    expect(eff.env).toHaveProperty('PROTON_ENABLE_HDR');
+    expect(eff.env).not.toHaveProperty('VK_ICD_FILENAMES');
+    expect(eff.ignored).toHaveLength(1);
+  });
+  it('ignores entries past the count limits and reports them', () => {
+    const env = Object.fromEntries(Array.from({ length: 66 }, (_, i) => [`V${i}`, '1']));
+    const eff = effectiveProfile(profile(user({ env, addArgs: Array.from({ length: 34 }, (_, i) => `-a${i}`) })), none);
+    expect(Object.keys(eff.env)).toHaveLength(64);
+    expect(eff.addArgs).toHaveLength(32);
+    expect(eff.ignored).toHaveLength(4);
   });
 });
