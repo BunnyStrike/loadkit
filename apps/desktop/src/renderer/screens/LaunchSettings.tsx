@@ -80,8 +80,24 @@ const tidy = (l: UserLayerInput): UserLayerInput | null => {
 
 type Pending = { layer: UserLayerInput | null; returnFocus: string };
 
+/** The panel's first control, in render order: the chosen Proton build (the radio a player would
+ *  change), else the first build, else the first toggle, else Advanced — which always renders. */
+export function launchSettingsFirstFocusKey(view: LaunchProfileView): string {
+  const chosen = view.pendingRunner ?? view.runners.find(r => r.current)?.id;
+  const runner = view.runners.find(r => r.id === chosen) ?? view.runners[0];
+  if (runner) return FK(`runner::${runner.id}`);
+  if (view.toggles[0]) return FK(`toggle::${view.toggles[0].id}`);
+  return FK('advanced');
+}
+
 /** Per-game launch settings for a Loadkit-managed GOG/Epic install. Renders nothing for any other game. */
-export function LaunchSettings({ store, gameId, installDir }: { store: LaunchProfileStore; gameId: string; installDir?: string }) {
+export function LaunchSettings({ store, gameId, installDir, focusFirstControl = false, onFocusedFirstControl }: {
+  store: LaunchProfileStore; gameId: string; installDir?: string;
+  /** Move focus onto the first control once the panel has loaded — the view is fetched after
+   *  mount, so the caller cannot target a control itself. The caller clears it from
+   *  onFocusedFirstControl, so a later remount does not focus again. */
+  focusFirstControl?: boolean; onFocusedFirstControl?: () => void;
+}) {
   // Names the folder this panel shows so a game with two installations never edits the wrong one.
   const where = installDir ? [installDir] as const : [] as const;
   const [view, setView] = useState<LaunchProfileView | null>(null);
@@ -114,6 +130,13 @@ export function LaunchSettings({ store, gameId, installDir }: { store: LaunchPro
 
   // Controller focus: onto the confirmation when it opens; back to where the user was when it closes
   // or when the control they pressed has unmounted.
+  const loaded = view !== null;
+  useEffect(() => {
+    if (view && focusFirstControl) {
+      setFocus(launchSettingsFirstFocusKey(view));
+      onFocusedFirstControl?.();
+    }
+  }, [focusFirstControl, loaded]);  // eslint-disable-line react-hooks/exhaustive-deps
   const pendingOpen = pending !== null;
   useEffect(() => { if (pendingOpen) setFocus(FK('confirm')); }, [pendingOpen]);
   useEffect(() => {

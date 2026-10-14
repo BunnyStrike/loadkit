@@ -3,7 +3,7 @@ import { render, screen, waitFor, fireEvent, within } from '@testing-library/rea
 import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import * as nav from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileView } from '@shared/launch-profile-api';
-import { LaunchSettings } from './LaunchSettings';
+import { LaunchSettings, launchSettingsFirstFocusKey } from './LaunchSettings';
 
 vi.mock('@noriginmedia/norigin-spatial-navigation', async (orig) => {
   const actual = await orig<typeof import('@noriginmedia/norigin-spatial-navigation')>();
@@ -325,5 +325,19 @@ describe('LaunchSettings', () => {
       await waitFor(() => expect(nav.setFocus).toHaveBeenCalledWith('launch-settings::toggle::mangohud'));
       await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'MangoHud overlay' })));
     });
+  });
+});
+
+describe('launchSettingsFirstFocusKey', () => {
+  const view = (over: Partial<LaunchProfileView>) => ({ runners: [], toggles: [], ...over }) as unknown as LaunchProfileView;
+  const r = (id: string, current = false) => ({ id, label: id, capabilities: [], interim: false, current, downgrade: false });
+  it('is the chosen build: the pending one, else the installed one, else the first', () => {
+    expect(launchSettingsFirstFocusKey(view({ runners: [r('a'), r('b', true)] }))).toBe('launch-settings::runner::b');
+    expect(launchSettingsFirstFocusKey(view({ runners: [r('a'), r('b', true), r('c')], pendingRunner: 'c' }))).toBe('launch-settings::runner::c');
+    expect(launchSettingsFirstFocusKey(view({ runners: [r('a'), r('b')] }))).toBe('launch-settings::runner::a');
+  });
+  it('falls back to the first toggle, then Advanced, when there is no build picker', () => {
+    expect(launchSettingsFirstFocusKey(view({ toggles: [{ id: 'mangohud' }] as never }))).toBe('launch-settings::toggle::mangohud');
+    expect(launchSettingsFirstFocusKey(view({}))).toBe('launch-settings::advanced');
   });
 });

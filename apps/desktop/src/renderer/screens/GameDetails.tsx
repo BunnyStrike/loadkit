@@ -221,6 +221,9 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
   // been — so it is the default and the fallback when a tab disappears.
   const [tab, setTab] = useState<'fixes' | 'launch' | 'guides' | 'bench'>('fixes');
+  /** Set by "Running with": LaunchSettings focuses its first control once loaded, then clears it.
+   *  Any tab change clears it too, so a panel that never loaded can't steal focus later. */
+  const [focusLaunchControl, setFocusLaunchControl] = useState(false);
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
   const [epicHint, setEpicHint] = useState<string | null>(null);
@@ -362,7 +365,13 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {installed.store === 'battlenet' ? <BattleNetLauncher /> : onLaunch && !epicChoosing ? <PlayButton onPress={launch} /> : null}
             {summary ? <RunningWithButton
               label={fixesOn > 0 ? `${summary.runnerLabel} · ${fixesOn} ${fixesOn === 1 ? 'fix' : 'fixes'} on` : summary.runnerLabel}
-              onPress={() => { setTab('launch'); /* focusing the Launch tab button (not its content) is accepted */ setFocus('game-details::tab::launch'); }} /> : null}
+              onPress={() => {
+                setTab('launch');
+                // The tab holds focus while the panel loads (and if it fails to); the panel then
+                // moves it to its first control (spec §4).
+                setFocus('game-details::tab::launch');
+                setFocusLaunchControl(true);
+              }} /> : null}
             {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <button
@@ -405,7 +414,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
         {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
             the same split Steam uses, where the hero and Play button sit above its own tabs. */}
         <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
-          onSelect={(id) => setTab(id as 'fixes' | 'launch' | 'guides' | 'bench')} />
+          onSelect={(id) => { setFocusLaunchControl(false); setTab(id as 'fixes' | 'launch' | 'guides' | 'bench'); }} />
 
         {showing === 'guides' && game ? (
           <Guides embedded gameSlug={game.id} load={loadGuides}
@@ -417,7 +426,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
         ) : null}
 
         {showing === 'launch' && hasLaunch ? (
-          <div className="mt-5"><LaunchSettings key={ctx.gameKey} store={installed.store as 'gog' | 'epic'} gameId={installed.appId} installDir={installed.installDir} /></div>
+          <div className="mt-5"><LaunchSettings key={ctx.gameKey} store={installed.store as 'gog' | 'epic'} gameId={installed.appId} installDir={installed.installDir}
+            focusFirstControl={focusLaunchControl} onFocusedFirstControl={() => setFocusLaunchControl(false)} /></div>
         ) : null}
 
         {showing === 'fixes' ? (
