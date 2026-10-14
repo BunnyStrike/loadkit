@@ -645,7 +645,7 @@ describe('Epic managed install controls', () => {
     mockApi(epicJob({ origin: 'adopted' }));
     const onLaunch = view(owned());
     expect(await screen.findByText('Installed and ready to play.')).toBeInTheDocument();
-    expect(screen.getByText('Also in Heroic — update this game from Loadkit only.')).toBeInTheDocument();
+    expect(screen.getByText("Also in Heroic — update this game from Loadkit only. Don't uninstall it from Heroic — that deletes the game files Loadkit uses.")).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Play' }));
     expect(onLaunch).toHaveBeenCalledWith(expect.objectContaining({
       installed: { appId: 'Sugar', name: 'Epic Fixture', installDir: '/games/epic/Fixture', store: 'epic' },

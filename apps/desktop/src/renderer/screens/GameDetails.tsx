@@ -606,7 +606,7 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, onChoos
         label={`Update to ${job.updateAvailable}`} onPress={() => void run(() => api.update(job.id), 'The update could not start. Try again.')} />}
     </div>
     {job ? <InstallStatus job={job} name={entry.name} text={text} /> : text ? <p role="status" className="mt-2 text-muted">{text}</p> : null}
-    {play && job.origin === 'adopted' && <p className="mt-1 text-muted">Also in Heroic — update this game from Loadkit only.</p>}
+    {play && job.origin === 'adopted' && <p className="mt-1 text-muted">Also in Heroic — update this game from Loadkit only. Don't uninstall it from Heroic — that deletes the game files Loadkit uses.</p>}
   </div>;
 }
 
