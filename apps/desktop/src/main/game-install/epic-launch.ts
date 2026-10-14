@@ -2,7 +2,8 @@ import type { InstallJob } from './journal';
 import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn } from '../runtime/process';
 import type { LegendaryBackend, LegendaryLease } from '../epic/legendary';
-import { profileSafely, recordRunSafely, type ManagedLaunchResult } from './launch';
+import { launchNoticeOf, profileSafely, recordRunSafely, type ManagedLaunchResult } from './launch';
+import { LaunchBlockedError } from '../launch-profile/launch-blocked';
 import type { EffectiveProfile } from '../../shared/launch-profile';
 import { GogError } from '../gog/provider';
 
@@ -40,6 +41,8 @@ export interface EpicLaunchDependencies {
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
   /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
   refresh?(job: InstallJob): InstallJob | undefined;
+  /** A fixed sentence about what launch-time preparation did, handed out once after `profile` ran; rides on the result. */
+  launchNotice?(job: InstallJob): string | undefined;
   /** Event and code only: never argv, params, paths or error messages. */
   diagnostic?(event: { event: string; code: string }): void;
 }
@@ -96,11 +99,13 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   } catch (error) {
     // Another install, adoption or verification holds the single Epic lease: say so instead of a generic failure.
     if (error instanceof GogError && error.code === 'busy') { emit('busy'); return { ok: false, reason: 'busy' }; }
+    // The Proton build the player chose could not be put in place: say why instead of a generic failure.
+    if (error instanceof LaunchBlockedError) { emit('runner-switch-blocked'); return { ok: false, reason: 'open-failed', notice: error.message }; }
     return { ok: false, reason: 'open-failed' };
   }
   await recordRunSafely(live, d, () => emit('record-run-failed'));
   void afterExit(job, exited, d, emit, launchedOnline);
-  return { ok: true };
+  return { ok: true, ...launchNoticeOf(live, d) };
 }
 
 /** `upload` only sends a newer local save; these outcomes mean device and cloud now agree. */

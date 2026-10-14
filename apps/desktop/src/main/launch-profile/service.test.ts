@@ -17,7 +17,8 @@ const metadata: RunnerMetadata[] = [
   { releaseId: NATIVE, label: 'Native', protonVersion: '', order: 1, capabilities: [] },
 ];
 const host = { os: 'linux', arch: 'x64' }, content = { os: 'windows', arch: 'x64' };
-const releases: Record<string, { adapterId: string }> = { [OLD]: { adapterId: 'umu', host, content } as never, [NEW]: { adapterId: 'umu', host, content } as never, [NATIVE]: { adapterId: 'native', host, content } as never };
+const proton = (size: number) => [{ id: 'launcher', download: { size: 1 } }, { id: 'proton', download: { size } }];
+const releases: Record<string, { adapterId: string }> = { [OLD]: { adapterId: 'umu', host, content, components: proton(300_000_000) } as never, [NEW]: { adapterId: 'umu', host, content, components: proton(450_000_000) } as never, [NATIVE]: { adapterId: 'native', host, content, components: [] } as never };
 const registry = { byReleaseId: (id: string) => releases[id] as never, defaultFor: () => ({ releaseId: OLD }) as never };
 
 let current: InstallJob;
@@ -58,8 +59,8 @@ describe('view', () => {
     const view = await make().view('gog', '1207');
     expect(view).toMatchObject({ installationId: A, userLayer: null, editable: true });
     expect(view!.runners).toEqual([
-      { id: OLD, label: 'Old 10', capabilities: [], interim: false, current: true, downgrade: false },
-      { id: NEW, label: 'New 11', capabilities: ['fsr4-upgrade'], interim: true, current: false, downgrade: false },
+      { id: OLD, label: 'Old 10', capabilities: [], interim: false, current: true, downgrade: false, downloadBytes: 300_000_000 },
+      { id: NEW, label: 'New 11', capabilities: ['fsr4-upgrade'], interim: true, current: false, downgrade: false, downloadBytes: 450_000_000 },
     ]);
     expect(view!.toggles.find(t => t.id === 'fsr4-upgrade')).toMatchObject({ supported: false, on: false });
     expect(view!.toggles.find(t => t.id === 'mangohud')).toMatchObject({ supported: true, on: false });
@@ -243,19 +244,16 @@ describe('effectiveForLaunch', () => {
     expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }), undefined);
   });
 
-  it('keeps the current runner on a failed switch and the launch continues', async () => {
+  it('FAILS the launch when the chosen build cannot be prepared (no silent fallback), naming the build', async () => {
     await store.setUserLayer(A, { runner: NEW, toggles: { 'fsr4-upgrade': true } });
     switchRunner.mockRejectedValueOnce(new RunnerSwitchError('The Proton build could not be switched.'));
     const service = make();
-    const effective = await service.effectiveForLaunch(current);
-    expect(effective!.runner).toBeNull();
-    // FSR 4 is judged against the runner that will actually run.
-    expect(effective!.toggles['fsr4-upgrade'].supported).toBe(false);
-    expect(effective!.env.PROTON_FSR4_UPGRADE).toBeUndefined();
+    await expect(service.effectiveForLaunch(current)).rejects.toMatchObject({ name: 'LaunchBlockedError',
+      message: "Couldn't prepare New 11. Check your connection and try again, or pick another Proton build in Launch settings." });
     expect((await store.peek(A)).profile!.prefixTouchedOrder).toBeUndefined();
-    const view = await service.view('gog', '1207');
-    expect(view!.notice).toBe('runner-unavailable');
-    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+    expect(current.selection!.releaseId).toBe(OLD);
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-unavailable');
+    expect(service.takeLaunchNotice(A)).toBeUndefined();
   });
 
   it('treats an unknown runner id as unavailable without trying to switch', async () => {
@@ -267,6 +265,26 @@ describe('effectiveForLaunch', () => {
     expect(switchRunner).not.toHaveBeenCalled();
     expect(effective!.runner).toBeNull();
     expect((await service.view('gog', '1207'))!.notice).toBe('runner-unavailable');
+  });
+
+  it('a build that no longer exists falls back to the current build and launches, with a notice naming both', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(path.join(dir, 'profiles.json'), JSON.stringify({ version: 1, profiles: { [A]: { installationId: A, layers: [{ source: { kind: 'user' }, runner: NATIVE }] } } }));
+    const service = make();
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).not.toHaveBeenCalled();
+    // Native is in the table but is not a Proton build: its label is known, so the notice names it.
+    expect(service.takeLaunchNotice(A)).toBe("Native isn't available; using Old 10.");
+    expect(service.takeLaunchNotice(A)).toBeUndefined();
+  });
+
+  it('a recipe-named older build keeps the current one and says so on the launch', async () => {
+    current = gogJob(NEW);
+    await store.putRecipeLayer(A, { source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, runner: OLD });
+    switchRunner.mockRejectedValueOnce(new RunnerDowngradeError('New 11'));
+    const service = make();
+    await service.effectiveForLaunch(current);
+    expect(service.takeLaunchNotice(A)).toBe('Kept New 11: Old 10 is older than a build this game already used.');
   });
 
   it('does not attempt a switch on a legacy layout', async () => {
@@ -385,7 +403,7 @@ describe('reset and fallback', () => {
     controller.abort();
     switchRunner.mockRejectedValueOnce(new Error('aborted'));
     const service = make();
-    await service.effectiveForLaunch(current, controller.signal);
+    await expect(service.effectiveForLaunch(current, controller.signal)).rejects.toMatchObject({ message: 'Switching Proton builds was cancelled.' });
     expect((await service.view('gog', '1207'))!.notice).toBe('runner-switch-cancelled');
   });
 
@@ -417,7 +435,7 @@ describe('reset and fallback', () => {
     await store.setUserLayer(A, { runner: NEW });
     switchRunner.mockRejectedValueOnce(new RunnerSwitchError('This installation is in use.'));
     const service = make();
-    await service.effectiveForLaunch(current);
+    await expect(service.effectiveForLaunch(current)).rejects.toMatchObject({ message: "The Proton build can't change while the game is running." });
     expect((await service.view('gog', '1207'))!.notice).toBe('runner-busy');
   });
 
@@ -426,6 +444,67 @@ describe('reset and fallback', () => {
     const signal = new AbortController().signal;
     await make().effectiveForLaunch(current, signal);
     expect(switchRunner.mock.calls[0]![3]).toBe(signal);
+  });
+});
+
+describe('launch-time extras', () => {
+  it('always heals an interrupted switch at launch, even with no profile and nothing to switch', async () => {
+    const reconcile = vi.fn(async () => undefined);
+    const service = createLaunchProfileService({ store, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never, reconcile });
+    expect(await service.effectiveForLaunch(current)).toBeUndefined();
+    expect(reconcile).toHaveBeenCalledTimes(1);
+    expect(switchRunner).not.toHaveBeenCalled();
+    // A native or legacy install has nothing to heal.
+    current = gogJob(OLD, { selection: { installationId: A, releaseId: OLD, layout: 'legacy' } });
+    await service.effectiveForLaunch(current);
+    expect(reconcile).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failing reconcile never stops the launch', async () => {
+    const service = createLaunchProfileService({ store, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never, reconcile: async () => { throw new Error('in use'); } });
+    await expect(service.effectiveForLaunch(current)).resolves.toBeUndefined();
+  });
+
+  it('mentions a reset settings file once per session at launch without consuming the panel notice', async () => {
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(path.join(dir, 'profiles.json'), '{ not json');
+    const fresh = createLaunchProfileStore(path.join(dir, 'profiles.json'));
+    const service = createLaunchProfileService({ store: fresh, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never });
+    await service.effectiveForLaunch(current);
+    expect(service.takeLaunchNotice(A)).toBe('Your launch settings file was damaged and has been reset.');
+    await service.effectiveForLaunch(current);
+    expect(service.takeLaunchNotice(A)).toBeUndefined();
+    // The panel is still the consumer of its own notice.
+    expect((await service.view('gog', '1207'))!.notice).toBe('corrupt-reset');
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+});
+
+describe('pendingRunner', () => {
+  it('names the build the next Play switches to, only when it differs from the installed one', async () => {
+    const service = make();
+    expect((await service.view('gog', '1207'))!.pendingRunner).toBeUndefined();
+    const picked = await service.setUser('gog', '1207', { runner: NEW });
+    expect(picked.pendingRunner).toBe(NEW);
+    expect(picked.runners.find(r => r.id === NEW)!.downloadBytes).toBe(450_000_000);
+    await service.effectiveForLaunch(current);
+    expect((await service.view('gog', '1207'))!.pendingRunner).toBeUndefined();
+  });
+
+  it('shows the default build as pending after the user clears a switched choice', async () => {
+    const service = make();
+    await service.setUser('gog', '1207', { runner: NEW });
+    await service.effectiveForLaunch(current);
+    const reset = await service.setUser('gog', '1207', null, { allowDowngrade: true });
+    expect(reset.pendingRunner).toBe(OLD);
+  });
+
+  it('is absent for an installation that cannot choose a runner', async () => {
+    current = gogJob(OLD, { selection: { installationId: A, releaseId: OLD, layout: 'legacy' } });
+    expect((await make().view('gog', '1207'))!.pendingRunner).toBeUndefined();
   });
 });
 

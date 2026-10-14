@@ -20,7 +20,7 @@ import { verifyLinuxProtonGogInstall, verifyNativeMacGogInstall } from './gog/ve
 import { createRunnerService } from './runtime/service';
 import { builtInRunnerRegistry } from './runtime/registry';
 import { runnerMetadata } from './runtime/runner-metadata';
-import { switchInstallationRunner } from './game-install/runner-switch';
+import { reconcileInstallationRunner, switchInstallationRunner } from './game-install/runner-switch';
 import { createLaunchProfileStore } from './launch-profile/store';
 import { createLaunchProfileService } from './launch-profile/service';
 import { registerLaunchProfileIpc } from './launch-profile/ipc';
@@ -1346,6 +1346,11 @@ else {
         if (!journal) return Promise.reject(new Error('Install history is unavailable.'));
         return switchInstallationRunner({ runner, journal, jobId: job.id, releaseId, options, signal });
       },
+      // Every launch of a managed umu install heals an interrupted earlier switch first, even when no switch is wanted.
+      reconcile: async job => {
+        const journal = journalOf(job);
+        if (journal) await reconcileInstallationRunner({ runner, journal, jobId: job.id });
+      },
     });
     registerLaunchProfileIpc(ipcMain, launchProfiles, sender => loadkitWindows.has(sender.id));
     registerManagedGameInstallIpc(ipcMain, managedGog, sender => loadkitWindows.has(sender.id));
@@ -2094,6 +2099,7 @@ else {
         beforeSpawn: () => managedAccess.authorize(job, { offline: leases.isOffline() }),
         diagnostic: ({ event, code }) => console.info('[loadkit] epic', event, code),
         profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal),
+        launchNotice: current => launchProfiles.takeLaunchNotice(current.id),
         recordRun: current => launchProfiles.recordRun(current),
         refresh: currentJob,
       });
@@ -2104,7 +2110,8 @@ else {
         const session = await auth.getSession();
         const job = managedGog.readyJob(installed.appId, session?.userId);
         return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined,
-          profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal), recordRun: current => launchProfiles.recordRun(current),
+          profile: (current, signal) => launchProfiles.effectiveForLaunch(current, signal),
+          launchNotice: current => launchProfiles.takeLaunchNotice(current.id), recordRun: current => launchProfiles.recordRun(current),
           refresh: currentJob, diagnostic: ({ event, code }) => console.info('[loadkit] gog', event, code) });
       }
       if (installed?.store === 'epic') {

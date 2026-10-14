@@ -5,10 +5,12 @@ import { z } from 'zod';
 import { validateLayer, type LaunchProfile, type ProfileLayer } from '../../shared/launch-profile';
 
 export interface LaunchProfileStore {
+  /** The profile plus the corrupt-reset notice, which this call CONSUMES (reported once per session per installation). */
   get(installationId: string): Promise<{ profile: LaunchProfile | null; notice?: 'corrupt-reset' }>;
+  /** Same data as `get`, but never consumes the corrupt-reset notice: it reports whether one is still unconsumed so the
+   *  launch can mention it while the panel (the consumer, through `get`) still gets to show it. For callers that only need data. */
+  peek(installationId: string): Promise<{ profile: LaunchProfile | null; notice?: 'corrupt-reset' }>;
   /** null removes the user layer. Rejects with a fixed-message Error when the layer is invalid. */
-  /** Same data as `get`, but never consumes the corrupt-reset notice. For callers that only need the data (recipe apply/status). */
-  peek(installationId: string): Promise<{ profile: LaunchProfile | null }>;
   setUserLayer(installationId: string, layer: Omit<ProfileLayer, 'source'> | null): Promise<LaunchProfile>;
   /** Replaces the layer with the same journalKey in place, else appends before the user layer. */
   putRecipeLayer(installationId: string, layer: ProfileLayer & { source: { kind: 'recipe' } }): Promise<void>;
@@ -153,7 +155,10 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
 
     peek: id => {
       if (!validId(id)) return badId();
-      return enqueue(async () => ({ profile: (await load()).profiles.get(id) ?? null }));
+      return enqueue(async () => {
+        const profile = (await load()).profiles.get(id) ?? null;
+        return (resetHappened || affected.has(id)) && !noticed.has(id) ? { profile, notice: 'corrupt-reset' as const } : { profile };
+      });
     },
 
     setUserLayer: (id, layer) => {

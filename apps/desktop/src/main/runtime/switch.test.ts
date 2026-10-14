@@ -12,7 +12,7 @@ import { UMU_RUNNER_RELEASE, RunnerRegistry } from './registry';
 import type { RunnerMetadata } from './runner-metadata';
 import { openInstallJournal, type InstallJob } from '../game-install/journal';
 import { rewriteMarkerForRunnerSwitch } from '../game-install/executor';
-import { commitRunnerSwitch, reconcileRunnerSwitch, switchInstallationRunner } from '../game-install/runner-switch';
+import { commitRunnerSwitch, reconcileInstallationRunner, reconcileRunnerSwitch, switchInstallationRunner } from '../game-install/runner-switch';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -231,6 +231,13 @@ it('reconcile heals the crash state so the game launches on A again, and a fresh
   expect(switched.job.selection).toMatchObject({ generation: 2, releaseId: f.b.releaseId });
   expect(switched.preparedOrder).toBe(200);
   await expect(f.service.planLaunch(switched.job)).resolves.toBeDefined();
+});
+it('the leased reconcile entry point heals the crash state with no switch wanted, and is a no-op when consistent', async () => {
+  const { f } = await crashed();
+  expect(await reconcileInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id })).toBe(true);
+  await expect(f.service.planLaunch(f.job)).resolves.toBeDefined();
+  expect(await reconcileInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id })).toBe(false);
+  expect(await reconcileInstallationRunner({ runner: f.service, journal: f.journal, jobId: randomUUID() })).toBe(false);
 });
 it('the entry point heals the crash state by itself', async () => {
   const { f } = await crashed();

@@ -37,6 +37,17 @@ export async function commitRunnerSwitch(job: InstallJob, result: RunnerSwitchRe
   }
 }
 
+/** Heals an interrupted earlier switch under the installation lease, for launches that are not switching anything. The lease
+ * refuses while the game runs ("in use"), in which case nothing is touched. Errors are the caller's to swallow. */
+export async function reconcileInstallationRunner(d: {
+  runner: RunnerService; journal: Pick<InstallJournal, 'list'>; jobId: string;
+}): Promise<boolean> {
+  return d.runner.processes.withMutation(d.jobId, async () => {
+    const job = d.journal.list().find(value => value.id === d.jobId);
+    return job ? reconcileRunnerSwitch(job, d) : false;
+  });
+}
+
 /** THE entry point for switching a Proton build. Callers must use this, not switchRunner/commitRunnerSwitch directly:
  * it holds the installation lease (a second concurrent switch or a running game is refused with "in use"), re-reads the job,
  * heals any interrupted earlier switch, prepares, commits, and re-arms drift detection.

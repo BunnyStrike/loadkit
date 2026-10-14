@@ -86,6 +86,21 @@ describe('launchManagedEpicGame', () => {
     expect(t.runner.launch.mock.calls[0]![0]).toBe(fresh);
     expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
   });
+  it('a launch blocked by a failed Proton build switch stops before the lease and exchange code, and carries the reason', async () => {
+    const t = deps();
+    const { LaunchBlockedError } = await import('../launch-profile/launch-blocked');
+    const result = await launchManagedEpicGame(job, { ...t.d, profile: async () => { throw new LaunchBlockedError("Couldn't prepare X. Check your connection and try again, or pick another Proton build in Launch settings."); } } as never);
+    expect(result).toEqual({ ok: false, reason: 'open-failed', notice: "Couldn't prepare X. Check your connection and try again, or pick another Proton build in Launch settings." });
+    expect(t.runner.launch).not.toHaveBeenCalled();
+    expect(t.order).not.toContain('lease');
+    expect(t.order).not.toContain('params');
+  });
+  it('hands the launch preparation notice to the result of a launch that went ahead', async () => {
+    const t = deps();
+    const result = launchManagedEpicGame(job, { ...t.d, launchNotice: () => 'Heads up.' } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true, notice: 'Heads up.' });
+  });
   it('resolves the profile (and any runner switch) before the lease and the exchange code, and passes the launch signal', async () => {
     const t = deps();
     const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };

@@ -3,6 +3,7 @@ import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn, RuntimeSpawn } from '../runtime/process';
 import type { EffectiveProfile } from '../../shared/launch-profile';
 import { runnerMetadata } from '../runtime/runner-metadata';
+import { LaunchBlockedError } from '../launch-profile/launch-blocked';
 interface Dependencies {
   runnerService?: Pick<RunnerService, 'launch'>;
   signal?: AbortSignal;
@@ -16,6 +17,9 @@ interface Dependencies {
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
   /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
   refresh?(job: InstallJob): InstallJob | undefined;
+  /** A fixed sentence about what launch-time preparation did (a build fallback, a reset settings file), handed out once
+   *  after `profile` ran. It rides on the launch result to the launch hint. */
+  launchNotice?(job: InstallJob): string | undefined;
   /** Event and code only: never argv, paths or error messages. */
   diagnostic?(event: { event: string; code: string }): void;
 }
@@ -28,11 +32,23 @@ export async function recordRunSafely(job: InstallJob, d: Pick<Dependencies, 're
   catch { try { onFailure?.(); } catch { /* best effort */ } }
 }
 
+/** A profile that cannot be read launches without one. A LaunchBlockedError is different: the player asked for a Proton
+ *  build and it is not in place, so the launch stops (callers turn it into a failed result carrying its message). */
 export async function profileSafely(job: InstallJob, d: Pick<Dependencies, 'profile'>, onFailure?: () => void, signal?: AbortSignal): Promise<EffectiveProfile | undefined> {
-  try { return await d.profile?.(job, signal); } catch { try { onFailure?.(); } catch { /* best effort */ } return undefined; }
+  try { return await d.profile?.(job, signal); }
+  catch (error) {
+    if (error instanceof LaunchBlockedError) throw error;
+    try { onFailure?.(); } catch { /* best effort */ }
+    return undefined;
+  }
 }
-/** `busy`: another Epic install, adoption or verification holds the single Epic lease. */
-export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' | 'busy' };
+/** The notice (if any) the launch preparation left, never throwing. */
+export function launchNoticeOf(job: InstallJob, d: Pick<Dependencies, 'launchNotice'>): { notice: string } | Record<string, never> {
+  try { const notice = d.launchNotice?.(job); return notice ? { notice } : {}; } catch { return {}; }
+}
+/** `busy`: another Epic install, adoption or verification holds the single Epic lease. `notice` is a fixed player-facing
+ *  sentence for the launch hint: on success a heads-up, on failure the reason (a Proton build that could not be prepared). */
+export type ManagedLaunchResult = { ok: true; notice?: string } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' | 'busy'; notice?: string };
 /** Runtime service owns registry authorization, revalidation and the full child lifetime. */
 export async function launchManagedGogGame(job: InstallJob | undefined, d: Dependencies): Promise<ManagedLaunchResult> {
   if (!job || job.state !== 'ready' || !job.launch) return { ok: false, reason: 'not-found' };
@@ -45,7 +61,10 @@ export async function launchManagedGogGame(job: InstallJob | undefined, d: Depen
     // Without a profile the call is exactly what it was before profiles existed.
     if (profile) await d.runnerService.launch(live, d.signal, d.beforeSpawn, undefined, profile);
     else await d.runnerService.launch(live, d.signal, d.beforeSpawn);
-  } catch { return { ok: false, reason: 'open-failed' }; }
+  } catch (error) {
+    if (error instanceof LaunchBlockedError) { emit('runner-switch-blocked'); return { ok: false, reason: 'open-failed', notice: error.message }; }
+    return { ok: false, reason: 'open-failed' };
+  }
   await recordRunSafely(live, d, () => emit('record-run-failed'));
-  return { ok: true };
+  return { ok: true, ...launchNoticeOf(live, d) };
 }

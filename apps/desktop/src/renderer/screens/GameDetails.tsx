@@ -25,7 +25,7 @@ import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
 import { LaunchSettings } from './LaunchSettings';
-import { launchFailureHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
+import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
@@ -265,8 +265,17 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
   // The same one line the Games tile shows under a launch: "Couldn't launch", or that an
   // automatic fix could not be applied and the game launched anyway.
-  const { hint: launchHint, run: runLaunch } = useLaunchHint();
-  const launch = useCallback(() => runLaunch(() => onLaunch?.(entry)), [runLaunch, onLaunch, entry]);
+  const { hint: launchHint, run: runLaunch, announce } = useLaunchHint();
+  const launch = useCallback(() => {
+    runLaunch(() => onLaunch?.(entry));
+    // A Proton build switch is waiting for this Play (it may download for a while): say so while the launch prepares.
+    const { store, appId } = entry.installed;
+    if (store !== 'gog' && store !== 'epic') return;
+    void Promise.resolve(window.loadkit?.launchProfile?.view(store, appId)).then((view) => {
+      const next = view?.pendingRunner ? view.runners.find((r) => r.id === view.pendingRunner) : undefined;
+      if (next) announce(switchingHint(next.label, next.downloadBytes));
+    }).catch(() => {});
+  }, [runLaunch, announce, onLaunch, entry]);
   const { ref: backRef, focused: backFocused } = useFocusable({
     focusKey: 'game-details::back',
     onEnterPress: onBack,

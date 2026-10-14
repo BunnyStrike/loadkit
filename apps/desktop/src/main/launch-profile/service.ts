@@ -5,6 +5,7 @@ import type { RunnerRegistry } from '../runtime/registry';
 import { RUNNER_METADATA, type RunnerMetadata } from '../runtime/runner-metadata';
 import { RunnerDowngradeError } from '../runtime/service';
 import type { LaunchProfileStore } from './store';
+import { LaunchBlockedError } from './launch-blocked';
 
 export const LEGACY_RUNNER_TEXT = 'This installation predates runner choice; reinstall it to choose a Proton build.';
 const BUSY = 'Launch settings cannot be changed while the game is running or being installed.';
@@ -25,12 +26,21 @@ export class LaunchProfileError extends Error {
 export interface LaunchProfileService {
   view(store: StoreKind, gameId: string): Promise<LaunchProfileView | null>;
   setUser(store: StoreKind, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }): Promise<LaunchProfileView>;
-  /** Reconciles the runner under the installation lease, then returns the effective profile (undefined when there are no layers).
-   * Rejects when the profile cannot be read: the caller launches without a profile. */
+  /** Heals any interrupted switch, reconciles the runner under the installation lease, then returns the effective profile
+   * (undefined when there are no layers). Rejects when the profile cannot be read: the caller launches without a profile.
+   * Throws LaunchBlockedError (a fixed player-facing message) when a Proton build switch the player asked for did not happen:
+   * the launch must not start. */
   effectiveForLaunch(job: InstallJob, signal?: AbortSignal): Promise<EffectiveProfile | undefined>;
+  /** Fixed sentences about what the last `effectiveForLaunch` did (build fallback, reset settings file); handed out once. */
+  takeLaunchNotice(jobId: string): string | undefined;
   recordRun(job: InstallJob): Promise<void>;
 }
 const IN_USE = /in use/i;
+/** Fixed launch wording (spec section 9). Labels come from application-owned metadata, never from errors. */
+const prepareFailed = (label: string) => `Couldn't prepare ${label}. Check your connection and try again, or pick another Proton build in Launch settings.`;
+const SWITCH_BUSY = "The Proton build can't change while the game is running.";
+const SWITCH_CANCELLED = 'Switching Proton builds was cancelled.';
+const RESET_NOTICE = 'Your launch settings file was damaged and has been reset.';
 
 export interface LaunchProfileServiceDependencies {
   store: Pick<LaunchProfileStore, 'get' | 'peek' | 'setUserLayer' | 'recordRun' | 'recordPrefixTouched' | 'recordSwitch'>;
@@ -43,6 +53,9 @@ export interface LaunchProfileServiceDependencies {
   isLaunched(jobId: string): boolean;
   /** Must be backed by switchInstallationRunner. */
   switchRunner(job: InstallJob, releaseId: string, options: SwitchOptions, signal?: AbortSignal): Promise<{ job: InstallJob; preparedOrder: number }>;
+  /** Heals an interrupted earlier runner switch under the installation lease (no-op when consistent). Must be backed by
+   *  reconcileInstallationRunner. Best effort: a failure never stops a launch. */
+  reconcile?(job: InstallJob): Promise<void>;
 }
 
 const GAME_ID = { gog: /^\d+$/, epic: /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ } as const;
@@ -52,6 +65,11 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
   const meta = (releaseId: string) => table.find(entry => entry.releaseId === releaseId);
   const capabilities = (releaseId: string | null | undefined): readonly string[] => (releaseId ? meta(releaseId)?.capabilities : undefined) ?? [];
   const pending = new Map<string, Notice[]>();
+  /** Launch-hint sentences waiting to ride the launch result (one owner: this service; taken once by the launch path). */
+  const launchNotices = new Map<string, string[]>();
+  const addLaunchNotice = (id: string, text: string) => { launchNotices.set(id, [...(launchNotices.get(id) ?? []), text]); };
+  /** Installations whose reset-settings notice the launch already mentioned this session (the panel still shows its own via `get`). */
+  const resetMentioned = new Set<string>();
   const notify = (id: string, notice: Notice) => { pending.set(id, [...(pending.get(id) ?? []).filter(n => n !== notice), notice]); };
 
   const currentRelease = (job: InstallJob) => job.selection?.releaseId;
@@ -89,10 +107,20 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     let userLayer: LaunchProfileView['userLayer'] = null;
     if (user && !loneConfirmation(user)) { const { source: _source, ...rest } = user; userLayer = rest; }
     const chooser = canChooseRunner(job);
-    const runners = chooser ? table.filter(entry => d.registry.byReleaseId(entry.releaseId)?.adapterId === 'umu').map(entry => ({
-      id: entry.releaseId, label: entry.label, capabilities: [...entry.capabilities], interim: !!entry.interim,
-      current: entry.releaseId === currentRelease(job), downgrade: isDowngrade(job, profile, entry),
-    })) : [];
+    const runners = chooser ? table.filter(entry => d.registry.byReleaseId(entry.releaseId)?.adapterId === 'umu').map(entry => {
+      const downloadBytes = d.registry.byReleaseId(entry.releaseId)?.components.find(c => c.id === 'proton')?.download.size;
+      return {
+        id: entry.releaseId, label: entry.label, capabilities: [...entry.capabilities], interim: !!entry.interim,
+        current: entry.releaseId === currentRelease(job), downgrade: isDowngrade(job, profile, entry),
+        ...(downloadBytes ? { downloadBytes } : {}),
+      };
+    }) : [];
+    // The build the next Play switches to: what is in force (user, recipe, or the default after the user's choice was
+    // removed) when it is not the installed one. Mirrors reconcileRunner's choice, without switching anything.
+    let wanted: string | undefined = effective.runner?.value;
+    if (!wanted && profile?.lastSwitchBy === 'user' && chooser) wanted = defaultRunner(job);
+    const pendingRunner = chooser && wanted && wanted !== currentRelease(job) && runnerKnown(wanted)
+      && d.registry.byReleaseId(wanted)?.adapterId === 'umu' ? wanted : undefined;
     const runnerId = effective.runner?.value ?? currentRelease(job);
     const toggles = TOGGLES.map(def => {
       const found = effective.toggles[def.id];
@@ -102,7 +130,7 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     const queued = [...(pending.get(job.id) ?? []), ...(storeNotice ? [storeNotice] : [])];
     const [notice, ...rest] = queued;
     if (rest.length > 0) pending.set(job.id, rest); else pending.delete(job.id);
-    return { installationId: job.id, effective, userLayer, runners,
+    return { installationId: job.id, effective, userLayer, runners, ...(pendingRunner ? { pendingRunner } : {}),
       ...(job.selection?.layout === 'legacy' ? { runnerPickerDisabled: LEGACY_RUNNER_TEXT } : {}),
       toggles, ...(notice ? { notice } : {}), editable: !busy(job) };
   }
@@ -169,19 +197,34 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
       if (fallback) desired = { value: fallback, source: { kind: 'default' } };
     }
     if (!desired || desired.value === currentRelease(job)) return job;
+    const currentLabel = meta(currentRelease(job) ?? '')?.label;
     if (!runnerKnown(desired.value) || !canChooseRunner(job) || d.registry.byReleaseId(desired.value)?.adapterId !== 'umu') {
+      // The chosen build no longer exists: the only case that falls back to the current build and still launches.
       notify(job.id, 'runner-unavailable');
+      const chosen = meta(desired.value)?.label;
+      addLaunchNotice(job.id, chosen && currentLabel ? `${chosen} isn't available; using ${currentLabel}.`
+        : currentLabel ? `The chosen Proton build isn't available; using ${currentLabel}.` : "The chosen Proton build isn't available.");
       return job;
     }
+    const label = meta(desired.value)?.label ?? 'the chosen Proton build';
     // Only a user-chosen runner (or the default after a confirmed reset) may go backwards; recipes never downgrade.
     const allowDowngrade = (desired.source.kind === 'user' || desired.source.kind === 'default') && user?.confirmedDowngrade === true;
     let switched: { job: InstallJob; preparedOrder: number };
     try {
       switched = await d.switchRunner(job, desired.value, { allowDowngrade, lastRunOrder: profile.lastRunBy?.order, prefixTouchedOrder: profile.prefixTouchedOrder }, signal);
     } catch (error) {
-      notify(job.id, signal?.aborted ? 'runner-switch-cancelled' : error instanceof RunnerDowngradeError ? 'runner-downgrade-blocked'
-        : error instanceof Error && IN_USE.test(error.message) ? 'runner-busy' : 'runner-unavailable');
-      return job;
+      // A build the player asked for that could not be put in place fails the launch (nothing is spawned, nothing changes):
+      // quietly launching on another build would drop the options that need the chosen one.
+      if (signal?.aborted) { notify(job.id, 'runner-switch-cancelled'); throw new LaunchBlockedError(SWITCH_CANCELLED); }
+      if (error instanceof RunnerDowngradeError) {
+        // Nothing was changed and the current (newer) build is safe for the saves: launch on it and say so.
+        notify(job.id, 'runner-downgrade-blocked');
+        addLaunchNotice(job.id, `Kept ${currentLabel ?? 'the current Proton build'}: ${label} is older than a build this game already used.`);
+        return job;
+      }
+      if (error instanceof Error && IN_USE.test(error.message)) { notify(job.id, 'runner-busy'); throw new LaunchBlockedError(SWITCH_BUSY); }
+      notify(job.id, 'runner-unavailable');
+      throw new LaunchBlockedError(prepareFailed(label));
     }
     // The switch ran the target Proton over the prefix: remember how new it was (the downgrade reference only rises).
     await d.store.recordPrefixTouched(job.id, switched.preparedOrder).catch(() => undefined);
@@ -197,10 +240,23 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
   }
 
   async function effectiveForLaunch(job: InstallJob, signal?: AbortSignal) {
-    const live = d.refresh(job) ?? job;
+    let live = d.refresh(job) ?? job;
     pending.delete(live.id);
+    launchNotices.delete(live.id);
+    // Always heal an interrupted switch first (not only when one is wanted): a player who cleared their choice after a crash
+    // must not stay stranded on mismatched markers. Under the installation lease; a failure never stops the launch.
+    if (d.reconcile && canChooseRunner(live)) {
+      await d.reconcile(live).catch(() => undefined);
+      live = d.refresh(live) ?? live;
+    }
     let profile: LaunchProfile | null;
-    try { profile = (await d.store.peek(live.id)).profile; }
+    try {
+      // `peek`, not `get`: the panel is the one consumer of the corrupt-reset notice. The launch mentions it at most once per
+      // session per installation (resetMentioned) without consuming it, so the panel still shows its own line.
+      const read = await d.store.peek(live.id);
+      profile = read.profile;
+      if (read.notice === 'corrupt-reset' && !resetMentioned.has(live.id)) { resetMentioned.add(live.id); addLaunchNotice(live.id, RESET_NOTICE); }
+    }
     catch (error) { notify(live.id, 'profile-unavailable'); throw error; }
     if (!profile) return undefined;
     const wanted = effectiveProfile(profile, id => capabilities(id ?? currentRelease(live)));
@@ -224,5 +280,11 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     await d.store.recordRun(live.id, { runner: releaseId, order: meta(releaseId)?.order ?? 0 });
   }
 
-  return { view, setUser, effectiveForLaunch, recordRun };
+  function takeLaunchNotice(jobId: string) {
+    const found = launchNotices.get(jobId);
+    launchNotices.delete(jobId);
+    return found?.join(' ');
+  }
+
+  return { view, setUser, effectiveForLaunch, takeLaunchNotice, recordRun };
 }

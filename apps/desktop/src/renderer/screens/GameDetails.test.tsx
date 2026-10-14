@@ -788,4 +788,29 @@ describe('GameDetails launch settings', () => {
     expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
     expect(view).toHaveBeenCalledWith('epic', 'Sugar');
   });
+
+  it('tells the player a Proton build switch is coming (with the first-time download size) while Play prepares, then shows the outcome', async () => {
+    const pendingView = { ...managedView, pendingRunner: 'new', runners: [
+      { id: 'old', label: 'UMU 10', capabilities: [], interim: false, current: true, downgrade: false },
+      { id: 'new', label: 'GE 11', capabilities: [], interim: true, current: false, downgrade: false, downloadBytes: 450_000_000 }] };
+    (window as any).loadkit.launchProfile = { view: vi.fn(async () => pendingView), setUser: vi.fn() };
+    let finish: (v: unknown) => void = () => {};
+    const onLaunch = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
+    render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch as any} />);
+    await screen.findByText('Applies the next time you play.');
+    fireEvent.click(screen.getByText('Play'));
+    expect(await screen.findByText('Switching to GE 11 — the first time downloads about 450 MB.')).toBeInTheDocument();
+    finish({ ok: false, reason: 'open-failed', notice: "Couldn't prepare GE 11. Check your connection and try again, or pick another Proton build in Launch settings." });
+    expect(await screen.findByText(/Couldn't prepare GE 11/)).toBeInTheDocument();
+    expect(screen.queryByText(/Switching to GE 11/)).toBeNull();
+  });
+
+  it('shows no switching line when no switch is waiting', async () => {
+    (window as any).loadkit.launchProfile = { view: vi.fn(async () => managedView), setUser: vi.fn() };
+    render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn(() => new Promise(() => {})) as any} />);
+    await screen.findByText('Applies the next time you play.');
+    fireEvent.click(screen.getByText('Play'));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText(/Switching to/)).toBeNull();
+  });
 });

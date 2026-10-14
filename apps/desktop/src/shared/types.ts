@@ -200,7 +200,7 @@ export interface LoadkitApi {
   battleNetStatus(): Promise<{ supported: boolean; installed: boolean }>;
   openBattleNet(): Promise<{ ok: boolean; reason?: string }>;
   getBattleNet(): Promise<void>;
-  launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string }>;
+  launchGame(installed: InstalledGame): Promise<{ ok: boolean; reason?: string; notice?: string }>;
   // Manual add-a-game (Task 3): the native file dialog is the ONLY source of an exec path
   // (security — no free-text path entry), `addManualGame` re-validates it exists server-side
   // regardless, and the returned/persisted record feeds getGameLibrary's merge (manual-add.ts).

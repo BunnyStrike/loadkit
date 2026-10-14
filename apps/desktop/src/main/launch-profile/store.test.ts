@@ -185,9 +185,11 @@ describe('launch profile store', () => {
     await store.setUserLayer(A, { runner: 'x' });
     await writeFile(file, '{ not json');
     const fresh = createLaunchProfileStore(file, () => 1234);
-    expect(await fresh.peek(A)).toEqual({ profile: null });
-    expect(await fresh.peek(A)).toEqual({ profile: null });
+    // peek reports the unconsumed notice (so a launch can mention it) but never consumes it.
+    expect(await fresh.peek(A)).toEqual({ profile: null, notice: 'corrupt-reset' });
+    expect(await fresh.peek(A)).toEqual({ profile: null, notice: 'corrupt-reset' });
     expect(await fresh.get(A)).toEqual({ profile: null, notice: 'corrupt-reset' });
+    expect(await fresh.peek(A)).toEqual({ profile: null });
   });
 
   it('treats a schema-invalid file and an oversized file as corrupt', async () => {

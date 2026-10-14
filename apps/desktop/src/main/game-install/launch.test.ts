@@ -55,3 +55,20 @@ it('launches and records the journal copy of the job after the profile may have 
   expect(launch).toHaveBeenCalledWith(fresh, undefined, undefined, undefined, profile);
   expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
 });
+it('a launch blocked by a failed Proton build switch spawns nothing and carries the fixed reason', async () => {
+  const { LaunchBlockedError } = await import('../launch-profile/launch-blocked');
+  const launch = vi.fn(async () => ({ exited: Promise.resolve() }));
+  const job = { state: 'ready', launch: { kind: 'native' }, selection: { releaseId: 'r' } } as unknown as InstallJob;
+  const diagnostic = vi.fn();
+  await expect(launchManagedGogGame(job, { runnerService: { launch }, diagnostic, profile: async () => { throw new LaunchBlockedError('Switching Proton builds was cancelled.'); } }))
+    .resolves.toEqual({ ok: false, reason: 'open-failed', notice: 'Switching Proton builds was cancelled.' });
+  expect(launch).not.toHaveBeenCalled();
+  expect(diagnostic.mock.calls).toEqual([[{ event: 'launch', code: 'runner-switch-blocked' }]]);
+});
+it('hands the launch preparation notice to the result of a launch that went ahead', async () => {
+  const launch = vi.fn(async () => ({ exited: Promise.resolve() }));
+  const job = { state: 'ready', launch: { kind: 'native' }, selection: { releaseId: 'r' } } as unknown as InstallJob;
+  await expect(launchManagedGogGame(job, { runnerService: { launch }, launchNotice: () => "X isn't available; using Y." }))
+    .resolves.toEqual({ ok: true, notice: "X isn't available; using Y." });
+  await expect(launchManagedGogGame(job, { runnerService: { launch }, launchNotice: () => { throw new Error('boom'); } })).resolves.toEqual({ ok: true });
+});
