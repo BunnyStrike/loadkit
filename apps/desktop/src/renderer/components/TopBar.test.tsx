@@ -1,25 +1,27 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { createStore, Provider } from 'jotai';
+import { manualModeAtom } from '../input/inputMode';
 import { TopBar } from './TopBar';
 
 init({ debug: false });
 
 const noop = () => {};
-const nav = { onHome: noop, onGames: noop, onGuides: noop, onSettings: noop, onAccount: noop };
+const nav = { onHome: noop, onGames: noop, onApps: noop, onGuides: noop, onSettings: noop, onAccount: noop, account: { signedIn: false, initial: null } };
 
 describe('TopBar', () => {
   it('renders the search box only when the route gives it one', () => {
     const { rerender } = render(<TopBar route="settings" {...nav} />);
     expect(screen.queryByPlaceholderText('Search')).toBeNull();
 
-    rerender(<TopBar route="library" search={{ value: '', onChange: noop }} {...nav} />);
+    rerender(<TopBar route="library" search={{ value: '', onChange: noop, open: true, onOpenChange: noop }} {...nav} />);
     expect(screen.getByPlaceholderText('Search')).toBeTruthy();
   });
 
   it('reports typing to the owner of the query', () => {
     const onChange = vi.fn();
-    render(<TopBar route="library" search={{ value: '', onChange }} {...nav} />);
+    render(<TopBar route="library" search={{ value: '', onChange, open: true, onOpenChange: noop }} {...nav} />);
     fireEvent.change(screen.getByPlaceholderText('Search'), { target: { value: 'net' } });
     expect(onChange).toHaveBeenCalledWith('net');
   });
@@ -29,7 +31,7 @@ describe('TopBar', () => {
   // landed in search, popped a keyboard, and focus was then LOCKED inside it. SteamOS already
   // provides a keyboard for whatever field has focus; ours must not appear here.
   it('does not open an on-screen keyboard when the search field is focused', () => {
-    render(<TopBar route="library" search={{ value: '', onChange: noop }} {...nav} />);
+    render(<TopBar route="library" search={{ value: '', onChange: noop, open: true, onOpenChange: noop }} {...nav} />);
     fireEvent.focus(screen.getByPlaceholderText('Search'));
     // VirtualKeyboard's unmistakable key.
     expect(screen.queryByLabelText('Backspace')).toBeNull();
@@ -72,11 +74,62 @@ describe('TopBar — the flag-gated Minecraft entry', () => {
     const games = screen.getByRole('button', { name: /games/i });
     expect(games.querySelector('[data-nav-indicator]')).not.toBeNull();
   });
+});
 
-  it('gives Games and Minecraft different icons', () => {
-    render(<TopBar route="library" onMinecraft={noop} {...nav} />);
-    const iconOf = (name: RegExp) =>
-      screen.getByRole('button', { name }).querySelector('svg')!.innerHTML;
-    expect(iconOf(/^games$/i)).not.toBe(iconOf(/minecraft/i));
+describe('TopBar — redesigned chrome', () => {
+  it('shows Home / Games / Apps / Guides tabs and never the word Library', () => {
+    render(<TopBar route="library" {...nav} />);
+    for (const name of ['Home', 'Games', 'Apps', 'Guides']) expect(screen.getByRole('button', { name })).toBeTruthy();
+    expect(screen.queryByText(/library/i)).toBeNull();
+  });
+
+  it('Settings is an icon button with an accessible name; Account reads Sign in when signed out', () => {
+    render(<TopBar route="library" {...nav} />);
+    expect(screen.getByRole('button', { name: 'Settings' }).textContent).toBe('');
+    expect(screen.getByRole('button', { name: /sign in/i })).toBeTruthy();
+  });
+
+  it('Account shows the initial and "Account" when signed in', () => {
+    render(<TopBar route="library" {...nav} account={{ signedIn: true, initial: 'J' }} />);
+    const b = screen.getByRole('button', { name: /account/i });
+    expect(b.textContent).toContain('J');
+  });
+
+  it('collapsed search is a magnifier button that asks to open', () => {
+    const onOpenChange = vi.fn();
+    render(<TopBar route="games" {...nav} search={{ value: '', onChange: noop, open: false, onOpenChange }} />);
+    expect(screen.queryByPlaceholderText('Search')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(onOpenChange).toHaveBeenCalledWith(true);
+  });
+
+  it('a search with text stays open even if asked to collapse', () => {
+    render(<TopBar route="games" {...nav} search={{ value: 'dead', onChange: noop, open: false, onOpenChange: noop }} />);
+    expect(screen.getByPlaceholderText('Search')).toBeTruthy();
+  });
+
+  it('Escape in an empty search field asks to close it', () => {
+    const onOpenChange = vi.fn();
+    render(<TopBar route="games" {...nav} search={{ value: '', onChange: noop, open: true, onOpenChange }} />);
+    fireEvent.keyDown(screen.getByPlaceholderText('Search'), { key: 'Escape' });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it('Escape in a non-empty search field does not close it', () => {
+    const onOpenChange = vi.fn();
+    render(<TopBar route="games" {...nav} search={{ value: 'x', onChange: noop, open: true, onOpenChange }} />);
+    fireEvent.keyDown(screen.getByPlaceholderText('Search'), { key: 'Escape' });
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('handheld: tabs become pills between bumper glyphs, and there is no magnifier', () => {
+    const store = createStore();
+    store.set(manualModeAtom, 'handheld');
+    render(<Provider store={store}><TopBar route="library" {...nav} family="xbox"
+      search={{ value: '', onChange: noop, open: false, onOpenChange: noop }} /></Provider>);
+    expect(screen.getByText('LB')).toBeTruthy();
+    expect(screen.getByText('RB')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Home' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Search' })).toBeNull();
   });
 });

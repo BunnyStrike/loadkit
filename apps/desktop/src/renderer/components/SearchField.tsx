@@ -14,7 +14,11 @@ import { LIBRARY_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
  * the tree and still used by the sign-in screen, where there is no game grid to get trapped
  * above and text entry is unavoidable.
  */
-export function SearchField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+export function SearchField({ value, onChange, onClose }: {
+  value: string; onChange: (v: string) => void;
+  /** Escape on an empty field collapses the search (Back should close it before leaving the screen). */
+  onClose?: () => void;
+}) {
   const store = useStore();
   const { ref, focused } = useFocusable({
     focusKey: LIBRARY_SEARCH_FOCUS_KEY,
@@ -30,7 +34,10 @@ export function SearchField({ value, onChange }: { value: string; onChange: (v: 
       </svg>
       <input ref={ref} data-searchfield="true"
         className="w-full bg-transparent text-[0.8em] outline-hidden placeholder:text-muted-2"
-        placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)} />
+        placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape' && value === '' && onClose) { e.stopPropagation(); onClose(); }
+        }} />
     </div>
   );
 }

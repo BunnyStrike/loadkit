@@ -9,11 +9,13 @@ export function glyphFamily(id: string): GlyphFamily {
   return 'generic';
 }
 
-// Face-button labels per family for confirm(0)/back(1)/altAction(2).
-export const FACE_LABELS: Record<GlyphFamily, { confirm: string; back: string; altAction: string }> = {
-  xbox: { confirm: 'A', back: 'B', altAction: 'X' },
-  playstation: { confirm: '✕', back: '◯', altAction: '□' },
-  nintendo: { confirm: 'B', back: 'A', altAction: 'Y' },
-  steamdeck: { confirm: 'A', back: 'B', altAction: 'X' },
-  generic: { confirm: 'A', back: 'B', altAction: 'X' },
+// Face-button labels per family for confirm(0)/back(1)/altAction(2)/north(3), plus bumpers and Start.
+export const FACE_LABELS: Record<GlyphFamily, {
+  confirm: string; back: string; altAction: string; north: string; bumperL: string; bumperR: string; start: string;
+}> = {
+  xbox: { confirm: 'A', back: 'B', altAction: 'X', north: 'Y', bumperL: 'LB', bumperR: 'RB', start: '☰' },
+  playstation: { confirm: '✕', back: '◯', altAction: '□', north: '△', bumperL: 'L1', bumperR: 'R1', start: '☰' },
+  nintendo: { confirm: 'B', back: 'A', altAction: 'Y', north: 'X', bumperL: 'L', bumperR: 'R', start: '+' },
+  steamdeck: { confirm: 'A', back: 'B', altAction: 'X', north: 'Y', bumperL: 'LB', bumperR: 'RB', start: '☰' },
+  generic: { confirm: 'A', back: 'B', altAction: 'X', north: 'Y', bumperL: 'LB', bumperR: 'RB', start: '☰' },
 };
