@@ -541,6 +541,14 @@ it.each(['installed','owned'] as const)('shows successful unavailable IPC for an
  window.loadkit.getGameLibrary=vi.fn(async()=>[row]);render(<GameDetails entry={row} onOpenRecipe={vi.fn()} onBack={vi.fn()}/>);
  expect(await screen.findByText('Catalog unavailable')).toBeTruthy();expect(screen.queryByText(/No curated content/)).toBeNull();expect(screen.queryByText(/Loadkit has no fixes/)).toBeNull();
 });
+it.each(['installed','owned'] as const)('does not claim an empty catalog for a %s game while the signed catalog is still the bundled seed',async kind=>{
+ const entry=game([]);entry.catalogStatus=signedStatus({source:'bundled-seed',snapshotVerified:false,version:null});
+ if(kind==='owned')entry.game=null;
+ const row=kind==='owned'?{...entry,installed:null,owned:{appId:'47780',name:'Dead Space 2',store:'steam' as const}}:entry;
+ window.loadkit.getGameLibrary=vi.fn(async()=>[row]);render(<GameDetails entry={row} onOpenRecipe={vi.fn()} onBack={vi.fn()}/>);
+ await act(async()=>{await Promise.resolve();});
+ expect(screen.queryByText(/No curated content/)).toBeNull();expect(screen.queryByText(/Loadkit has no fixes/)).toBeNull();
+});
 it('latest rejection clears guidance and older success cannot resurrect it',async()=>{
  const entry=game([]);entry.game!.readOnlyCatalog={...signedStatus(),gameId:'uuid',recipes:[readonlyRecipe({id:'old',title:'Old instructions'})]};
  let done!:(rows:LibraryGame[])=>void;let notify!:()=>void;window.loadkit.getGameLibrary=vi.fn().mockImplementationOnce(()=>new Promise(r=>{done=r;})).mockRejectedValue(Error('failed'));

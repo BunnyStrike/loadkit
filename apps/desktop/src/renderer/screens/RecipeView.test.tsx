@@ -149,6 +149,29 @@ describe('RecipeView', () => {
     expect(screen.getByText(/Proton prefix/i)).toBeTruthy();
   });
 
+  it('renders an unresolved-instruction working directory as text, not [object Object]', () => {
+    const withUnresolved = { ...recipe, steps: [{
+      kind: 'prefix-exec' as const,
+      prefixExecArtifact: { name: 'XTEAther', originUrl: 'https://github.example/xteather.zip', sha256: 'gpl789' },
+      prefixExecArgs: null,
+      prefixExecWorkingDir: { kind: 'unresolved-instruction' as const, text: '<game folder>' },
+    }] };
+    const { container } = render(<RecipeView recipe={withUnresolved} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
+    expect(container.textContent).toContain('in: Unresolved instruction: <game folder>');
+    expect(container.textContent).not.toContain('[object Object]');
+  });
+
+  it('renders nothing for a null prefix-exec working directory', () => {
+    const withNull = { ...recipe, steps: [{
+      kind: 'prefix-exec' as const,
+      prefixExecArtifact: { name: 'XTEAther', originUrl: 'https://github.example/xteather.zip', sha256: 'gpl789' },
+      prefixExecArgs: null,
+      prefixExecWorkingDir: null,
+    }] };
+    const { container } = render(<RecipeView recipe={withNull} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
+    expect(container.textContent).not.toContain('in: ');
+  });
+
   it('renders a prefix-dependency step with its provider, component list, and note', () => {
     const withDep = { ...recipe, steps: [{
       kind: 'prefix-dependency' as const,

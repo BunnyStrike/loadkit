@@ -431,8 +431,9 @@ export interface StepEntry {
    *  serialized artifact shape `artifact` uses. No apply-engine exists yet; this renders as
    *  instructions, including the sha256, since a user is about to run a downloaded binary. */
   prefixExecArtifact?: ArtifactRef;
-  prefixExecArgs?: string;
-  prefixExecWorkingDir?: string;
+  prefixExecArgs?: string | null;
+  /** A path, or (signed catalog) an instruction the catalog could not resolve to one. */
+  prefixExecWorkingDir?: string | { kind: 'unresolved-instruction'; text: string } | null;
   // prefix-dependency: a Winetricks/Protontricks verb install, NOT an Artifact (see
   // game-entry.ts's depProvider field comment — there is no file to hash for a host-resolved
   // verb name).

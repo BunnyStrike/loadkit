@@ -401,7 +401,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
                 makes it read as an answer to the question the user asked, rather than as a
                 failure to load something. */}
-            {recipes.length === 0 && !game?.readOnlyCatalog && entry.catalogStatus?.source !== 'unavailable' ? (
+            {recipes.length === 0 && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus) ? (
               <p className="mt-6 text-[0.88em] text-muted">
                 Loadkit has no fixes, patches or mods for {installed.name} yet.
               </p>
@@ -684,8 +684,8 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
           <section className="mt-5">
             <ReadOnlyCatalogDetails catalog={entry.game?.readOnlyCatalog} status={entry.catalogStatus} />
             {!entry.game?.readOnlyCatalog && entry.catalogStatus?.source !== 'unavailable' && <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>}
-            {!entry.game && entry.catalogStatus?.source !== 'unavailable' && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
-            {entry.game && !entry.game.readOnlyCatalog && entry.catalogStatus?.source !== 'unavailable' && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
+            {!entry.game && catalogSettled(entry.catalogStatus) && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
+            {entry.game && !entry.game.readOnlyCatalog && catalogSettled(entry.catalogStatus) && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
             <ul className="mt-3 space-y-2">{entry.applicableRecipes.map((recipe) => <li key={recipe.id} className="rounded-sm2 border border-line p-3">
               <div className="font-semibold text-fg">{recipe.title} <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
               {recipe.problem && <p className="mt-1 text-muted">{recipe.problem}</p>}
@@ -697,6 +697,10 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
     </FocusProvider>
   );
 }
+
+/** Empty-state lines ("no fixes yet") are only an answer once a signed catalog has loaded: not when it
+ *  is unavailable, and not while only the bundled seed is present (first run, before the download). */
+const catalogSettled = (status?: { source: string } | null) => status?.source !== 'unavailable' && status?.source !== 'bundled-seed';
 
 export function GameDetails(props: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;

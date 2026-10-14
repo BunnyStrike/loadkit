@@ -241,7 +241,7 @@ export function StepBody({ step }: { step: StepEntry }) {
               this is a Windows binary about to be executed, not just placed on disk. */}
           <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.prefixExecArtifact?.sha256}</div>
           {step.prefixExecArgs ? <div className="mt-1 font-mono text-[0.78em] text-muted">args: {step.prefixExecArgs}</div> : null}
-          {step.prefixExecWorkingDir ? <div className="text-[0.78em] text-muted">in: {step.prefixExecWorkingDir}</div> : null}
+          {step.prefixExecWorkingDir ? <div className="text-[0.78em] text-muted">in: {typeof step.prefixExecWorkingDir === 'object' ? `Unresolved instruction: ${step.prefixExecWorkingDir.text}` : step.prefixExecWorkingDir}</div> : null}
           <div className={`mt-1.5 text-[0.8em] ${WARN}`}>Runs inside the game&apos;s Proton prefix, not on the host system.</div>
           <MutatesWarning artifact={step.prefixExecArtifact} />
         </div>
