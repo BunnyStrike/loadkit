@@ -58,6 +58,8 @@ export interface ManagedEpicInstallService {
   resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud'): Promise<ManagedGameInstall>;
   /** Refresh the installed-version evidence for a ready job. Call before every launch. */
   checkContent(jobId: string): Promise<'ok' | 'changed'>;
+  /** Cancel background Epic checks and wait for their lease to be released. Call before taking the Epic lease to launch. */
+  quiesce(): Promise<void>;
   installed(loadkitUserId?: string): InstalledGame[];
   readyJob(appName: string, loadkitUserId?: string): InstallJob | undefined;
   adoptable(loadkitUserId?: string): Promise<{ appName: string; title: string }[]>;
@@ -106,7 +108,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   })();
   const progress = new Map<string, Progress>();
   const messages = new Map<string, string>();
-  const notes = new Map<string, string>();
+  /** Cloud wording is per process and replaced on every verification; the saves wording is also persisted. */
+  const cloudNotes = new Map<string, string>();
+  const savesNotes = new Map<string, string>();
   const modes = new Map<string, Mode>();
   const content = new Map<string, 'ok' | 'changed'>();
   const updates = new Map<string, { checkedAt: number; version?: string }>();
@@ -129,7 +133,10 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       } catch { /* missing or corrupt means empty */ }
       return map;
     };
-    async function save() {
+    let tail: Promise<unknown> = Promise.resolve();
+    /** Saves queue behind each other, so an older snapshot can never land after a newer one. */
+    const save = () => { const result = tail.then(write); tail = result.catch(() => {}); return result; };
+    async function write() {
       if (!isAbsolute(d.stateRoot)) throw new EpicInstallError('Could not save Epic install details.');
       const temp = `${file}.${randomUUID()}.tmp`;
       try {
@@ -164,8 +171,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     adoptions().set(id, { heroicVersion: '', savesMigrated: false, ...current, ...patch });
     await adoptionStore.save();
   }
-  const noteOf = (id: string) => notes.get(id) ?? adoptions().get(id)?.note;
-  async function setNote(id: string, note: string) { notes.set(id, note); if (adoptions().has(id)) await setAdoption(id, { note }); }
+  const noteOf = (id: string) => [savesNotes.get(id) ?? adoptions().get(id)?.note, cloudNotes.get(id)].filter(Boolean).join(' ') || undefined;
+  async function setSavesNote(id: string, note: string) { savesNotes.set(id, note); if (adoptions().has(id)) await setAdoption(id, { note }); }
+  const isAdopted = (job: InstallJob) => job.identity.store === 'epic' && job.identity.origin === 'adopted';
   const activeStates = new Set(['preflight', 'adopting', 'downloading', 'verifying', 'configuring']);
   const installRunning = () => runs.size > 0 || d.journal.list().some(job => activeStates.has(job.state));
   function assertHeroicIdle(job: InstallJob) {
@@ -176,7 +184,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   const isBusy = (error: unknown) => error instanceof GogError && error.code === 'busy';
 
   // ---- route, recovery, view ---------------------------------------------------------------
-  function mutating() { requireRoute(); stopBackground(); }
+  async function mutating() { requireRoute(); await quiesce(); }
   function requireRoute(): ManagedRoute {
     if (!route) throw new EpicInstallError(UNSUPPORTED_HOST);
     return route;
@@ -283,7 +291,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     if (job.identity.store !== 'epic' || job.identity.origin !== 'adopted' || launch.kind !== 'umu') return;
     if (adoptions().get(job.id)?.savesMigrated) return;
     const heroic = heroicFor(job);
-    if (!heroic?.prefix) { await setNote(job.id, 'No Heroic Wine prefix was found, so no saves were copied.'); await setAdoption(job.id, { savesMigrated: true }); return; }
+    if (!heroic?.prefix) { await setSavesNote(job.id, 'No Heroic Wine prefix was found, so no saves were copied.'); await setAdoption(job.id, { savesMigrated: true }); return; }
     const templates = info.game.cloud_save_folder ? [info.game.cloud_save_folder] : FALLBACK_SAVE_FOLDERS[job.identity.gameId] ?? [];
     let result: Awaited<ReturnType<typeof migrateSaves>>;
     try {
@@ -294,15 +302,16 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       throw new EpicInstallError(`Loadkit found files that would be overwritten at ${result.path}. Heroic saves were not copied; move those files and retry.`);
     if (result.status === 'copied') {
       const files = result.copied.reduce((sum, item) => sum + item.files, 0);
-      await setNote(job.id, `Copied ${files} save file${files === 1 ? '' : 's'} from Heroic.`);
-    } else await setNote(job.id, `No Heroic saves were found to copy. Checked: ${result.checked.length ? result.checked.join(', ') : 'no known save folders'}.`);
+      await setSavesNote(job.id, `Copied ${files} save file${files === 1 ? '' : 's'} from Heroic.`);
+    } else await setSavesNote(job.id, `No Heroic saves were found to copy. Checked: ${result.checked.length ? result.checked.join(', ') : 'no known save folders'}.`);
     await setAdoption(job.id, { savesMigrated: true });
   }
   async function syncCloud(job: InstallJob, info: LegendaryInfo, launch: ManagedLaunch, backend: LegendaryBackend, o: LegendaryOptions) {
     await setHold(job.id, null);
+    cloudNotes.delete(job.id);
     if (!info.game.cloud_saves_supported) return;
     const savePath = savePathFor(info, job, launch);
-    const add = async (text: string) => setNote(job.id, `${noteOf(job.id) ?? ''} ${text}`.trim());
+    const add = async (text: string) => { cloudNotes.set(job.id, text); };
     if (!savePath) { await add('Epic cloud saves were skipped because the save folder is unknown.'); return; }
     const status = await backend.syncSaves(job.identity.gameId, savePath, 'report', o);
     if (status === 'remote-newer') await setHold(job.id, 'remote-newer');
@@ -423,10 +432,14 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   }
   /** A saved Legendary record at this folder means the files already exist: finish with an update-only pass. */
   async function classify(job: InstallJob): Promise<Mode> {
-    // An adopted job always re-imports: Epic's record alone does not prove the files reached that build.
-    if (job.identity.store === 'epic' && job.identity.origin === 'adopted') return 'adopt';
     const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
-    return record && record.install_path === job.identity.installDir ? 'update' : 'download';
+    const recorded = !!record && record.install_path === job.identity.installDir;
+    if (isAdopted(job)) {
+      // Re-import while adoption is unfinished (no record yet, or the record already holds the planned build).
+      // A record on another build means an update was begun after adoption: finish it as an update.
+      return !recorded || record!.version === job.identity.buildId ? 'adopt' : 'update';
+    }
+    return recorded ? 'update' : 'download';
   }
 
   // ---- planning ----------------------------------------------------------------------------
@@ -543,8 +556,10 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     // An unreadable record blocks launch for now but is not persisted: it may be transient.
     if (!record) { content.set(jobId, 'changed'); return 'changed'; }
     // Heroic never writes Loadkit's record, so an update made in Heroic shows only in Heroic's own installed.json.
-    const adoption = adoptions().get(jobId), heroicNow = adoption ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
-    const heroicMoved = !!adoption && !!heroicNow && heroicNow !== adoption.heroicVersion;
+    // Without a saved baseline (adoptions.json lost) the only honest baseline is the planned build.
+    const heroicNow = isAdopted(job) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
+    const baseline = adoptions().get(jobId)?.heroicVersion ?? job.identity.buildId;
+    const heroicMoved = !!heroicNow && heroicNow !== baseline;
     if (record.version === job.identity.buildId && !heroicMoved) { content.set(jobId, 'ok'); return 'ok'; }
     content.set(jobId, 'changed');
     try { await d.journal.markRecovery(job.id, job.attempt, { code: 'content-changed', message: new ContentChangedError().message }); }
@@ -553,28 +568,47 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     return 'changed';
   }
   /** Update checks hold the single Epic lease, so any real operation cancels them first. */
-  const background = new Set<AbortController>();
-  const stopBackground = () => { for (const stop of background) stop.abort(); };
-  async function checkForUpdate(job: InstallJob) {
+  const background = new Set<{ stop: AbortController; done: Promise<void> }>();
+  const BACKGROUND_GRACE_MS = 10_000;
+  /** Abort background checks and wait until their lease is released (bounded, in case the lease never answers). */
+  async function quiesce(): Promise<void> {
+    const pending = [...background];
+    for (const check of pending) check.stop.abort();
+    if (!pending.length) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.allSettled(pending.map(check => check.done)),
+      new Promise(resolve => { timer = setTimeout(resolve, BACKGROUND_GRACE_MS); })]);
+    clearTimeout(timer);
+  }
+  /** New background checks wait out any install, including one that is queued and about to start. */
+  const installPending = () => installRunning() || d.journal.list().some(job => job.state === 'queued');
+  function checkForUpdate(job: InstallJob): Promise<void> {
     const seen = updates.get(job.id);
-    if (installRunning() || (seen && now() - seen.checkedAt < UPDATE_CHECK_MS)) return;
+    if (installPending() || (seen && now() - seen.checkedAt < UPDATE_CHECK_MS)) return Promise.resolve();
     updates.set(job.id, { checkedAt: now(), version: seen?.version });
-    try {
-      const { session, connection } = await context();
-      if (session.userId !== job.identity.loadkitUserId || connection.userId !== job.identity.storeAccountId) return;
-      const stop = new AbortController(), timer = setTimeout(() => stop.abort(), 20_000);
-      background.add(stop);
+    const stop = new AbortController();
+    const entry = { stop, done: Promise.resolve() };
+    background.add(entry);
+    entry.done = (async () => {
+      const timer = setTimeout(() => stop.abort(), 20_000);
       try {
+        const { session, connection } = await context();
+        if (session.userId !== job.identity.loadkitUserId || connection.userId !== job.identity.storeAccountId) return;
         const info = await withLease(session.userId, connection.userId, connection.username, job.identity.gameId, stop.signal,
           (backend, o) => backend.info(job.identity.gameId, o));
         const version = info.manifest?.build_version;
         updates.set(job.id, { checkedAt: now(), version: version && version !== job.identity.buildId ? version : undefined });
-      } finally { clearTimeout(timer); background.delete(stop); }
-    } catch { /* best effort: an offline check never blocks the game page */ }
+      } catch { /* best effort: an offline check never blocks the game page */ }
+      finally {
+        clearTimeout(timer); background.delete(entry);
+        const latest = fresh(job.id); if (latest && latest.state === 'ready') emit(latest);
+      }
+    })();
+    return entry.done;
   }
 
   const service: ManagedEpicInstallService = {
-    checkContent,
+    checkContent, quiesce,
     installed(loadkitUserId?: string): InstalledGame[] {
       if (!loadkitUserId) return [];
       return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state === 'ready' && job.launch
@@ -627,7 +661,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       return damaged ? { id: '', store: 'epic', gameId: appName, name: damaged.name ?? 'Epic game', state: 'recovery-needed', installDir: '', progress: null, message: damaged.message } : null;
     },
     async start(appName: string) {
-      validApp(appName); mutating();
+      validApp(appName); await mutating();
       const job = await serializePlanning(async () => {
         const existing = await findForCurrentUser(appName);
         return existing ? replanIfStale(existing) : planDownload(appName);
@@ -635,7 +669,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       return begin(job, job.identity.store === 'epic' && job.identity.origin === 'download' && job.attempt === 0 ? 'download' : undefined);
     },
     async adopt(appName: string) {
-      validApp(appName); mutating();
+      validApp(appName); await mutating();
       const job = await serializePlanning(async () => {
         const existing = await findForCurrentUser(appName);
         return existing ? replanIfStale(existing) : planAdopt(appName);
@@ -643,14 +677,14 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       return begin(job, job.identity.store === 'epic' && job.identity.origin === 'adopted' && job.attempt === 0 ? 'adopt' : undefined);
     },
     async retry(jobId: string) {
-      mutating();
+      await mutating();
       const { session } = await context();
       owned(jobId, session.userId);
       const planned = await serializePlanning(async () => replanIfStale(owned(jobId, session.userId)));
       return begin(planned);
     },
     async cancel(jobId: string) {
-      mutating();
+      await mutating();
       const { session } = await context();
       const job = owned(jobId, session.userId);
       selectedRoute(job);
@@ -659,14 +693,14 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       if (stopped) emit(stopped);
     },
     async update(jobId: string) {
-      mutating();
+      await mutating();
       const { session, connection } = await context();
       const job = owned(jobId, session.userId);
       selectedRoute(job);
       if (job.state !== 'ready' || runs.has(job.id)) throw new EpicInstallError('Only an installed game can be updated.');
       if (loadHolds().has(job.id)) throw new EpicInstallError('Choose which Epic cloud save to keep before updating.');
       if (installRunning()) throw new EpicInstallError('Another game installation is already running.');
-      if (adoptions().has(job.id)) assertHeroicIdle(job);
+      if (isAdopted(job)) assertHeroicIdle(job);
       if (await checkContent(job.id) === 'changed') throw new EpicInstallError(new ContentChangedError().message);
       const ready = fresh(job.id) ?? job;
       if (ready.recovery) throw new EpicInstallError(new ContentChangedError().message);
@@ -684,12 +718,12 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       return run(queued, 'update');
     },
     async repair(jobId: string) {
-      mutating();
+      await mutating();
       const { session } = await context();
       let job = owned(jobId, session.userId);
       if (job.recovery && job.recovery.code !== 'content-changed') throw new EpicInstallError(job.recovery.message);
       if (installRunning()) throw new EpicInstallError('Another game installation is already running.');
-      if (adoptions().has(job.id)) assertHeroicIdle(job);
+      if (isAdopted(job)) assertHeroicIdle(job);
       if (job.state === 'ready' || job.recovery) {
         // Keep the exact selection, drop the hold, and adopt whatever build the files now are.
         if (job.recovery) job = await d.journal.adoptSelection(job.id, job.attempt, job.selection!, { finalized: job.selectionFinalized });
@@ -698,15 +732,24 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         const buildId = record?.version || job.identity.buildId;
         await rewriteInstallMarker(job, { ...job.identity, buildId } as InstallIdentity);
         job = await d.journal.beginUpdate(job.id, job.attempt, buildId);
-        // Repair accepts the files as they are now, Heroic's included.
-        const heroicNow = adoptions().has(job.id) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
+        // Legendary repair restores the build Loadkit has recorded; we only refresh what we remember of Heroic's version.
+        const heroicNow = isAdopted(job) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
         if (heroicNow) await setAdoption(job.id, { heroicVersion: heroicNow });
-      } else selectedRoute(job);
+      } else {
+        selectedRoute(job);
+        // A stopped update leaves the planned build ahead of the installed one; repair restores the installed build.
+        const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
+        if (record && record.install_path === job.identity.installDir && record.version !== job.identity.buildId) {
+          const identity = { ...job.identity, buildId: record.version } as InstallIdentity;
+          await rewriteMarkerIfPresent(job, identity);
+          job = await d.journal.replan(job.id, job.attempt, identity);
+        }
+      }
       content.delete(job.id);
       return run(job, 'repair');
     },
     async resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud') {
-      mutating();
+      await mutating();
       if (choice !== 'keep-local' && choice !== 'use-cloud') throw new EpicInstallError('Choose which Epic cloud save to keep.');
       const { session, connection } = await context();
       const job = owned(jobId, session.userId);

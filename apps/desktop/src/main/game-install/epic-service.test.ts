@@ -240,6 +240,10 @@ it('update replans the build and downloads with --update-only', async () => {
   expect(f.service.readyJob(APP, 'owner')?.identity.buildId).toBe('1.2.11');
 });
 
+/** Resolves on the next change notification matching `match`; no timers involved. */
+function nextChange(f: Awaited<ReturnType<typeof fixture>>, match: (job: any) => boolean) {
+  return new Promise<any>(resolve => { f.changed.mockImplementation((job: any) => { if (match(job)) resolve(job); }); });
+}
 it('reports an available update at most once per hour', async () => {
   const f = await fixture();
   let clock = 1_000_000;
@@ -247,14 +251,18 @@ it('reports an available update at most once per hour', async () => {
   await service.start(APP);
   f.backend.info.mockClear();
   f.setBuild('1.2.11');
+  const first = nextChange(f, job => job.state === 'ready' && job.updateAvailable === '1.2.11');
   // The check runs in the background, so the first read has no answer yet.
   expect((await service.get(APP))?.updateAvailable).toBeUndefined();
-  await vi.waitFor(() => expect(f.backend.info).toHaveBeenCalledTimes(1));
-  await vi.waitFor(async () => expect(await service.get(APP)).toMatchObject({ state: 'ready', updateAvailable: '1.2.11' }));
+  await first;
+  expect(await service.get(APP)).toMatchObject({ state: 'ready', updateAvailable: '1.2.11' });
   expect(f.backend.info).toHaveBeenCalledTimes(1);
   clock += 61 * 60_000;
+  const second = nextChange(f, job => job.state === 'ready');
   await service.get(APP);
-  await vi.waitFor(() => expect(f.backend.info).toHaveBeenCalledTimes(2));
+  await second;
+  await service.quiesce();
+  expect(f.backend.info).toHaveBeenCalledTimes(2);
 });
 
 it('repair re-verifies after a content change and accepts the installed build', async () => {
@@ -307,13 +315,45 @@ it('maps a busy Epic lease to a plain message without a generic failure', async 
   await expect(f.service.retry(f.journal.list()[0].id)).rejects.toThrow(/busy with another operation/);
 });
 
-it('get() never waits for the background update check', async () => {
+/** A lease request that stays pending until the caller aborts it, like the real one. */
+function hangingLease(f: Awaited<ReturnType<typeof fixture>>) {
+  let requested!: () => void;
+  const state = { aborted: 0, whenRequested: new Promise<void>(resolve => { requested = resolve; }) };
+  f.local.acquireInstallLease.mockImplementation(((_o: string, _a: string, _g: string, signal: AbortSignal) => new Promise((_, reject) => {
+    requested();
+    signal.addEventListener('abort', () => { state.aborted++; reject(new GogError('cancelled')); }, { once: true });
+  })) as never);
+  return state;
+}
+it('get() resolves while the background update check is still waiting for its lease, and quiesce waits it out', async () => {
   const f = await fixture();
   await f.service.start(APP);
-  f.local.acquireInstallLease.mockImplementation(() => new Promise(() => {}));
-  const started = Date.now();
+  const lease = hangingLease(f);
+  // If get() awaited the pending lease this would never resolve.
   expect(await f.service.get(APP)).toMatchObject({ state: 'ready' });
-  expect(Date.now() - started).toBeLessThan(1000);
+  await lease.whenRequested;
+  await f.service.quiesce();
+  expect(lease.aborted).toBe(1);
+});
+
+it('a mutation cancels and awaits the background check before it proceeds', async () => {
+  const f = await fixture();
+  const ready = await f.service.start(APP);
+  const lease = hangingLease(f);
+  await f.service.get(APP);
+  await lease.whenRequested;
+  await f.service.retry(ready.id);
+  expect(lease.aborted).toBe(1);
+});
+
+it('does not start a background check while another job is queued', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  await f.journal.create({ ...f.journal.list()[0].identity, gameId: 'b'.repeat(32), installDir: join(f.root, 'Other') });
+  f.local.acquireInstallLease.mockClear();
+  await f.service.get(APP);
+  await f.service.quiesce();
+  expect(f.local.acquireInstallLease).not.toHaveBeenCalled();
 });
 
 it('notices a Heroic update made after adoption', async () => {
@@ -439,4 +479,55 @@ it('adoptable lists owned Heroic games that are idle and not yet taken', async (
   f.processes.listProcesses.mockReturnValue([]);
   f.local.getLibrary.mockResolvedValueOnce({ available: true, connection: { userId: ACCOUNT, username: 'p', lastSyncedAt: null, status: 'ready' as const }, games: [], source: 'cache' as const });
   expect(await f.service.adoptable('owner')).toEqual([]);
+});
+
+async function adoptedReady(f: Awaited<ReturnType<typeof fixture>>) {
+  const heroic = await f.installHeroic();
+  const ready = await f.service.adopt(APP);
+  return { heroic, ready };
+}
+it('retrying a failed update of an adopted job finishes the update instead of re-adopting', async () => {
+  const f = await fixture();
+  const { ready } = await adoptedReady(f);
+  f.setBuild('1.2.11');
+  f.backend.update.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.update(ready.id)).rejects.toThrow();
+  expect(f.journal.list()[0]).toMatchObject({ state: 'failed', identity: { buildId: '1.2.11' } });
+  const done = await f.service.retry(ready.id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.update).toHaveBeenCalledTimes(2);
+  expect(f.backend.importGame).toHaveBeenCalledTimes(1);
+  expect(f.backend.repair).not.toHaveBeenCalled();
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.11');
+});
+
+it('repair of a failed adopted update restores the installed build and ends ready', async () => {
+  const f = await fixture();
+  const { ready } = await adoptedReady(f);
+  f.setBuild('1.2.11');
+  f.backend.update.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.update(ready.id)).rejects.toThrow();
+  const done = await f.service.repair(ready.id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repair).toHaveBeenCalledOnce();
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.10');
+});
+
+it('treats Heroic drift as unknown-but-not-ok when the adoption record is missing', async () => {
+  const f = await fixture();
+  const { heroic, ready } = await adoptedReady(f);
+  await writeFile(join(f.dir, 'state', 'adoptions.json'), '{}');
+  const restarted = createManagedEpicInstallService(f.dependencies);
+  expect(await restarted.checkContent(ready.id)).toBe('ok');
+  await writeFile(heroic.installedFile, heroic.installedText.replace('1.2.10', '1.2.12'));
+  expect(await restarted.checkContent(ready.id)).toBe('changed');
+});
+
+it('replaces cloud wording on each verification instead of appending', async () => {
+  const f = await fixture();
+  f.setCloud('local-newer');
+  const first = await f.service.start(APP);
+  await f.service.repair(first.id);
+  const message = f.journal.list()[0] && (await f.service.get(APP))?.message;
+  expect(message?.match(/upload after you play/g)).toHaveLength(1);
 });
