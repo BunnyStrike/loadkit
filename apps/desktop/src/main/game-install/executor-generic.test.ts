@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -19,13 +19,14 @@ const lease = () => ({ assertCurrent: vi.fn(), release: vi.fn() });
 
 describe('createInstallExecutor', () => {
   it('runs the adoption path without preparing a new folder', async () => {
-    const { journal, job } = await adoptedJob();
+    const { journal, job, installDir } = await adoptedJob();
     const steps = { authorize: vi.fn(async () => lease()), checkPlan: vi.fn(), recover: vi.fn(async () => {}),
       requiredBytes: vi.fn(async () => null), fetch: { state: 'adopting' as const, run: vi.fn(async () => {}) },
       verifyAndConfigure: vi.fn(async () => ({ kind: 'native' as const, executable: '/x', args: [], workingDir: '/', confidence: 'not-launched' as const })) };
     const done = await createInstallExecutor({ journal, steps, safeError: () => false }).start(job.id, 'u');
     expect(done.state).toBe('ready');
     expect(steps.fetch.run).toHaveBeenCalledOnce();
+    await expect(lstat(join(installDir, '.loadkit-install.json'))).rejects.toThrow(/ENOENT/);
   });
   it('maps a failing step to failed and releases the lease', async () => {
     const { journal, job } = await adoptedJob();
@@ -64,15 +65,17 @@ describe('claimAdoptedFolder', () => {
   });
   it('refuses a folder marked by another job', async () => {
     const { installDir, job } = await adoptedJob();
-    await writeFile(join(installDir, '.loadkit-install.json'), JSON.stringify({ id: 'other', identity: {} }));
+    const marker = join(installDir, '.loadkit-install.json'), foreign = JSON.stringify({ id: 'other', identity: {} });
+    await writeFile(marker, foreign);
     await expect(claimAdoptedFolder(job)).rejects.toThrow(/another installation/);
+    expect(await readFile(marker, 'utf8')).toBe(foreign);
   });
   it('refuses a download-origin job and never creates the folder', async () => {
     const { job } = await adoptedJob('download');
-    await expect(claimAdoptedFolder(job)).rejects.toThrow();
+    await expect(claimAdoptedFolder(job)).rejects.toThrow(/Only an adopted installation/);
     const missing = await adoptedJob();
     const gone = { ...missing.job, identity: { ...missing.job.identity, installDir: join(missing.root, 'Nope') } };
     await expect(claimAdoptedFolder(gone)).rejects.toThrow();
-    await expect(readFile(join(gone.identity.installDir, 'x'))).rejects.toThrow(/ENOENT/);
+    await expect(lstat(gone.identity.installDir)).rejects.toThrow(/ENOENT/);
   });
 });
