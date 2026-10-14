@@ -163,3 +163,19 @@ it('joins Battle.net only by its product code, never another store id', () => {
   expect(result[0].game?.id).toBe('diablo-iv');
   expect(result[0].owned).toBeUndefined();
 });
+
+it('prefers the managed Epic copy and marks it also in Heroic', () => {
+  const managed = { ...installed('dc9d', 'Alan Wake 2', 'epic'), installDir: '/managed', managed: true };
+  const heroic = { ...installed('dc9d', 'Alan Wake 2', 'epic'), installDir: '/heroic' };
+  const other = installed('zzz', 'Other Heroic Game', 'epic');
+  const rows = joinLibrary([heroic, managed, other], [], 'steamdeck-lcd');
+  const aw2 = rows.filter(row => row.installed?.appId === 'dc9d');
+  expect(aw2).toHaveLength(1);
+  expect(aw2[0].installed).toMatchObject({ installDir: '/managed', managed: true });
+  expect(aw2[0]).toMatchObject({ alsoIn: 'heroic' });
+  const heroicOnly = rows.find(row => row.installed?.appId === 'zzz')!;
+  expect(heroicOnly.installed).toMatchObject({ installDir: '/games/Other Heroic Game' });
+  expect(heroicOnly).not.toHaveProperty('alsoIn');
+  const managedOnly = joinLibrary([managed], [], 'steamdeck-lcd')[0];
+  expect(managedOnly).not.toHaveProperty('alsoIn');
+});

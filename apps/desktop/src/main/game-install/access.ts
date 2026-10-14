@@ -2,34 +2,45 @@ import type { InstalledGame } from '../../shared/types';
 import type { InstallJob } from './journal';
 import type { RecipeMutationContext } from '../apply/qualified-service';
 import type { RunnerService } from '../runtime/service';
+import { epicAppId } from '../epic/provider';
 
 export const LEGACY_RECIPE_RECOVERY_MESSAGE = 'This game has legacy recipe backups. Recover that history manually before applying or reverting recipes.';
 
+type ManagedAccount = { getEpoch(): number; getLibrary(): Promise<{ connection: { userId: string; status: string } | null; games: { appId: string }[] }> };
 interface ManagedAccessDependencies {
   auth: { getToken(): string | null; getSession(): Promise<{ userId: string } | null> };
-  local: { getEpoch(): number; getLibrary(): Promise<{ connection: { userId: string; status: string } | null; games: { appId: string }[] }> };
+  local: ManagedAccount;
   readyJob(gameId: string, owner?: string): InstallJob | undefined;
+  /** Managed Epic installs; `epic:` keys and Epic jobs route here, everything else uses `local`/`readyJob` (GOG). */
+  epic?: { local: ManagedAccount; readyJob(appName: string, owner?: string): InstallJob | undefined };
   runner: RunnerService;
   hasUnscopedRecipeHistory?(gameKey: string): boolean;
 }
 /** Main-only account boundary. No provider credential lease or refresh is needed to launch. */
 export function createManagedAccess(d: ManagedAccessDependencies) {
-  async function authorize(job: InstallJob) {
-    const token = d.auth.getToken(), epoch = d.local.getEpoch();
+  const accountOf = (job: InstallJob) => job.identity.store === 'epic' ? d.epic?.local : d.local;
+  /** `offline`: an Epic launch with no network. The stored library status may then be 'error' (the failed
+   *  refresh) but never 'expired'/'never'; ownership, account and session checks are unchanged. */
+  async function authorize(job: InstallJob, options?: { offline?: boolean }) {
+    const local = accountOf(job);
+    if (!local) throw new Error('The game account or ownership could not be confirmed.');
+    const token = d.auth.getToken(), epoch = local.getEpoch();
     const unchanged = () => {
-      if (!token || d.auth.getToken() !== token || d.local.getEpoch() !== epoch) throw new Error('The game account changed. Refresh your library.');
+      if (!token || d.auth.getToken() !== token || local.getEpoch() !== epoch) throw new Error('The game account changed. Refresh your library.');
     };
-    const session = await d.auth.getSession(), library = await d.local.getLibrary();
+    const session = await d.auth.getSession(), library = await local.getLibrary();
     unchanged();
     if (!job.selection || job.recovery || job.state !== 'ready' || !job.launch || session?.userId !== job.identity.loadkitUserId
-      || library.connection?.status !== 'ready' || library.connection.userId !== job.identity.storeAccountId
+      || !(library.connection?.status === 'ready' || (options?.offline === true && job.identity.store === 'epic' && library.connection?.status === 'error')) || library.connection.userId !== job.identity.storeAccountId
       || !library.games.some(game => game.appId === job.identity.gameId)) throw new Error('The game account or ownership could not be confirmed.');
     return unchanged;
   }
   async function current(gameKey: string) {
-    if (!/^gog:\d+$/.test(gameKey)) throw new Error('The managed installation could not be confirmed.');
+    const gog = /^gog:\d+$/.test(gameKey), epicId = gameKey.startsWith('epic:') && epicAppId.safeParse(gameKey.slice(5)).success && /^[A-Za-z0-9]/.test(gameKey.slice(5)); // a leading '-' could read as an option
+    const readyJob = gog ? d.readyJob : epicId ? d.epic?.readyJob : undefined;
+    if (!readyJob) throw new Error('The managed installation could not be confirmed.');
     const session = await d.auth.getSession();
-    const job = d.readyJob(gameKey.slice(4), session?.userId);
+    const job = readyJob(gameKey.slice(gog ? 4 : 5), session?.userId);
     if (!job) throw new Error('The managed installation could not be confirmed.');
     return job;
   }
@@ -41,7 +52,7 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     authorize,
     async withMutation<T>(gameKey: string, operation: (context?: RecipeMutationContext) => Promise<T>): Promise<T> {
       if (typeof gameKey !== 'string') throw new Error('Invalid game.');
-      if (!gameKey.startsWith('gog:')) return operation();
+      if (!/^(gog|epic):/.test(gameKey)) return operation();
       const job = await current(gameKey);
       return d.runner.processes.withMutation(job.id, async () => {
         const guard = await authorize(job);
@@ -58,16 +69,16 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
       });
     },
     async journalKey(gameKey: string, install: InstalledGame) {
-      if (install.store !== 'gog') return gameKey;
+      if (install.store !== 'gog' && install.store !== 'epic') return gameKey;
       const job = await current(gameKey);
       if (job.identity.installDir !== install.installDir) throw new Error('The managed installation changed.');
       return scopedKey(gameKey, job);
     },
     async runtimeFacts(install: InstalledGame): Promise<{ runner: string; runnerVersion?: string }> {
       const unknown = { runner: 'unknown' };
-      if (install.store !== 'gog') return unknown;
+      if (install.store !== 'gog' && install.store !== 'epic') return unknown;
       try {
-        const job = await current(`gog:${install.appId}`);
+        const job = await current(`${install.store}:${install.appId}`);
         if (job.identity.installDir !== install.installDir) return unknown;
         const guard = await authorize(job), facts = await d.runner.inspectInstallation(job);
         guard();

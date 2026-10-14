@@ -20,6 +20,9 @@ export interface GogInstallCredentialLease {
 export function createGogAccountService(deps: Dependencies): GogLocalApi & {
   clear(): void; getEpoch(): number;
   acquireInstallLease(owner: string, accountId: string, gameId: string, signal: AbortSignal, recover?: (save: (credentials: GogCredentials) => Promise<void>) => Promise<void>): Promise<GogInstallCredentialLease>;
+  /** Offline-launch credentials: the stored record as-is. No network, no token refresh, no busy slot,
+   *  no ownership refresh, and saveCredentials always rejects (nothing may be rotated while offline). */
+  readOfflineLease(owner: string, accountId: string): Promise<GogInstallCredentialLease>;
 } {
   let epoch = 0;
   let operation: AbortController | null = null;
@@ -125,6 +128,31 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
           release,
         };
       } catch (error) { release(); throw error; }
+    },
+    async readOfflineLease(owner, accountId) {
+      const token = deps.getToken();
+      if (!token) throw new GogError('session');
+      const revision = epoch, sessionHash = hash(token);
+      // The session lookup may need the network; offline, the stored record bound to this exact session is the evidence.
+      const session = await deps.getSession().catch(() => null);
+      if (deps.getToken() !== token || revision !== epoch) throw new GogError('session');
+      const first = deps.store.read();
+      const sessionOwner = session?.userId ?? (first?.sessionHash === sessionHash ? first.owner : null);
+      if (sessionOwner !== owner) throw new GogError('session');
+      let released = false;
+      const currentRecord = () => {
+        if (epoch !== revision || deps.getToken() !== token || released) throw new GogError('cancelled');
+        const record = deps.store.read();
+        if (!record || record.owner !== owner || record.sessionHash !== sessionHash || record.credentials.userId !== accountId) throw new GogError('session');
+        return record;
+      };
+      const credentials = (() => { try { return currentRecord().credentials; } catch { throw new GogError('session'); } })();
+      return {
+        credentials,
+        assertCurrent: () => { currentRecord(); },
+        saveCredentials: async () => { throw new GogError('invalid'); },
+        release: () => { released = true; },
+      };
     },
     async getLibrary() {
       try { const c = await context(false); check(c); return c.record ? view(c.record) : empty(); }

@@ -86,3 +86,49 @@ it('refuses legacy unscoped GOG recipe history without calling a writer', async 
   await expect(access.withMutation('gog:123', write)).rejects.toThrow('legacy recipe');
   expect(write).not.toHaveBeenCalled();
 });
+
+function epicFixture() {
+  const f = fixture();
+  f.job.identity = { ...f.job.identity, store: 'epic', gameId: 'dc9d2e595d0e4650b35d659f90d41059', storeAccountId: 'acct', installDir: '/games/epic' } as never;
+  const epic = { local: { getEpoch: () => 1, getLibrary: async () => ({ connection: { userId: 'acct', status: 'ready' }, games: [{ appId: 'dc9d2e595d0e4650b35d659f90d41059' }] }) },
+    readyJob: vi.fn((_id: string, _owner?: string) => f.job as InstallJob | undefined) };
+  const gogLocal = vi.fn(f.d.local.getLibrary);
+  f.d.local.getLibrary = gogLocal as never;
+  return { ...f, epic, gogLocal, access: createManagedAccess({ ...f.d, epic } as never) };
+}
+it('accepts managed epic keys and scopes their recipe journal', async () => {
+  const f = epicFixture(); let seen = '';
+  await f.access.withMutation('epic:dc9d2e595d0e4650b35d659f90d41059', async context => { expect(f.isLocked()).toBe(true); seen = context!.journalKey; });
+  expect(seen).toBe('epic:dc9d2e595d0e4650b35d659f90d41059:installation:job');
+  expect(f.epic.readyJob).toHaveBeenCalledWith('dc9d2e595d0e4650b35d659f90d41059', 'owner');
+  expect(f.gogLocal).not.toHaveBeenCalled(); // routed to the Epic account, never the GOG one
+  expect(await f.access.journalKey('epic:dc9d2e595d0e4650b35d659f90d41059', { store: 'epic', appId: 'dc9d2e595d0e4650b35d659f90d41059', name: 'x', installDir: '/games/epic' }))
+    .toBe(seen);
+  await expect(f.access.journalKey('epic:dc9d2e595d0e4650b35d659f90d41059', { store: 'epic', appId: 'dc9d2e595d0e4650b35d659f90d41059', name: 'x', installDir: '/forged' }))
+    .rejects.toThrow('changed');
+});
+it('rejects an epic key with an invalid app name, an absent job, or an unconfigured Epic store', async () => {
+  const f = epicFixture(), write = vi.fn(async () => {});
+  for (const key of ['epic:-x', 'epic:', 'epic:../x', 'epic:a b']) await expect(f.access.withMutation(key, write)).rejects.toThrow('could not be confirmed');
+  f.epic.readyJob.mockReturnValue(undefined);
+  await expect(f.access.withMutation('epic:dc9d2e595d0e4650b35d659f90d41059', write)).rejects.toThrow('installation');
+  const withoutEpic = createManagedAccess(f.d as never);
+  await expect(withoutEpic.withMutation('epic:dc9d2e595d0e4650b35d659f90d41059', write)).rejects.toThrow('could not be confirmed');
+  expect(write).not.toHaveBeenCalled();
+});
+it('supplies runtime facts for a managed Epic install and authorizes against the Epic account', async () => {
+  const f = epicFixture(), install = { store: 'epic' as const, appId: 'dc9d2e595d0e4650b35d659f90d41059', installDir: '/games/epic', name: 'x' };
+  expect(await f.access.runtimeFacts(install)).toEqual({ runner: 'proton', runnerVersion: '10.0-4' });
+  expect(await f.access.runtimeFacts({ ...install, installDir: '/forged' })).toEqual({ runner: 'unknown' });
+  expect(f.gogLocal).not.toHaveBeenCalled();
+  f.epic.local.getLibrary = async () => ({ connection: { userId: 'someone-else', status: 'ready' }, games: [] });
+  expect(await f.access.runtimeFacts(install)).toEqual({ runner: 'unknown' });
+});
+it('lets an offline Epic launch accept a stale library status but never an expired one', async () => {
+  const f = epicFixture(); const library = (status: string) => async () => ({ connection: { userId: 'acct', status }, games: [{ appId: 'dc9d2e595d0e4650b35d659f90d41059' }] });
+  f.epic.local.getLibrary = library('error');
+  await expect(f.access.authorize(f.job)).rejects.toThrow('account');
+  expect(await f.access.authorize(f.job, { offline: true })).toBeTypeOf('function');
+  f.epic.local.getLibrary = library('expired');
+  await expect(f.access.authorize(f.job, { offline: true })).rejects.toThrow('account');
+});

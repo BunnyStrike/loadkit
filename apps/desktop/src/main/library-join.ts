@@ -34,6 +34,16 @@ function buildLookup(games: GameEntry[]): Record<InstalledGame['store'], Map<str
   return lookup;
 }
 
+/** A game both managed by Loadkit and scanned from Heroic keeps only the managed entry, flagged
+ *  `alsoIn: 'heroic'`. Heroic-only Epic games are untouched. Idempotent. */
+export function preferManagedEpic(installed: InstalledGame[]): InstalledGame[] {
+  const managed = new Set(installed.filter(g => g.store === 'epic' && g.managed).map(g => g.appId));
+  if (managed.size === 0) return installed;
+  const alsoHeroic = new Set(installed.filter(g => g.store === 'epic' && !g.managed && managed.has(g.appId)).map(g => g.appId));
+  return installed.filter(g => !(g.store === 'epic' && !g.managed && managed.has(g.appId)))
+    .map(g => g.store === 'epic' && g.managed && (alsoHeroic.has(g.appId) || g.alsoIn) ? { ...g, alsoIn: 'heroic' as const } : g);
+}
+
 /** Join a local disk scan (any store) to the catalog. Games with no catalog row are KEPT — you
  *  own them, we just have nothing to say yet. An honest empty state beats a hidden one. */
 export function joinLibrary(installed: InstalledGame[], games: GameEntry[], deviceClass: DeviceClassSlug): LibraryGame[];
@@ -46,6 +56,7 @@ export function joinLibrary(
   gog: OwnedGogGame[] = [],
   epic: OwnedGogGame[] = [],
 ): GameLibraryEntry[] {
+  installed = preferManagedEpic(installed);
   const lookup = buildLookup(games);
   const ownership = new Map(owned.map((entry) => [entry.appId, entry]));
   const gogOwnership = new Map(gog.map(entry => [entry.appId, { ...entry, store: 'gog' as const }]));
@@ -58,6 +69,7 @@ export function joinLibrary(
     if (entry.store === 'epic') epicOwnership.delete(entry.appId);
     return {
       installed: entry,
+      ...(entry.alsoIn ? { alsoIn: entry.alsoIn } : {}),
       ...(ownedGame ? { owned: ownedGame } : {}),
       game,
       applicableRecipes: (game?.recipes ?? []).filter((r) => r.appliesTo.includes(deviceClass)),
