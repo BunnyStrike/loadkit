@@ -100,9 +100,14 @@ export async function prepareRecipesForLaunch(
 
   for (const recipe of recipes) {
     const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
+    // A catalog recipe (automaticApply:false) the user already applied is judged by main's status:
+    // `finishing` means unchanged steps, so completing its waiting steps needs no new approval.
     const automaticShape = isAutomaticRecipe(recipe);
+    // Could this recipe finish by itself if main reports it `finishing`? Same shape test minus the
+    // catalog's automaticApply:false, which main only waives for an unchanged, already-applied recipe.
+    const finishShape = isAutomaticRecipe(recipe, { finishingApplied: true });
     // Dismissed, and unable to auto-apply: every branch below skips it, so don't make Play wait.
-    if (dismissed.has(recipe.id) && (!automaticShape || !automaticOn || suppressed.has(recipe.id))) continue;
+    if (dismissed.has(recipe.id) && (!finishShape || !automaticOn || suppressed.has(recipe.id))) continue;
     let status: RecipeApplyStatus;
     try { status = await deps.status(input); }
     catch {
@@ -116,13 +121,17 @@ export async function prepareRecipesForLaunch(
     // first launch. Not a failure and not a prompt: it is planned again next launch.
     if (status.installState === 'waiting-first-launch') continue;
     // The catalog shape is necessary but not sufficient: only main can see that, say, an existing
-    // JSON config does not parse, which leaves that edit to a person.
-    const automatic = automaticShape && status.automatable === true;
+    // JSON config does not parse, which leaves that edit to a person. `finishing` is main saying the
+    // user already applied this exact recipe and its remaining steps are now plannable; that is the
+    // only way a catalog recipe (automaticApply:false) applies without a click. A changed recipe is
+    // never `finishing` (steps hash), and a non-standard risk class never has the finish shape.
+    const finishing = finishShape && status.installState === 'finishing' && status.resumable === true;
+    const automatic = (automaticShape || finishing) && status.automatable === true;
     if (automatic) {
       if (status.installState === 'installed') continue;
       if (!automaticOn || suppressed.has(recipe.id)) continue;
       // Partial is a prompt, except a recipe Loadkit already applied whose waiting step is now ready.
-      if (status.installState !== 'not-installed' && !(status.installState === 'partial' && status.resumable === true)) {
+      if (status.installState !== 'not-installed' && !finishing) {
         if (!dismissed.has(recipe.id)) pending.push(recipe);
         continue;
       }
@@ -145,8 +154,9 @@ export async function prepareRecipesForLaunch(
     // without this a fix the user already applied asks "a fix you haven't applied" forever.
     // Files removed since (Steam Verify) prompt again, and so does `unknown`: the disk was never
     // read (a game update that changed the executable also tends to reset the patched files).
+    // `finishing` that could not finish by itself (not automatable) is not "done": it prompts.
     const done = status.installState === 'installed'
-      || (status.canRevert === true && !status.removedSinceApplied && status.installState !== 'unknown');
+      || (status.canRevert === true && !status.removedSinceApplied && status.installState !== 'unknown' && status.installState !== 'finishing');
     if (!done && !dismissed.has(recipe.id)) pending.push(recipe);
   }
   return { pending, failures };

@@ -109,6 +109,7 @@ function RecipeRow({
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
           {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
           {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
+          {applied?.installState === 'finishing' ? <Badge>Finishing a fix you applied</Badge> : null}
           {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
           {applied?.installState === 'waiting-first-launch' ? <Badge>Waiting for first launch</Badge> : null}
           {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}

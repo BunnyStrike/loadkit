@@ -89,7 +89,22 @@ describe('prefix-userprofile steps waiting for the first launch', () => {
     expect(readFileSync(join(user, 'a/ready.ini'), 'utf8')).toBe('K=2\n');
     expect(await status(r)).toMatchObject({ installState: 'waiting-first-launch', applied: false, canRevert: true });
     await gameFirstLaunch();
-    expect(await status(r)).toMatchObject({ installState: 'partial', resumable: true, automatable: true });
+    // Not "removed since applied": nothing was removed, the game just created its settings.
+    expect(await status(r)).toMatchObject({ installState: 'finishing', resumable: true, automatable: true, removedSinceApplied: false });
+  });
+
+  it('an UPDATED recipe is not finishing: it keeps the normal update state', async () => {
+    await mkdir(join(user, 'a'), { recursive: true });
+    await writeFile(join(user, 'a/ready.ini'), 'K=1\n');
+    const before = recipe([step({ configFile: 'a/ready.ini', configKey: 'K', configValue: '2' }), step()]);
+    await applyRecipe(before, facts, { ...deps(), automatic: true });
+    await gameFirstLaunch();
+    // A step the user never saw: same shape, different value.
+    const updated = recipe([step({ configFile: 'a/ready.ini', configKey: 'K', configValue: '2' }), step({ configValue: '5' })]);
+    const result = await status(updated);
+    expect(result.installState).not.toBe('finishing');
+    expect(result.resumable).toBeUndefined();
+    expect(result.updatedUpstream).toBe(true);
   });
 });
 

@@ -62,7 +62,9 @@ export function stepIsAutomatable(step: StepEntry): boolean {
 /** A recipe that may apply itself before launch with nobody watching: standard risk, and every
  *  step one the engine executes. Never drm-adjacent, never a manual or prefix-exec step, never a
  *  recipe from the signed catalog (its policy forbids unattended apply). */
-export function isAutomaticRecipe(recipe: RecipeEntry): boolean {
-  // The signed catalog's policy is `automaticApply: false`; honour it before anything else.
-  return recipe.automaticApply !== false && recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
+export function isAutomaticRecipe(recipe: RecipeEntry, options: { finishingApplied?: boolean } = {}): boolean {
+  // The signed catalog's policy is `automaticApply: false`; honour it before anything else. The one
+  // exception is finishing a recipe the user already applied (see main's status `finishing`): its
+  // steps are unchanged since that approval, so no step runs that the user did not already accept.
+  return (recipe.automaticApply !== false || options.finishingApplied === true) && recipe.riskClass === 'standard' && recipe.steps.length > 0 && recipe.steps.every(stepIsAutomatable);
 }

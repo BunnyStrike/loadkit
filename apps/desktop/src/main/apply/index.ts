@@ -95,7 +95,7 @@ export interface StatusDeps extends PlanRecipeDeps, Pick<ProfileDeps, 'installat
   archiveManifest: (change: Extract<PlannedChange, { kind: 'archive' }>) => Promise<AppliedOutput[] | null>;
 }
 
-export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch';
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch' | 'finishing';
 export interface RecipeApplyStatus {
   applied: boolean;
   canRevert: boolean;
@@ -104,7 +104,8 @@ export interface RecipeApplyStatus {
   updatedUpstream: boolean;
   /** Every step is executable by the engine on this disk right now: no manual, no refused step. */
   automatable: boolean;
-  /** Applied before, and a step that was waiting on the game's first launch can now be planned. */
+  /** Applied before, with the SAME steps, and a step that was waiting on the game's first launch can
+   *  now be planned. Always reported together with `installState: 'finishing'`. */
   resumable?: boolean;
 }
 
@@ -483,11 +484,15 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   else if (!unknown && checks.every((v) => !v)) filesState = 'not-installed';
   else filesState = 'partial';
   // Everything that can be done is done, and the rest is only waiting on the game's first launch.
-  const installState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial'
+  const baseState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial'
     : filesState === 'installed' && waiting.length > 0 ? 'waiting-first-launch' : filesState;
-  const removedSinceApplied = !!record && (filesState === 'not-installed' || filesState === 'partial');
-  // A step that was waiting when the recipe was applied has since become plannable.
-  const resumable = installState === 'partial' && !!record && !updatedUpstream &&
+  // A step that was waiting when the recipe was applied has since become plannable. The steps hash
+  // must be unchanged (`!updatedUpstream`): an updated recipe is something the user has not seen,
+  // so it shows the normal update UI instead of finishing by itself. This is a distinct state, not
+  // "removed since applied": nothing was removed, the game simply created its settings.
+  const resumable = baseState === 'partial' && !!record && !updatedUpstream &&
     planned.some((change) => !record.changes.some((done) => done.stepIndex === change.stepIndex));
+  const installState: RecipeInstallState = resumable ? 'finishing' : baseState;
+  const removedSinceApplied = !!record && !resumable && (filesState === 'not-installed' || filesState === 'partial');
   return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable, ...(resumable ? { resumable } : {}) };
 }
