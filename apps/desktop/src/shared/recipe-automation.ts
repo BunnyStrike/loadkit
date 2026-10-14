@@ -1,7 +1,9 @@
 import type { RecipeEntry, StepEntry } from './types';
 
-/** The only config root the apply engine resolves (see main/apply/config-edit.ts). */
-export const AUTOMATABLE_CONFIG_ROOT = 'install-dir';
+/** The config roots the apply engine resolves (see main/apply/config-edit.ts). `prefix-userprofile`
+ *  is the Wine prefix's user directory, available only for a Loadkit-managed install; main turns it
+ *  manual where there is no such prefix. */
+export const AUTOMATABLE_CONFIG_ROOTS: readonly string[] = ['install-dir', 'prefix-userprofile'];
 /** The config formats the apply engine can edit. XML is deliberately absent: see config-edit.ts. */
 export const AUTOMATABLE_CONFIG_FORMATS: readonly string[] = ['ini', 'cfg', 'json'];
 
@@ -46,7 +48,7 @@ export function stepIsAutomatable(step: StepEntry): boolean {
       return !!step.artifact && !!step.artifactDest;
     case 'config-edit':
       return !!step.configFile && !!step.configKey && step.configValue !== undefined &&
-        step.configPathRoot === AUTOMATABLE_CONFIG_ROOT && AUTOMATABLE_CONFIG_FORMATS.includes(step.configFormat ?? '');
+        AUTOMATABLE_CONFIG_ROOTS.includes(step.configPathRoot ?? '') && AUTOMATABLE_CONFIG_FORMATS.includes(step.configFormat ?? '');
     case 'launch-option':
     case 'proton-setting':
       // Launch settings are written to Loadkit's own profile, so main decides managed vs not (its

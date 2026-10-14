@@ -96,6 +96,10 @@ export interface MachineFacts {
    *  then falls back to `manual` rather than landing in a literal `<downloads>` directory inside
    *  the game — which is exactly what 0.1.29 did on the Steam Machine on 2026-09-07. */
   downloadsDir?: string;
+  /** The Windows user directory inside the install's Wine prefix (`<prefix>/drive_c/users/steamuser`).
+   *  Provided by the caller for Loadkit-managed installs only; without it a `prefix-userprofile`
+   *  config edit plans as manual. */
+  prefixUserDir?: string;
 }
 
 /** The result of planning ONE step. `manual` covers both "this step kind is out of scope for
@@ -106,4 +110,7 @@ export interface MachineFacts {
 export type PlanResult<C extends PlannedChange = PlannedChange> =
   | { status: 'planned'; change: C }
   | { status: 'manual'; reason: string }
+  /** The step is fine but its target does not exist yet (a game writes its settings on first run).
+   *  Not applied, not failed, not a person's job: it is planned again next time. */
+  | { status: 'waiting'; reason: string }
   | { status: 'refused'; reason: string };

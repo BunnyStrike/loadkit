@@ -308,6 +308,7 @@ function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   }
   if (status.removedSinceApplied) return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Removed since applied</p>;
   if (status.installState === 'partial') return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Partly installed</p>;
+  if (status.installState === 'waiting-first-launch') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Launch the game once so it creates its settings, then this will finish.</p>;
   if (status.installState === 'unknown') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Install state unknown</p>;
   return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Not installed</p>;
 }

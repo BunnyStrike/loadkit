@@ -27,6 +27,9 @@ export interface ProfileDeps {
 
 export interface PlanRecipeResult {
   planned: PlannedChange[];
+  /** Steps that are fine but whose target the game has not created yet. Not applied, not failed,
+   *  and not left to a person: they are planned again on the next call. */
+  waiting?: { stepIndex: number; reason: string }[];
   manual: { stepIndex: number; reason: string }[];
   refused: { stepIndex: number; reason: string }[];
 }
@@ -92,7 +95,7 @@ export interface StatusDeps extends PlanRecipeDeps, Pick<ProfileDeps, 'installat
   archiveManifest: (change: Extract<PlannedChange, { kind: 'archive' }>) => Promise<AppliedOutput[] | null>;
 }
 
-export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch';
 export interface RecipeApplyStatus {
   applied: boolean;
   canRevert: boolean;
@@ -101,6 +104,8 @@ export interface RecipeApplyStatus {
   updatedUpstream: boolean;
   /** Every step is executable by the engine on this disk right now: no manual, no refused step. */
   automatable: boolean;
+  /** Applied before, and a step that was waiting on the game's first launch can now be planned. */
+  resumable?: boolean;
 }
 
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
@@ -120,6 +125,7 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
   const planned: PlannedChange[] = [];
   const manual: { stepIndex: number; reason: string }[] = [];
   const refused: { stepIndex: number; reason: string }[] = [];
+  const waiting: { stepIndex: number; reason: string }[] = [];
 
   const overlay = new Map<string, string>();
   const overlayDeps: PlanRecipeDeps = {
@@ -142,6 +148,8 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
     if (result.status === 'planned') {
       planned.push(result.change);
       if (result.change.kind === 'config-edit') overlay.set(result.change.targetPath, result.change.after);
+    } else if (result.status === 'waiting') {
+      waiting.push({ stepIndex, reason: result.reason });
     } else if (result.status === 'manual') {
       manual.push({ stepIndex, reason: result.reason });
     } else {
@@ -160,7 +168,7 @@ export function planRecipe(recipe: RecipeEntry, facts: MachineFacts, deps: PlanR
     refused.push({ stepIndex: first.stepIndex, reason: problem });
   }
 
-  return { planned, manual, refused };
+  return { planned, waiting, manual, refused };
 }
 
 function restoreBackup(backup: FileBackup, deps: Pick<ApplyDeps, 'writeFileBytes' | 'deleteFile'>): void {
@@ -189,6 +197,11 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     return { ...result, refused: [...result.refused, ...result.manual.map((m) => ({
       stepIndex: m.stepIndex, reason: `needs a person, so it cannot apply automatically (${m.reason})` }))] };
   };
+  // Nothing to write yet, only steps waiting on the game's first launch: that is neither a failure
+  // nor an apply, so no journal record is made and the next launch plans the recipe again.
+  const first = plan();
+  if (first.planned.length === 0 && first.refused.length === 0 && (first.waiting?.length ?? 0) > 0)
+    return { ok: true, appliedCount: 0, manualCount: first.manual.length };
   if (deps.authority) return applyManagedRecipe(recipe, deps, plan);
   const { planned, manual, refused } = plan();
 
@@ -390,8 +403,12 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   const record = readJournal(deps.journal).find((r) => r.recipeId === recipe.id && r.gameKey === deps.gameKey);
   if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
   const updatedUpstream = !!record && !stepsHashMatches(record.stepsHash, recipe.steps);
-  const { planned, manual, refused } = planRecipe(recipe, deps.facts, deps);
+  const { planned, waiting = [], manual, refused } = planRecipe(recipe, deps.facts, deps);
   const automatable = planned.length > 0 && manual.length === 0 && refused.length === 0;
+  if (planned.length === 0 && waiting.length > 0 && manual.length === 0 && refused.length === 0) {
+    // Everything left is waiting on the game's first launch; nothing is wrong and nothing to do yet.
+    return { applied: false, canRevert: !!record, installState: 'waiting-first-launch', removedSinceApplied: false, updatedUpstream, automatable: false };
+  }
   if (refused.length > 0 || planned.length === 0) {
     return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
   }
@@ -449,7 +466,12 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   else if (!unknown && checks.every(Boolean)) filesState = 'installed';
   else if (!unknown && checks.every((v) => !v)) filesState = 'not-installed';
   else filesState = 'partial';
-  const installState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial' : filesState;
+  // Everything that can be done is done, and the rest is only waiting on the game's first launch.
+  const installState: RecipeInstallState = filesState === 'installed' && manual.length > 0 ? 'partial'
+    : filesState === 'installed' && waiting.length > 0 ? 'waiting-first-launch' : filesState;
   const removedSinceApplied = !!record && (filesState === 'not-installed' || filesState === 'partial');
-  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable };
+  // A step that was waiting when the recipe was applied has since become plannable.
+  const resumable = installState === 'partial' && !!record && !updatedUpstream &&
+    planned.some((change) => !record.changes.some((done) => done.stepIndex === change.stepIndex));
+  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable, ...(resumable ? { resumable } : {}) };
 }

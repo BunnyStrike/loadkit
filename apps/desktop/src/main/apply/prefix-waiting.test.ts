@@ -1,0 +1,94 @@
+// @vitest-environment node
+import * as fs from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { applyRecipe, planRecipe, recipeApplyStatus, type ApplyDeps } from './index';
+import type { RecipeEntry, StepEntry } from '../../shared/types';
+
+const step = (o: Partial<StepEntry> = {}): StepEntry => ({
+  kind: 'config-edit', configPathRoot: 'prefix-userprofile', configFile: 'AppData/Local/X/renderer.ini',
+  configKey: 'VSync', configValue: '0', configFormat: 'ini', ...o,
+});
+const recipe = (steps: StepEntry[]): RecipeEntry => ({
+  id: 'r', title: 'R', category: 'fix', riskClass: 'standard', problem: 'p', introText: 'i',
+  steps, appliesTo: [], provenance: [], verifiedOn: [],
+});
+
+let root: string;
+let user: string;
+let facts: { installDir: string; prefixUserDir: string };
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'lk-wait-')));
+  user = join(root, 'drive_c', 'users', 'steamuser');
+  await mkdir(user, { recursive: true });
+  facts = { installDir: join(root, 'game'), prefixUserDir: user };
+});
+afterEach(() => rm(root, { recursive: true, force: true }));
+
+const target = () => join(user, 'AppData/Local/X/renderer.ini');
+const gameFirstLaunch = async (content = 'VSync=1\n') => {
+  await mkdir(join(user, 'AppData/Local/X'), { recursive: true });
+  await writeFile(target(), content);
+};
+const deps = (): ApplyDeps => ({
+  readFile: (p) => (existsSync(p) ? readFileSync(p, 'utf8') : null),
+  exists: (p) => existsSync(p),
+  readFileBytes: (p) => (existsSync(p) ? readFileSync(p) : null),
+  writeFileBytes: (p, b) => writeFileSync(p, b),
+  deleteFile: (p) => rmSync(p, { force: true }),
+  writeFile: (p, s) => writeFileSync(p, s),
+  fetch: async () => { throw new Error('no network'); },
+  sha256: () => 'x',
+  mkdirSync: (p, o) => void mkdirSync(p, o),
+  rename: renameSync,
+  journal: { userDataDir: join(root, 'ud'), fs: fs as never },
+  gameKey: 'g',
+  now: () => '2026-10-14T00:00:00.000Z',
+});
+const status = (r: RecipeEntry) => recipeApplyStatus(r, { ...deps(), facts, archiveManifest: async () => null });
+
+describe('prefix-userprofile steps waiting for the first launch', () => {
+  it('plans a missing target as waiting, not manual or refused', () => {
+    const r = planRecipe(recipe([step()]), facts, deps());
+    expect(r.planned).toEqual([]);
+    expect(r.manual).toEqual([]);
+    expect(r.refused).toEqual([]);
+    expect(r.waiting).toEqual([{ stepIndex: 0, reason: 'Launch the game once so it creates its settings.' }]);
+  });
+
+  it('reports waiting-first-launch, not applied, nothing to prompt for', async () => {
+    expect(await status(recipe([step()]))).toMatchObject({ applied: false, installState: 'waiting-first-launch', automatable: false });
+  });
+
+  it('an automatic apply neither fails nor journals nor creates files', async () => {
+    const result = await applyRecipe(recipe([step()]), facts, { ...deps(), automatic: true });
+    expect(result).toMatchObject({ ok: true, appliedCount: 0 });
+    expect(existsSync(join(user, 'AppData'))).toBe(false);
+    expect(existsSync(join(root, 'ud'))).toBe(false);
+    expect((await status(recipe([step()]))).canRevert).toBe(false);
+  });
+
+  it('applies once the game has created its settings', async () => {
+    const r = recipe([step()]);
+    await applyRecipe(r, facts, { ...deps(), automatic: true });
+    await gameFirstLaunch();
+    expect(await status(r)).toMatchObject({ installState: 'not-installed', automatable: true });
+    expect(await applyRecipe(r, facts, { ...deps(), automatic: true })).toMatchObject({ ok: true, appliedCount: 1 });
+    expect(readFileSync(target(), 'utf8')).toBe('VSync=0\n');
+    expect((await status(r)).installState).toBe('installed');
+  });
+
+  it('applies the ready steps now and leaves the waiting one for next launch', async () => {
+    await mkdir(join(user, 'a'), { recursive: true });
+    await writeFile(join(user, 'a/ready.ini'), 'K=1\n');
+    const r = recipe([step({ configFile: 'a/ready.ini', configKey: 'K', configValue: '2' }), step()]);
+    expect(await applyRecipe(r, facts, { ...deps(), automatic: true })).toMatchObject({ ok: true, appliedCount: 1 });
+    expect(readFileSync(join(user, 'a/ready.ini'), 'utf8')).toBe('K=2\n');
+    expect(await status(r)).toMatchObject({ installState: 'waiting-first-launch', applied: false, canRevert: true });
+    await gameFirstLaunch();
+    expect(await status(r)).toMatchObject({ installState: 'partial', resumable: true, automatable: true });
+  });
+});

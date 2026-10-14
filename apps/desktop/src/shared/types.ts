@@ -250,7 +250,7 @@ export interface RecipeApplyRequest {
    *  (see shared/recipe-automation.ts) or whose plan leaves any step to a person. */
   automatic?: boolean;
 }
-export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown';
+export type RecipeInstallState = 'installed' | 'partial' | 'not-installed' | 'unknown' | 'waiting-first-launch';
 export interface RecipeApplyStatus {
   applied: boolean;
   canRevert?: boolean;
@@ -260,10 +260,15 @@ export interface RecipeApplyStatus {
   /** True only when the engine can execute every step on this disk right now (a real plan with no
    *  manual or refused step). A recipe that is not automatable never reports `installed`. */
   automatable: boolean;
+  /** Loadkit applied this recipe before, and a step that was waiting on the game's first launch
+   *  can now be planned: the automatic apply may finish it. */
+  resumable?: boolean;
 }
 
 export interface PlanRecipeApplyResult {
   planned: AppliedChange[];
+  /** Steps whose target the game has not created yet; planned again on the next launch. */
+  waiting?: { stepIndex: number; reason: string }[];
   manual: { stepIndex: number; reason: string }[];
   refused: { stepIndex: number; reason: string }[];
 }

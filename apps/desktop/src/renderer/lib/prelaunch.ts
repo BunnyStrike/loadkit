@@ -112,13 +112,17 @@ export async function prepareRecipesForLaunch(
         (automaticOn && !suppressed.has(recipe.id)))) pending.push(recipe);
       continue;
     }
+    // Everything that can be done is done; the rest waits for the game to create its settings on a
+    // first launch. Not a failure and not a prompt: it is planned again next launch.
+    if (status.installState === 'waiting-first-launch') continue;
     // The catalog shape is necessary but not sufficient: only main can see that, say, an existing
     // JSON config does not parse, which leaves that edit to a person.
     const automatic = automaticShape && status.automatable === true;
     if (automatic) {
       if (status.installState === 'installed') continue;
       if (!automaticOn || suppressed.has(recipe.id)) continue;
-      if (status.installState !== 'not-installed') {
+      // Partial is a prompt, except a recipe Loadkit already applied whose waiting step is now ready.
+      if (status.installState !== 'not-installed' && !(status.installState === 'partial' && status.resumable === true)) {
         if (!dismissed.has(recipe.id)) pending.push(recipe);
         continue;
       }

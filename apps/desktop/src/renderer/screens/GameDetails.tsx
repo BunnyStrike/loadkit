@@ -109,6 +109,7 @@ function RecipeRow({
           {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
           {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
           {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
+          {applied?.installState === 'waiting-first-launch' ? <Badge>Waiting for first launch</Badge> : null}
           {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
