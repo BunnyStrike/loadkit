@@ -25,6 +25,14 @@ import { createManagedAccess, LEGACY_RECIPE_RECOVERY_MESSAGE } from './game-inst
 import { fetchHttpsOnly } from './fetch-https';
 import { createEpicAccountStore, createEpicLocalService, createEpicSyncService } from './epic/account';
 import { createEpicProvider } from './epic/provider';
+import { createManagedEpicInstallService, createUnavailableManagedEpicInstallService, type ManagedEpicInstallService } from './game-install/epic-service';
+import { registerManagedEpicInstallIpc } from './game-install/epic-ipc';
+import { launchManagedEpicGame } from './game-install/epic-launch';
+import { createEpicLaunchLeases } from './game-install/epic-launch-leases';
+import { createLegendaryBackend, LegendaryError, type LegendaryBackend } from './epic/legendary';
+import { legendaryBackendArtifact } from './epic/legendary-artifact';
+import { ensurePinnedBackend } from './game-install/backend-provision';
+import { listProcfsProcesses } from './epic/processes';
 import { createEpicCloudClient } from './epic/cloud';
 import { openEpicLogin } from './epic/login-window';
 import { createAccountSyncService } from './account-sync';
@@ -79,7 +87,7 @@ import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { configuredCatalog, attachCatalogStatus } from './signed-catalog';
 import { listRecipeRecovery } from './apply/recovery-list';
-import { joinLibrary } from './library-join';
+import { joinLibrary, preferManagedEpic } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
@@ -831,7 +839,7 @@ function buildAuthAndLibrary() {
   const epicCachePath = join(dir, 'epic-cloud-cache.json');
   const epicCache = createJsonFileStore<GogCloudCache>({ path: epicCachePath, fs });
   const epicAccount = createEpicSyncService({ getToken: auth.getToken, getSession: auth.getSession, local: epicLocal, store: epicStore, cloud: createEpicCloudClient(), syncEnabled: () => accountSync.enabled('epic'), readCache: epicCache.read, writeCache: epicCache.write, clearCache: () => { rmSync(epicCachePath, { force: true }); } });
-  return { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync };
+  return { auth, library, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync };
 }
 
 /** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
@@ -1201,7 +1209,7 @@ else {
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
     ipcMain.handle('loadkit:getGameCatalogStatus', () => signedCatalog?.status() ?? null);
-    const { auth, library, steamAccount, gogAccount, gogLocal, epicAccount, accountSync } = buildAuthAndLibrary();
+    const { auth, library, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync } = buildAuthAndLibrary();
     const gameStorage = registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
     const installStateRoot = join(app.getPath('userData'), 'loadkit', 'game-installs');
     const runner = createRunnerService({
@@ -1249,11 +1257,50 @@ else {
       console.error('[loadkit] managed install history unavailable', error);
       managedGog = createUnavailableManagedGogInstallService();
     }
+    // Managed Epic (Legendary backend). Its journal is separate from GOG's: one damaged file never disables the other store.
+    const epicHeroicDeps = {
+      readFile: (p: string) => readFileSync(p, 'utf-8'), exists: existsSync, homeDir: os.homedir,
+      appDataDir: () => app.getPath('appData'), env: (k: string) => process.env[k],
+      isDirectory: (p: string) => { try { return statSync(p).isDirectory(); } catch { return false; } },
+    };
+    let epicBackendPromise: Promise<LegendaryBackend> | undefined;
+    /** Provisioned lazily; the first creation also sweeps session files a crash may have left behind. */
+    const epicBackend = () => epicBackendPromise ??= (async () => {
+      const artifact = legendaryBackendArtifact(process.platform, process.arch);
+      if (!artifact) throw new LegendaryError('backend');
+      const pinned = await ensurePinnedBackend(join(app.getPath('userData'), 'loadkit', 'backends'), artifact, 'legendary', async url => {
+        const response = await fetchHttpsOnly(url, 600_000);
+        return { ok: response.ok, arrayBuffer: () => response.arrayBuffer() };
+      });
+      const backend = createLegendaryBackend({ backend: pinned, stateRoot: join(app.getPath('userData'), 'loadkit', 'epic-backend') });
+      await backend.sweep().catch(() => { /* best effort: leases rewrite their own session file */ });
+      return backend;
+    })().catch(error => { epicBackendPromise = undefined; throw error; });
+    let managedEpic: ManagedEpicInstallService;
+    try {
+      managedEpic = createManagedEpicInstallService({
+        runner, platform: process.platform, arch: process.arch, locale: app.getLocale(),
+        journal: await openInstallJournal(join(installStateRoot, 'epic-jobs.json'), { store: 'epic' }), local: epicLocal,
+        getSession: auth.getSession, getStorage: gameStorage.get,
+        inspectStorage: (path, expected) => inspectGameFolder(path, expected),
+        backend: epicBackend, heroic: epicHeroicDeps, processes: { listProcesses: listProcfsProcesses },
+        stateRoot: installStateRoot,
+        onChanged: job => {
+          for (const window of BrowserWindow.getAllWindows())
+            if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:epicInstall:changed', job);
+        },
+      });
+    } catch (error) {
+      console.error('[loadkit] managed Epic install history unavailable', error);
+      managedEpic = createUnavailableManagedEpicInstallService();
+    }
     const managedAccess = createManagedAccess({ auth, local: gogLocal, readyJob: managedGog.readyJob, runner,
+      epic: { local: epicLocal, readyJob: managedEpic.readyJob },
       // Invoked by later recipe requests after applyJournalDeps has been initialized.
       hasUnscopedRecipeHistory: gameKey => readJournal(applyJournalDeps()).some(record => record.gameKey === gameKey),
     });
     registerManagedGameInstallIpc(ipcMain, managedGog, sender => loadkitWindows.has(sender.id));
+    registerManagedEpicInstallIpc(ipcMain, managedEpic, sender => loadkitWindows.has(sender.id), async () => (await auth.getSession())?.userId);
     registerGogIpc(ipcMain, gogAccount, sender => loadkitWindows.has(sender.id));
     registerGogIpc(ipcMain, epicAccount, sender => loadkitWindows.has(sender.id), 'epic');
     const battleNetDeps = (): BattleNetDeps => ({
@@ -1292,7 +1339,9 @@ else {
       // — the seam loadkit:launchGame's store==='manual' branch resolves back by id. No
       // Steam-cache art exists for these, which is fine: CoverArt falls back to the name.
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
-      return { root, installed: [...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...manual] };
+      // A managed Epic game hides its Heroic-scanned twin (and is marked `alsoIn: 'heroic'`).
+      const managedEpicInstalled = managedEpic.installed(managedUserId).map(game => ({ ...game, managed: true }));
+      return { root, installed: preferManagedEpic([...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...managedEpicInstalled, ...manual]) };
     };
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
@@ -1410,6 +1459,7 @@ else {
     };
     const qualifiedRecipes = createQualifiedRecipeService({
       runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
+      isManaged: install => install.managed === true,
       installed: async () => scanRecipeInstalls((await auth.getSession())?.userId).installed,
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install.installDir))).applied,
       games: loadGames,
@@ -1931,12 +1981,33 @@ else {
       return result;
     });
     ipcMain.handle('loadkit:getGameRecents', () => readGameRecents(gameRecentsPath()));
+    async function launchManagedEpic(job: NonNullable<ReturnType<ManagedEpicInstallService['readyJob']>>) {
+      let backend: LegendaryBackend;
+      try { backend = await epicBackend(); } catch { return { ok: false as const, reason: 'open-failed' as const }; }
+      // One credential session per launch: online with a refreshed lease, or offline from the stored account.
+      const leases = createEpicLaunchLeases({ local: epicLocal, job, backend: epicBackend });
+      return launchManagedEpicGame(job, {
+        runner, backend,
+        lease: (_job, signal) => leases.lease(signal),
+        savePath: leases.savePath, cloudSupported: leases.cloudSupported,
+        online: () => leases.online(new AbortController().signal),
+        quiesce: managedEpic.quiesce,
+        checkContent: current => managedEpic.checkContent(current.id),
+        beforeSpawn: () => managedAccess.authorize(job, { offline: leases.isOffline() }),
+        diagnostic: ({ event, code }) => console.info('[loadkit] epic', event, code),
+      });
+    }
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- same untyped IPC payload as before this wrapper existed
     async function launchInstalledGame(installed: any) {
       if (installed?.store === 'gog') {
         const session = await auth.getSession();
         const job = managedGog.readyJob(installed.appId, session?.userId);
         return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined });
+      }
+      if (installed?.store === 'epic') {
+        const session = await auth.getSession();
+        const job = managedEpic.readyJob(installed.appId, session?.userId);
+        if (job) return launchManagedEpic(job); // otherwise it is Heroic's: fall through to heroic://
       }
       if (installed?.store === 'battlenet') {
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
