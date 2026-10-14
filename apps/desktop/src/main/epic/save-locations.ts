@@ -19,7 +19,7 @@ export function resolveSaveFolder(template: string, c: { userDir: string; instal
   };
   const match = /^\{([A-Za-z]+)\}(.*)$/.exec(template.replaceAll('\\', '/'));
   if (!match) return null;
-  const key = match[1].toLowerCase(), rest = match[2].replace(/\{epicid\}/gi, c.accountId);
+  const key = match[1].toLowerCase(), rest = match[2].replace(/\{epicid\}/gi, () => c.accountId);
   if (!vars[key] || /\{[^}]*\}/.test(rest)) return null;
   const [root, base] = vars[key];
   const path = normalize(join(root, base, rest)).replace(/\/$/, '');

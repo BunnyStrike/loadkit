@@ -7,6 +7,7 @@ export interface MigrationInput { templates: string[]; sourcePrefix: string; tar
 export type MigrationResult =
   | { status: 'copied'; copied: { from: string; to: string; files: number }[]; extra: { from: string; to: string }[] }
   | { status: 'nothing-found'; checked: string[] }
+  /** `path` is the existing/unsafe destination, or `targetPrefix` itself when the prefixes overlap (equal or nested). Nothing is written. */
   | { status: 'collision'; path: string };
 
 class CollisionError extends Error { constructor(readonly path: string) { super('collision'); } }
@@ -51,6 +52,19 @@ async function destinationSafe(root: string, dir: string): Promise<boolean> {
   }
 }
 
+/** Read-only walk: throws CollisionError if copying `from` into `to` would touch any existing destination entry. */
+async function preflight(from: string, to: string): Promise<void> {
+  const existing = await lstat(to).catch(() => null);
+  if (!existing) return; // everything beneath a missing folder is new
+  if (!existing.isDirectory()) throw new CollisionError(to);
+  for (const entry of await readdir(from, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) continue;
+    const src = join(from, entry.name), dst = join(to, entry.name);
+    if (entry.isDirectory()) await preflight(src, dst);
+    else if (entry.isFile() && await lstat(dst).catch(() => null)) throw new CollisionError(dst);
+  }
+}
+
 async function copyTree(from: string, to: string): Promise<number> {
   const existing = await lstat(to).catch(() => null);
   if (existing && !existing.isDirectory()) throw new CollisionError(to);
@@ -72,39 +86,54 @@ async function copyTree(from: string, to: string): Promise<number> {
 /**
  * Copy saves from a Heroic prefix into a Loadkit prefix (target user is always `steamuser`).
  * Never overwrites, never writes to the source prefix, never follows symlinks.
- * On a collision the migration stops and reports it; files copied before that point are left in place
- * (nothing is deleted to roll back).
+ * All planned copies are checked for collisions before the first write, so a collision leaves the
+ * target untouched (COPYFILE_EXCL remains as a backstop against races). Overlapping prefixes and
+ * unsafe destinations are reported as collisions too.
  */
 export async function migrateSaves(input: MigrationInput): Promise<MigrationResult> {
   const sourceRoot = await real(input.sourcePrefix), targetRoot = await real(input.targetPrefix);
   const checked: string[] = [];
   if (!targetRoot) return { status: 'nothing-found', checked };
+  if (sourceRoot && (contained(sourceRoot, targetRoot) || contained(targetRoot, sourceRoot))) return { status: 'collision', path: input.targetPrefix };
   const targetUser = join(targetRoot, 'drive_c', 'users', 'steamuser');
+  const ctx = { installDir: input.installDir, accountId: input.accountId };
+  const plans: { template: string; dest: string; found: { user: string; path: string; newest: number }[] }[] = [];
+  for (const template of input.templates) {
+    const dest = resolveSaveFolder(template, { userDir: targetUser, ...ctx });
+    const found: { user: string; path: string; newest: number }[] = [];
+    for (const userDir of sourceRoot ? await prefixUserDirs(sourceRoot) : []) {
+      const resolved = resolveSaveFolder(template, { userDir, ...ctx });
+      if (!resolved) continue;
+      checked.push(resolved);
+      const stat = await lstat(resolved).catch(() => null);
+      if (!stat?.isDirectory()) continue;
+      const canonical = await real(resolved);
+      if (!canonical || !contained(sourceRoot!, canonical)) continue;
+      const { newest, files } = await scan(canonical);
+      if (files > 0) found.push({ user: userDir.split(/[\\/]/).pop()!, path: canonical, newest });
+    }
+    if (!found.length) continue;
+    if (!dest) return { status: 'collision', path: targetUser };
+    found.sort((a, b) => b.newest - a.newest);
+    plans.push({ template, dest, found });
+  }
+  // Drop duplicate destinations and any destination nested under (or above) one already kept: shortest path wins.
+  const kept: typeof plans = [];
+  for (const plan of [...plans].sort((a, b) => a.dest.length - b.dest.length))
+    if (!kept.some(k => contained(k.dest, plan.dest) || contained(plan.dest, k.dest))) kept.push(plan);
+  const jobs: { from: string; to: string; primary: boolean }[] = [];
+  for (const plan of kept) for (const [index, source] of plan.found.entries())
+    jobs.push({ from: source.path, to: index === 0 ? plan.dest : `${plan.dest}.from-heroic-${source.user}`, primary: index === 0 });
   const copied: { from: string; to: string; files: number }[] = [];
   const extra: { from: string; to: string }[] = [];
   try {
-    for (const template of input.templates) {
-      const dest = resolveSaveFolder(template, { userDir: targetUser, installDir: input.installDir, accountId: input.accountId });
-      const found: { user: string; path: string; newest: number }[] = [];
-      for (const userDir of sourceRoot ? await prefixUserDirs(sourceRoot) : []) {
-        const resolved = resolveSaveFolder(template, { userDir, installDir: input.installDir, accountId: input.accountId });
-        if (!resolved) continue;
-        checked.push(resolved);
-        const stat = await lstat(resolved).catch(() => null);
-        if (!stat?.isDirectory()) continue;
-        const canonical = await real(resolved);
-        if (!canonical || !contained(sourceRoot!, canonical)) continue;
-        const { newest, files } = await scan(canonical);
-        if (files > 0) found.push({ user: userDir.split(/[\\/]/).pop()!, path: canonical, newest });
-      }
-      if (!found.length || !dest) continue;
-      found.sort((a, b) => b.newest - a.newest);
-      for (const [index, source] of found.entries()) {
-        const to = index === 0 ? dest : `${dest}.from-heroic-${source.user}`;
-        if (!(await destinationSafe(targetRoot, to))) continue;
-        const files = await copyTree(source.path, to);
-        if (index === 0) copied.push({ from: source.path, to, files }); else extra.push({ from: source.path, to });
-      }
+    for (const job of jobs) {
+      if (!(await destinationSafe(targetRoot, job.to))) throw new CollisionError(job.to);
+      await preflight(job.from, job.to);
+    }
+    for (const job of jobs) {
+      const files = await copyTree(job.from, job.to);
+      if (job.primary) copied.push({ from: job.from, to: job.to, files }); else extra.push({ from: job.from, to: job.to });
     }
   } catch (error) {
     if (error instanceof CollisionError) return { status: 'collision', path: error.path };
