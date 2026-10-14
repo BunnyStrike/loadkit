@@ -80,7 +80,7 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
   const canCheck = typeof api?.check === 'function';
   const [phase, setPhase] = useState<Phase>(() => (canCheck
     ? { kind: 'checking' }
-    : { kind: 'blocked', message: 'Benchmarking isn’t available in this version of LoadKit.' }));
+    : { kind: 'blocked', message: 'Benchmarking isn’t available in this version of Loadkit.' }));
   const phaseRef = useRef(phase);
   const onCloseRef = useRef(onClose);
   useEffect(() => { phaseRef.current = phase; onCloseRef.current = onClose; });
@@ -95,7 +95,7 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
       if (r.status === 'ready') setPhase({ kind: 'ready', check: r });
       else if (r.status === 'refused') setPhase({ kind: 'refused', reason: r.reason, detail: r.detail });
       else setPhase({ kind: 'blocked', message: blockedMessage(r.status) });
-    }).catch(() => { if (live) setPhase({ kind: 'blocked', message: 'LoadKit couldn’t check this rig right now.' }); });
+    }).catch(() => { if (live) setPhase({ kind: 'blocked', message: 'Loadkit couldn’t check this rig right now.' }); });
     return () => { live = false; };
   }, [api, canCheck, gameSlug]);
 
@@ -160,10 +160,10 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
             <div>
               <p className="font-mono text-[0.7em] uppercase tracking-[0.14em] text-muted">What happens</p>
               <ol className="mt-3 space-y-2.5 text-[0.92em] leading-relaxed text-fg-2">
-                <li><span className="mr-2 font-mono text-muted">1</span>LoadKit closes its window, so nothing of ours competes with the game for the GPU.</li>
+                <li><span className="mr-2 font-mono text-muted">1</span>Loadkit closes its window, so nothing of ours competes with the game for the GPU.</li>
                 <li><span className="mr-2 font-mono text-muted">2</span>The game starts and quits several times: one warm-up run that’s thrown away, then the measured runs. It takes a few minutes.</li>
                 <li><span className="mr-2 font-mono text-muted">3</span><strong className="text-fg">Hands off the controller.</strong> The benchmark drives the game itself.</li>
-                <li><span className="mr-2 font-mono text-muted">4</span>LoadKit reopens and shows your result.</li>
+                <li><span className="mr-2 font-mono text-muted">4</span>Loadkit reopens and shows your result.</li>
               </ol>
             </div>
           ) : null}
@@ -221,8 +221,8 @@ export function PressPlaySheet({ gameSlug, gameName, onClose, onRan }: {
               <div>
                 <p className="font-semibold text-fg">Your screen will go dark in a moment.</p>
                 <p className="mt-1 text-[0.88em] text-muted">
-                  LoadKit is getting the benchmark runner ready, then handing over to the game. Leave the
-                  controller alone until LoadKit comes back. It will, on its own, with your result.
+                  Loadkit is getting the benchmark runner ready, then handing over to the game. Leave the
+                  controller alone until Loadkit comes back. It will, on its own, with your result.
                 </p>
               </div>
             </div>

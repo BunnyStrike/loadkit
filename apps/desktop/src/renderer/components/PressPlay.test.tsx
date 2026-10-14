@@ -48,7 +48,7 @@ describe('PressPlaySheet', () => {
     expect(screen.getByText('Checking this rig…')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /start benchmark/i })).toBeNull();
     expect(await screen.findByRole('button', { name: /start benchmark/i })).toBeInTheDocument();
-    expect(screen.getByText(/LoadKit closes its window/)).toBeInTheDocument();
+    expect(screen.getByText(/Loadkit closes its window/)).toBeInTheDocument();
     expect(screen.getByText('Hands off the controller.')).toBeInTheDocument();
     expect(screen.getByText('Game Mode')).toBeInTheDocument();
     expect(screen.getByText('Installed build matches')).toBeInTheDocument();
