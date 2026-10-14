@@ -49,6 +49,8 @@ export class RunnerRegistry {
     const record = this.releases.get(releaseId);
     return record?.digest === digest ? record.release : undefined;
   }
+  /** Application-owned lookup by release id, for explicit runner choice. Never from saved records. */
+  byReleaseId(releaseId: string): RunnerRelease | undefined { return this.releases.get(releaseId)?.release; }
   /** New installs only; unsupported or ambiguous routes have no default. */
   defaultFor(host: RunnerPlatform, content?: RunnerPlatform): RunnerRelease | undefined {
     if (!runnerPlatformSchema.safeParse(host).success || (content && !runnerPlatformSchema.safeParse(content).success)) return undefined;

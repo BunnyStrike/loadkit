@@ -83,6 +83,8 @@ export interface ManagedUmuRuntime {
   cacheRoot: string;
   preparePrefix(input: {
     jobId: string; gameId: string; installDir: string; storageRoot: string; prefixPath: string; signal: AbortSignal; store?: 'gog' | 'epic';
+    /** Runner switch only: also accept this one saved marker profile, then move the marker to this runner once the prefix is verified. */
+    previousProfile?: string;
   }): Promise<void>;
 }
 
@@ -309,11 +311,16 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
         throw error;
       });
+      const profile = d.profile ?? UMU_RUNTIME_PROFILE;
+      let moveMarker = false;
       try {
         if (await realpath(marker) !== marker || !(await lstat(marker)).isFile()) throw new Error();
         const saved = JSON.parse(await readFile(marker, 'utf8')) as Record<string, unknown>;
-        if (saved.jobId !== input.jobId || saved.gameId !== input.gameId || saved.installDir !== input.installDir
-          || saved.profile !== (d.profile ?? UMU_RUNTIME_PROFILE)) throw new Error();
+        if (saved.jobId !== input.jobId || saved.gameId !== input.gameId || saved.installDir !== input.installDir) throw new Error();
+        if (saved.profile !== profile) {
+          if (input.previousProfile === undefined || saved.profile !== input.previousProfile) throw new Error();
+          moveMarker = true;
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error('The managed prefix belongs to another installation.');
         if (existing) throw new Error('The managed prefix belongs to another installation.');
@@ -328,6 +335,14 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
       await waitForChild(child, input.signal);
       if (!(await stat(input.prefixPath)).isDirectory() || await realpath(input.prefixPath) !== input.prefixPath)
         throw new Error('The managed Proton prefix could not be verified.');
+      // Last step, so any earlier failure leaves the previous runner's marker untouched. Rename replaces the entry itself.
+      if (moveMarker) {
+        const temporary = `${marker}.${randomUUID()}.tmp`;
+        try {
+          await writeFile(temporary, JSON.stringify({ jobId: input.jobId, gameId: input.gameId, installDir: input.installDir, profile }), { flag: 'wx', mode: 0o600 });
+          await rename(temporary, marker);
+        } finally { await rm(temporary, { force: true }); }
+      }
     },
   };
 }
