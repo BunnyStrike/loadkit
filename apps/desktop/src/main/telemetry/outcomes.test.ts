@@ -15,6 +15,15 @@ function memFs(initial: string | null = null) {
 }
 
 describe('createOutcomeQueue', () => {
+  it('drops items whose errorCode disagrees with the outcome, and never carries executableSha256', () => {
+    const q = createOutcomeQueue({ path: 'p', fs: memFs().fs });
+    q.record(item(1, { outcome: 'fail', errorCode: null }));
+    q.record(item(2, { outcome: 'pass', errorCode: 'hash-mismatch' }));
+    q.record({ ...item(3), executableSha256: 'a'.repeat(64) } as QueuedOutcome);
+    const all = q.take(10);
+    expect(all.map((o) => o.releaseVersion)).toEqual([3]);
+    expect('executableSha256' in all[0]!).toBe(false);
+  });
   it('record never throws when the write fails, and logs', () => {
     const log = vi.fn();
     const q = createOutcomeQueue({ path: 'p', fs: { readText: () => null, writeText: () => { throw new Error('disk full'); } }, log });

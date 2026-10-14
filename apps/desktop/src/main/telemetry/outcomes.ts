@@ -5,7 +5,6 @@ export const OUTCOME_BATCH = 50;
 const MAX_BATCHES_PER_FLUSH = 4;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const SHA256_RE = /^[0-9a-f]{64}$/;
 const RUNNER_RE = /^[a-z0-9-]{1,32}$/;
 const RUNNER_VERSION_RE = /^[0-9A-Za-z.+_-]{1,32}$/;
 const STORES = ['steam', 'epic', 'gog', 'battlenet'] as const;
@@ -19,7 +18,6 @@ export interface QueuedOutcome {
   outcome: 'pass' | 'fail';
   errorCode: ErrorCode | null;
   store: (typeof STORES)[number];
-  executableSha256?: string;
   runner?: string;
   runnerVersion?: string;
 }
@@ -35,11 +33,12 @@ export function sanitizeOutcome(raw: unknown): QueuedOutcome | null {
   if (!CHECKS.includes(o.check as never) || (o.outcome !== 'pass' && o.outcome !== 'fail')) return null;
   if (!STORES.includes(o.store as never)) return null;
   if (o.errorCode !== null && !(ERROR_CODES as readonly string[]).includes(o.errorCode as string)) return null;
+  // A pass carries no error code; a fail always carries one (the server drops mismatches).
+  if ((o.outcome === 'pass') !== (o.errorCode === null)) return null;
   const item: QueuedOutcome = {
     releaseVersion: o.releaseVersion, recipeId, check: o.check as QueuedOutcome['check'], outcome: o.outcome,
     errorCode: o.errorCode as ErrorCode | null, store: o.store as QueuedOutcome['store'],
   };
-  if (typeof o.executableSha256 === 'string' && SHA256_RE.test(o.executableSha256.toLowerCase())) item.executableSha256 = o.executableSha256.toLowerCase();
   if (typeof o.runner === 'string' && RUNNER_RE.test(o.runner)) item.runner = o.runner;
   if (typeof o.runnerVersion === 'string' && RUNNER_VERSION_RE.test(o.runnerVersion)) item.runnerVersion = o.runnerVersion;
   return item;
