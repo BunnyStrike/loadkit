@@ -4,7 +4,7 @@ import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { useFocusable, setFocus, getCurrentFocusKey, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
@@ -527,7 +527,10 @@ const EPIC_STATUS: Partial<Record<ManagedGameInstall['state'], string>> = {
   verifying: 'Checking every game file. Large games can take several minutes.',
 };
 const EPIC_ADOPT_NOTE = "Loadkit will check the game files and copy your saves. Heroic's copy is left as it is.";
-const EPIC_CLOUD_NOTE = 'Your Epic cloud save is newer than the save copied from Heroic. Choose which one to keep.';
+/** The local side of a cloud-save choice is Heroic's save for an adopted game, else this device's own. */
+const epicCloudNote = (adopted: boolean) => adopted
+  ? 'Your Epic cloud save is newer than the save copied from Heroic. Choose which one to keep.'
+  : 'Your Epic cloud save is newer than the save on this device. Choose which one to keep.';
 
 /** Managed Epic install, adopt, cloud-choice, repair, update and Play. The primary slot always
  *  owns the `game-details::install` focus key so the screen can aim initial focus at it whatever
@@ -587,15 +590,26 @@ function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, onChoos
         : job.state === 'recovery-needed' ? 'Repair' : job.state === 'ready' ? 'Play'
           : 'Retry installation';
   const text = !job ? (heroicInstalled ? EPIC_ADOPT_NOTE : undefined)
-    : choosing ? EPIC_CLOUD_NOTE
+    : choosing ? epicCloudNote(job.origin === 'adopted')
       : job.state === 'ready' ? undefined : EPIC_STATUS[job.state];
   const play = job?.state === 'ready' && !choosing;
   useEffect(() => { onChoosing?.(choosing); return () => onChoosing?.(false); }, [choosing, onChoosing]);
+  // When the choice appears, Play (this one or the screen's) unmounts: hand the controller to "Use cloud save"
+  // unless focus is already somewhere else that still exists.
+  const wasChoosing = useRef(false);
+  useEffect(() => {
+    if (choosing && !wasChoosing.current) {
+      const current = getCurrentFocusKey();
+      if (!current || current === 'game-details::play' || current === 'game-details::install' || !doesFocusableExist(current))
+        setFocus('game-details::install');
+    }
+    wasChoosing.current = choosing;
+  }, [choosing]);
   return <div className="mt-3">
     <div className="flex flex-wrap gap-2">
       {choosing ? <>
         <InstallActionButton focusKey="game-details::install" label="Use cloud save" disabled={preparing} onPress={() => resolveCloud('use-cloud')} />
-        <InstallActionButton focusKey="game-details::keep-save" label="Keep my Heroic save" primary={false} disabled={preparing} onPress={() => resolveCloud('keep-local')} />
+        <InstallActionButton focusKey="game-details::keep-save" label={job.origin === 'adopted' ? 'Keep my Heroic save' : "Keep this device's save"} primary={false} disabled={preparing} onPress={() => resolveCloud('keep-local')} />
       </> : play && !showPlay ? null
         : <InstallActionButton focusKey="game-details::install" label={label} onPress={press} busy={preparing || active} disabled={preparing || active} />}
       {active && job.state !== 'adopting' && <CancelInstallButton onPress={cancel} />}

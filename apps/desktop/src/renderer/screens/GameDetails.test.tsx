@@ -605,7 +605,7 @@ describe('Epic managed install controls', () => {
   });
 
   it('asks which save to keep when the cloud is newer', async () => {
-    const api = mockApi(epicJob({ cloud: 'remote-newer' }), { resolveCloud: vi.fn(async () => epicJob({ cloud: 'remote-newer' })) });
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'adopted' }), { resolveCloud: vi.fn(async () => epicJob({ cloud: 'remote-newer', origin: 'adopted' })) });
     view(owned());
     expect(await screen.findByText('Your Epic cloud save is newer than the save copied from Heroic. Choose which one to keep.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
@@ -615,6 +615,15 @@ describe('Epic managed install controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use cloud save' }));
     expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'use-cloud');
     expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('a downloaded game\'s cloud choice keeps this device\'s save, not Heroic\'s', async () => {
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'download' }));
+    view(owned());
+    expect(await screen.findByText('Your Epic cloud save is newer than the save on this device. Choose which one to keep.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Keep my Heroic save' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: "Keep this device's save" }));
+    expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
   });
 
   it('shows Repair for recovery-needed', async () => {
@@ -670,13 +679,25 @@ describe('Epic managed install controls', () => {
   });
 
   it('on the installed screen, a held Heroic twin shows both save buttons and no Play', async () => {
-    const api = mockApi(epicJob({ cloud: 'remote-newer' }));
+    const api = mockApi(epicJob({ cloud: 'remote-newer', origin: 'adopted' }));
     view(heroic());
     fireEvent.click(await screen.findByRole('button', { name: 'Keep my Heroic save' }));
     expect(api.resolveCloud).toHaveBeenCalledWith('job-1', 'keep-local');
     expect(screen.getByRole('button', { name: 'Use cloud save' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
     expect(screen.getByText('Choose which save to keep below.')).toBeInTheDocument();
+  });
+
+  it('moves controller focus to Use cloud save when the cloud choice replaces Play', async () => {
+    let push: ((job: any) => void) | undefined;
+    mockApi(epicJob({ origin: 'adopted' }), { onChanged: vi.fn((cb) => { push = cb; return () => {}; }) });
+    const entry = heroic(); entry.installed.managed = true;
+    view(entry);
+    await screen.findByText('Installed and ready to play.');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' })).toHaveClass('is-focused'));
+    act(() => push!(epicJob({ origin: 'adopted', cloud: 'remote-newer' })));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Use cloud save' })).toHaveClass('is-focused'));
+    expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
   });
 
   it('on the installed screen, a ready Heroic twin offers Play from the controls', async () => {
