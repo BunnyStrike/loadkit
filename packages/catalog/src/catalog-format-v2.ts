@@ -26,7 +26,8 @@ const sha = z.string().regex(/^[a-f0-9]{64}$/);
 export const artifactPinV2Schema = z
   .object({ id: uuid, revision: positive.max(2147483647) })
   .strict();
-export const downloadDescriptorV2Schema = z
+/** Hosted: bytes served from our own storage under a public delivery grant (historical shape). */
+export const hostedDownloadDescriptorV2Schema = z
   .object({
     artifact: artifactPinV2Schema,
     deliveryId: uuid,
@@ -39,6 +40,61 @@ export const downloadDescriptorV2Schema = z
     (value) => value.downloadPath === `/downloads/${value.deliveryId}/content`,
     "Exact canonical download path required",
   );
+export const MAX_ORIGIN_URL_LENGTH = 2048;
+/**
+ * Printable ASCII, https, no credentials or fragment, and already in WHATWG canonical form
+ * (`value === new URL(value).href`), so what the signer reads is exactly what is fetched: no
+ * backslash userinfo tricks, percent-encoded hosts or alternate numeric IP spellings. Hosts must be
+ * public-looking DNS names: no IP literals, no localhost/*.localhost, no single-label names.
+ */
+export function isPublicHostname(hostname: string): boolean {
+  if (hostname === "" || hostname.startsWith("[") || !hostname.includes("."))
+    return false;
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) return false;
+  return !/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
+}
+export const originUrlSchema = z
+  .string()
+  .min(9)
+  .max(MAX_ORIGIN_URL_LENGTH)
+  .refine((value) => {
+    if (!/^[\x21-\x7e]+$/.test(value) || value.includes("#")) return false;
+    try {
+      const url = new URL(value);
+      return (
+        url.href === value &&
+        url.protocol === "https:" &&
+        !url.username &&
+        !url.password &&
+        !url.hash &&
+        isPublicHostname(url.hostname)
+      );
+    } catch {
+      return false;
+    }
+  }, "Expected a canonical https origin URL on a public DNS host, without credentials or fragment");
+/**
+ * Origin: a deliberately link-only artifact that we never host. The desktop fetches originUrl
+ * and trusts the bytes only if their SHA-256 (and byteLength when pinned) match this descriptor.
+ */
+export const originDownloadDescriptorV2Schema = z
+  .object({
+    kind: z.literal("origin"),
+    artifact: artifactPinV2Schema,
+    originUrl: originUrlSchema,
+    sha256: sha,
+    byteLength: positive.max(MAX_DOWNLOAD_BYTES).optional(),
+  })
+  .strict();
+export const downloadDescriptorV2Schema = z.union([
+  hostedDownloadDescriptorV2Schema,
+  originDownloadDescriptorV2Schema,
+]);
+export type HostedDownloadV2 = z.infer<typeof hostedDownloadDescriptorV2Schema>;
+export type OriginDownloadV2 = z.infer<typeof originDownloadDescriptorV2Schema>;
+export type DownloadV2 = HostedDownloadV2 | OriginDownloadV2;
+export const isOriginDownload = (d: DownloadV2): d is OriginDownloadV2 =>
+  "kind" in d && d.kind === "origin";
 const step = z.discriminatedUnion("kind", [
   ...recipeSchema.shape.steps.element.options,
   ...fileStepSchemas(artifactPinV2Schema),
@@ -120,8 +176,18 @@ export const catalogV2Schema = z
         recipes.add(recipe.id);
         for (const download of recipe.downloads) {
           count++;
-          const identity = `${download.artifact.id}:${download.sha256}:${download.byteLength}`;
           const pin = `${download.artifact.id}:${download.artifact.revision}`;
+          if (isOriginDownload(download)) {
+            const bytes = `origin:${download.sha256}:${download.originUrl}:${download.byteLength ?? ""}`;
+            if (pins.has(pin) && pins.get(pin) !== bytes)
+              ctx.addIssue({
+                code: "custom",
+                message: "Pinned bytes conflict across catalog",
+              });
+            pins.set(pin, bytes);
+            continue;
+          }
+          const identity = `${download.artifact.id}:${download.sha256}:${download.byteLength}`;
           const bytes = `${download.sha256}:${download.byteLength}`;
           if (
             deliveries.has(download.deliveryId) &&

@@ -5,7 +5,9 @@ export function ReadOnlyCatalogStep({ step, downloads }: { step: ReadOnlyStep; d
       const pin = step.kind === 'prefix-exec' ? step.prefixExecArtifact : step.artifact;
       const file = downloads.find(d => d.artifact.id === pin.id && d.artifact.revision === pin.revision);
       return <div><p>Artifact {pin.id} · Revision {pin.revision}</p>
-        {file ? <><p>{file.byteLength} bytes · SHA-256 {file.sha256}</p><p>Delivery {file.deliveryId} · {file.downloadPath}</p></> : <p>Download metadata unavailable.</p>}
+        {!file ? <p>Download metadata unavailable.</p> : 'kind' in file
+          ? <><p>Original source: {file.originUrl}</p><p>{file.byteLength === undefined ? 'Size not pinned' : `${file.byteLength} bytes`} · SHA-256 {file.sha256}</p><p>Downloaded from the original source and checked against this SHA-256 before use.</p></>
+          : <><p>{file.byteLength} bytes · SHA-256 {file.sha256}</p><p>Delivery {file.deliveryId} · {file.downloadPath}</p></>}
         {step.kind === 'prefix-exec' ? <><p>Arguments: {step.prefixExecArgs ?? 'None specified'}</p><p>Working directory: {typeof step.prefixExecWorkingDir === 'object' && step.prefixExecWorkingDir !== null ? `Unresolved instruction: ${step.prefixExecWorkingDir.text}` : step.prefixExecWorkingDir ?? 'Not specified'}</p></>
           : <p>{step.kind === 'archive' ? 'Extract destination' : 'Destination'}: {step.artifactDest || 'Installation directory'}</p>}
       </div>;
