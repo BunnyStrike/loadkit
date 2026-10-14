@@ -37,13 +37,14 @@ function NavButton({ label, active, pill, onPress }: {
 
 /** Icon-only button; the accessible name is the aria-label. Each instance owns its focus key and
  *  exists only while rendered, so no node-less Norigin registration can occur. */
-function IconButton({ label, focusKey, icon, onPress }: {
-  label: string; focusKey: string; icon: ReactNode; onPress: () => void;
+function IconButton({ label, focusKey, icon, active, onPress }: {
+  label: string; focusKey: string; icon: ReactNode; active?: boolean; onPress: () => void;
 }) {
   const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
   return (
     <button ref={ref} onClick={onPress} aria-label={label}
-      className={`focus-ring grid place-items-center rounded-sm2 p-2 text-muted transition-colors hover:text-fg
+      className={`focus-ring grid place-items-center rounded-sm2 p-2 transition-colors
+        ${active ? 'text-accent' : 'text-muted hover:text-fg'}
         ${focused ? 'is-focused' : ''}`}>
       {icon}
     </button>
@@ -173,7 +174,8 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
           )}
           {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperR}</kbd>}
         </nav>
-        <IconButton label="Settings" focusKey={TOPBAR_SETTINGS_FOCUS_KEY} icon={GearIcon} onPress={onSettings} />
+        <IconButton label="Settings" focusKey={TOPBAR_SETTINGS_FOCUS_KEY} icon={GearIcon}
+          active={tabForRoute(route) === 'settings'} onPress={onSettings} />
         <AccountButton account={account} compact={handheld} active={tabForRoute(route) === 'account'} onPress={onAccount} />
       </div>
     </header>

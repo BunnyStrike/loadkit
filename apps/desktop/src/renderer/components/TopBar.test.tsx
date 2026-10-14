@@ -38,6 +38,18 @@ describe('TopBar', () => {
   });
 });
 
+describe('TopBar — Settings button', () => {
+  it('is accented on the settings route, like the tab and Account buttons, and muted elsewhere', () => {
+    const { rerender } = render(<TopBar route="settings" {...nav} />);
+    const gear = screen.getByRole('button', { name: 'Settings' });
+    expect(gear.className).toContain('text-accent');
+    expect(gear.className).not.toContain('text-muted');
+
+    rerender(<TopBar route="library" {...nav} />);
+    expect(screen.getByRole('button', { name: 'Settings' }).className).toContain('text-muted');
+  });
+});
+
 describe('TopBar — the flag-gated Minecraft entry', () => {
   // The renderer gate must agree with the main-process one. With `minecraftTiles` off, main
   // never REGISTERS the loadkit:minecraft:* handlers, so a visible button would be a button
