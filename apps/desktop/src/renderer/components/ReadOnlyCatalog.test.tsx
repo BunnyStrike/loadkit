@@ -35,3 +35,12 @@ it('renders v2 pins, descriptor metadata and unresolved instructions without exe
  expect(screen.getAllByText(/fixture-pin/)).toHaveLength(3);expect(screen.getByText(/<game folder>/)).toBeTruthy();expect(screen.getAllByText(/5 bytes/)).toHaveLength(3);
  expect(screen.queryByRole('link')).toBeNull();expect(screen.queryByRole('button',{name:/apply|install|download/i})).toBeNull();
 });
+it('renders an origin download with its source URL and fingerprint, as text rather than a link',()=>{
+ const pin={id:'origin-pin',revision:2};const recipe:ReadOnlyRecipe={id:'guide',title:'Guide',category:'mod',riskClass:'standard',problem:'',introText:'',prerequisitesText:'',caveatsText:'',appliesTo:[],provenance:[],verifiedOn:[],automaticApply:false,
+ downloads:[{kind:'origin',artifact:pin,originUrl:'https://github.com/o/r/releases/download/v1/tool.zip',sha256:'b'.repeat(64)}],
+ steps:[{kind:'artifact',artifact:pin,artifactDest:'<downloads>/tool.zip'}]};
+ render(<ReadOnlyCatalogDetails catalog={{...status(),gameId:'game',recipes:[recipe]}}/>);fireEvent.click(screen.getByRole('button',{name:/Guide/}));
+ expect(screen.getByText(/Original source: https:\/\/github.com\/o\/r\/releases\/download\/v1\/tool.zip/)).toBeTruthy();
+ expect(screen.getByText(/Size not pinned · SHA-256 b{64}/)).toBeTruthy();
+ expect(screen.queryByText(/Delivery /)).toBeNull();expect(screen.queryByRole('link')).toBeNull();
+});
