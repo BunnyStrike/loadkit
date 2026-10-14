@@ -1,5 +1,5 @@
 // src/main/epic/__fixtures__/fake-legendary.mjs
-import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 const root = process.env.LEGENDARY_CONFIG_PATH;
 const args = process.argv.slice(2).filter(a => a !== '-y');
@@ -11,6 +11,9 @@ const mode = control.mode ?? 'ok';
 writeFileSync(join(root, 'user.json'), JSON.stringify({ access_token: 'A-rotated', refresh_token: `${user.refresh_token}-rotated`,
   expires_at: '2030-01-01T00:00:00.000Z', account_id: user.account_id, displayName: user.displayName }));
 writeFileSync(join(root, 'last-args.json'), JSON.stringify(process.argv.slice(2)));
+writeFileSync(join(root, 'last-env.json'), JSON.stringify(Object.keys(process.env).sort()));
+if (mode === 'garble') { writeFileSync(join(root, 'user.json'), '{"refresh_token": "LEAKY-TOKEN'); process.exit(0); }
+if (mode === 'delete') { rmSync(join(root, 'user.json')); process.exit(0); }
 if (mode === 'fail') process.exit(1);
 const err = (s) => process.stderr.write(`${s}\n`);
 if (command === 'info') process.stdout.write(JSON.stringify({ game: { app_name: app, title: 'Alan Wake 2', version: '1.2.10',
