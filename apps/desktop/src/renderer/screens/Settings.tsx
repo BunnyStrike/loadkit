@@ -7,7 +7,7 @@ import { useFocusScroll } from '../lib/useFocusScroll';
 import type { AppInfo, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
-import { HEARTBEAT_FIELDS, NEVER_SENT } from '@shared/telemetry';
+import { HEARTBEAT_FIELDS, NEVER_SENT, OUTCOME_FIELDS } from '@shared/telemetry';
 import { FocusProvider } from '../lib/FocusProvider';
 import { betaOptInAtom } from '../lib/flags';
 import { telemetryAtom } from '../lib/telemetry';
@@ -323,7 +323,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
 
         <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
           <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Usage report</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">One small anonymous report a day so installs can be counted. It sends {HEARTBEAT_FIELDS.join(', ')}. It never sends {NEVER_SENT.join(', ')}.</p>
+          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">One small anonymous report a day so installs can be counted. It sends {HEARTBEAT_FIELDS.join(', ')}. When you apply or undo a fix it also sends the result: {OUTCOME_FIELDS.join(', ')}. It never sends {NEVER_SENT.join(', ')}.</p>
           <ToggleRow label="Send usage report" on={telemetry.enabled} onPress={() => void onToggleTelemetry()} />
           {telemetryError && <p className="mt-2 text-[0.8em] text-danger">{telemetryError}</p>}
           <div className="mt-4 flex flex-wrap items-center gap-4">

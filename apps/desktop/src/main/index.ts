@@ -1560,6 +1560,7 @@ else {
       guardGameRequest(event);
       try { return await managedAccess.withMutation(gameKey, async context => {
         await context?.beforeWrite(); context?.assertCurrent();
+        // A throw (withMutation / access check) means no revert was attempted, so no outcome is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
         return result;

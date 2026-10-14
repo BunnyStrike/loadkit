@@ -11,7 +11,8 @@ describe('UsageReport', () => {
     (window as unknown as { loadkit: unknown }).loadkit = { telemetry: { decide: vi.fn(async () => ({ ok: true })) } };
     render(<UsageReport onDecided={() => {}} />);
     expect(screen.getByText(USAGE_REPORT_TITLE)).toBeInTheDocument();
-    expect(screen.getByText(/never sends your games/)).toBeInTheDocument();
+    expect(screen.getByText(/never sends your library/)).toBeInTheDocument();
+    expect(screen.getByText(/apply or undo a fix, Loadkit also sends/)).toBeInTheDocument();
     const buttons = screen.getAllByRole('button');
     expect(buttons[0]).toHaveTextContent(KEEP_ON);
     expect(buttons[1]).toHaveTextContent(TURN_OFF);
