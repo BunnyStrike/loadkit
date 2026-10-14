@@ -254,7 +254,7 @@ it('a job switched to another Proton build still passes the plan check and updat
   const ready = await f.service.start(APP);
   const job = f.journal.list()[0];
   const selection = { ...f.runner.selectionFor(job.id, GE_PROTON_RUNNER_RELEASE), generation: 2, prefixId: job.selection!.prefixId };
-  await commitRunnerSwitch(job, { selection, launch: job.launch!, restorePrefix: async () => {} }, { journal: f.journal });
+  await commitRunnerSwitch(job, { selection, launch: job.launch!, preparedOrder: 1109, restorePrefix: async () => {} }, { journal: f.journal });
   const switched = f.journal.list()[0];
   expect(switched.identity.runtimeProfile).toBe(GE_PROTON_RUNNER_RELEASE.releaseId);
   f.setBuild('1.2.11');

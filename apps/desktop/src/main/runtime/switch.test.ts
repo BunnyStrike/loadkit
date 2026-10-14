@@ -6,15 +6,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createRunnerService, RunnerDowngradeError } from './service';
+import { manifestDigest, configurationDigest } from './manifest';
+import { GE_PROTON_RUNNER_RELEASE } from './registry';
 import { UMU_RUNNER_RELEASE, RunnerRegistry } from './registry';
 import type { RunnerMetadata } from './runner-metadata';
 import { openInstallJournal, type InstallJob } from '../game-install/journal';
-import { commitRunnerSwitch } from '../game-install/runner-switch';
+import { rewriteMarkerForRunnerSwitch } from '../game-install/executor';
+import { commitRunnerSwitch, reconcileRunnerSwitch, switchInstallationRunner } from '../game-install/runner-switch';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const PROTON: Record<string, Buffer> = { a: Buffer.from('proton-a'), b: Buffer.from('proton-b') };
-async function fixture(options: { journal?: boolean } = {}) {
+async function fixture(options: { journal?: boolean; realIds?: boolean } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'loadkit-switch-'))); dirs.push(root);
   const installDir = join(root, 'Game'), runtimeRoot = join(root, 'runtime'); await mkdir(installDir);
   const launcher = Buffer.from('launcher'), header = Buffer.alloc(512);
@@ -22,7 +25,7 @@ async function fixture(options: { journal?: boolean } = {}) {
   const launcherArchive = Buffer.concat([header, launcher, Buffer.alloc(512 - launcher.length), Buffer.alloc(1024)]);
   const archives: Record<string, Buffer> = { a: Buffer.from('archive-a'), b: Buffer.from('archive-b') };
   const make = (key: 'a' | 'b') => {
-    const release = structuredClone(UMU_RUNNER_RELEASE); release.releaseId = `test:${key}`;
+    const release = structuredClone(UMU_RUNNER_RELEASE); release.releaseId = options.realIds ? (key === 'a' ? UMU_RUNNER_RELEASE.releaseId : GE_PROTON_RUNNER_RELEASE.releaseId) : `test:${key}`;
     release.components[0] = { id: 'launcher', version: 'selected', download: { url: 'https://example.test/launcher', size: launcherArchive.length, sha256: sha(launcherArchive) }, archive: { format: 'tar', root: 'selected' }, entrypoint: { path: 'run', sha256: sha(launcher) } };
     release.components[1] = { id: 'proton', version: key, download: { url: `https://example.test/proton-${key}`, size: archives[key].length, sha256: sha(archives[key]) }, archive: { format: 'tar.gz', root: `Proton-${key}` }, entrypoint: { path: 'proton', sha256: sha(PROTON[key]) } };
     return release;
@@ -31,7 +34,7 @@ async function fixture(options: { journal?: boolean } = {}) {
   const metadata: RunnerMetadata[] = [
     { releaseId: a.releaseId, label: 'Build A', protonVersion: 'a', order: 100, capabilities: [] },
     { releaseId: b.releaseId, label: 'Build B', protonVersion: 'b', order: 200, capabilities: [] }];
-  const registry = new RunnerRegistry([a, b], []);
+  const registry = new RunnerRegistry([a, b], [], [{ profile: 'legacy-test', releaseId: a.releaseId, manifestDigest: manifestDigest(a), configurationDigest: configurationDigest(a) }]);
   const failFetch = { on: false };
   const fetch = vi.fn(async (url: string) => {
     if (failFetch.on && url.includes('proton')) throw new Error('secret backend detail');
@@ -50,7 +53,7 @@ async function fixture(options: { journal?: boolean } = {}) {
     queueMicrotask(async () => { await mkdir(o.env.WINEPREFIX!, { recursive: true }); await hooks.afterPrefix?.(); child.emit('exit', 0); });
     return child;
   });
-  const d = { root: runtimeRoot, host: { os: 'linux' as const, arch: 'x64' as const }, clientVersion: '0.1.43', env: {}, registry, fetch, extractProton, spawn, metadata, checkPrerequisites: async () => {} };
+  const d = { root: runtimeRoot, host: { os: 'linux' as const, arch: 'x64' as const }, clientVersion: '0.1.43', env: {}, registry, fetch, extractProton, spawn, ...(options.realIds ? {} : { metadata }), checkPrerequisites: async () => {} };
   const service = createRunnerService(d), executable = join(installDir, 'Game.exe'), pe = Buffer.alloc(128);
   pe.write('MZ'); pe.writeUInt32LE(64, 60); pe.write('PE\0\0', 64); pe.writeUInt16LE(0x8664, 68); await writeFile(executable, pe);
   const identity = { loadkitUserId: 'owner', store: 'gog' as const, storeAccountId: '42', gameId: '123', name: 'Fixture', buildId: 'b', contentPlatform: 'windows' as const, language: 'en-US', installDir,
@@ -140,10 +143,13 @@ it('refuses unknown, unlisted, same and legacy selections with fixed wording', a
   const f = await fixture();
   await expect(f.service.switchRunner(f.job, 'test:nope', f.signal, ALLOW)).rejects.toThrow('not available');
   await expect(f.service.switchRunner(f.job, f.a.releaseId, f.signal, ALLOW)).rejects.toThrow('already selected');
-  const legacy = { ...f.job, selection: { ...f.job.selection!, layout: 'legacy' as const } } as InstallJob;
-  await expect(f.service.switchRunner(legacy, f.b.releaseId, f.signal, ALLOW)).rejects.toThrow();
   await expect(f.service.switchRunner({ ...f.job, state: 'failed' } as InstallJob, f.b.releaseId, f.signal, ALLOW)).rejects.toThrow('not ready');
   expect(f.fetch.mock.calls.filter(c => String(c[0]).endsWith('-b'))).toHaveLength(0);
+});
+it('refuses a legacy installation with the exact fixed text', async () => {
+  const f = await fixture(), mapping = f.d.registry.legacy('legacy-test')!;
+  const legacy = { ...f.job, identity: { ...f.job.identity, runtimeProfile: 'legacy-test' }, selection: { ...f.job.selection!, layout: 'legacy' as const, configurationDigest: mapping.configurationDigest! } } as InstallJob;
+  await expect(f.service.switchRunner(legacy, f.b.releaseId, f.signal, ALLOW)).rejects.toThrow(/^This installation predates runner choice; reinstall it to choose a Proton build\.$/);
 });
 it('refuses a different route (native) as a target', async () => {
   const f = await fixture();
@@ -194,7 +200,7 @@ it('a journal that published before reporting failure is treated as committed, n
   expect(committed.selection!.releaseId).toBe(f.b.releaseId);
   await expect(f.service.planLaunch(committed)).resolves.toBeDefined();
 });
-it('a marker naming another job stops the commit before the journal or prefix change', async () => {
+it('a marker naming another job stops the commit before the journal; the commit leaves the prefix marker to the entry point', async () => {
   const f = await fixture({ journal: true });
   const result = await f.service.switchRunner(f.job, f.b.releaseId, f.signal, ALLOW);
   const foreign = { id: randomUUID(), identity: f.job.identity };
@@ -202,5 +208,109 @@ it('a marker naming another job stops the commit before the journal or prefix ch
   await expect(commitRunnerSwitch(f.job, result, { journal: f.journal })).rejects.toThrow('another installation');
   expect(await installMarker(f)).toEqual(foreign);
   expect(f.journal.list()[0]).toEqual(f.job);
+  expect((await f.owner()).profile).toBe(f.b.releaseId);
+});
+
+/** The crash state from review: install marker B, prefix marker B, journal A. */
+async function crashed() {
+  const f = await fixture({ journal: true });
+  const result = await f.service.switchRunner(f.job, f.b.releaseId, f.signal, ALLOW);
+  await rewriteMarkerForRunnerSwitch(f.job, { ...f.job.identity, runtimeProfile: f.b.releaseId } as never);
+  return { f, result };
+}
+it('reconcile heals the crash state so the game launches on A again, and a fresh switch to B then succeeds', async () => {
+  const { f } = await crashed();
+  expect((await f.owner()).profile).toBe(f.b.releaseId);
+  await expect(f.service.planLaunch(f.job)).rejects.toThrow();
+  expect(await reconcileRunnerSwitch(f.job, { runner: f.service })).toBe(true);
+  expect(await installMarker(f)).toEqual({ id: f.job.id, identity: f.job.identity });
   expect((await f.owner()).profile).toBe(f.a.releaseId);
+  await expect(f.service.planLaunch(f.job)).resolves.toBeDefined();
+  expect(await reconcileRunnerSwitch(f.job, { runner: f.service })).toBe(false);
+  const switched = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW });
+  expect(switched.job.selection).toMatchObject({ generation: 2, releaseId: f.b.releaseId });
+  expect(switched.preparedOrder).toBe(200);
+  await expect(f.service.planLaunch(switched.job)).resolves.toBeDefined();
+});
+it('the entry point heals the crash state by itself', async () => {
+  const { f } = await crashed();
+  const switched = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW });
+  await expect(f.service.planLaunch(switched.job)).resolves.toBeDefined();
+});
+it('reconcile also repairs a prefix marker left ahead of the journal, and ignores foreign markers', async () => {
+  const f = await fixture({ journal: true });
+  await f.service.switchRunner(f.job, f.b.releaseId, f.signal, ALLOW); // prefix marker B, everything else A
+  expect(await reconcileRunnerSwitch(f.job, { runner: f.service })).toBe(true);
+  await expect(f.service.planLaunch(f.job)).resolves.toBeDefined();
+  const foreign = { id: f.job.id, identity: { ...f.job.identity, runtimeProfile: 'not-a-release' } };
+  await writeFile(join(f.installDir, '.loadkit-install.json'), JSON.stringify(foreign));
+  expect(await reconcileRunnerSwitch(f.job, { runner: f.service })).toBe(false);
+  expect(await installMarker(f)).toEqual(foreign);
+  const drifted = { id: f.job.id, identity: { ...f.job.identity, runtimeProfile: f.b.releaseId, buildId: 'other' } };
+  await writeFile(join(f.installDir, '.loadkit-install.json'), JSON.stringify(drifted));
+  expect(await reconcileRunnerSwitch(f.job, { runner: f.service })).toBe(false);
+  expect(await installMarker(f)).toEqual(drifted);
+});
+it('a retried commit whose install marker already holds the target identity succeeds', async () => {
+  const { f, result } = await crashed();
+  const committed = await commitRunnerSwitch(f.job, result, { journal: f.journal });
+  expect(committed.selection!.releaseId).toBe(f.b.releaseId);
+  await expect(f.service.planLaunch(committed)).resolves.toBeDefined();
+});
+it('a stale pre-switch job can neither revert the prefix marker nor commit over a committed switch', async () => {
+  const f = await fixture({ journal: true });
+  const stale = f.job;
+  const done = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW });
+  await expect(f.service.switchRunner(stale, f.b.releaseId, f.signal, { allowDowngrade: true })).rejects.toThrow();
+  expect((await f.owner()).profile).toBe(f.b.releaseId);
+  const restorePrefix = vi.fn(async () => {});
+  // The journal already holds exactly this selection, so the stale commit is a harmless no-op; it must never roll anything back.
+  await commitRunnerSwitch(stale, { selection: done.job.selection!, launch: done.job.launch!, preparedOrder: 200, restorePrefix }, { journal: f.journal });
+  const other = { ...done.job.selection!, generation: 9 };
+  await expect(commitRunnerSwitch(stale, { selection: other, launch: done.job.launch!, preparedOrder: 200, restorePrefix }, { journal: f.journal })).rejects.toThrow();
+  expect(restorePrefix).not.toHaveBeenCalled();
+  expect((await f.owner()).profile).toBe(f.b.releaseId);
+  await expect(f.service.planLaunch(f.journal.list()[0])).resolves.toBeDefined();
+});
+it('switching A to B and back without a launch is still a downgrade; the message names the newer build', async () => {
+  const f = await fixture({ journal: true });
+  await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW });
+  const error = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.a.releaseId, options: ALLOW }).catch(e => e);
+  expect(error).toBeInstanceOf(RunnerDowngradeError); expect(error.message).toContain('Build B'); expect(error.message).not.toContain('Build A');
+  const high = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.a.releaseId, options: { allowDowngrade: false, prefixTouchedOrder: 900 } }).catch(e => e);
+  expect(high.message).toContain('newer Proton build');
+  expect(f.journal.list()[0].selection!.releaseId).toBe(f.b.releaseId);
+});
+it('two concurrent switches never overlap: the second is refused as in use and a retry sees the committed state', async () => {
+  const f = await fixture({ journal: true });
+  const call = () => switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW });
+  const [first, second] = await Promise.allSettled([call(), call()]);
+  expect(first.status).toBe('fulfilled');
+  expect(second).toMatchObject({ status: 'rejected', reason: { message: 'This installation is in use.' } });
+  await expect(call()).rejects.toThrow('already selected');
+  await expect(f.service.planLaunch(f.journal.list()[0])).resolves.toBeDefined();
+});
+it('a switch while the installation lease is held is refused and changes nothing', async () => {
+  const f = await fixture({ journal: true }), before = JSON.stringify(f.journal.list());
+  await f.service.processes.withMutation(f.job.id, async () => {
+    await expect(switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW })).rejects.toThrow('in use');
+  });
+  expect(JSON.stringify(f.journal.list())).toBe(before); expect((await f.owner()).profile).toBe(f.a.releaseId);
+  expect(f.fetch.mock.calls.filter(c => String(c[0]).endsWith('-b'))).toHaveLength(0);
+});
+it('the entry point maps filesystem and journal failures to one fixed message and heals', async () => {
+  const f = await fixture({ journal: true });
+  const failing = { list: () => f.journal.list(), finalizeSelection: f.journal.finalizeSelection, switchSelection: vi.fn(async () => { throw new Error('ENOSPC /secret/path'); }) };
+  const error = await switchInstallationRunner({ runner: f.service, journal: failing, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW }).catch(e => e as Error);
+  expect(error.message).toBe('The Proton build could not be switched.');
+  expect(await installMarker(f)).toEqual({ id: f.job.id, identity: f.job.identity }); expect((await f.owner()).profile).toBe(f.a.releaseId);
+  await expect(f.service.planLaunch(f.job)).resolves.toBeDefined();
+});
+it('switches the real UMU-Proton release to the real GE-Proton release with real metadata and route checks', async () => {
+  const f = await fixture({ journal: true, realIds: true });
+  expect(f.job.selection!.releaseId).toBe(UMU_RUNNER_RELEASE.releaseId);
+  const done = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: GE_PROTON_RUNNER_RELEASE.releaseId, options: ALLOW });
+  expect(done.preparedOrder).toBe(1109); expect(done.job.selection).toMatchObject({ releaseId: GE_PROTON_RUNNER_RELEASE.releaseId, generation: 2 });
+  const back = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: UMU_RUNNER_RELEASE.releaseId, options: ALLOW }).catch(e => e);
+  expect(back).toBeInstanceOf(RunnerDowngradeError); expect(back.message).toContain('GE-Proton 11-9');
 });

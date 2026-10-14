@@ -96,7 +96,8 @@ export async function rewriteInstallMarker(job: InstallJob, input: InstallIdenti
 
 /** Runner switch: the one marker change allowed is the runtime profile. The marker must name this job and its exact
  * current identity; anything else (another job, drifted fields, a missing marker) is refused, never adopted. */
-export async function rewriteMarkerForRunnerSwitch(job: InstallJob, input: InstallIdentity) {
+/** Resolves true when this call wrote the marker, false when it already held the target (nothing to do, nothing owned). */
+export async function rewriteMarkerForRunnerSwitch(job: InstallJob, input: InstallIdentity): Promise<boolean> {
   const identity = installIdentitySchema.parse(input), i = job.identity;
   if (canonicalJson({ ...i, runtimeProfile: identity.runtimeProfile }) !== canonicalJson(identity)
     || !identity.runtimeProfile) throw new Error('A runner switch may only change the runtime profile.');
@@ -104,7 +105,10 @@ export async function rewriteMarkerForRunnerSwitch(job: InstallJob, input: Insta
   try {
     if (!await canonicalInstallDir(i)) throw new Error();
     const marker = await readMarker(i.installDir);
-    if (marker.saved.id !== job.id || JSON.stringify(marker.saved.identity) !== JSON.stringify(i)) throw new Error();
+    if (marker.saved.id !== job.id) throw new Error();
+    // A retry after an interrupted commit finds the target already in place: nothing to do.
+    if (JSON.stringify(marker.saved.identity) === JSON.stringify(input)) return false;
+    if (JSON.stringify(marker.saved.identity) !== JSON.stringify(i)) throw new Error();
     path = marker.path;
   } catch { throw foreignFolder(); }
   // Key order follows the journal's own spread of the identity, so the exact-JSON ownership check still matches.
@@ -113,6 +117,25 @@ export async function rewriteMarkerForRunnerSwitch(job: InstallJob, input: Insta
     await writeFile(temporary, JSON.stringify({ id: job.id, identity: input }), { mode: 0o600, flag: 'wx' });
     await rename(temporary, path);
   } finally { await rm(temporary, { force: true }); }
+  return true;
+}
+
+/** Self-heal after an interrupted runner switch: when the folder marker differs from the saved identity ONLY in its
+ * runtime profile, and that profile is accepted, put the saved identity back. Anything else is left alone. */
+export async function restoreMarkerAfterInterruptedSwitch(job: InstallJob, acceptProfile: (profile: string) => boolean): Promise<boolean> {
+  const i = job.identity;
+  let marker: Awaited<ReturnType<typeof readMarker>>;
+  try { if (!await canonicalInstallDir(i)) return false; marker = await readMarker(i.installDir); } catch { return false; }
+  const saved = marker.saved.identity as Record<string, unknown> | undefined;
+  if (marker.saved.id !== job.id || !saved || JSON.stringify(saved) === JSON.stringify(i)) return false;
+  if (typeof saved.runtimeProfile !== 'string' || !acceptProfile(saved.runtimeProfile)
+    || canonicalJson({ ...saved, runtimeProfile: i.runtimeProfile }) !== canonicalJson(i)) return false;
+  const temporary = `${marker.path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, JSON.stringify({ id: job.id, identity: i }), { mode: 0o600, flag: 'wx' });
+    await rename(temporary, marker.path);
+  } finally { await rm(temporary, { force: true }); }
+  return true;
 }
 
 async function prepareFolder(job: InstallJob, requiredBytes: number) {

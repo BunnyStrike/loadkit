@@ -24,11 +24,13 @@ export class RunnerDowngradeError extends Error {
   }
 }
 /** Fixed, safe wording for switch failures. */
-class RunnerSwitchError extends Error { constructor(message: string) { super(message); this.name = 'RunnerSwitchError'; } }
+export class RunnerSwitchError extends Error { constructor(message: string) { super(message); this.name = 'RunnerSwitchError'; } }
 const LEGACY_SWITCH = 'This installation predates runner choice; reinstall it to choose a Proton build.';
 const SWITCH_FAILED = 'The Proton build could not be switched. The previous build is still selected.';
 export interface RunnerSwitchResult {
   selection: InstallationSelection; launch: ManagedLaunch;
+  /** Order of the prepared build. Persist it as the prefix's high-water mark: preparation ran this Proton over the prefix. */
+  preparedOrder: number;
   /** Puts the prefix owner marker back on the previous build if the caller's journal write fails. Best effort. */
   restorePrefix(): Promise<void>;
 }
@@ -166,10 +168,30 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       await rename(temporary, marker);
     } finally { await rm(temporary, { force: true }); }
   }
+  /** True when the id is a registry umu release on the same host and content route as the job's saved release. */
+  function isSwitchTarget(job: InstallJob, releaseId: string) {
+    try {
+      const { release } = resolve(job), other = registry.byReleaseId(releaseId);
+      return !!other && other.adapterId === 'umu' && release.adapterId === 'umu' && other.host.os === release.host.os && other.host.arch === release.host.arch
+        && other.content.os === release.content.os && other.content.arch === release.content.arch;
+    } catch { return false; }
+  }
+  /** Self-heal after an interrupted switch: the prefix owner marker follows the journal's saved selection again.
+   * Only for this job's own marker (jobId, gameId, installDir) naming another same-route umu build. Call under the mutation lease. */
+  async function reconcilePrefixProfile(job: InstallJob): Promise<boolean> {
+    const { selection } = resolve(job);
+    if (selection.layout === 'legacy') return false;
+    const marker = `${paths(job).prefixPath}.loadkit-owner.json`;
+    try { await regular(marker, 16384); } catch { return false; }
+    const owner = JSON.parse(await readFile(marker, 'utf8'));
+    if (owner.profile === selection.releaseId || typeof owner.profile !== 'string' || !isSwitchTarget(job, owner.profile)) return false;
+    await setPrefixProfile(job, owner.profile, selection.releaseId);
+    return true;
+  }
   /** Prepares another Proton build for a ready managed installation. Never writes the journal or the folder marker:
    * the caller commits the result (see commitRunnerSwitch) under the mutation lease. Any failure leaves the previous selection usable. */
   async function switchRunner(job: InstallJob, releaseId: string, signal: AbortSignal,
-    options: { allowDowngrade: boolean; lastRunOrder?: number }): Promise<RunnerSwitchResult> {
+    options: { allowDowngrade: boolean; lastRunOrder?: number; prefixTouchedOrder?: number }): Promise<RunnerSwitchResult> {
     const table = d.metadata ?? RUNNER_METADATA;
     const { selection: current, release: currentRelease } = resolve(job);
     if (current.layout === 'legacy') throw new RunnerSwitchError(LEGACY_SWITCH);
@@ -179,20 +201,24 @@ export function createRunnerService(d: RunnerServiceDependencies) {
     if (!target || !targetMeta || !currentMeta || target.adapterId !== 'umu' || currentRelease.adapterId !== 'umu'
       || !sameRoute(target.host, currentRelease.host) || !sameRoute(target.content, currentRelease.content)) throw new RunnerSwitchError('That Proton build is not available for this installation.');
     if (target.releaseId === current.releaseId) throw new RunnerSwitchError('That Proton build is already selected.');
-    const reference = options.lastRunOrder ?? currentMeta.order;
+    // Newest build known to have touched this prefix; naming it (never the older target) in the warning.
+    const reference = Math.max(options.lastRunOrder ?? 0, options.prefixTouchedOrder ?? 0, currentMeta.order);
     if (targetMeta.order < reference && !options.allowDowngrade) {
-      const newer = currentMeta.order >= reference ? currentMeta : table.find(entry => entry.order === reference) ?? currentMeta;
-      throw new RunnerDowngradeError(newer.label);
+      const newer = table.find(entry => entry.order === reference);
+      throw new RunnerDowngradeError(newer?.label ?? 'A newer Proton build');
     }
     const next = installationSelectionSchema.parse({ ...selectionFor(job.id, target), generation: current.generation + 1, prefixId: current.prefixId });
     const candidate: InstallJob = { ...job, identity: { ...job.identity, runtimeProfile: target.releaseId }, selection: next, selectionFinalized: false };
     const { kind: _kind, executable, args, workingDir, confidence } = job.launch;
+    const content = { kind: 'umu' as const, executable, args, workingDir, confidence };
+    // Rollback may touch the prefix marker only once this call has proven it owns the installation as saved.
+    let owned = false;
     try {
-      const launch = await prepareInstallation(candidate, { kind: 'umu', executable, args, workingDir, confidence }, signal,
-        { contentOwner: job, previousProfile: current.releaseId });
-      return { selection: next, launch, restorePrefix: () => setPrefixProfile(candidate, target.releaseId, current.releaseId) };
+      await verifyContent({ ...job, launch: content }, target); owned = true;
+      const launch = await prepareInstallation(candidate, content, signal, { contentOwner: job, previousProfile: current.releaseId });
+      return { selection: next, launch, preparedOrder: targetMeta.order, restorePrefix: () => setPrefixProfile(candidate, target.releaseId, current.releaseId) };
     } catch (error) {
-      await setPrefixProfile(candidate, target.releaseId, current.releaseId).catch(() => {});
+      if (owned) await setPrefixProfile(candidate, target.releaseId, current.releaseId).catch(() => {});
       if (signal.aborted || error instanceof RunnerSwitchError) throw error;
       throw new RunnerSwitchError(SWITCH_FAILED);
     }
@@ -236,7 +262,7 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       return { status: 'verified', dependencyObservations: (await observation(candidate)).dependencyObservations };
     } catch { return { status: 'recovery', message: 'The existing game or legacy runner could not be verified. Restore its original files and configuration before retrying.' }; }
   }
-  return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, switchRunner, planLaunch, inspectInstallation, verifyLegacy,
+  return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, switchRunner, isSwitchTarget, reconcilePrefixProfile, planLaunch, inspectInstallation, verifyLegacy,
     processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = []) => {
       if (job.state !== 'ready') return Promise.reject(new Error('The installation is not ready.'));
       // Transient args (e.g. a one-time Epic exchange code) live only in this closure: never stored or logged.
