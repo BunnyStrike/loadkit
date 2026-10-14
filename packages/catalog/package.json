@@ -15,7 +15,8 @@
     "./approval-request-v3": "./src/approval-request-v3.ts",
     "./local-approval": "./src/local-approval/index.ts",
     "./cache-v3": "./src/cache-v3.ts",
-    "./slug": "./src/slug.ts"
+    "./slug": "./src/slug.ts",
+    "./content-checks": "./src/content-checks.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
