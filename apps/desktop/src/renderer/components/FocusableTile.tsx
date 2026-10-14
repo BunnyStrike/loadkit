@@ -36,7 +36,7 @@ export function FocusableTile({ entry, onSelect, onFocus, favorited, showCategor
       style={{ width: featured ? 'calc(var(--tile) * 2 + var(--gap))' : 'var(--tile)' }}>
       {/* The face (art, scrim, title, corner slots) is the design system's GameTileFace, the
           same one CouchRig's game library uses; the button, focus glow and controller wiring
-          around it are LoadKit's. */}
+          around it are Loadkit's. */}
       <GameTileFace
         className="transition duration-200 group-hover:brightness-[1.08]"
         shape={featured ? 'wide' : 'portrait'}

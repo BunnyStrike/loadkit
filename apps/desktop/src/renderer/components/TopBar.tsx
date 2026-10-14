@@ -1,30 +1,74 @@
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
-import type { UpdateStatus } from '@shared/types';
+import { useAtomValue } from 'jotai';
+import type { GlyphFamily, UpdateStatus } from '@shared/types';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from '../lib/focusKeys';
+import { displayModeAtom } from '../input/inputMode';
+import { FACE_LABELS } from '../input/glyphs';
 import { SearchField } from './SearchField';
 import { UpdateStatusLine } from './UpdateStatusLine';
 import { tabForRoute } from '../lib/tabs';
 
-function NavButton({ label, icon, active, onPress }: {
-  label: string; icon?: ReactNode; active?: boolean; onPress: () => void;
+function NavButton({ label, active, pill, onPress }: {
+  label: string; active?: boolean; pill?: boolean; onPress: () => void;
 }) {
   const { ref, focused } = useFocusable({ onEnterPress: onPress });
   return (
     <button
       ref={ref}
       onClick={onPress}
-      className={`focus-ring group flex items-center gap-2 rounded-sm2 px-3.5 py-2 font-display text-[0.8em]
+      className={`focus-ring group flex items-center gap-2 font-display text-[0.8em]
         font-medium uppercase tracking-wider transition-colors
-        ${active ? 'text-accent' : 'text-muted hover:text-fg'} ${focused ? 'is-focused' : ''}`}
+        ${pill
+          ? `rounded-full px-4 py-2 ${active ? 'bg-fg text-bg' : 'text-muted hover:text-fg'}`
+          : `rounded-sm2 px-3.5 py-2 ${active ? 'text-accent' : 'text-muted hover:text-fg'}`}
+        ${focused ? 'is-focused' : ''}`}
     >
-      {icon && <span className="opacity-90">{icon}</span>}
       <span>{label}</span>
       {/* Always rendered, only recoloured. Rendering it conditionally made a tab ~12px wider
           the moment it was selected, which shoved every sibling — and the update status line —
           sideways on each tab change. */}
       <span data-nav-indicator aria-hidden
         className={`ml-1 h-1.5 w-1.5 rounded-full transition-colors
-          ${active ? 'bg-accent shadow-[0_0_8px_var(--accent-glow)]' : 'bg-transparent'}`} />
+          ${pill ? 'hidden' : active ? 'bg-accent shadow-[0_0_8px_var(--accent-glow)]' : 'bg-transparent'}`} />
+    </button>
+  );
+}
+
+/** Icon-only button; the accessible name is the aria-label. Each instance owns its focus key and
+ *  exists only while rendered, so no node-less Norigin registration can occur. */
+function IconButton({ label, focusKey, icon, onPress }: {
+  label: string; focusKey: string; icon: ReactNode; onPress: () => void;
+}) {
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress} aria-label={label}
+      className={`focus-ring grid place-items-center rounded-sm2 p-2 text-muted transition-colors hover:text-fg
+        ${focused ? 'is-focused' : ''}`}>
+      {icon}
+    </button>
+  );
+}
+
+function AccountButton({ account, compact, active, onPress }: {
+  account: { signedIn: boolean; initial: string | null }; compact: boolean; active: boolean; onPress: () => void;
+}) {
+  const { ref, focused } = useFocusable({ focusKey: 'topbar::account', onEnterPress: onPress });
+  return (
+    <button ref={ref} onClick={onPress}
+      className={`focus-ring flex items-center gap-2 rounded-sm2 px-2 py-1.5 font-display text-[0.8em] font-medium
+        uppercase tracking-wider transition-colors ${active ? 'text-accent' : 'text-muted hover:text-fg'}
+        ${focused ? 'is-focused' : ''}`}>
+      {account.signedIn ? (
+        <>
+          <span aria-hidden className="grid h-6 w-6 place-items-center rounded-full bg-accent text-[0.85em] font-bold text-accent-ink">
+            {account.initial}
+          </span>
+          <span className={compact ? 'sr-only' : ''}>Account</span>
+        </>
+      ) : (
+        <>{UserIcon}<span>Sign in</span></>
+      )}
     </button>
   );
 }
@@ -35,31 +79,15 @@ const GearIcon = (
     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
   </svg>
 );
-const GridIcon = (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-    <rect x="3" y="3" width="7" height="7" rx="1.5" /><rect x="14" y="3" width="7" height="7" rx="1.5" />
-    <rect x="3" y="14" width="7" height="7" rx="1.5" /><rect x="14" y="14" width="7" height="7" rx="1.5" />
-  </svg>
-);
 const UserIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
     <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a6 6 0 0 1 12 0v1" />
   </svg>
 );
-const WrenchIcon = (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-    <path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L2 19l3 3 7.3-7.3a4 4 0 0 0 5.4-5.4l-2.8 2.8-2-2z" />
-  </svg>
-);
 
-const BookIcon = (
+const SearchIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-    <path d="M4 4.5A2.5 2.5 0 0 1 6.5 2H20v18H6.5A2.5 2.5 0 0 0 4 22z" /><path d="M4 17.5A2.5 2.5 0 0 1 6.5 15H20" />
-  </svg>
-);
-const CubeIcon = (
-  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
-    <path d="M12 2 21 7v10l-9 5-9-5V7z" /><path d="M3 7l9 5 9-5" /><path d="M12 12v10" />
+    <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
   </svg>
 );
 
@@ -79,20 +107,27 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onGuides, onMinecraft, onSettings, onAccount }: {
+export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onApps, onGuides, onMinecraft, onSettings, onAccount, account, family }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
-  search?: { value: string; onChange: (v: string) => void };
+  search?: { value: string; onChange: (v: string) => void; open: boolean; onOpenChange: (open: boolean) => void };
   updateStatus?: UpdateStatus;
   /** Raised the instant the user presses Restart to update, so App can show the updating overlay. */
   onInstallStart?: (version: string) => void;
-  onHome: () => void; onGames: () => void; onSettings: () => void; onAccount: () => void;
+  onHome: () => void; onGames: () => void; onApps: () => void; onSettings: () => void; onAccount: () => void;
   onGuides: () => void;
+  account: { signedIn: boolean; initial: string | null };
+  /** Glyph family for the handheld bumper hints. */
+  family?: GlyphFamily;
   /** Omitted when the `minecraftTiles` flag is off, so the button does not exist rather than
    *  existing and failing — main has not registered the handlers in that case. */
   onMinecraft?: () => void;
 }) {
+  const mode = useAtomValue(displayModeAtom);
+  const handheld = mode === 'handheld' || mode === 'tv';
+  const labels = FACE_LABELS[family ?? 'generic'];
+  const searchShown = !!search && (search.open || search.value !== '');
   return (
     <header className="sticky top-0 z-20 flex h-header shrink-0 items-center justify-between
       border-b border-line bg-[rgba(9,11,15,0.72)] px-shell backdrop-blur-xl">
@@ -114,17 +149,32 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
 
       <div className="flex items-center gap-4">
         {updateStatus && <UpdateStatusLine status={updateStatus} onInstallStart={onInstallStart} />}
-        {search && <SearchField value={search.value} onChange={search.onChange} />}
+        {search && searchShown && (
+          <SearchField value={search.value} onChange={search.onChange} autoFocus={search.open}
+            onClose={() => {
+              search.onOpenChange(false);
+              // The magnifier mounts next render; Norigin re-focuses a preset key on register.
+              // Handheld/tv has no magnifier, so leave Norigin's own recovery to pick a target.
+              if (!handheld) setFocus(TOPBAR_SEARCH_FOCUS_KEY);
+            }} />
+        )}
+        {search && !searchShown && !handheld && (
+          <IconButton label="Search" focusKey={TOPBAR_SEARCH_FOCUS_KEY} icon={SearchIcon}
+            onPress={() => { search.onOpenChange(true); setFocus(LIBRARY_SEARCH_FOCUS_KEY); }} />
+        )}
         <nav className="flex items-center gap-1">
-          <NavButton label="Library" icon={GridIcon} active={tabForRoute(route) === 'library'} onPress={onHome} />
-          <NavButton label="Games" icon={WrenchIcon} active={tabForRoute(route) === 'games'} onPress={onGames} />
-          <NavButton label="Guides" icon={BookIcon} active={tabForRoute(route) === 'guides'} onPress={onGuides} />
+          {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperL}</kbd>}
+          <NavButton label="Home" pill={handheld} active={tabForRoute(route) === 'library'} onPress={onHome} />
+          <NavButton label="Games" pill={handheld} active={tabForRoute(route) === 'games'} onPress={onGames} />
+          <NavButton label="Apps" pill={handheld} active={tabForRoute(route) === 'apps'} onPress={onApps} />
+          <NavButton label="Guides" pill={handheld} active={tabForRoute(route) === 'guides'} onPress={onGuides} />
           {onMinecraft && (
-            <NavButton label="Minecraft" icon={CubeIcon} active={tabForRoute(route) === 'minecraft'} onPress={onMinecraft} />
+            <NavButton label="Minecraft" pill={handheld} active={tabForRoute(route) === 'minecraft'} onPress={onMinecraft} />
           )}
-          <NavButton label="Settings" icon={GearIcon} active={tabForRoute(route) === 'settings'} onPress={onSettings} />
-          <NavButton label="Account" icon={UserIcon} active={tabForRoute(route) === 'account'} onPress={onAccount} />
+          {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperR}</kbd>}
         </nav>
+        <IconButton label="Settings" focusKey={TOPBAR_SETTINGS_FOCUS_KEY} icon={GearIcon} onPress={onSettings} />
+        <AccountButton account={account} compact={handheld} active={tabForRoute(route) === 'account'} onPress={onAccount} />
       </div>
     </header>
   );

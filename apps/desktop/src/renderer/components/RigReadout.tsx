@@ -22,7 +22,7 @@ export function settingsSummary(settings: Record<string, string>): string {
  *  same readout in its compact form. */
 export function toReadoutState(res: RigResultsResponse | null): ReadoutState {
   if (res === null) return { kind: 'loading' };
-  if (res.status === 'no-target') return { kind: 'untested', message: 'LoadKit can’t benchmark this game yet.' };
+  if (res.status === 'no-target') return { kind: 'untested', message: 'Loadkit can’t benchmark this game yet.' };
   if (res.status === 'unavailable') return { kind: 'unavailable', message: 'Couldn’t check for benchmark results right now.' };
   if (res.status === 'none') return { kind: 'untested', message: 'Not benchmarked on this machine yet.', rejected: res.rejected };
   const r: RigResult = res.result;
@@ -90,7 +90,7 @@ export function RigReadout({ gameSlug, onRunBenchmark }: { gameSlug: string; onR
         <div className="flex flex-col gap-3">
           <p className="flex items-start gap-2.5 rounded-sm2 bg-accent-soft px-3 py-2.5 text-[0.82em] leading-snug text-fg-2">
             <Gauge className="mt-px shrink-0 text-accent" />
-            <span><span className="font-semibold text-accent">Benchmark ready.</span> LoadKit has a benchmark for this game. It checks this rig before anything runs.</span>
+            <span><span className="font-semibold text-accent">Benchmark ready.</span> Loadkit has a benchmark for this game. It checks this rig before anything runs.</span>
           </p>
           <RunButton onPress={onRunBenchmark} />
         </div>

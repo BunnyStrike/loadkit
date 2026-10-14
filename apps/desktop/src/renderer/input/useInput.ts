@@ -20,6 +20,7 @@ export function useInput(
   onGlyphFamily: (f: GlyphFamily) => void,
   onMenu: () => void,
   onTab?: (dir: -1 | 1) => void,
+  onSearch?: () => void,
 ) {
   const setModality = useSetAtom(modalityAtom);
   const setSawNonGamepadInput = useSetAtom(sawNonGamepadInputAtom);
@@ -27,6 +28,7 @@ export function useInput(
     const bridge = new InputBridge(window);
     bridge.onMenu(onMenu);
     if (onTab) bridge.onTab(onTab);
+    if (onSearch) bridge.onSearch(onSearch);
     const poller = new GamepadPoller();
     const lastFired = new Map<NavIntent, number>();
     const dispatch = (intent: NavIntent) => {
@@ -82,5 +84,5 @@ export function useInput(
       window.removeEventListener('wheel', onMouse, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [onGlyphFamily, onMenu, onTab, setModality, setSawNonGamepadInput]);
+  }, [onGlyphFamily, onMenu, onTab, onSearch, setModality, setSawNonGamepadInput]);
 }

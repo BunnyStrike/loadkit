@@ -23,7 +23,7 @@ describe('timelineFrom', () => {
       ],
     };
     const rows = timelineFrom(outcome);
-    expect(rows.map((r) => r.label)).toEqual(['LoadKit closed', 'Pass 1 measured', 'Pass 2 not kept', 'LoadKit reopened']);
+    expect(rows.map((r) => r.label)).toEqual(['Loadkit closed', 'Pass 1 measured', 'Pass 2 not kept', 'Loadkit reopened']);
     expect(rows[1]).toMatchObject({ tone: 'ok', detail: 'Captured and sealed · a3f9e1b2…' });
     // The window closed before the warm-up; the first event is the measured run's, not that moment.
     expect(rows[0].at).toBeNull();
@@ -41,7 +41,7 @@ describe('timelineFrom', () => {
 
   it('says a run failed before any pass began', () => {
     const rows = timelineFrom({ kind: 'failed', error: 'launch failed', events: [ev('started')] });
-    expect(rows.map((r) => r.label)).toEqual(['LoadKit closed', 'Stopped before a pass began', 'LoadKit reopened']);
+    expect(rows.map((r) => r.label)).toEqual(['Loadkit closed', 'Stopped before a pass began', 'Loadkit reopened']);
   });
 
   it('reports a game that would not close', () => {
@@ -57,7 +57,7 @@ describe('timelineFrom', () => {
   });
 
   it('claims no passes for a run with no record', () => {
-    expect(timelineFrom({ kind: 'unknown' }).map((r) => r.label)).toEqual(['LoadKit closed', 'LoadKit reopened']);
+    expect(timelineFrom({ kind: 'unknown' }).map((r) => r.label)).toEqual(['Loadkit closed', 'Loadkit reopened']);
     expect(timelineFrom({ kind: 'unknown' })[0].at).toBeNull();
   });
 

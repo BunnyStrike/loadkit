@@ -16,6 +16,8 @@ interface ShelfProps {
    *  Shelf on the screen, is unaffected; the row is still a plain flex track, so a wider first
    *  tile doesn't change Norigin's geometry-based D-pad nav or the center-scroll wiring. */
   featuredId?: string;
+  /** Presentational slot beside the title (Home's "All apps" button). */
+  trailing?: ReactNode;
 }
 
 /**
@@ -34,9 +36,9 @@ export function Shelf(props: ShelfProps) {
   return <ShelfBody {...props} />;
 }
 
-function ShelfBody({ title, entries, focusKey, onSelect, onFocusEntry, favoriteIds, featuredId }: ShelfProps) {
+function ShelfBody({ title, entries, focusKey, onSelect, onFocusEntry, favoriteIds, featuredId, trailing }: ShelfProps) {
   return (
-    <ShelfRow title={title} focusKey={focusKey}>
+    <ShelfRow title={title} focusKey={focusKey} trailing={trailing}>
       {entries.map((e) => (
         <div key={e.id} className="shrink-0">
           {/* showCategory={false}: this shelf's heading already states the category, so a
@@ -52,8 +54,8 @@ function ShelfBody({ title, entries, focusKey, onSelect, onFocusEntry, favoriteI
 /** The shelf's frame, heading and horizontally scrolling, focus-safe track, for any kind of
  *  tile (app entries above; Home's recently played games too). Callers must not render it
  *  empty, for the reason on `Shelf` above. */
-export function ShelfRow({ title, focusKey: focusKeyParam, children }: {
-  title: string; focusKey?: string; children: ReactNode;
+export function ShelfRow({ title, focusKey: focusKeyParam, trailing, children }: {
+  title: string; focusKey?: string; trailing?: ReactNode; children: ReactNode;
 }) {
   const { ref, focusKey } = useFocusable({
     focusKey: focusKeyParam, trackChildren: true, saveLastFocusedChild: true,
@@ -61,7 +63,10 @@ export function ShelfRow({ title, focusKey: focusKeyParam, children }: {
   return (
     <FocusProvider value={focusKey}>
       <section className="mb-8">
-        <h2 className="mb-3 px-shell font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
+        <div className="mb-3 flex items-center gap-4 px-shell">
+          <h2 className="font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">{title}</h2>
+          {trailing}
+        </div>
         {/* paddingBlock/marginBlock, not a `py-*` class: this track is `overflow-x: auto`, and
             CSS computes `overflow-y` to `auto` too whenever the other axis is not `visible`, so
             it CLIPS vertically even though nothing here scrolls that way. The focus ring's

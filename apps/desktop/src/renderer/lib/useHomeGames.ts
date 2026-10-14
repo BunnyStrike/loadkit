@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { helpWithGames } from './gameHelp';
 import { isInstalledLibraryGame, libraryGameKey, type GameLibraryEntry, type LibraryGame } from '@shared/types';
 
 export interface RecentGame {
@@ -9,7 +10,9 @@ export interface RecentGame {
 
 type Recents = { key: string; at: string }[];
 
-const NONE: { recent: RecentGame[]; loaded: boolean } = { recent: [], loaded: true };
+interface HomeGames { recent: RecentGame[]; helpWith: GameLibraryEntry[]; loaded: boolean }
+
+const NONE: HomeGames = { recent: [], helpWith: [], loaded: true };
 /** Enough for a full shelf at every density; the rest of the library is on the Games tab. */
 const MAX_RECENT = 12;
 /** How old the cached library may get before a return to Home rescans it. The scan is heavy
@@ -45,6 +48,10 @@ function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_RECENT);
 }
 
+function snapshot(c: { library: GameLibraryEntry[]; recents: Recents }): HomeGames {
+  return { recent: join(c.library, c.recents), helpWith: helpWithGames(c.library), loaded: true };
+}
+
 /**
  * Installed games with a known last-played time, newest first, for Home's "Continue playing"
  * banner and "Recently played" shelf: the game library (getGameLibrary, which carries Steam's own
@@ -56,19 +63,19 @@ function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
  * Loads are sequenced: a slower, older answer never overwrites a newer one. No bridge (tests, an
  * older preload) reads as "no games", which leaves Home exactly as it was before games joined it.
  */
-export function useHomeGames(): { recent: RecentGame[]; loaded: boolean } {
+export function useHomeGames(): HomeGames {
   // typeof, not truthiness: the ambient type says both always exist, but an older preload or a
   // test's partial mock may lack either.
   const hasApi = typeof window.loadkit?.getGameLibrary === 'function' && typeof window.loadkit?.getGameRecents === 'function';
-  const [state, setState] = useState<{ recent: RecentGame[]; loaded: boolean }>(() =>
-    cache ? { recent: join(cache.library, cache.recents), loaded: true } : { recent: [], loaded: false });
+  const [state, setState] = useState<HomeGames>(() =>
+    cache ? snapshot(cache) : { recent: [], helpWith: [], loaded: false });
 
   useEffect(() => {
     if (!hasApi) return;
     let live = true;
     let seq = 0;
     const publish = (my: number) => {
-      if (live && my === seq && cache) setState({ recent: join(cache.library, cache.recents), loaded: true });
+      if (live && my === seq && cache) setState(snapshot(cache));
     };
 
     const loadAll = () => {

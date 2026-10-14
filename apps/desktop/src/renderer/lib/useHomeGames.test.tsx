@@ -51,4 +51,20 @@ describe('useHomeGames', () => {
     await act(async () => { resolveSlow([{ key: 'steam:1', at: '2026-09-22T10:00:00Z' }]); });
     expect(result.current.recent[0].entry.installed.name).toBe('Balatro');
   });
+
+  const withRecipes = (e: GameLibraryEntry, n: number): GameLibraryEntry => ({
+    ...e, applicableRecipes: Array.from({ length: n }, (_, i) =>
+      ({ id: `r${i}`, title: `r${i}`, category: 'fix', riskClass: 'standard', steps: [], appliesTo: [], provenance: [], verifiedOn: [] } as never)),
+  });
+
+  it('exposes helpWith from the same library scan, installed first', async () => {
+    const owned = { installed: null, owned: { appId: '9', name: 'Owned', store: 'gog' }, game: null, applicableRecipes: [] } as unknown as GameLibraryEntry;
+    win.loadkit = {
+      getGameLibrary: vi.fn(async () => [withRecipes(owned, 3), withRecipes(game('1', 'Hades II'), 2), game('2', 'Balatro')]),
+      getGameRecents: vi.fn(async () => []),
+    };
+    const { result } = renderHook(() => useHomeGames());
+    await waitFor(() => expect(result.current.helpWith.map((e) => (e.installed ?? (e as any).owned).name))
+      .toEqual(['Hades II', 'Owned']));
+  });
 });

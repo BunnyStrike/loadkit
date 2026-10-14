@@ -12,6 +12,7 @@ const KEY_FOR: Partial<Record<NavIntent, string>> = {
 export class InputBridge {
   private target: EventTarget;
   private menuCb?: () => void;
+  private searchCb?: () => void;
   private tabCb?: (dir: -1 | 1) => void;
   private pending: {
     intent: 'up' | 'down' | 'left' | 'right';
@@ -34,6 +35,7 @@ export class InputBridge {
   }) { this.target = target; }
 
   onMenu(cb: () => void) { this.menuCb = cb; }
+  onSearch(cb: () => void) { this.searchCb = cb; }
   onTab(cb: (dir: -1 | 1) => void) { this.tabCb = cb; }
 
   cancelPending(): void {
@@ -62,6 +64,7 @@ export class InputBridge {
     // before this one can move focus. Other actions make the old outcome ambiguous, so discard it.
     if (direction) this.settlePending(); else this.cancelPending();
     if (intent === 'menu') return void this.menuCb?.();
+    if (intent === 'search') return void this.searchCb?.();
     if (intent === 'tabNext') return void this.tabCb?.(1);
     if (intent === 'tabPrev') return void this.tabCb?.(-1);
     if (intent.startsWith('scroll') || intent === 'pageUp' || intent === 'pageDown') {

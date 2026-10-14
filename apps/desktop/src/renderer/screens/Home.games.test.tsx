@@ -118,8 +118,8 @@ describe('Home, games first', () => {
     expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Hades II'), expect.stringContaining('Balatro')]);
     fireEvent.click(tiles[1]);
     expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[1]);
-    // The app shelf keeps its place below, renamed so two "Recent" rows don't collide.
-    expect(screen.getByRole('heading', { name: 'Recent apps' })).toBeInTheDocument();
+    // The apps preview keeps its place below.
+    expect(screen.getByRole('heading', { name: 'Apps' })).toBeInTheDocument();
   });
 
   it('puts fps on a tile only when the game has been measured on this rig', async () => {
@@ -158,7 +158,7 @@ describe('Home, games first', () => {
     renderHome();
     await waitFor(() => expect(focused()?.textContent).toContain('Netflix'));
     expect(screen.queryByTestId('home-hero')).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Recent' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Apps' })).toBeInTheDocument();
   });
 
   it('shows no banner when the caller cannot launch games (no dead Resume button)', async () => {
@@ -205,5 +205,25 @@ describe('Home, games first', () => {
     renderHome({}, store);
     const chip = await within(await screen.findByTestId('home-hero')).findByTestId('rig-verdict');
     expect(chip.textContent).toBe('144 fps');
+  });
+
+  it('renders "Loadkit can help with" with a badge, and opens the game on select', async () => {
+    mockBridge();
+    const fix = (id: string) => ({ id, title: id, category: 'fix', riskClass: 'standard', steps: [], appliesTo: [], provenance: [], verifiedOn: [] } as never);
+    (win.loadkit as any).getGameLibrary = vi.fn(async () => [{ ...LIBRARY[2], applicableRecipes: [fix('a'), fix('b')] }]);
+    const { onOpenGame } = renderHome();
+    expect(await screen.findByRole('heading', { name: 'Loadkit can help with' })).toBeInTheDocument();
+    expect(screen.getByText('2 FIXES')).toBeInTheDocument();
+    const shelf = screen.getByRole('heading', { name: 'Loadkit can help with' }).closest('section')!;
+    fireEvent.click(within(shelf).getByRole('button', { name: /Celeste/ }));
+    expect(onOpenGame).toHaveBeenCalledWith(expect.objectContaining({ applicableRecipes: expect.any(Array) }));
+  });
+
+  it('hides the shelf when nothing qualifies, leaving no nodeless focusable', async () => {
+    mockBridge();
+    renderHome();
+    await screen.findAllByText('Hades II');
+    expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
   });
 });

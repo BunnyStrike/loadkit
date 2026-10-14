@@ -8,18 +8,20 @@
  * pure half: which tab a press lands on. App.tsx turns the answer into a route.
  */
 
-/** The routes that are top-bar tabs, in TopBar.tsx's rendering order. `minecraft` is present
- *  only when its feature flag is on (TopBar hides the button otherwise, so it must not be a
- *  bumper stop either). */
-export type TabName = 'library' | 'games' | 'guides' | 'minecraft' | 'settings' | 'account';
+/** The routes that are top-bar tabs. Besides the bumper stops (see `tabOrder`) the union also
+ *  includes non-stop tabs (`settings`, `account`) used only for the top bar's highlight.
+ *  `minecraft` is present only when its feature flag is on (TopBar hides the button otherwise,
+ *  so it must not be a bumper stop either). */
+export type TabName = 'library' | 'games' | 'apps' | 'guides' | 'minecraft' | 'settings' | 'account';
 
 /** Every route the app has, mapped to the tab it lives under — the same mapping TopBar uses for
  *  its `active` highlight. A nested screen (an app's Detail page, a recipe, a game's details, the
- *  pre-launch interstitial, the login form) counts as its parent tab, so RB from a Detail page
- *  goes to Games, not back to Library. */
+ *  pre-launch interstitial, the login form) counts as its parent tab, so RB from an app's Detail
+ *  page goes to Guides (the next tab after Apps), not back to Library. */
 const TAB_OF: Record<string, TabName> = {
   library: 'library',
-  detail: 'library',
+  apps: 'apps',
+  detail: 'apps',
   games: 'games',
   recipe: 'games',
   'game-details': 'games',
@@ -40,17 +42,20 @@ export function tabForRoute(routeName: string): TabName | null {
   return TAB_OF[routeName] ?? null;
 }
 
+/** The bumper stops: content tabs only. Settings and Account are icon buttons in the top bar
+ *  (Settings also on Start), not stops, so a couch player cycles what they came for. */
 export function tabOrder(opts: { minecraftEnabled: boolean }): TabName[] {
   return opts.minecraftEnabled
-    ? ['library', 'games', 'guides', 'minecraft', 'settings', 'account']
-    : ['library', 'games', 'guides', 'settings', 'account'];
+    ? ['library', 'games', 'apps', 'guides', 'minecraft']
+    : ['library', 'games', 'apps', 'guides'];
 }
 
 /**
  * The tab a bumper press lands on from `routeName`, or null when the route isn't under any tab
  * (unknown route — leave it alone rather than teleporting). A route under a tab that the order
- * doesn't currently contain (Minecraft with its flag off) is treated as sitting before Library,
- * so RB goes to Library and LB wraps to Account.
+ * doesn't currently contain (Minecraft with its flag off, and Settings/Account/Login, which are
+ * never stops) is treated as sitting before the first stop, so RB goes to the first stop (Home)
+ * and LB to the last content tab.
  */
 export function nextTab(
   routeName: string,

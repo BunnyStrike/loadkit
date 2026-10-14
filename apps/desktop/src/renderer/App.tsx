@@ -19,8 +19,9 @@ import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
-import { LIBRARY_SEARCH_FOCUS_KEY } from './lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from './lib/focusKeys';
 import { nextTab, routeForTab } from './lib/tabs';
+import { canSearch, onBackWithSearch } from './lib/searchKeys';
 import { useInput } from './input/useInput';
 import { navTrace, trailingThrottle } from './input/navTrace';
 import { Library } from './screens/Library';
@@ -104,6 +105,7 @@ type LaunchResult = { ok: boolean; reason?: string; notice?: string };
 
 type Route =
   | { name: 'library' }
+  | { name: 'apps' }
   | { name: 'detail'; entry: AppEntry }
   | { name: 'settings' }
   | { name: 'login' }
@@ -135,6 +137,19 @@ export function App() {
   const [catalogSource, setCatalogSource] = useState<'live' | 'seed' | undefined>(undefined);
   const [query, setQuery] = useState('');
   const [gameQuery, setGameQuery] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  // Mirrors for handlers that must not re-subscribe (useInput's effect, the window key listeners).
+  const routeRef = useRef(route.name);
+  const searchOpenRef = useRef(searchOpen);
+  const activeQueryRef = useRef('');
+  useLayoutEffect(() => {
+    routeRef.current = route.name;
+    searchOpenRef.current = searchOpen;
+    activeQueryRef.current = route.name === 'games' ? gameQuery : query;
+  });
+  // Collapse the search whenever the route changes (adjust-state-during-render, not an effect).
+  const [searchRoute, setSearchRoute] = useState(route.name);
+  if (searchRoute !== route.name) { setSearchRoute(route.name); setSearchOpen(false); }
   const [family, setFamily] = useState<GlyphFamily>('generic');
   const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({ kind: 'idle' });
   // Set the instant the user presses Restart to update (header or Settings). Drives the
@@ -145,6 +160,8 @@ export function App() {
   const modality = useAtomValue(modalityAtom);
   const sawNonGamepadInput = useAtomValue(sawNonGamepadInputAtom);
   const mode = useAtomValue(displayModeAtom);
+  const handheldRef = useRef(false);
+  useLayoutEffect(() => { handheldRef.current = mode === 'handheld' || mode === 'tv'; });
   // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
   const manual = useAtomValue(manualModeAtom);
   const [session, setSession] = useAtom(sessionAtom);
@@ -401,14 +418,20 @@ export function App() {
     // listener in useInput which correctly ignores synthetic keydowns.
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || isEditing(e.target)) return;
+      if (onBackWithSearch({ searchOpen: searchOpenRef.current, query: activeQueryRef.current }) === 'close-search') {
+        setSearchOpen(false);
+        if (!handheldRef.current) setFocus(TOPBAR_SEARCH_FOCUS_KEY);
+        return;
+      }
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
         if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
         if (r.name === 'game-details') return originRoute(r.from);
+        if (r.name === 'detail') return { name: 'apps' };
         if (
-          r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
-          r.name === 'account' || r.name === 'games' || r.name === 'minecraft'
+          r.name === 'settings' || r.name === 'login' ||
+          r.name === 'account' || r.name === 'games' || r.name === 'apps' || r.name === 'minecraft'
         ) {
           return { name: 'library' };
         }
@@ -446,7 +469,11 @@ export function App() {
         // addFocusable's `focusOnPresetKey` check (on by default, per our init() call not opting
         // out) re-focuses that exact preset key the moment the component registers. So this works
         // identically whether we were already on library or just navigated there.
-        setRoute((r) => (r.name === 'library' || r.name === 'games' ? r : { name: 'library' }));
+        // Leaving a non-searchable route would normally collapse the search (collapse-on-route-
+        // change), so carry the open intent across by marking the target route as already seen.
+        if (!canSearch(routeRef.current)) setSearchRoute('library');
+        setRoute((r) => (canSearch(r.name) ? r : { name: 'library' }));
+        setSearchOpen(true);
         setFocus(LIBRARY_SEARCH_FOCUS_KEY);
       }
     };
@@ -470,7 +497,14 @@ export function App() {
     if (!tab) return r;
     return { name: routeForTab(tab, { signedIn }) } as Route;
   }), [minecraftEnabled, signedIn]);
-  useInput(setFamily, onMenu, onTab);
+  // Y: expand the top-bar search and land focus in it. The key is preset before the field
+  // mounts; Norigin re-focuses a preset key when the component registers (see Ctrl+F above).
+  const onSearch = useCallback(() => {
+    if (!canSearch(routeRef.current)) return;
+    setSearchOpen(true);
+    setFocus(LIBRARY_SEARCH_FOCUS_KEY);
+  }, []);
+  useInput(setFamily, onMenu, onTab, onSearch);
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>
@@ -488,11 +522,14 @@ export function App() {
             route={route.name}
             // Library and Games use independent searches in the
             // header rather than between the nav and the first tile.
-            search={route.name === 'library' ? { value: query, onChange: setQuery } : route.name === 'games' ? { value: gameQuery, onChange: setGameQuery } : undefined}
+            search={route.name === 'library' || route.name === 'apps' ? { value: query, onChange: setQuery, open: searchOpen, onOpenChange: setSearchOpen } : route.name === 'games' ? { value: gameQuery, onChange: setGameQuery, open: searchOpen, onOpenChange: setSearchOpen } : undefined}
             updateStatus={updateStatus}
             onInstallStart={setInstallingVersion}
             onHome={() => setRoute({ name: 'library' })}
             onGames={() => setRoute({ name: 'games' })}
+            onApps={() => setRoute({ name: 'apps' })}
+            family={family}
+            account={{ signedIn: !!session, initial: session ? (session.name?.trim() || session.email?.trim() || '?').charAt(0).toUpperCase() : null }}
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
@@ -509,14 +546,19 @@ export function App() {
             {route.name === 'library' && (
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
+                onOpenApps={() => setRoute({ name: 'apps' })}
                 onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
                 onLaunchGame={(e) => requestLaunch(e, 'library')} />
+            )}
+            {route.name === 'apps' && (
+              <Library browse="apps" entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
+                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC
               // getPlatformInfo). Detail resolves the entry's install source against it — the same
               // question installer/index.ts asks — instead of assuming Linux.
-              <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'library' })}
+              <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'apps' })}
                 favorited={favorites.includes(route.entry.id)}
                 onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
             )}
@@ -565,7 +607,13 @@ export function App() {
             )}
           </main>
           <ButtonHintBar family={family}
-            hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+            hints={{
+              confirm: 'Select', back: 'Back',
+              // X opens a context menu only on Games' tiles; Home's tiles have no X handler.
+              altAction: route.name === 'games' ? 'Game options' : undefined,
+              north: canSearch(route.name) ? 'Search' : undefined,
+              start: 'Settings',
+            }} />
           {/* Press Play's confirm sheet and result reveal, over whatever route is showing. */}
           <PressPlayLayer />
         </>

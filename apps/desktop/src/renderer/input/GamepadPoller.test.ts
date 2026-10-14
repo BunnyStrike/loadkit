@@ -51,6 +51,21 @@ const NO_BUTTONS = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
 const A_PRESSED = [1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
 
 describe('GamepadPoller', () => {
+
+  it('maps Y (button 3) to search and Start (button 9) to menu', () => {
+    const press = (idx: number): NavIntent[] => {
+      let frame = pad(NO_BUTTONS);
+      const poller = new GamepadPoller({ getGamepads: () => [frame], now: () => 0 });
+      const seen: NavIntent[] = [];
+      poller.subscribe((i) => seen.push(i));
+      poller.poll();
+      const buttons = [...NO_BUTTONS]; buttons[idx] = 1;
+      frame = pad(buttons); poller.poll();
+      return seen;
+    };
+    expect(press(3)).toEqual(['search']);
+    expect(press(9)).toEqual(['menu']);
+  });
   it('emits confirm once on a fresh A press, not while held', () => {
     const time = 0;
     let frame = pad([0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]);

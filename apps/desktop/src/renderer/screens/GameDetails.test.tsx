@@ -33,9 +33,20 @@ const game = (recipes: RecipeEntry[]): LibraryGame => ({
   applicableRecipes: recipes,
 });
 
+const epicGame = (recipes: RecipeEntry[]): LibraryGame => ({
+  installed: { appId: 'aw2', name: 'Alan Wake 2', installDir: '/games/aw2', store: 'epic' },
+  game: { id: 'aw2', name: 'Alan Wake 2', art: {}, recipes: [] },
+  applicableRecipes: recipes,
+});
+
 beforeEach(() => {
   window.localStorage.clear();
   (window as any).loadkit = {
+    launchProfile: {
+      view: vi.fn(async () => ({ installationId: 'i', effective: {}, userLayer: null, toggles: [], editable: true,
+        runners: [{ id: 'ge', label: 'GE-Proton10-4', capabilities: [], interim: false, current: true, downgrade: false }] })),
+      setUser: vi.fn(async () => ({ ok: false, code: 'unavailable', message: '' })),
+    },
     recipeApplyStatus: vi.fn(async () => ({ applied: false, installState: 'not-installed', removedSinceApplied: false, updatedUpstream: false })),
     gameInstall: { get: vi.fn(async () => null), start: vi.fn(), retry: vi.fn(), cancel: vi.fn(), onChanged: vi.fn(() => () => {}) },
   };
@@ -316,10 +327,10 @@ describe('GameDetails tabs', () => {
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
   });
 
-  it('offers Fixes & Mods and Benchmark once there IS a catalog entry', () => {
+  it('offers Fixes & mods and Benchmark once there IS a catalog entry', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & Mods', 'Guides', 'Benchmark']);
-    expect(screen.getByRole('tab', { name: 'Fixes & Mods' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & mods · 1', 'Benchmark', 'Guides']);
+    expect(screen.getByRole('tab', { name: /^Fixes & mods/ })).toHaveAttribute('aria-selected', 'true');
   });
 
   it('opens on the fixes panel, because that is what this screen has always been', () => {
@@ -333,7 +344,7 @@ describe('GameDetails tabs', () => {
     expect(screen.queryByText('Recipe a')).toBeNull();
     expect(screen.getByRole('tab', { name: 'Benchmark' })).toHaveAttribute('aria-selected', 'true');
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
   });
 
@@ -351,8 +362,62 @@ describe('GameDetails tabs', () => {
   it('leaves no node-less focusable behind after switching tabs', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
-    fireEvent.click(screen.getByRole('tab', { name: 'Fixes & Mods' }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
     expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('tabs read "Fixes & mods · N", then Launch for Epic/GOG, Benchmark, Guides', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Fixes & mods · 2', 'Launch', 'Benchmark', 'Guides']);
+  });
+
+  it('a Steam game has no Launch tab, and "Fixes & mods" has no count at 0', async () => {
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    const tabs = await screen.findAllByRole('tab');
+    expect(tabs.map((t) => t.textContent)).toEqual(['Fixes & mods', 'Benchmark', 'Guides']);
+  });
+
+  it('launch settings live under Launch, not under Fixes', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    expect(screen.queryByRole('heading', { name: 'Proton build' })).toBeNull();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Launch' }));
+    expect(await screen.findByRole('heading', { name: 'Proton build' })).toBeInTheDocument();
+  });
+
+  it('"Running with" names the build and opens the Launch tab; no "0 fixes"', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    const btn = await screen.findByRole('button', { name: /running with/i });
+    expect(btn.textContent).toContain('GE-Proton10-4');
+    expect(btn.textContent).not.toMatch(/0 fix/);
+    fireEvent.click(btn);
+    expect(await screen.findByRole('heading', { name: 'Proton build' })).toBeInTheDocument();
+  });
+
+  it('"Running with" follows a build picked in Launch once the player leaves that tab', async () => {
+    render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+    expect((await screen.findByRole('button', { name: /running with/i })).textContent).toContain('GE-Proton10-4');
+    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    await screen.findByRole('heading', { name: 'Proton build' });
+    (window as any).loadkit.launchProfile.view = vi.fn(async () => ({ installationId: 'i', effective: {}, userLayer: null, toggles: [], editable: true,
+      runners: [{ id: 'p9', label: 'Proton 9', capabilities: [], interim: false, current: true, downgrade: false }] }));
+    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    await waitFor(() => expect(screen.getByRole('button', { name: /running with/i }).textContent).toContain('Proton 9'));
+  });
+
+  it('the Apple Silicon card shows only on macOS', () => {
+    const storeFor = (os: 'macos' | 'linux') => {
+      const store = createStore();
+      store.set(platformAtom, { os, nodePlatform: os === 'macos' ? 'darwin' : 'linux', isSteamDeck: false, isGameMode: false,
+        deviceClass: 'generic-desktop', screen: { width: 1440, height: 900 } } as any);
+      return store;
+    };
+    const region = () => screen.queryByRole('region', { name: 'Loadkit Apple Silicon compatibility' });
+    const { unmount } = render(<Provider store={storeFor('linux')}><GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} /></Provider>);
+    expect(region()).toBeNull();
+    unmount();
+    render(<Provider store={storeFor('macos')}><GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} /></Provider>);
+    expect(region()).not.toBeNull();
   });
 });
 
@@ -395,6 +460,12 @@ describe('Owned game details', () => {
   });
 });
 
+
+it('an uninstalled game\'s tab uses the same "Fixes & mods · N" label as the installed variant', () => {
+  const entry = { ...game([recipe({ id: 'a' }), recipe({ id: 'b' })]), installed: null, owned: { appId: '47780', name: 'Dead Space 2' } };
+  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByRole('tab', { name: /^Fixes & mods/ })).toHaveTextContent('Fixes & mods · 2');
+});
 
 it('labels a saved owned game with the last refresh and failed check state', () => {
   render(<GameDetails entry={{ ...game([]), installed: null, owned: { appId: '620', name: 'Portal 2', source: 'live', status: 'unavailable', lastSyncedAt: '2026-09-10T10:00:00Z' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
@@ -767,10 +838,12 @@ describe('Epic managed install controls', () => {
 
 describe('GameDetails launch settings', () => {
   const managedView = { installationId: 'i', effective: { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] }, userLayer: null, runners: [], toggles: [], editable: true };
+  const openLaunch = async () => { fireEvent.click(await screen.findByRole('tab', { name: 'Launch' })); };
   it('shows Launch settings for a managed GOG install, not for a Steam game', async () => {
     const view = vi.fn(async () => managedView);
     (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
     const { unmount } = render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    await openLaunch();
     expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
     expect(view).toHaveBeenCalledWith('gog', '123', '/g');
     unmount();
@@ -785,6 +858,7 @@ describe('GameDetails launch settings', () => {
     const view = vi.fn(async () => managedView);
     (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
     render(<GameDetails entry={{ ...game([]), installed: { appId: 'Sugar', name: 'E', installDir: '/e', store: 'epic', managed: true } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    await openLaunch();
     expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
     expect(view).toHaveBeenCalledWith('epic', 'Sugar', '/e');
   });
@@ -797,6 +871,7 @@ describe('GameDetails launch settings', () => {
     let finish: (v: unknown) => void = () => {};
     const onLaunch = vi.fn(() => new Promise((resolve) => { finish = resolve; }));
     render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={onLaunch as any} />);
+    await openLaunch();
     await screen.findByText('Applies the next time you play.');
     fireEvent.click(screen.getByText('Play'));
     expect(await screen.findByText('Switching to GE 11 — the first time downloads about 450 MB.')).toBeInTheDocument();
@@ -808,6 +883,7 @@ describe('GameDetails launch settings', () => {
   it('shows no switching line when no switch is waiting', async () => {
     (window as any).loadkit.launchProfile = { view: vi.fn(async () => managedView), setUser: vi.fn() };
     render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn(() => new Promise(() => {})) as any} />);
+    await openLaunch();
     await screen.findByText('Applies the next time you play.');
     fireEvent.click(screen.getByText('Play'));
     await new Promise((r) => setTimeout(r, 20));

@@ -19,7 +19,7 @@ function Hint({ glyph, label }: { glyph: string; label: string }) {
 
 export function ButtonHintBar({ family, hints }: {
   family: GlyphFamily;
-  hints: { confirm: string; back: string; altAction?: string };
+  hints: { confirm: string; back: string; altAction?: string; north?: string; start?: string };
 }) {
   const modality = useAtomValue(modalityAtom);
   const [canScroll, setCanScroll] = useState(false);
@@ -43,6 +43,8 @@ export function ButtonHintBar({ family, hints }: {
       <Hint glyph={labels.confirm} label={hints.confirm} />
       <Hint glyph={labels.back} label={hints.back} />
       {hints.altAction && <Hint glyph={labels.altAction} label={hints.altAction} />}
+      {hints.north && <Hint glyph={labels.north} label={hints.north} />}
+      {hints.start && <Hint glyph={labels.start} label={hints.start} />}
       {canScroll && <Hint glyph="RS" label="Scroll" />}
       <span className="ml-auto font-display text-[0.72em] font-medium tracking-[0.22em] text-muted-2">LOADKIT</span>
     </footer>

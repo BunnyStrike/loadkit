@@ -63,7 +63,7 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   const events: StatusEvent[] = outcome.kind === 'success' || outcome.kind === 'failed' ? outcome.events : [];
   // No time on this row: the window closes before the discarded warm-up, and these events are
   // the measured run's, which starts minutes later. LoadKit has no clock reading for it.
-  const rows: TimelineRow[] = [{ at: null, label: 'LoadKit closed', detail: 'Nothing of LoadKit’s on screen during the run', tone: 'info' }];
+  const rows: TimelineRow[] = [{ at: null, label: 'Loadkit closed', detail: 'Nothing of Loadkit’s on screen during the run', tone: 'info' }];
   // The warm-up leaves no events of its own here (it is a separate rigbench run, and its status
   // file is deleted), so only what the outcome recorded about it is said, and nothing when that
   // isn't known.
@@ -109,19 +109,19 @@ export function timelineFrom(outcome: BenchmarkOutcome): TimelineRow[] {
   // reported per-event (each names its own file/reason); a clean restore gets one summary row.
   const restoreFailed = events.filter((e) => e.kind === 'limiter_restore_failed');
   const restoreSkipped = events.filter((e) => e.kind === 'limiter_restore_skipped');
-  for (const e of restoreFailed) rows.push({ at: clock(e.at), label: 'A frame limit couldn’t be put back', detail: `${e.detail ?? ''} · LoadKit retries on next launch`, tone: 'bad' });
+  for (const e of restoreFailed) rows.push({ at: clock(e.at), label: 'A frame limit couldn’t be put back', detail: `${e.detail ?? ''} · Loadkit retries on next launch`, tone: 'bad' });
   for (const e of restoreSkipped) rows.push({ at: clock(e.at), label: 'A frame-limit file changed during the run', detail: `${e.detail ?? ''} · check that file if the game’s frame rate or tearing looks wrong`, tone: 'bad' });
   if (lifted.length > 0 && restoreFailed.length === 0 && events.some((e) => e.kind === 'limiter_restored')) {
     rows.push({ at: null, label: 'Frame limits put back', tone: 'ok' });
   }
 
-  rows.push({ at: null, label: 'LoadKit reopened', detail: 'Read the run’s own record', tone: 'info' });
+  rows.push({ at: null, label: 'Loadkit reopened', detail: 'Read the run’s own record', tone: 'info' });
   return rows;
 }
 
 /** The reveal's headline for each way a run can end. */
 export function revealHeadline(outcome: BenchmarkOutcome): { eyebrow: string; ok: boolean } {
   if (outcome.kind === 'success') return { eyebrow: 'Benchmark complete', ok: true };
-  if (outcome.kind === 'unknown') return { eyebrow: 'LoadKit couldn’t see how the benchmark ended', ok: false };
+  if (outcome.kind === 'unknown') return { eyebrow: 'Loadkit couldn’t see how the benchmark ended', ok: false };
   return { eyebrow: 'Benchmark didn’t finish', ok: false };
 }

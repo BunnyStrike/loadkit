@@ -36,7 +36,7 @@ function NoResult({ outcome }: { outcome: Exclude<BenchmarkOutcome, { kind: 'suc
     ? asSentence(outcome.error)
     : outcome.kind === 'abandoned'
       ? 'The run stopped before it reached the end.'
-      : 'The run’s status file was missing or unreadable, so LoadKit can’t say what happened. That isn’t the same as a failed run.';
+      : 'The run’s status file was missing or unreadable, so Loadkit can’t say what happened. That isn’t the same as a failed run.';
   return (
     <div className="rounded-2xl border border-rough/35 bg-s1 p-5">
       <p className="font-mono text-[0.7em] uppercase tracking-[0.14em] text-rough">No result from this run</p>
@@ -91,10 +91,10 @@ export function BenchmarkReveal({ reveal, onDone, onRunAgain }: {
               <p className="text-[0.85em] text-playable">These passes weren’t marked cache-warmed (the warm-up didn’t complete, or couldn’t be counted), so rigbench treats them as a cold-cache run, which under-reports, and marks this result invalid.</p>
             ) : null}
             {outcome.kind === 'success' && reveal.unverified ? (
-              <p className="text-[0.85em] text-playable">Measured on a game build LoadKit couldn’t confirm against the verified one.</p>
+              <p className="text-[0.85em] text-playable">Measured on a game build Loadkit couldn’t confirm against the verified one.</p>
             ) : null}
             {outcome.windowRestoreFailed ? (
-              <p className="text-[0.85em] text-muted">LoadKit couldn’t reopen its window by itself after this run. The result is unaffected.</p>
+              <p className="text-[0.85em] text-muted">Loadkit couldn’t reopen its window by itself after this run. The result is unaffected.</p>
             ) : null}
             <div className="flex flex-wrap gap-3">{head.ok ? <>{done}{again}</> : <>{again}{done}</>}</div>
           </div>
