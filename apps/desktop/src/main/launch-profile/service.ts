@@ -139,12 +139,17 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     const recipeRunner = [...(before?.layers ?? [])].reverse().find(l => l.source.kind === 'recipe' && l.runner !== undefined)?.runner;
     // A save that does not change the runner never asks for (or records) a downgrade confirmation. The default build comes
     // back only when the user's own runner choice is removed; a recipe's runner that disappears leaves the install where it is.
-    const removesOwnChoice = input?.runner === undefined && existing?.runner !== undefined && before?.lastSwitchBy === 'user'
-      && recipeRunner === undefined && canChooseRunner(job);
-    const after = input?.runner ?? (removesOwnChoice ? defaultRunner(job) : undefined);
+    // "Pending" = the user's switch is still in force and nothing names a runner any more, so the next launch falls back.
+    // That stays true across later saves until the fallback switch succeeds, whatever the stored user layer looks like.
+    const fallback = canChooseRunner(job) ? defaultRunner(job) : undefined;
+    const fallbackPending = input?.runner === undefined && before?.lastSwitchBy === 'user' && recipeRunner === undefined
+      && fallback !== undefined && fallback !== currentRelease(job);
+    const after = input?.runner ?? (fallbackPending ? fallback : undefined);
     const target = after ? meta(after) : undefined;
     if (target && isDowngrade(job, before, target)) {
-      const carried = existing?.confirmedDowngrade === true && existing.runner !== undefined && existing.runner === input?.runner;
+      // A confirmation carries for the same runner, or for a pending fallback when it was given to the reset itself (a lone layer).
+      const carried = existing?.confirmedDowngrade === true
+        && (existing.runner !== undefined ? existing.runner === input?.runner : fallbackPending);
       if (options?.allowDowngrade !== true && !carried)
         throw new LaunchProfileError('downgrade', new RunnerDowngradeError(table.find(entry => entry.order === reference(job, before))?.label ?? 'A newer Proton build').message);
       stored = { ...(input ?? {}), confirmedDowngrade: true };
@@ -182,7 +187,11 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     await d.store.recordPrefixTouched(job.id, switched.preparedOrder).catch(() => undefined);
     if (desired.source.kind === 'default') {
       await d.store.recordSwitch(job.id, null).catch(() => undefined);
-      if (loneConfirmation(user)) await d.store.setUserLayer(job.id, null).catch(() => undefined);
+      // The confirmation was for this fallback only: drop it (and the whole layer when nothing else is in it).
+      if (user?.confirmedDowngrade === true) {
+        const { source: _source, confirmedDowngrade: _confirmed, ...rest } = user;
+        await d.store.setUserLayer(job.id, loneConfirmation(user) ? null : rest).catch(() => undefined);
+      }
     } else await d.store.recordSwitch(job.id, desired.source.kind === 'user' ? 'user' : 'recipe').catch(() => undefined);
     return switched.job;
   }

@@ -319,6 +319,36 @@ describe('reset and fallback', () => {
     expect(switchRunner).toHaveBeenLastCalledWith(expect.anything(), NEW, expect.objectContaining({ allowDowngrade: false }), undefined);
   });
 
+  it('a confirmed reset keeps its confirmation across a later save, and the fallback then succeeds', async () => {
+    const service = make();
+    await service.setUser('gog', '1207', { runner: NEW });
+    await service.effectiveForLaunch(current);
+    await service.setUser('gog', '1207', null, { allowDowngrade: true });
+    const view = await service.setUser('gog', '1207', { toggles: { mangohud: true } });
+    expect(view.userLayer).toEqual({ toggles: { mangohud: true }, confirmedDowngrade: true });
+    switchRunner.mockClear();
+    const service2 = make();
+    await service2.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: true }), undefined);
+    expect(current.selection!.releaseId).toBe(OLD);
+    expect((await service2.view('gog', '1207'))!.notice).toBeUndefined();
+    const profile = (await store.peek(A)).profile!;
+    expect(profile.lastSwitchBy).toBeUndefined();
+    expect(profile.layers[0]).toEqual({ source: { kind: 'user' }, toggles: { mangohud: true } });
+  });
+
+  it('an unconfirmed pending fallback asks on every runner-less save, and stops asking once it has happened', async () => {
+    const service = make();
+    await service.setUser('gog', '1207', { runner: NEW });
+    await service.effectiveForLaunch(current);
+    expect(await service.setUser('gog', '1207', { toggles: { mangohud: true } }).catch(e => e)).toMatchObject({ code: 'downgrade' });
+    await service.setUser('gog', '1207', { toggles: { mangohud: true } }, { allowDowngrade: true });
+    await service.effectiveForLaunch(current);
+    expect(current.selection!.releaseId).toBe(OLD);
+    const view = await service.setUser('gog', '1207', { toggles: { mangohud: true, 'dxvk-hud-fps': true } });
+    expect(view.userLayer).toEqual({ toggles: { mangohud: true, 'dxvk-hud-fps': true } });
+  });
+
   it('a reverted recipe runner leaves the install where it is: no prompt, no switch, no notice', async () => {
     const service = make();
     await store.putRecipeLayer(A, { source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, runner: NEW });
