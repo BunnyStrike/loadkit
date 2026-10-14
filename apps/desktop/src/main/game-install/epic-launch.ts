@@ -34,11 +34,13 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   const signal = d.signal ?? new AbortController().signal;
   const app = job.identity.gameId;
   let exited: Promise<void>;
+  let launchedOnline = false;
   try {
     // Heroic-updated or changed content must not launch (and background checks must not hold the lease).
     await d.quiesce();
     if (await d.checkContent(job) !== 'ok') return { ok: false, reason: 'invalid-route' };
-    const online = await d.online();
+    launchedOnline = await d.online();
+    const online = launchedOnline;
     if (!online) emit('offline');
     const lease = await d.lease(job, signal);
     try {
@@ -54,17 +56,19 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       ({ exited } = await d.runner.launch(job, signal, d.beforeSpawn, extraArgs));
     } finally {
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).
-      lease.release();
+      try { lease.release(); } catch { emit('lease-release-failed'); }
     }
   } catch { return { ok: false, reason: 'open-failed' }; }
-  void afterExit(job, exited, d, emit);
+  void afterExit(job, exited, d, emit, launchedOnline);
   return { ok: true };
 }
 
-async function afterExit(job: InstallJob, exited: Promise<void>, d: EpicLaunchDependencies, emit: (code: string) => void) {
+async function afterExit(job: InstallJob, exited: Promise<void>, d: EpicLaunchDependencies, emit: (code: string) => void, launchedOnline: boolean) {
   try { await exited; } catch { /* the child's outcome is not ours to report here */ }
   try {
-    if (!await d.online()) return;
+    // No download happened when launched offline, so an upload could overwrite newer cloud saves.
+    if (!launchedOnline) return;
+    if (!await d.online()) { emit('cloud-upload-skipped-offline'); return; }
     const savePath = d.savePath(job);
     if (!savePath || !await d.cloudSupported(job)) return;
     await d.quiesce();
@@ -72,6 +76,6 @@ async function afterExit(job: InstallJob, exited: Promise<void>, d: EpicLaunchDe
     const signal = new AbortController().signal;
     const lease = await d.lease(job, signal);
     try { await d.backend.syncSaves(job.identity.gameId, savePath, 'upload', { lease, signal }); }
-    finally { lease.release(); }
+    finally { try { lease.release(); } catch { emit('lease-release-failed'); } }
   } catch { emit('cloud-upload-failed'); }
 }

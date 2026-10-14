@@ -3,6 +3,7 @@ import { launchManagedEpicGame } from './epic-launch';
 
 const job = { id: 'j', state: 'ready', launch: { kind: 'umu', args: ['x'] }, identity: { store: 'epic', gameId: 'dc9d2e595d0e4650b35d659f90d41059' } } as never;
 function deps(online = true) {
+  const net = { online };
   const order: string[] = [];
   let finish!: () => void;
   const exited = new Promise<void>(r => { finish = r; });
@@ -15,11 +16,11 @@ function deps(online = true) {
   const release = vi.fn(() => { order.push('release'); });
   const diagnostics: unknown[] = [];
   const quiesce = vi.fn(async () => { order.push('quiesce'); });
-  const checkContent = vi.fn(async () => 'ok' as 'ok' | 'changed');
-  const d = { runner, backend, online: async () => online, quiesce, checkContent,
+  const checkContent = vi.fn(async () => { order.push('check'); return 'ok' as 'ok' | 'changed'; });
+  const d = { runner, backend, online: async () => net.online, quiesce, checkContent,
     lease: async () => { order.push('lease'); return { credentials: {} as never, displayName: 'P', saveCredentials: async () => {}, release }; },
     savePath: () => '/pfx/save', cloudSupported: async () => true, diagnostic: (e: unknown) => diagnostics.push(e) };
-  return { order, finish, backend, runner, release, diagnostics, quiesce, checkContent, d };
+  return { net, order, finish, backend, runner, release, diagnostics, quiesce, checkContent, d };
 }
 
 describe('launchManagedEpicGame', () => {
@@ -28,7 +29,7 @@ describe('launchManagedEpicGame', () => {
     const before = JSON.stringify(job);
     const result = launchManagedEpicGame(job, t.d as never);
     await vi.waitFor(() => expect(t.order).toContain('spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal'));
-    expect(t.order.filter(o => o !== 'quiesce' && o !== 'lease').slice(0, 4)).toEqual(['sync:download', 'params', 'spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal', 'release']);
+    expect(t.order.slice(0, 7)).toEqual(['quiesce', 'check', 'lease', 'sync:download', 'params', 'spawn:-dx12 -AUTH_PASSWORD=SECRET -EpicPortal', 'release']);
     t.finish();
     await expect(result).resolves.toEqual({ ok: true });
     await vi.waitFor(() => expect(t.order).toContain('sync:upload'));
@@ -46,6 +47,9 @@ describe('launchManagedEpicGame', () => {
     expect(t.backend.syncSaves).not.toHaveBeenCalled();
     expect(t.backend.launchParams).toHaveBeenCalledWith(expect.any(String), true, expect.anything());
     expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'offline' });
+    await vi.waitFor(() => expect(t.release).toHaveBeenCalledTimes(1));
+    t.net.online = true; await new Promise(r => setTimeout(r, 20));
+    expect(t.backend.syncSaves).not.toHaveBeenCalled();
   });
   it('refuses changed content before taking the lease', async () => {
     const t = deps(); t.checkContent.mockResolvedValue('changed');
@@ -71,5 +75,25 @@ describe('launchManagedEpicGame', () => {
     await expect(result).resolves.toEqual({ ok: true });
     await vi.waitFor(() => expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'cloud-upload-failed' }));
     expect(t.release).toHaveBeenCalledTimes(2);
+  });
+  it('releases the lease when launchParams throws', async () => {
+    const t = deps(); t.backend.launchParams.mockRejectedValue(new Error('no'));
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'open-failed' });
+    expect(t.release).toHaveBeenCalledTimes(1);
+  });
+  it('skips the upload with a diagnostic when the network is down at exit', async () => {
+    const t = deps(); const result = launchManagedEpicGame(job, t.d as never);
+    await vi.waitFor(() => expect(t.runner.launch).toHaveBeenCalled());
+    t.net.online = false; t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'cloud-upload-skipped-offline' }));
+    expect(t.backend.syncSaves).not.toHaveBeenCalledWith(expect.anything(), expect.anything(), 'upload', expect.anything());
+  });
+  it('a throwing release does not turn a successful spawn into a failure', async () => {
+    const t = deps(); t.release.mockImplementationOnce(() => { throw new Error('x'); });
+    const result = launchManagedEpicGame(job, t.d as never); t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.diagnostics).toContainEqual({ event: 'launch', code: 'lease-release-failed' });
+    await vi.waitFor(() => expect(t.order).toContain('sync:upload'));
   });
 });
