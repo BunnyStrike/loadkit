@@ -248,7 +248,7 @@ it('reports an available update at most once per hour', async () => {
   f.backend.info.mockClear();
   f.setBuild('1.2.11');
   // The check runs in the background, so the first read has no answer yet.
-  expect((await service.get(APP)).updateAvailable).toBeUndefined();
+  expect((await service.get(APP))?.updateAvailable).toBeUndefined();
   await vi.waitFor(() => expect(f.backend.info).toHaveBeenCalledTimes(1));
   await vi.waitFor(async () => expect(await service.get(APP)).toMatchObject({ state: 'ready', updateAvailable: '1.2.11' }));
   expect(f.backend.info).toHaveBeenCalledTimes(1);
