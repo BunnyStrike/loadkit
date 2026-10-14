@@ -37,9 +37,9 @@ describe('tip disclosure copy', () => {
 // the server refuses: the user picks it, writes a tip, and gets a 400 that no test anywhere
 // predicted.
 describe('SUBMISSION_KINDS is pinned to the catalog', () => {
-  const source = readFileSync(resolve(__dirname, '../../../loadkit-catalog/lib/submission-handlers.ts'), 'utf8');
-  const found = /export const SUBMISSION_KINDS = \[([^\]]+)\]/.exec(source);
-  if (!found) throw new Error('SUBMISSION_KINDS not found in submission-handlers.ts - update this pin');
+  const source = readFileSync(resolve(__dirname, '../../../rig-api/src/loadkit/ingest.ts'), 'utf8');
+  const found = /const KINDS = new Set\(\[([^\]]+)\]/.exec(source);
+  if (!found) throw new Error('KINDS not found in rig-api src/loadkit/ingest.ts - update this pin');
   const catalogKinds = [...found[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 
   it('found a non-empty array to pin against', () => {
@@ -54,24 +54,24 @@ describe('SUBMISSION_KINDS is pinned to the catalog', () => {
 // The client caps exist only to keep the user off a refusal they cannot see coming, so they are
 // worth nothing if they drift from the numbers the server actually enforces.
 describe('the client caps are the catalog caps', () => {
-  const source = readFileSync(resolve(__dirname, '../../../loadkit-catalog/lib/submission-handlers.ts'), 'utf8');
+  const source = readFileSync(resolve(__dirname, '../../../rig-api/src/loadkit/ingest.ts'), 'utf8');
   const constant = (name: string) => {
-    const found = new RegExp(`export const ${name} = (\\d+)`).exec(source);
-    if (!found) throw new Error(`${name} not found in submission-handlers.ts - update this pin`);
+    const found = new RegExp(`${name}: (\\d+),`).exec(source);
+    if (!found) throw new Error(`${name} not found in rig-api src/loadkit/ingest.ts - update this pin`);
     return Number(found[1]);
   };
 
   it('caps the body where the catalog caps it', () => {
-    expect(MAX_TIP_BODY_CHARS).toBe(constant('MAX_TEXT_CHARS'));
+    expect(MAX_TIP_BODY_CHARS).toBe(constant('maxTextChars'));
   });
 
   it('caps the link count where the catalog caps it', () => {
-    expect(MAX_TIP_LINKS).toBe(constant('MAX_LINKS'));
+    expect(MAX_TIP_LINKS).toBe(constant('maxLinks'));
   });
 
   it("caps the game name where the catalog's NAME_RE caps it", () => {
     const found = /const NAME_RE = \/\^\[\^\\p\{Cc\}\]\{1,(\d+)\}\$\/u/.exec(source);
-    if (!found) throw new Error('NAME_RE not found in submission-handlers.ts - update this pin');
+    if (!found) throw new Error('NAME_RE not found in rig-api src/loadkit/ingest.ts - update this pin');
     expect(MAX_TIP_GAME_NAME_CHARS).toBe(Number(found[1]));
   });
 });
