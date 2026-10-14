@@ -11,8 +11,10 @@ const recoveryResult = (): ApplyResult => ({ ok: false, recoveryNeeded: true,
   reason: 'This recipe needs manual recovery. Its saved backups have been retained; inspect the installation before making further changes.' });
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-/** Prepare every byte before a fresh snapshot and synchronous managed commit. This excludes
- * network/account event-loop gaps, not external filesystem writers. The recovery record is
+/** Prepare every byte before a fresh snapshot and managed commit. The file writes are synchronous,
+ * with no event-loop gap; the launch-setting layer is written last through an async store, so the
+ * authority is re-checked immediately before that write. This excludes network/account
+ * event-loop gaps, not external filesystem writers. The recovery record is
  * conservative saved evidence, not an automatic crash recovery engine. */
 export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, plan: () => PlanRecipeResult): Promise<ApplyResult> {
   const authority = deps.authority!;
@@ -31,7 +33,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
   let layerRead = false;
   const readLayer = async () => {
     if (!deps.profiles || !deps.installationId) throw new Error(noProfileStore);
-    const { profile } = await deps.profiles.get(deps.installationId);
+    const { profile } = await deps.profiles.peek(deps.installationId);
     const found = profile?.layers.find(l => l.source.kind === 'recipe' && l.source.journalKey === layerKey);
     layerBefore = found ? structuredClone(found) as RecipeProfileLayer : undefined;
     layerRead = true;

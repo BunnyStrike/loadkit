@@ -29,9 +29,12 @@ function world(options: { failConfigWrite?: boolean } = {}) {
   const installationId = randomUUID();
   const files = new Map<string, Buffer>([['/games/a/options.ini', Buffer.from('VSync=1\n')]]);
   const failures = { put: false, putOnce: false, remove: false };
+  const reads: string[] = [];
+  let onPut: () => void = () => {};
   const profiles = {
-    get: store.get,
-    putRecipeLayer: async (...a: Parameters<typeof store.putRecipeLayer>) => { if (failures.put || failures.putOnce) { failures.putOnce = false; throw new Error('put failed'); } return store.putRecipeLayer(...a); },
+    get: async (id: string) => { reads.push('get'); return store.get(id); },
+    peek: async (id: string) => { reads.push('peek'); return store.peek(id); },
+    putRecipeLayer: async (...a: Parameters<typeof store.putRecipeLayer>) => { onPut(); if (failures.put || failures.putOnce) { failures.putOnce = false; throw new Error('put failed'); } return store.putRecipeLayer(...a); },
     removeRecipeLayer: async (...a: Parameters<typeof store.removeRecipeLayer>) => { if (failures.remove) throw new Error('remove failed'); return store.removeRecipeLayer(...a); },
   };
   const journal = { userDataDir: '/data', fs: { existsSync: (p: string) => files.has(p), readFileSync: (p: string) => files.get(p)!,
@@ -48,7 +51,7 @@ function world(options: { failConfigWrite?: boolean } = {}) {
     ...deps(), facts, archiveManifest: async () => null, ...overrides } as StatusDeps);
   const layers = async () => (await store.get(installationId)).profile?.layers ?? [];
   const revertDeps = (overrides: object = {}) => ({ gameKey: KEY, writeFileBytes: deps().writeFileBytes, deleteFile: deps().deleteFile, journal, profiles, installationId, ...overrides });
-  return { store, installationId, files, failures, deps, status, layers, revertDeps, journal };
+  return { store, installationId, files, failures, reads, setOnPut: (f: () => void) => { onPut = f; }, deps, status, layers, revertDeps, journal };
 }
 
 describe('planning launch-setting steps', () => {
@@ -195,11 +198,12 @@ describe('reverting launch settings', () => {
     expect(await revertRecipe('r1', w.revertDeps() as never)).toEqual({ ok: true });
   });
 
-  it('does not report success when it cannot reach the profile store', async () => {
+  it('treats the layer as already gone when the installation has no profile store (deleted)', async () => {
     const w = world();
-    await applyRecipe(recipe([env('PROTON_NO_ESYNC=1')]), facts, w.deps());
-    expect(await revertRecipe('r1', w.revertDeps({ profiles: undefined }) as never)).toEqual({ ok: false });
-    expect(readJournal(w.deps().journal)).toHaveLength(1);
+    await applyRecipe(recipe([config, env('PROTON_NO_ESYNC=1')]), facts, w.deps());
+    expect(await revertRecipe('r1', w.revertDeps({ profiles: undefined, installationId: undefined }) as never)).toEqual({ ok: true });
+    expect(w.files.get('/games/a/options.ini')?.toString()).toBe('VSync=1\n');
+    expect(readJournal(w.deps().journal)).toHaveLength(0);
   });
 
   it('only removes its own recipe layer', async () => {
@@ -243,13 +247,40 @@ describe('status of launch settings', () => {
     const w = world();
     const r = recipe([env('PROTON_NO_ESYNC=1')]);
     await applyRecipe(r, facts, w.deps());
-    const status = await w.status(r, { profiles: { get: async () => { throw new Error('unreadable'); } } });
-    expect(status.applied).toBe(false);
-    expect(status.installState).not.toBe('not-installed');
+    const status = await w.status(r, { profiles: { peek: async () => { throw new Error('unreadable'); } } });
+    expect(status).toEqual({ applied: false, canRevert: true, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: true });
   });
 
   it('is not automatable on an unmanaged install', async () => {
     const w = world();
     expect(await w.status(recipe([env('PROTON_NO_ESYNC=1')]), { profileSupport: undefined })).toMatchObject({ automatable: false, applied: false });
+    expect(w.reads).toEqual([]);
+  });
+
+  it('never consumes the store notice (peek only)', async () => {
+    const w = world();
+    const r = recipe([env('PROTON_NO_ESYNC=1')]);
+    await applyRecipe(r, facts, w.deps());
+    await w.status(r);
+    expect(w.reads.every(x => x === 'peek')).toBe(true);
+  });
+});
+
+describe('write-ahead ordering and future targets', () => {
+  it('journals the layer marker before the layer is written', async () => {
+    const w = world();
+    let seen: unknown;
+    w.setOnPut(() => { seen = readJournal(w.deps().journal)[0]; });
+    await applyRecipe(recipe([env('PROTON_NO_ESYNC=1')]), facts, w.deps());
+    expect(seen).toMatchObject({ profileLayer: { journalKey: `${KEY}#r1` }, recovery: expect.anything() });
+  });
+
+  it('leaves a future loadkit target to a person without refusing the recipe', () => {
+    const w = world();
+    const future: StepEntry = { kind: 'proton-setting', target: 'loadkit-future', protonSetting: 'X=1' };
+    const plan = planRecipe(recipe([config, future]), facts, w.deps());
+    expect(plan.refused).toEqual([]);
+    expect(plan.manual.map(m => m.stepIndex)).toEqual([1]);
+    expect(plan.planned.map(c => c.kind)).toEqual(['config-edit']);
   });
 });

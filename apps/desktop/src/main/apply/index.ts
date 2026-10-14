@@ -21,7 +21,7 @@ export type PlanRecipeDeps = ConfigEditPlanDeps & {
 /** Where a recipe's launch-setting layer lives. `installationId` is the store key (the installation
  *  job's id); the layer itself is keyed by profileLayerKey(deps.gameKey, recipe.id). */
 export interface ProfileDeps {
-  profiles?: Pick<LaunchProfileStore, 'putRecipeLayer' | 'removeRecipeLayer' | 'get'>;
+  profiles?: Pick<LaunchProfileStore, 'putRecipeLayer' | 'removeRecipeLayer' | 'peek'>;
   installationId?: string;
 }
 
@@ -81,7 +81,7 @@ export interface RevertDeps extends Pick<ProfileDeps, 'installationId'> {
 }
 
 export interface StatusDeps extends PlanRecipeDeps, Pick<ProfileDeps, 'installationId'> {
-  profiles?: Pick<LaunchProfileStore, 'get'>;
+  profiles?: Pick<LaunchProfileStore, 'peek'>;
   gameKey: string;
   journal: JournalDeps;
   facts: MachineFacts;
@@ -339,8 +339,9 @@ export async function revertRecipe(recipeId: string, deps: RevertDeps): Promise<
   // The launch-setting layer goes first. It is the one step that can fail without having changed
   // anything on disk, so a failure leaves the whole recipe applied and revertible; removing it is
   // idempotent, so a retry after a later failure is safe.
-  if (record.profileLayer) {
-    if (!deps.profiles || !deps.installationId) return { ok: false };
+  // No store or installation id means the installation (and its profile) is gone: the layer is
+  // already gone with it, so the file revert still completes rather than failing forever.
+  if (record.profileLayer && deps.profiles && deps.installationId) {
     try { await deps.profiles.removeRecipeLayer(deps.installationId, record.profileLayer.journalKey); }
     catch { return { ok: false }; }
   }
@@ -433,7 +434,7 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     // store that cannot be read is not evidence of absence, so that is `unknown`, not `not installed`.
     try {
       if (!deps.profiles || !deps.installationId) throw new Error('no profile store');
-      const { profile } = await deps.profiles.get(deps.installationId);
+      const { profile } = await deps.profiles.peek(deps.installationId);
       const key = profileLayerKey(deps.gameKey, recipe.id);
       const layer = profile?.layers.find((l) => l.source.kind === 'recipe' && l.source.journalKey === key);
       checks.push(!!layer && layerMatchesPatch(layer, profilePatch));

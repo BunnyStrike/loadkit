@@ -19,6 +19,7 @@ const UNKNOWN_RUNNER = 'This recipe names a runner build that Loadkit does not k
 const PLACEHOLDER = { kind: 'recipe', recipeId: '', journalKey: '' } as const;
 
 /** Steps aimed at Loadkit's own launch profile, whether or not they are well formed. */
+const KNOWN_TARGETS = ['loadkit-args', 'loadkit-env', 'loadkit-runner'];
 export function isProfileStep(step: StepEntry): boolean {
   return (step.kind === 'launch-option' || step.kind === 'proton-setting') && typeof step.target === 'string' && step.target.startsWith('loadkit-');
 }
@@ -30,6 +31,9 @@ export function profilePatchProblem(patch: ProfilePatch): string | null {
 }
 
 export function planProfileStep(step: StepEntry, stepIndex: number, support?: ProfilePlanSupport): PlanResult {
+  // A loadkit-* target this build does not know is newer content: leave that step to a person
+  // rather than refusing the whole recipe. Malformed KNOWN targets still refuse below.
+  if (!KNOWN_TARGETS.includes(step.target ?? '')) return { status: 'manual', reason: 'This launch setting needs a newer version of Loadkit. Apply it by hand.' };
   if (!support) return { status: 'manual', reason: NOT_MANAGED };
   const shape = loadkitStepShape(step);
   if (!shape) return { status: 'refused', reason: INCOMPLETE };

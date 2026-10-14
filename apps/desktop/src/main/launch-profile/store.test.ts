@@ -150,6 +150,16 @@ describe('launch profile store', () => {
     expect((await fresh.get(A)).profile?.layers[0].runner).toBe('y');
   });
 
+  it('peek returns the data but leaves the corrupt-reset notice for a later get', async () => {
+    const store = createLaunchProfileStore(file, () => 1234);
+    await store.setUserLayer(A, { runner: 'x' });
+    await writeFile(file, '{ not json');
+    const fresh = createLaunchProfileStore(file, () => 1234);
+    expect(await fresh.peek(A)).toEqual({ profile: null });
+    expect(await fresh.peek(A)).toEqual({ profile: null });
+    expect(await fresh.get(A)).toEqual({ profile: null, notice: 'corrupt-reset' });
+  });
+
   it('treats a schema-invalid file and an oversized file as corrupt', async () => {
     const store = createLaunchProfileStore(file, () => 1);
     await store.setUserLayer(A, { runner: 'x' });

@@ -7,6 +7,8 @@ import { validateLayer, type LaunchProfile, type ProfileLayer } from '../../shar
 export interface LaunchProfileStore {
   get(installationId: string): Promise<{ profile: LaunchProfile | null; notice?: 'corrupt-reset' }>;
   /** null removes the user layer. Rejects with a fixed-message Error when the layer is invalid. */
+  /** Same data as `get`, but never consumes the corrupt-reset notice. For callers that only need the data (recipe apply/status). */
+  peek(installationId: string): Promise<{ profile: LaunchProfile | null }>;
   setUserLayer(installationId: string, layer: Omit<ProfileLayer, 'source'> | null): Promise<LaunchProfile>;
   /** Replaces the layer with the same journalKey in place, else appends before the user layer. */
   putRecipeLayer(installationId: string, layer: ProfileLayer & { source: { kind: 'recipe' } }): Promise<void>;
@@ -141,6 +143,11 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
         }
         return { profile };
       });
+    },
+
+    peek: id => {
+      if (!validId(id)) return badId();
+      return enqueue(async () => ({ profile: (await load()).profiles.get(id) ?? null }));
     },
 
     setUserLayer: (id, layer) => {
