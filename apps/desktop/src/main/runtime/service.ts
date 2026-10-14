@@ -9,7 +9,10 @@ import type { InstallJob, ManagedLaunch } from '../game-install/journal';
 import { canonicalJson, configurationDigest, manifestDigest, type RunnerPlatform, type RunnerRelease } from './manifest';
 import { dependencyIdentity, installationSelectionSchema, runtimeInstanceSchema, type InstallationSelection, type RuntimeInstance } from './records';
 import { builtInRunnerRegistry, type LegacyRunnerMapping, type RunnerRegistry } from './registry';
-import { ensureManagedUmuRuntime, managedUmuEnvironment, type ManagedUmuRuntime, type RuntimeProgress, type UmuDependencies } from './umu';
+import { applyProfileToPlan } from '../launch-profile/apply-to-plan';
+import { profileHash } from '../launch-profile/profile-hash';
+import type { EffectiveProfile } from '../../shared/launch-profile';
+import { REQUIRED_UMU_ENV, ensureManagedUmuRuntime, managedUmuEnvironment, type ManagedUmuRuntime, type RuntimeProgress, type UmuDependencies } from './umu';
 import { createProcessService, type BeforeSpawn, type LaunchPlan, type ProcessService, type RuntimeSpawn } from './process';
 import { digest, directory, regular, runtimePaths, trustedEntrypoint, verifyContent, type VerifiedContent } from './paths';
 import { observeSteamRuntime } from './observation';
@@ -263,11 +266,14 @@ export function createRunnerService(d: RunnerServiceDependencies) {
     } catch { return { status: 'recovery', message: 'The existing game or legacy runner could not be verified. Restore its original files and configuration before retrying.' }; }
   }
   return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, switchRunner, isSwitchTarget, reconcilePrefixProfile, planLaunch, inspectInstallation, verifyLegacy,
-    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = []) => {
+    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = [], profile?: EffectiveProfile) => {
       if (job.state !== 'ready') return Promise.reject(new Error('The installation is not ready.'));
       // Transient args (e.g. a one-time Epic exchange code) live only in this closure: never stored or logged.
       const transient = [...extraArgs];
-      return processes.launch(job.id, async () => { const plan = await planLaunch(job); return { ...plan, args: [...plan.args, ...transient] }; }, signal, beforeSpawn);
+      return processes.launch(job.id, async () => {
+        const plan = applyProfileToPlan(await planLaunch(job), transient, profile, REQUIRED_UMU_ENV);
+        return profile ? { ...plan, profileHash: profileHash(profile) } : plan;
+      }, signal, beforeSpawn);
     } };
 }
 export type RunnerService = ReturnType<typeof createRunnerService>;

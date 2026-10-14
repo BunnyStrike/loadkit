@@ -244,6 +244,11 @@ const PASSTHROUGH = [
   'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'PULSE_SERVER', 'PIPEWIRE_RUNTIME_DIR',
 ] as const;
 const PREFIXES = ['STEAM', 'Steam', 'SDL_', 'GAMESCOPE', 'MANGOHUD', 'VK_', '__GL_'];
+/** Every variable `managedUmuEnvironment` sets explicitly: a launch profile can never override these. */
+export const REQUIRED_UMU_ENV: readonly string[] = Object.freeze([
+  'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'WINEPREFIX', 'PROTONPATH', 'GAMEID', 'STORE', 'UMU_RUNTIME_UPDATE',
+  'STEAM_COMPAT_LIBRARY_PATHS', 'LOADKIT_EPIC_APP_NAME', 'LOADKIT_GOG_GAME_ID',
+]);
 export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string; store?: 'gog' | 'epic';
 }, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {

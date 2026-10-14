@@ -2,7 +2,8 @@ import type { InstallJob } from './journal';
 import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn } from '../runtime/process';
 import type { LegendaryBackend, LegendaryLease } from '../epic/legendary';
-import type { ManagedLaunchResult } from './launch';
+import { profileSafely, recordRunSafely, type ManagedLaunchResult } from './launch';
+import type { EffectiveProfile } from '../../shared/launch-profile';
 import { GogError } from '../gog/provider';
 
 type Lease = LegendaryLease & { release(): void };
@@ -33,6 +34,10 @@ export interface EpicLaunchDependencies {
   cloud: EpicCloudSaveState;
   signal?: AbortSignal;
   beforeSpawn?: BeforeSpawn;
+  /** The effective launch profile for this install, if any. A lookup failure launches without one. */
+  profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
+  /** Called after a successful spawn. Failures are swallowed. */
+  recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
   /** Event and code only: never argv, params, paths or error messages. */
   diagnostic?(event: { event: string; code: string }): void;
 }
@@ -72,7 +77,8 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       }
       const params = await d.backend.launchParams(app, !online, { lease, signal });
       const extraArgs = [...params.game_parameters, ...params.user_parameters, ...params.egl_parameters];
-      ({ exited } = await d.runner.launch(job, signal, d.beforeSpawn, extraArgs));
+      const profile = await profileSafely(job, d, () => emit('profile-unavailable'));
+      ({ exited } = profile ? await d.runner.launch(job, signal, d.beforeSpawn, extraArgs, profile) : await d.runner.launch(job, signal, d.beforeSpawn, extraArgs));
     } finally {
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).
       try { lease.release(); } catch { emit('lease-release-failed'); }
@@ -82,6 +88,7 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
     if (error instanceof GogError && error.code === 'busy') { emit('busy'); return { ok: false, reason: 'busy' }; }
     return { ok: false, reason: 'open-failed' };
   }
+  await recordRunSafely(job, d, () => emit('record-run-failed'));
   void afterExit(job, exited, d, emit, launchedOnline);
   return { ok: true };
 }

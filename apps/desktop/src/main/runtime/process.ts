@@ -6,11 +6,12 @@ export interface RuntimeChild {
   unref?(): void;
 }
 export type BeforeSpawn = () => void | (() => void) | Promise<void | (() => void)>;
-export interface LaunchPlan { command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv }
+export interface LaunchPlan { command: string; args: string[]; cwd: string; env?: NodeJS.ProcessEnv;
+  /** Hash of the applied launch profile: the only profile detail allowed in diagnostics. */ profileHash?: string }
 export type RuntimeSpawn = (command: string, args: string[], options: {
   cwd: string; env?: NodeJS.ProcessEnv; shell: false; detached: true; stdio: 'ignore';
 }) => RuntimeChild;
-export type RuntimeDiagnostic = { event: 'spawn' | 'exit' | 'failure'; code: 'started' | 'finished' | 'canceled' | 'spawn-failed' | 'process-error'; exitCode?: number };
+export type RuntimeDiagnostic = { event: 'spawn' | 'exit' | 'failure'; code: 'started' | 'finished' | 'canceled' | 'spawn-failed' | 'process-error'; exitCode?: number; profileHash?: string };
 
 /** One shared service per application. Leases cover validation, execution and all mutations. */
 export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: LifetimeStore; diagnostic?(event: RuntimeDiagnostic): void }) {
@@ -66,7 +67,7 @@ export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: Lifeti
             emit({ event: 'exit', code: signal?.aborted ? 'canceled' : 'finished',
               ...(typeof code === 'number' && Number.isSafeInteger(code) ? { exitCode: code } : {}) });
           };
-          child.once('spawn', () => { started = true; persisted = lease.started(child.pid); void persisted.then(() => { emit({ event: 'spawn', code: 'started' }); resolve(); }, () => { startFailed = true; if (!settled) abort(); }); });
+          child.once('spawn', () => { started = true; persisted = lease.started(child.pid); void persisted.then(() => { emit({ event: 'spawn', code: 'started', ...(planned.profileHash ? { profileHash: planned.profileHash } : {}) }); resolve(); }, () => { startFailed = true; if (!settled) abort(); }); });
           child.once('error', () => {
             emit({ event: 'failure', code: started ? 'process-error' : 'spawn-failed' });
             // After spawn, error can mean kill failed; only exit/close releases the lease.

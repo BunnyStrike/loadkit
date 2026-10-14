@@ -52,6 +52,28 @@ describe('launchManagedEpicGame', () => {
     expect(JSON.stringify(t.diagnostics)).not.toContain('AUTH_PASSWORD');
     expect(t.quiesce.mock.calls.length).toBe(2);
   });
+  it('passes the profile to the runner and records the run after the spawn', async () => {
+    const t = deps();
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const recordRun = vi.fn(async () => { t.order.push('record'); });
+    const withSelection = { ...(job as object), selection: { releaseId: 'r1' } } as never;
+    const result = launchManagedEpicGame(withSelection, { ...t.d, profile: async () => profile, recordRun } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![4]).toBe(profile);
+    expect(recordRun).toHaveBeenCalledWith(withSelection, { runner: 'r1', order: 0 });
+    expect(t.order.indexOf('record')).toBeGreaterThan(t.order.findIndex(x => x.startsWith('spawn:')));
+  });
+  it('still launches when the profile lookup or recordRun fails, reporting only codes', async () => {
+    const t = deps();
+    const withSelection = { ...(job as object), selection: { releaseId: 'r1' } } as never;
+    const result = launchManagedEpicGame(withSelection, { ...t.d, profile: async () => { throw new Error('PROFILE-SECRET'); },
+      recordRun: async () => { throw new Error('RECORD-SECRET'); } } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![4]).toBeUndefined();
+    expect(JSON.stringify(t.diagnostics)).not.toContain('SECRET');
+  });
   it('launches offline without syncing', async () => {
     const t = deps(false);
     const result = launchManagedEpicGame(job, t.d as never);

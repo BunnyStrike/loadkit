@@ -1,6 +1,8 @@
 import type { InstallJob } from './journal';
 import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn, RuntimeSpawn } from '../runtime/process';
+import type { EffectiveProfile } from '../../shared/launch-profile';
+import { runnerMetadata } from '../runtime/runner-metadata';
 interface Dependencies {
   runnerService?: Pick<RunnerService, 'launch'>;
   signal?: AbortSignal;
@@ -8,6 +10,22 @@ interface Dependencies {
   /** Transitional callers fail closed until they inject the configured service. */
   spawn?: RuntimeSpawn;
   env?: NodeJS.ProcessEnv;
+  /** The effective launch profile for this install, if any. A lookup failure launches without one. */
+  profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
+  /** Called after a successful spawn. Failures are swallowed. */
+  recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
+}
+
+/** Remembers which runner last ran this install. Never fails or delays a launch. */
+export async function recordRunSafely(job: InstallJob, d: Pick<Dependencies, 'recordRun'>, onFailure?: () => void): Promise<void> {
+  const releaseId = job.selection?.releaseId;
+  if (!d.recordRun || !releaseId) return;
+  try { await d.recordRun(job, { runner: releaseId, order: runnerMetadata(releaseId)?.order ?? 0 }); }
+  catch { try { onFailure?.(); } catch { /* best effort */ } }
+}
+
+export async function profileSafely(job: InstallJob, d: Pick<Dependencies, 'profile'>, onFailure?: () => void): Promise<EffectiveProfile | undefined> {
+  try { return await d.profile?.(job); } catch { try { onFailure?.(); } catch { /* best effort */ } return undefined; }
 }
 /** `busy`: another Epic install, adoption or verification holds the single Epic lease. */
 export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found' | 'invalid-route' | 'open-failed' | 'busy' };
@@ -15,6 +33,12 @@ export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found
 export async function launchManagedGogGame(job: InstallJob | undefined, d: Dependencies): Promise<ManagedLaunchResult> {
   if (!job || job.state !== 'ready' || !job.launch) return { ok: false, reason: 'not-found' };
   if (job.recovery || !d.runnerService) return { ok: false, reason: 'invalid-route' };
-  try { await d.runnerService.launch(job, d.signal, d.beforeSpawn); return { ok: true }; }
-  catch { return { ok: false, reason: 'open-failed' }; }
+  try {
+    const profile = await profileSafely(job, d);
+    // Without a profile the call is exactly what it was before profiles existed.
+    if (profile) await d.runnerService.launch(job, d.signal, d.beforeSpawn, undefined, profile);
+    else await d.runnerService.launch(job, d.signal, d.beforeSpawn);
+  } catch { return { ok: false, reason: 'open-failed' }; }
+  await recordRunSafely(job, d);
+  return { ok: true };
 }
