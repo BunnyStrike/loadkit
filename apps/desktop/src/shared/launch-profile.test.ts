@@ -62,16 +62,16 @@ describe('effectiveProfile', () => {
 
 describe('validateLayer', () => {
   const bad = ['LD_PRELOAD', 'WINEPREFIX', 'PROTONPATH', 'STEAM_COMPAT_DATA_PATH', 'XDG_DATA_HOME', 'UMU_ID', 'GAMEID', 'LOADKIT_X', 'PYTHONPATH', 'MY_TOKEN', 'lowercase',
-    'VK_LAYER_PATH', 'BASH_ENV', 'NODE_OPTIONS', 'GIT_DIR', 'LIBGL_DRIVERS_PATH', 'GCONV_PATH', 'SSL_CERT_FILE', 'IFS', 'MALLOC_CONF', '__EGL_VENDOR_LIBRARY_DIRS'];
+    'PROTON_REMOTE_DEBUG_CMD', 'VK_LAYER_PATH', 'BASH_ENV', 'NODE_OPTIONS', 'GIT_DIR', 'LIBGL_DRIVERS_PATH', 'GCONV_PATH', 'SSL_CERT_FILE', 'IFS', 'MALLOC_CONF', '__EGL_VENDOR_LIBRARY_DIRS'];
   for (const name of bad) it(`rejects user env name ${name}`, () => {
     expect(validateLayer(user({ env: { [name]: '1' } })).map(e => e.field)).toContain(`env.${name}`);
   });
-  it('accepts an ordinary user variable', () => expect(validateLayer(user({ env: { MY_SETTING: '1' } }))).toEqual([]));
-  for (const name of ['VK_ICD_FILENAMES', 'GCONV_PATH', 'SOMETHING_ELSE', 'LD_PRELOAD', 'PROTON_TOKEN'])
+  it('accepts an ordinary user variable and MANGOHUD_CONFIG', () => expect(validateLayer(user({ env: { MY_SETTING: '1', MANGOHUD_CONFIG: 'fps' } }))).toEqual([]));
+  for (const name of ['VK_ICD_FILENAMES', 'GCONV_PATH', 'SOMETHING_ELSE', 'LD_PRELOAD', 'PROTON_TOKEN', 'PROTON_REMOTE_DEBUG_CMD', 'PROTON_LOG_DIR', 'DXVK_CONFIG_FILE', 'MANGOHUD_CONFIG', 'VKD3D_SHADER_CACHE_PATH'])
     it(`rejects recipe env name ${name}`, () => {
       expect(validateLayer(recipe('r', { env: { [name]: '1' } })).map(e => e.field)).toContain(`env.${name}`);
     });
-  for (const name of ['PROTON_ENABLE_HDR', 'DXVK_HUD', 'WINEDLLOVERRIDES', 'VKD3D_CONFIG', 'MANGOHUD'])
+  for (const name of ['PROTON_FSR4_UPGRADE', 'PROTON_ENABLE_HDR', 'PROTON_ENABLE_WAYLAND', 'PROTON_USE_WINED3D', 'PROTON_NO_ESYNC', 'PROTON_NO_FSYNC', 'PROTON_NO_NTSYNC', 'PROTON_HIDE_NVIDIA_GPU', 'PROTON_ENABLE_NVAPI', 'DXVK_HUD', 'DXVK_FRAME_RATE', 'DXVK_ASYNC', 'VKD3D_CONFIG', 'VKD3D_FEATURE_LEVEL', 'DXIL_SPIRV_CONFIG', 'RADV_PERFTEST', 'WINEDLLOVERRIDES', 'MANGOHUD', 'ENABLE_GAMESCOPE_WSI'])
     it(`accepts recipe env name ${name}`, () => {
       expect(validateLayer(recipe('r', { env: { [name]: '1' } }))).toEqual([]);
       expect(isAllowedRecipeEnvName(name)).toBe(true);
@@ -131,6 +131,13 @@ describe('effectiveProfile hardening', () => {
   it('removes toggle env when the toggle is on but unsupported by the final runner', () => {
     const caps = (id: string | null) => (id === 'new' ? ['fsr4-upgrade'] : []);
     const eff = effectiveProfile(profile(recipe('r1', { runner: 'new', toggles: { 'fsr4-upgrade': true } }), user({ runner: 'old' })), caps);
+    expect(eff.env).not.toHaveProperty('PROTON_FSR4_UPGRADE');
+  });
+  it('drops toggle env when a later layer switches to a runner lacking the capability', () => {
+    const caps = (id: string | null) => (id === 'new' ? ['fsr4-upgrade'] : []);
+    const eff = effectiveProfile(profile(recipe('r1', { runner: 'new', toggles: { 'fsr4-upgrade': true } }), recipe('r2', { runner: 'old' })), caps);
+    expect(eff.runner?.value).toBe('old');
+    expect(eff.toggles['fsr4-upgrade']).toMatchObject({ value: true, supported: false });
     expect(eff.env).not.toHaveProperty('PROTON_FSR4_UPGRADE');
   });
   it('ignores malformed layers without throwing', () => {

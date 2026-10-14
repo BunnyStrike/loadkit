@@ -59,17 +59,21 @@ const DENIED_PREFIXES = [
   'LD_', 'DYLD_', 'WINE', 'STEAM_COMPAT_', 'XDG_', 'UMU_', 'LOADKIT_', 'PYTHON',
   'VK_', '__EGL_', '__GLX_', 'LIBGL_', 'GST_', 'GIO_', 'PERL', 'RUBY', 'NODE_', 'GIT_', 'BASH_', 'MESA_LOADER', 'MALLOC_',
 ];
+// MANGOHUD_CONFIG stays allowed for the user (their own machine) even though its `exec` key can run commands; that is why recipes cannot set it.
 const DENIED_NAMES = new Set([
-  'PATH', 'HOME', 'USER', 'SHELL', 'PROTONPATH', 'GAMEID', 'STORE',
+  'PATH', 'HOME', 'USER', 'SHELL', 'PROTONPATH', 'PROTON_REMOTE_DEBUG_CMD', 'GAMEID', 'STORE',
   'ENV', 'IFS', 'GCONV_PATH', 'LOCPATH', 'NLSPATH', 'TERMINFO', 'TZDIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'CURL_CA_BUNDLE', 'REQUESTS_CA_BUNDLE', 'HOSTALIASES', 'RESOLV_HOST_CONF',
 ]);
 const WINE_ALLOWED = new Set(['WINEDLLOVERRIDES']);
-/** Recipe layers (shipped content) may only touch these. Anything the denylist rejects stays rejected. */
+/**
+ * Recipe layers (shipped content) may set ONLY these exact names, no prefixes. Anything the denylist rejects stays rejected.
+ * Deliberately absent: MANGOHUD_CONFIG (its `exec` key runs commands), PROTON_REMOTE_DEBUG_CMD, and any *_PATH / *_FILE / *_DIR style variable.
+ */
 const RECIPE_ALLOWED_NAMES = new Set([
-  'WINEDLLOVERRIDES', 'MANGOHUD', 'MANGOHUD_CONFIG', 'DXVK_HUD', 'DXVK_FRAME_RATE', 'DXVK_ASYNC', 'DXIL_SPIRV_CONFIG',
-  'RADV_PERFTEST', 'RADV_DEBUG', 'MESA_VK_WSI_PRESENT_MODE', 'ENABLE_GAMESCOPE_WSI', 'SDL_GAMECONTROLLERCONFIG',
+  'PROTON_FSR4_UPGRADE', 'PROTON_ENABLE_HDR', 'PROTON_ENABLE_WAYLAND', 'PROTON_USE_WINED3D', 'PROTON_NO_ESYNC', 'PROTON_NO_FSYNC', 'PROTON_NO_NTSYNC',
+  'PROTON_HIDE_NVIDIA_GPU', 'PROTON_ENABLE_NVAPI', 'DXVK_HUD', 'DXVK_FRAME_RATE', 'DXVK_ASYNC', 'VKD3D_CONFIG', 'VKD3D_FEATURE_LEVEL',
+  'DXIL_SPIRV_CONFIG', 'RADV_PERFTEST', 'WINEDLLOVERRIDES', 'MANGOHUD', 'ENABLE_GAMESCOPE_WSI',
 ]);
-const RECIPE_ALLOWED_PREFIXES = ['PROTON_', 'DXVK_', 'VKD3D_'];
 const PROTECTED_ARG_PREFIXES = ['-auth_login=', '-auth_password=', '-auth_type=', '-epicapp=', '-epicenv=', '-epicusername=', '-epicuserid=', '-epiclocale=', '-epicsandboxid=', '-epicovt='];
 
 export function isDeniedEnvName(name: string): boolean {
@@ -82,7 +86,7 @@ export function isDeniedEnvName(name: string): boolean {
 /** Recipe-tier check: on the allowlist AND not rejected by the denylist. */
 export function isAllowedRecipeEnvName(name: string): boolean {
   if (!ENV_NAME.test(name) || isDeniedEnvName(name)) return false;
-  return RECIPE_ALLOWED_NAMES.has(name) || RECIPE_ALLOWED_PREFIXES.some(prefix => name.startsWith(prefix));
+  return RECIPE_ALLOWED_NAMES.has(name);
 }
 
 export function isProtectedArg(arg: string): boolean {
