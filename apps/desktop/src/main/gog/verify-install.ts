@@ -46,7 +46,7 @@ async function readHeader(path: string) {
   } finally { await handle.close(); }
 }
 
-async function verifiedRelative(root: string, value: string) {
+export async function verifiedRelative(root: string, value: string) {
   if (/^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\') || value.includes('\0'))
     throw new Error('Launch target points outside the game.');
   const path = await realpath(resolve(root, value.replaceAll('\\', '/')));
