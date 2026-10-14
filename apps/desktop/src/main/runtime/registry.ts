@@ -1,5 +1,5 @@
 import { manifestDigest, runnerPlatformSchema, runnerReleaseSchema, sha256Schema, type RunnerPlatform, type RunnerRelease } from './manifest';
-import { UMU_CONFIGURATION_HASH, UMU_LAUNCHER, UMU_PROTON, UMU_RUNTIME_PROFILE } from './umu';
+import { GE_PROTON, UMU_CONFIGURATION_HASH, UMU_LAUNCHER, UMU_PROTON, UMU_RUNTIME_PROFILE } from './umu';
 
 export interface RunnerDefault { host: RunnerPlatform; content: RunnerPlatform; releaseId: string; manifestDigest: string }
 /** Native's historical missing digest stays missing. */
@@ -87,9 +87,19 @@ export const UMU_RUNNER_RELEASE: RunnerRelease = freeze(runnerReleaseSchema.pars
   redistribution: { policy: 'upstream-download', notes: 'Downloads verified artifacts from upstream; no bundled redistribution.' },
   notes: ['Steam Runtime metadata is observed locally; its content is not pinned by this manifest.'],
 }));
-const builtIns = [NATIVE_RUNNER_RELEASE, UMU_RUNNER_RELEASE];
+/** Interim, non-default: same launcher and configuration as UMU, different Proton. Metadata lives in runner-metadata.ts. */
+export const GE_PROTON_RUNNER_RELEASE: RunnerRelease = freeze(runnerReleaseSchema.parse({
+  ...UMU_RUNNER_RELEASE, releaseId: `loadkit:umu-${UMU_LAUNCHER.version}-proton-${GE_PROTON.version}`,
+  components: [
+    UMU_RUNNER_RELEASE.components[0],
+    { id: 'proton', version: GE_PROTON.version, download: { url: GE_PROTON.url, size: GE_PROTON.size, sha256: GE_PROTON.archiveSha256 },
+      archive: { format: 'tar.gz', root: GE_PROTON.directory }, entrypoint: { path: 'proton', sha256: GE_PROTON.executableSha256 } },
+  ],
+}));
+const defaultReleases = [NATIVE_RUNNER_RELEASE, UMU_RUNNER_RELEASE];
+const builtIns = [...defaultReleases, GE_PROTON_RUNNER_RELEASE];
 export const builtInRunnerRegistry = new RunnerRegistry(builtIns,
-  builtIns.map(release => ({ host: release.host, content: release.content, releaseId: release.releaseId, manifestDigest: manifestDigest(release) })),
+  defaultReleases.map(release => ({ host: release.host, content: release.content, releaseId: release.releaseId, manifestDigest: manifestDigest(release) })),
   [
     { profile: 'native-arm64', releaseId: NATIVE_RUNNER_RELEASE.releaseId, manifestDigest: manifestDigest(NATIVE_RUNNER_RELEASE) },
     { profile: UMU_RUNTIME_PROFILE, releaseId: UMU_RUNNER_RELEASE.releaseId, manifestDigest: manifestDigest(UMU_RUNNER_RELEASE), configurationDigest: UMU_CONFIGURATION_HASH },

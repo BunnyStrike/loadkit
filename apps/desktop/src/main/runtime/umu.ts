@@ -21,6 +21,15 @@ export const UMU_PROTON = {
   archiveSha256: '62e99e029a18fa313e6fa63d42390918101730a940e3491c54d9d58cab887c69',
   executableSha256: 'da9bfb62b0326536c4dfdb2a145993d31e987cd46b8acf341ce05160b8775a25',
 } as const;
+/** Interim second Proton build (FSR 4). Not a default; delivered by the signed catalog later. */
+export const GE_PROTON = {
+  version: 'GE-Proton11-9',
+  directory: 'GE-Proton11-9-x86_64',
+  url: 'https://github.com/GloriousEggroll/proton-ge-custom/releases/download/GE-Proton11-9/GE-Proton11-9-x86_64.tar.gz',
+  size: 564_697_280,
+  archiveSha256: 'b2cf4a632a70ec321cdb9904fa396a2a45d4061129f9fdc89d8a27ea5ceeb9d6',
+  executableSha256: '907e63fe43e8f10b2c35bce4b3c6f382f6b72254891d97ae29c52ed58508a59f',
+} as const;
 export const UMU_RUNTIME_PROFILE = `umu-${UMU_LAUNCHER.version}/UMU-Proton-${UMU_PROTON.version}`;
 export const UMU_CONFIGURATION_HASH = createHash('sha256').update(JSON.stringify({
   launcher: UMU_LAUNCHER.archiveSha256,
