@@ -27,6 +27,16 @@ describe('migrateSaves', () => {
     expect(await readFile(join(save(target, 'steamuser'), 'slot1.sav'), 'utf8')).toBe('deck');
     expect(await readFile(join(`${save(target, 'steamuser')}.from-heroic-steamuser`, 'slot1.sav'), 'utf8')).toBe('steamuser');
   });
+  it('preserves each copied file\'s modification time so cloud comparison stays honest', async () => {
+    const { source, target, input } = await prefixes();
+    await mkdir(save(source, 'deck'), { recursive: true });
+    const file = join(save(source, 'deck'), 'slot1.sav'); await writeFile(file, 'x');
+    const when = new Date(2026, 2, 3, 4, 5, 6);
+    await utimes(file, when, when);
+    await migrateSaves(input);
+    const { stat } = await import('node:fs/promises');
+    expect(Math.round((await stat(join(save(target, 'steamuser'), 'slot1.sav'))).mtimeMs)).toBe(Math.round(when.getTime()));
+  });
   it('reports nothing-found with the folders it checked', async () => {
     const { input } = await prefixes();
     const result = await migrateSaves(input);

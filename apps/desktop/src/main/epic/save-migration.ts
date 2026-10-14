@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { copyFile, lstat, mkdir, readdir, realpath } from 'node:fs/promises';
+import { copyFile, lstat, mkdir, readdir, realpath, utimes } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative } from 'node:path';
 import { resolveSaveFolder } from './save-locations';
 
@@ -75,7 +75,7 @@ async function copyTree(from: string, to: string): Promise<number> {
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) files += await copyTree(src, dst);
     else if (entry.isFile()) {
-      try { await copyFile(src, dst, constants.COPYFILE_EXCL); }
+      try { await copyFile(src, dst, constants.COPYFILE_EXCL); const st = await lstat(src); await utimes(dst, st.atime, st.mtime); }
       catch (error) { throw (error as NodeJS.ErrnoException).code === 'EEXIST' ? new CollisionError(dst) : error; }
       files++;
     }

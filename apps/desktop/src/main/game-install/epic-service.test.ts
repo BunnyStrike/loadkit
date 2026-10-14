@@ -7,10 +7,16 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { inspectGameFolder } from '../game-storage';
 import { LEGENDARY_REVISION } from '../epic/legendary-artifact';
 import { LegendaryError } from '../epic/legendary';
+import { GogError } from '../gog/provider';
+import { migrateSaves } from '../epic/save-migration';
 import { createRunnerService, type RunnerService } from '../runtime/service';
 import { createManagedEpicInstallService } from './epic-service';
 import { openInstallJournal } from './journal';
 
+vi.mock('../epic/save-migration', async original => {
+  const real = await original<typeof import('../epic/save-migration')>();
+  return { ...real, migrateSaves: vi.fn(real.migrateSaves) };
+});
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
@@ -173,11 +179,12 @@ it('holds launch when the cloud save is newer', async () => {
   expect(JSON.parse(await readFile(join(f.dir, 'state', 'cloud-holds.json'), 'utf8'))).toEqual({});
 });
 
-it('keep-local force-uploads and uploads a newer local save at install', async () => {
+it('keep-local force-uploads, and a newer local save is never uploaded at install time', async () => {
   const f = await fixture();
   f.setCloud('local-newer');
-  await f.service.start(APP);
-  expect(f.backend.syncSaves).toHaveBeenCalledWith(APP, expect.any(String), 'upload', expect.anything());
+  const ready = await f.service.start(APP);
+  expect(f.backend.syncSaves.mock.calls.map(call => call[2])).toEqual(['report']);
+  expect(ready.message).toMatch(/upload after you play/);
   const g = await fixture();
   g.setCloud('remote-newer');
   const held = await g.service.start(APP);
@@ -240,12 +247,14 @@ it('reports an available update at most once per hour', async () => {
   await service.start(APP);
   f.backend.info.mockClear();
   f.setBuild('1.2.11');
-  expect(await service.get(APP)).toMatchObject({ state: 'ready', updateAvailable: '1.2.11' });
-  expect(await service.get(APP)).toMatchObject({ updateAvailable: '1.2.11' });
+  // The check runs in the background, so the first read has no answer yet.
+  expect((await service.get(APP)).updateAvailable).toBeUndefined();
+  await vi.waitFor(() => expect(f.backend.info).toHaveBeenCalledTimes(1));
+  await vi.waitFor(async () => expect(await service.get(APP)).toMatchObject({ state: 'ready', updateAvailable: '1.2.11' }));
   expect(f.backend.info).toHaveBeenCalledTimes(1);
   clock += 61 * 60_000;
   await service.get(APP);
-  expect(f.backend.info).toHaveBeenCalledTimes(2);
+  await vi.waitFor(() => expect(f.backend.info).toHaveBeenCalledTimes(2));
 });
 
 it('repair re-verifies after a content change and accepts the installed build', async () => {
@@ -279,4 +288,155 @@ it('requires a build for Windows', async () => {
   await expect(f.service.start(APP)).rejects.toThrow('Epic has no Windows build of this game for Loadkit.');
   expect(f.journal.list()).toEqual([]);
   expect(dirname(f.root)).toBe(f.dir);
+});
+
+const acquireHeld = (f: Awaited<ReturnType<typeof fixture>>) =>
+  f.local.acquireInstallLease.mockImplementation(async () => { throw new GogError('busy'); });
+
+it('maps a busy Epic lease to a plain message without a generic failure', async () => {
+  const f = await fixture();
+  acquireHeld(f);
+  await expect(f.service.start(APP)).rejects.toThrow('Epic is busy with another operation. Try again in a moment.');
+  expect(f.journal.list()).toEqual([]);
+  // Existing job: the executor reports the same safe message.
+  f.local.acquireInstallLease.mockImplementation(async () => ({ credentials: { accessToken: 'a', refreshToken: 'r', userId: ACCOUNT, expiresAt: Date.now() + 60_000 },
+    assertCurrent: () => {}, saveCredentials: async () => {}, release: f.release }));
+  f.backend.install.mockRejectedValueOnce(new LegendaryError('failed'));
+  await f.service.start(APP).catch(() => {});
+  acquireHeld(f);
+  await expect(f.service.retry(f.journal.list()[0].id)).rejects.toThrow(/busy with another operation/);
+});
+
+it('get() never waits for the background update check', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  f.local.acquireInstallLease.mockImplementation(() => new Promise(() => {}));
+  const started = Date.now();
+  expect(await f.service.get(APP)).toMatchObject({ state: 'ready' });
+  expect(Date.now() - started).toBeLessThan(1000);
+});
+
+it('notices a Heroic update made after adoption', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  const ready = await f.service.adopt(APP);
+  expect(JSON.parse(await readFile(join(f.dir, 'state', 'adoptions.json'), 'utf8'))[ready.id]).toMatchObject({ heroicVersion: '1.2.10', savesMigrated: true });
+  expect(await f.service.checkContent(ready.id)).toBe('ok');
+  await writeFile(heroic.installedFile, heroic.installedText.replace('1.2.10', '1.2.12'));
+  expect(await f.service.checkContent(ready.id)).toBe('changed');
+  expect(f.service.readyJob(APP, 'owner')).toBeUndefined();
+  expect(f.journal.list()[0].recovery?.code).toBe('content-changed');
+});
+
+it('adopting an outdated Heroic install repairs it in place to the latest build', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  f.setBuild('1.2.11');
+  const ready = await f.service.adopt(APP);
+  expect(ready.state).toBe('ready');
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.11');
+  const order = [f.backend.importGame, f.backend.repair, f.backend.verify].map(fn => fn.mock.invocationCallOrder[0]);
+  expect(order[0]).toBeLessThan(order[1]); expect(order[1]).toBeLessThan(order[2]);
+});
+
+it('fails an adoption when import exits cleanly without recording the folder', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  f.backend.importGame.mockImplementationOnce(async () => {});
+  await expect(f.service.adopt(APP)).rejects.toThrow('Epic could not recognise the game files in this folder.');
+  expect(f.journal.list()[0].state).toBe('failed');
+});
+
+it('lists the checked folders when no Heroic saves are found', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  await rm(join(heroic.prefix, 'drive_c', 'users', 'deck', 'AppData'), { recursive: true });
+  const ready = await f.service.adopt(APP);
+  expect(ready.message).toMatch(/No Heroic saves were found to copy\. Checked: .*AlanWake2/);
+});
+
+async function savesInTarget(f: Awaited<ReturnType<typeof fixture>>, installDir: string) {
+  const dir = join(`${installDir}.loadkit-prefix`, 'drive_c', 'users', 'steamuser', 'AppData', 'Local', 'Remedy', 'AlanWake2');
+  await mkdir(dir, { recursive: true }); await writeFile(join(dir, 'slot1.sav'), 'existing');
+  return dir;
+}
+it('stops the adoption on a save collision and never touches the cloud', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  const dir = await savesInTarget(f, heroic.installDir);
+  await expect(f.service.adopt(APP)).rejects.toThrow(/would be overwritten at .*slot1\.sav/);
+  expect(f.journal.list()[0].state).toBe('failed');
+  expect(f.backend.syncSaves).not.toHaveBeenCalled();
+  expect(await readFile(join(dir, 'slot1.sav'), 'utf8')).toBe('existing');
+});
+
+it('stops the adoption when save migration throws and never touches the cloud', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  vi.mocked(migrateSaves).mockRejectedValueOnce(new Error('EACCES /secret'));
+  await expect(f.service.adopt(APP)).rejects.toThrow(/Heroic saves could not be copied/);
+  expect(f.journal.list()[0].state).toBe('failed');
+  expect(f.backend.syncSaves).not.toHaveBeenCalled();
+});
+
+it('does not migrate saves again on retry after a successful migration', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  vi.mocked(migrateSaves).mockClear();
+  f.backend.syncSaves.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.adopt(APP)).rejects.toThrow();
+  expect(migrateSaves).toHaveBeenCalledTimes(1);
+  // A restarted service reads the persisted fact instead of colliding with its own copy.
+  const again = createManagedEpicInstallService(f.dependencies);
+  const ready = await again.retry(f.journal.list()[0].id);
+  expect(ready.state).toBe('ready');
+  expect(migrateSaves).toHaveBeenCalledTimes(1);
+  expect(ready.message).toMatch(/Copied 1 save file/);
+});
+
+it('refuses to retry or update an adopted job while Heroic runs the game', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  f.backend.importGame.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.adopt(APP)).rejects.toThrow();
+  f.processes.listProcesses.mockReturnValue([{ pid: 9, cmdline: `wine ${heroic.installDir}/AlanWake2.exe` }]);
+  const id = f.journal.list()[0].id;
+  await expect(f.service.retry(id)).rejects.toThrow(/Close the game in Heroic/);
+  expect(f.backend.importGame).toHaveBeenCalledTimes(1);
+  f.processes.listProcesses.mockReturnValue([]);
+  await f.service.retry(id);
+  f.processes.listProcesses.mockReturnValue([{ pid: 9, cmdline: `wine ${heroic.installDir}/AlanWake2.exe` }]);
+  f.setBuild('1.2.11');
+  await expect(f.service.update(id)).rejects.toThrow(/Close the game in Heroic/);
+  await expect(f.service.repair(id)).rejects.toThrow(/Close the game in Heroic/);
+  expect(f.journal.list()[0].state).toBe('ready');
+});
+
+it('refuses update while another installation is running and leaves the job ready', async () => {
+  const f = await fixture();
+  const ready = await f.service.start(APP);
+  const other = await f.journal.create({ ...f.journal.list()[0].identity, gameId: 'b'.repeat(32), installDir: join(f.root, 'Other') });
+  await f.journal.transition(other.id, other.attempt, 'preflight');
+  f.setBuild('1.2.11');
+  await expect(f.service.update(ready.id)).rejects.toThrow('Another game installation is already running.');
+  expect(f.journal.list().find(job => job.id === ready.id)).toMatchObject({ state: 'ready', identity: { buildId: '1.2.10' } });
+});
+
+it('reports a job held in any recovery state as changed', async () => {
+  const f = await fixture();
+  const ready = await f.service.start(APP);
+  const job = f.journal.list()[0];
+  await f.journal.markRecovery(job.id, job.attempt, { code: 'invalid-selection', message: 'Restore it.' });
+  expect(await f.service.checkContent(ready.id)).toBe('changed');
+});
+
+it('adoptable lists owned Heroic games that are idle and not yet taken', async () => {
+  const f = await fixture();
+  const heroic = await f.installHeroic();
+  expect(await f.service.adoptable('owner')).toEqual([{ appName: APP, title: 'Alan Wake 2' }]);
+  f.processes.listProcesses.mockReturnValue([{ pid: 9, cmdline: `wine ${heroic.installDir}/AlanWake2.exe` }]);
+  expect(await f.service.adoptable('owner')).toEqual([]);
+  f.processes.listProcesses.mockReturnValue([]);
+  f.local.getLibrary.mockResolvedValueOnce({ available: true, connection: { userId: ACCOUNT, username: 'p', lastSyncedAt: null, status: 'ready' as const }, games: [], source: 'cache' as const });
+  expect(await f.service.adoptable('owner')).toEqual([]);
 });
