@@ -174,7 +174,23 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
     },
   };
 }
+/**
+ * Why a NEW apply is refused, or null when the catalog is verified current. A clock that is behind
+ * the signed policy cannot be fixed by going online, so it gets its own message.
+ */
+export function applyBlockedReason(status: Pick<GameCatalogStatus, 'source' | 'policyFresh' | 'freshnessReason'> | null): string | null {
+  if (status && status.source === 'signed-cache' && status.policyFresh) return null;
+  if (status?.freshnessReason === 'clock-behind')
+    return "This computer's date or time looks wrong (it is earlier than the game catalog), so the catalog cannot be verified as current and nothing was applied. Correct the system clock and try again.";
+  return 'The game catalog could not be verified as current, so nothing was applied. Connect to the internet and try again.';
+}
 export function configuredCatalog(userData: string, configPath: string, readSeed: SignedCatalogDeps['readSeed'], onChanged: () => void) {
-  try { return createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust: readCatalogConfig(configPath) }), readSeed, onChanged }); }
-  catch { return createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' }); }
+  // `catalogOrigin` comes from the very trust object the cache was built with (null when the
+  // configuration is unusable), so nothing re-reads the file.
+  try {
+    const trust = readCatalogConfig(configPath);
+    return Object.assign(createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust }), readSeed, onChanged }), { catalogOrigin: trust.catalogOrigin as string | null });
+  } catch {
+    return Object.assign(createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' }), { catalogOrigin: null as string | null });
+  }
 }

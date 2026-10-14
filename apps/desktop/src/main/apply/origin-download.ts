@@ -63,7 +63,7 @@ async function downloadPinned(
   deps: OriginDownloadDeps,
 ): Promise<OriginDownloadResult> {
   const { url: originUrl, sha256, byteLength } = pinned;
-  const cap =Math.min(byteLength ?? Infinity, deps.maxBytes ?? MAX_DOWNLOAD_BYTES);
+  const cap = Math.min(byteLength ?? Infinity, deps.maxBytes ?? MAX_DOWNLOAD_BYTES);
   const fetchHttps = deps.fetchHttps ?? fetchHttpsOnly;
 
   const temp = join(dirname(targetPath), deps.tempName ?? `.${basename(targetPath)}.${randomBytes(6).toString('hex')}.part`);

@@ -1,10 +1,10 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs helper without types
-import { assertPackagedElectron, parsePlistBundleVersion, scanElectronVersions, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
+import { assertPackagedCatalogTrust, assertPackagedElectron, parsePlistBundleVersion, scanElectronVersions, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
 
 const dirWithVersion = (v: string) => { const d = mkdtempSync(join(tmpdir(), 'unpacked-')); writeFileSync(join(d, 'version'), `${v}\n`); return d; };
 
@@ -30,6 +30,31 @@ describe('assertPackagedElectron', () => {
     expect(readPackagedElectronVersion(dirWithVersion('44.1.1'))).toBe('44.1.1');
     expect(scanElectronVersions(Buffer.from('xx\0Chrome/1.0 Electron/44.1.1\0 Electron/44.1.1 Electron/33.2.1+wvcus\0'))).toEqual(['44.1.1', '33.2.1+wvcus']);
     expect(parsePlistBundleVersion('<dict><key>CFBundleShortVersionString</key><string>x</string><key>CFBundleVersion</key>\n<string>44.1.1</string></dict>')).toBe('44.1.1');
+  });
+});
+
+describe('assertPackagedCatalogTrust', () => {
+  const trust = readFileSync(new URL('../src/main/catalog-trust.production.json', import.meta.url));
+  const unpacked = (bytes?: Buffer) => { const d = mkdtempSync(join(tmpdir(), 'unpacked-')); if (bytes) { mkdirSync(join(d, 'resources')); writeFileSync(join(d, 'resources/catalog-trust.json'), bytes); } return d; };
+  const macApp = (bytes?: Buffer) => { const d = mkdtempSync(join(tmpdir(), 'mac-')); mkdirSync(join(d, 'Contents/Resources'), { recursive: true }); if (bytes) writeFileSync(join(d, 'Contents/Resources/catalog-trust.json'), bytes); return d; };
+
+  it('accepts linux/win unpacked and mac apps carrying the exact production trust', () => {
+    expect(() => assertPackagedCatalogTrust([unpacked(trust), macApp(trust)], trust)).not.toThrow();
+  });
+  it('rejects a missing trust file in either layout', () => {
+    expect(() => assertPackagedCatalogTrust([unpacked()], trust)).toThrow(/missing/);
+    expect(() => assertPackagedCatalogTrust([macApp()], trust)).toThrow(/Contents\/Resources\/catalog-trust\.json is missing/);
+  });
+  it('rejects a trust file whose bytes differ (even by a trailing byte)', () => {
+    expect(() => assertPackagedCatalogTrust([unpacked(Buffer.concat([trust, Buffer.from('\n')]))], trust)).toThrow(/differs/);
+    expect(() => assertPackagedCatalogTrust([macApp(Buffer.from('{}'))], trust)).toThrow(/differs/);
+  });
+  it('fails if any one of several apps is wrong, and for no apps', () => {
+    expect(() => assertPackagedCatalogTrust([unpacked(trust), unpacked()], trust)).toThrow(/missing/);
+    expect(() => assertPackagedCatalogTrust([], trust)).toThrow(/no unpacked/);
+  });
+  it('the CLI runs both assertions', () => {
+    expect(readFileSync(new URL('./assert-packaged-electron.mjs', import.meta.url), 'utf8')).toContain('assertPackagedCatalogTrust(process.argv.slice(2), trust)');
   });
 });
 

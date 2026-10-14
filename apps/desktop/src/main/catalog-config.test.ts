@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { BUNDLED_TRUST_FILE, deriveDesktopTrust, resolveCatalogConfigPath, serializeDesktopTrust } from './catalog-config';
 import { configuredCatalog, readCatalogConfig } from './signed-catalog';
 
@@ -30,11 +30,21 @@ const resources = '/app/resources';
 it('packaged builds default to the bundled production trust', () => {
   expect(resolveCatalogConfigPath({ env: undefined, isPackaged: true, resourcesPath: resources })).toBe(join(resources, BUNDLED_TRUST_FILE));
 });
-it('LOADKIT_CATALOG_CONFIG overrides the bundled trust, packaged or not', () => {
-  expect(resolveCatalogConfigPath({ env: '/tmp/local.json', isPackaged: true, resourcesPath: resources })).toBe('/tmp/local.json');
-  expect(resolveCatalogConfigPath({ env: '/tmp/local.json', isPackaged: false, resourcesPath: resources })).toBe('/tmp/local.json');
-  // Even an empty or relative value selects signed mode (and then fails closed), never another source.
-  expect(resolveCatalogConfigPath({ env: '', isPackaged: true, resourcesPath: resources })).toBe('');
+it('packaged builds ignore LOADKIT_CATALOG_CONFIG (and say so), whatever its value', () => {
+  for (const env of ['/elsewhere/local.json', '']) {
+    const warn = vi.fn();
+    expect(resolveCatalogConfigPath({ env, isPackaged: true, resourcesPath: resources, warn })).toBe(join(resources, BUNDLED_TRUST_FILE));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][0]).toContain('ignored');
+  }
+  const quiet = vi.fn();
+  resolveCatalogConfigPath({ env: undefined, isPackaged: true, resourcesPath: resources, warn: quiet });
+  expect(quiet).not.toHaveBeenCalled();
+});
+it('an unpackaged dev run still honours LOADKIT_CATALOG_CONFIG, even an empty value', () => {
+  expect(resolveCatalogConfigPath({ env: '/elsewhere/local.json', isPackaged: false, resourcesPath: resources })).toBe('/elsewhere/local.json');
+  // Even an empty value selects signed mode (and then fails closed), never another source.
+  expect(resolveCatalogConfigPath({ env: '', isPackaged: false, resourcesPath: resources })).toBe('');
 });
 it('an unpackaged dev run keeps the legacy feed unless the variable is set', () => {
   expect(resolveCatalogConfigPath({ env: undefined, isPackaged: false, resourcesPath: resources })).toBeNull();

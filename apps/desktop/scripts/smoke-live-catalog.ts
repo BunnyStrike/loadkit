@@ -9,13 +9,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUNDLED_TRUST_FILE } from '../src/main/catalog-config';
 import { configuredCatalog, readCatalogConfig } from '../src/main/signed-catalog';
 import { createSignedArtifactDownloader } from '../src/main/apply/signed-download';
 import type { ArtifactRef } from '../src/shared/types';
 
 const trustPath = fileURLToPath(new URL('../src/main/catalog-trust.production.json', import.meta.url));
-void BUNDLED_TRUST_FILE;
 const root = mkdtempSync(join(tmpdir(), 'loadkit-live-catalog-'));
 try {
   const trust = readCatalogConfig(trustPath);

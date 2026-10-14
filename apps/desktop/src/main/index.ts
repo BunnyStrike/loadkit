@@ -78,7 +78,7 @@ import { readManualGames, addManualGame as persistManualGame, removeManualGame a
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { resolveCatalogConfigPath } from './catalog-config';
-import { configuredCatalog, attachCatalogStatus, readCatalogConfig } from './signed-catalog';
+import { configuredCatalog, attachCatalogStatus, applyBlockedReason } from './signed-catalog';
 import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary } from './library-join';
@@ -1195,16 +1195,17 @@ else {
       mkdirSync(join(userDataDir, 'loadkit'), { recursive: true });
       return { userDataDir, fs: { readFileSync, writeFileSync, existsSync, rmSync } };
     };
-    // Signed (operator-approved) catalog for packaged builds by default; LOADKIT_CATALOG_CONFIG
-    // overrides; an unpackaged dev run without the variable keeps the legacy feed. Once signed mode
+    // Signed (operator-approved) catalog for packaged builds, always from the bundled trust (they
+    // ignore LOADKIT_CATALOG_CONFIG); an unpackaged dev run honours the variable and otherwise keeps
+    // the legacy feed. Once signed mode
     // is selected there is NO path back to the unsigned feed: failures degrade to the last verified
     // cache, then to "temporarily unavailable" (see signed-catalog.ts).
-    const catalogConfigPath = resolveCatalogConfigPath({ env: process.env.LOADKIT_CATALOG_CONFIG, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath });
+    const catalogConfigPath = resolveCatalogConfigPath({ env: process.env.LOADKIT_CATALOG_CONFIG, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, warn: message => console.warn(`[loadkit] ${message}`) });
     const signedCatalog = catalogConfigPath === null ? null
       : configuredCatalog(app.getPath('userData'), catalogConfigPath, readBundledGameMetadata, () => {
         for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
       });
-    const signedCatalogOrigin = (() => { try { return catalogConfigPath === null ? null : readCatalogConfig(catalogConfigPath).catalogOrigin; } catch { return null; } })();
+    const signedCatalogOrigin = signedCatalog?.catalogOrigin ?? null;
     const loadGames = async () => signedCatalog ? (await signedCatalog.read()).games : loadLegacyGames();
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
@@ -1435,12 +1436,11 @@ else {
       // Signed mode refuses a NEW apply while the catalog's revocation policy is out of date: a
       // recipe withdrawn since the last refresh must not be applied. One refresh is attempted first.
       applyBlocked: signedCatalog ? async () => {
-        const refused = 'The game catalog could not be verified as current, so nothing was applied. Connect to the internet and try again.';
         try {
           let view = await signedCatalog.read();
           if (view.status.source === 'signed-cache' && !view.status.policyFresh) view = await signedCatalog.refresh();
-          return view.status.source === 'signed-cache' && view.status.policyFresh ? null : refused;
-        } catch { return refused; }
+          return applyBlockedReason(view.status);
+        } catch { return applyBlockedReason(null); }
       } : undefined,
       environment: () => ({ os: process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux', arch: process.arch,
         deviceClass: detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName()) }),

@@ -62,6 +62,26 @@ export function readPackagedElectronVersion(appPath) {
   return versions.size === 0 ? null : [...versions].sort().join(' ');
 }
 
+/** Where a packaged app keeps its resources: mac .app/Contents/Resources, else <unpacked>/resources. */
+export function packagedResourcesDir(appPath) {
+  const mac = join(appPath, 'Contents/Resources');
+  return existsSync(join(appPath, 'Contents')) ? mac : join(appPath, 'resources');
+}
+
+/**
+ * Throws unless every packaged app carries resources/catalog-trust.json byte-for-byte equal to
+ * `trustBytes` (src/main/catalog-trust.production.json). A packaged build ignores any environment
+ * override of the catalog trust, so a missing or different file would ship a wrong trust root.
+ */
+export function assertPackagedCatalogTrust(appPaths, trustBytes) {
+  if (appPaths.length === 0) throw new Error('no unpacked app paths given');
+  for (const appPath of appPaths) {
+    const file = join(packagedResourcesDir(appPath), 'catalog-trust.json');
+    if (!existsSync(file)) throw new Error(`${appPath}: ${file} is missing from the packaged app`);
+    if (!readFileSync(file).equals(trustBytes)) throw new Error(`${appPath}: catalog-trust.json differs from src/main/catalog-trust.production.json`);
+  }
+}
+
 /** Throws unless every app path packaged exactly `want`. */
 export function assertPackagedElectron(appPaths, want, read = readPackagedElectronVersion) {
   if (!want) throw new Error('package.json has no devDependencies.electron to compare against');
