@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX, FIRST_AXIS_ENGAGE, TRIGGER_MAX } from './intent-state';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 function key(code: number, value: number): RawInputEvent {
@@ -15,7 +15,8 @@ describe('DeviceIntentState — buttons', () => {
     [BTN_A, 'confirm'],
     [BTN_B, 'back'],
     [BTN_X, 'altAction'],
-    [BTN_Y, 'menu'],
+    [BTN_Y, 'search'],
+    [BTN_START, 'menu'],
     [BTN_TL, 'tabPrev'],
     [BTN_TR, 'tabNext'],
   ];

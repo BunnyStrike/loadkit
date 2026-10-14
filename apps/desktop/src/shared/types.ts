@@ -12,7 +12,7 @@ export type NavIntent =
   | 'up' | 'down' | 'left' | 'right'
   | 'scrollUp' | 'scrollDown' | 'scrollLeft' | 'scrollRight'
   | 'pageUp' | 'pageDown'
-  | 'confirm' | 'back' | 'altAction' | 'tabPrev' | 'tabNext' | 'menu';
+  | 'confirm' | 'back' | 'altAction' | 'tabPrev' | 'tabNext' | 'menu' | 'search';
 export type GlyphFamily = 'xbox' | 'playstation' | 'nintendo' | 'steamdeck' | 'generic';
 
 export type DeviceClassSlug =

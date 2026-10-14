@@ -9,7 +9,7 @@
 // renderer-side module). Keep BUTTON_INTENT/REPEATABLE/INITIAL_DELAY/REPEAT_EVERY/DEADZONE here
 // in lockstep with GamepadPoller's constants if NavIntent semantics ever change.
 import type { NavIntent } from '../../shared/types';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
+import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 // Mirrors GamepadPoller's BUTTON_INTENT map (W3C Standard Gamepad button *indices* there;
@@ -18,7 +18,9 @@ export const BUTTON_INTENT: Partial<Record<number, NavIntent>> = {
   [BTN_A]: 'confirm',
   [BTN_B]: 'back',
   [BTN_X]: 'altAction',
-  [BTN_Y]: 'menu',
+  // Y opens search; Start opens Settings (spec 2026-10-14 §5). Y used to be 'menu'.
+  [BTN_Y]: 'search',
+  [BTN_START]: 'menu',
   [BTN_TL]: 'tabPrev',
   [BTN_TR]: 'tabNext',
 };

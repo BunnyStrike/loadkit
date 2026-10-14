@@ -1,7 +1,7 @@
 import type { NavIntent } from '@shared/types';
 
 const BUTTON_INTENT: Record<number, NavIntent> = {
-  0: 'confirm', 1: 'back', 2: 'altAction', 3: 'menu',
+  0: 'confirm', 1: 'back', 2: 'altAction', 3: 'search', 9: 'menu',
   4: 'tabPrev', 5: 'tabNext', 12: 'up', 13: 'down', 14: 'left', 15: 'right',
   6: 'pageUp', 7: 'pageDown',
 };

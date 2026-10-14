@@ -168,3 +168,18 @@ describe('InputBridge', () => {
     expect(viewport.scrollBy).not.toHaveBeenCalled();
   });
 });
+
+it('routes the search intent to onSearch and dispatches no key', () => {
+  const target = new EventTarget();
+  const keys: string[] = [];
+  target.addEventListener('keydown', (e) => keys.push((e as KeyboardEvent).key));
+  const bridge = new InputBridge(target, {
+    getFocus: () => null, setTimeout: () => 0, clearTimeout: () => {},
+    focusedElement: () => null, modalOpen: () => false,
+  });
+  const onSearch = vi.fn();
+  bridge.onSearch(onSearch);
+  bridge.handleIntent('search');
+  expect(onSearch).toHaveBeenCalledTimes(1);
+  expect(keys).toEqual([]);
+});
