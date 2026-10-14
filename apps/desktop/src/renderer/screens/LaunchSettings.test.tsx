@@ -1,0 +1,175 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import type { LaunchProfileView } from '@shared/launch-profile-api';
+import { LaunchSettings } from './LaunchSettings';
+
+init({ debug: false, visualDebug: false });
+
+const runners = (over: Partial<LaunchProfileView['runners'][number]>[] = []) => [
+  { id: 'proton-10', label: 'Proton 10', capabilities: [], interim: false, current: true, downgrade: false, ...over[0] },
+  { id: 'ge-10', label: 'GE-Proton 10', capabilities: ['fsr4-upgrade'], interim: true, current: false, downgrade: false, ...over[1] },
+  { id: 'proton-9', label: 'Proton 9', capabilities: [], interim: false, current: false, downgrade: true, ...over[2] },
+];
+const view = (over: Partial<LaunchProfileView> = {}): LaunchProfileView => ({
+  installationId: 'i1',
+  effective: { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] },
+  userLayer: null,
+  runners: runners(),
+  toggles: [
+    { id: 'mangohud', label: 'MangoHud overlay', supported: true, on: false, source: 'Default' },
+    { id: 'fsr4-upgrade', label: 'FSR 4 upgrade', supported: false, on: false, source: 'Default' },
+    { id: 'dxvk-hud-fps', label: 'DXVK FPS counter', supported: true, on: false, source: 'Default' },
+  ],
+  editable: true,
+  ...over,
+});
+
+let viewFn: ReturnType<typeof vi.fn>;
+let setUser: ReturnType<typeof vi.fn>;
+beforeEach(() => {
+  viewFn = vi.fn(async () => view());
+  setUser = vi.fn(async () => ({ ok: true, view: view() }));
+  (window as any).loadkit = { launchProfile: { view: viewFn, setUser } };
+});
+const mount = async (v: LaunchProfileView | null = view()) => {
+  viewFn.mockResolvedValue(v);
+  const r = render(<LaunchSettings store="gog" gameId="123" />);
+  if (v) await screen.findByText('Launch settings');
+  return r;
+};
+
+describe('LaunchSettings', () => {
+  it('renders nothing when the game has no managed profile', async () => {
+    const { container } = await mount(null);
+    await waitFor(() => expect(viewFn).toHaveBeenCalledWith('gog', '123'));
+    expect(container.textContent).toBe('');
+  });
+
+  it('shows heading, sub-text, runner badges and registers launch-settings focus keys', async () => {
+    await mount();
+    expect(screen.getByText('Applies the next time you play.')).toBeTruthy();
+    expect(screen.getByText('· interim')).toBeTruthy();
+    expect(screen.getAllByText('FSR 4 upgrade').length).toBeGreaterThan(0);
+    expect(doesFocusableExist('launch-settings::runner::ge-10')).toBe(true);
+    expect(doesFocusableExist('launch-settings::toggle::mangohud')).toBe(true);
+    expect(doesFocusableExist('launch-settings::advanced')).toBe(true);
+  });
+
+  it('picking GE-Proton saves the runner; unsupported toggle says why', async () => {
+    await mount();
+    expect(screen.getByText('Not supported by Proton 10')).toBeTruthy();
+    expect((screen.getByRole('button', { name: /FSR 4 upgrade: Off/ }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('radio', { name: 'GE-Proton 10' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { runner: 'ge-10' }, undefined));
+  });
+
+  it('after the build changes, the FSR 4 toggle is enabled', async () => {
+    const after = view({ runners: runners([{ current: false }, { current: true }]),
+      toggles: view().toggles.map(t => t.id === 'fsr4-upgrade' ? { ...t, supported: true } : t) });
+    setUser.mockResolvedValue({ ok: true, view: after });
+    await mount();
+    fireEvent.click(screen.getByRole('radio', { name: 'GE-Proton 10' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: /FSR 4 upgrade: Off/ }) as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('toggling saves a toggles layer', async () => {
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: /MangoHud overlay: Off/ }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { toggles: { mangohud: true } }, undefined));
+  });
+
+  it('downgrade: confirm copy, Use it anyway re-calls with allowDowngrade, Cancel drops it', async () => {
+    await mount();
+    fireEvent.click(screen.getByRole('radio', { name: 'Proton 9' }));
+    expect(await screen.findByText('This game last ran with Proton 10. Older Proton may not start it; your saves stay in place.')).toBeTruthy();
+    expect(setUser).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByText(/Older Proton may not start/)).toBeNull();
+    fireEvent.click(screen.getByRole('radio', { name: 'Proton 9' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { runner: 'proton-9' }, { allowDowngrade: true }));
+  });
+
+  it('a downgrade error from setUser opens the same confirmation', async () => {
+    setUser.mockResolvedValueOnce({ ok: false, code: 'downgrade', message: 'x', errors: [{ field: 'runner', message: 'downgrade' }] });
+    await mount();
+    fireEvent.click(screen.getByRole('radio', { name: 'GE-Proton 10' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
+    await waitFor(() => expect(setUser).toHaveBeenLastCalledWith('gog', '123', { runner: 'ge-10' }, { allowDowngrade: true }));
+  });
+
+  it('Reset all my changes calls setUser(null) and confirms a downgrade-back', async () => {
+    setUser.mockResolvedValueOnce({ ok: false, code: 'downgrade', message: 'x' });
+    await mount(view({ userLayer: { runner: 'proton-9', confirmedDowngrade: true } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Reset all my changes' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', null, undefined));
+    fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
+    await waitFor(() => expect(setUser).toHaveBeenLastCalledWith('gog', '123', null, { allowDowngrade: true }));
+  });
+
+  it('shows attribution and resets a single value', async () => {
+    const v = view({
+      userLayer: { toggles: { mangohud: true }, env: { DXVK_HUD: 'fps' } },
+      effective: { runner: null, addArgs: [], removeArgs: [], ignored: [],
+        env: { DXVK_HUD: { value: 'fps', source: { kind: 'recipe', recipeId: 'r', journalKey: 'k', title: 'Stutter fix' } } },
+        toggles: { mangohud: { value: true, supported: true, source: { kind: 'user' } } } },
+      toggles: view().toggles.map(t => t.id === 'mangohud' ? { ...t, on: true, source: 'You' } : t),
+    });
+    await mount(v);
+    expect(screen.getByText('Your change')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+    expect(screen.getByText('From Stutter fix')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset MangoHud overlay' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { env: { DXVK_HUD: 'fps' } }, undefined));
+  });
+
+  it('validates environment variables inline with validateLayer messages and does not save', async () => {
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'LD_PRELOAD' } });
+    fireEvent.change(screen.getByLabelText('Value'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('This variable is managed by Loadkit and cannot be set.');
+    expect(setUser).not.toHaveBeenCalled();
+  });
+
+  it('adds a valid env var and arguments', async () => {
+    await mount();
+    fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
+    fireEvent.change(screen.getByLabelText('Variable name'), { target: { value: 'DXVK_ASYNC' } });
+    fireEvent.change(screen.getByLabelText('Value'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add variable' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { env: { DXVK_ASYNC: '1' } }, undefined));
+    fireEvent.change(screen.getByLabelText('Arguments to add'), { target: { value: '-windowed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add argument' }));
+    await waitFor(() => expect(setUser).toHaveBeenLastCalledWith('gog', '123', { addArgs: ['-windowed'] }, undefined));
+  });
+
+  it('disables everything while not editable', async () => {
+    await mount(view({ editable: false, userLayer: { toggles: { mangohud: true } } }));
+    expect(screen.getByText("Settings can't change while the game is running or installing.")).toBeTruthy();
+    expect((screen.getByRole('button', { name: /MangoHud overlay: / }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Reset all my changes' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('radio', { name: 'GE-Proton 10' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('legacy install: runner picker disabled with the view reason', async () => {
+    const reason = 'This installation predates runner choice; reinstall it to choose a Proton build.';
+    await mount(view({ runners: runners(), runnerPickerDisabled: reason }));
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect((screen.getByRole('radio', { name: 'GE-Proton 10' }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it.each([
+    ['corrupt-reset', 'Your launch settings file was damaged and has been reset.'],
+    ['runner-unavailable', "The chosen Proton build isn't available; using Proton 10."],
+    ['runner-busy', "The Proton build can't change while the game is running."],
+    ['runner-switch-cancelled', 'Switching Proton builds was cancelled.'],
+    ['runner-downgrade-blocked', 'A recipe asked for an older Proton build, so the current one was kept.'],
+    ['profile-unavailable', "Launch settings couldn't be applied last time."],
+  ] as const)('notice %s', async (notice, text) => {
+    await mount(view({ notice }));
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+});

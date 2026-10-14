@@ -24,6 +24,7 @@ import { TipPanel } from './TipPanel';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
+import { LaunchSettings } from './LaunchSettings';
 import { launchFailureHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
@@ -385,6 +386,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           <>
             <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
             {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
+            {(installed.store === 'gog' || installed.store === 'epic') && <LaunchSettings key={ctx.gameKey} store={installed.store} gameId={installed.appId} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
             <Section title="Mods" recipes={mods} ctx={ctx}

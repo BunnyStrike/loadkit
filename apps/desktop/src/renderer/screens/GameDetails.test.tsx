@@ -764,3 +764,20 @@ describe('Epic managed install controls', () => {
     expect(screen.getByRole('button', { name: 'Installing 50%' })).toBeInTheDocument();
   });
 });
+
+describe('GameDetails launch settings', () => {
+  const managedView = { installationId: 'i', effective: { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] }, userLayer: null, runners: [], toggles: [], editable: true };
+  it('shows Launch settings for a managed GOG install, not for a Steam game', async () => {
+    const view = vi.fn(async () => managedView);
+    (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };
+    const { unmount } = render(<GameDetails entry={{ ...game([]), installed: { appId: '123', name: 'G', installDir: '/g', store: 'gog' } as any }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(await screen.findByText('Applies the next time you play.')).toBeTruthy();
+    expect(view).toHaveBeenCalledWith('gog', '123');
+    unmount();
+    view.mockClear();
+    render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    await waitFor(() => expect(screen.getByText('Back')).toBeTruthy());
+    expect(view).not.toHaveBeenCalled();
+    expect(screen.queryByText('Applies the next time you play.')).toBeNull();
+  });
+});
