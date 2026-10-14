@@ -17,6 +17,7 @@ import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { Screen } from '../components/Screen';
 import { useLaunchHint } from '../lib/useLaunchHint';
+import { fixCount } from '../lib/gameHelp';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -54,7 +55,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   onLibraryChange: () => void;
 }) {
   const recipes = entry.applicableRecipes;
-  const count = recipes.length;
+  const count = fixCount(entry);
   const id = compositeId(entry);
   const identity = libraryIdentity(entry);
   const isManual = entry.installed?.store === 'manual';
