@@ -142,3 +142,50 @@ describe('containment is re-verified at write and revert time', () => {
       ok: true, appliedCount: 0, waitingReason: 'Launch the game once so it creates its settings.' });
   });
 });
+
+describe('managed path containment', () => {
+  const authority = () => ({ journalKey: 'k', beforeWrite: async () => {}, assertCurrent: () => {} });
+
+  it('rolls back without writing through a symlink swapped in before the write', async () => {
+    await gameFirstLaunch();
+    const outside = join(root, 'outside');
+    await mkdir(join(outside, 'X'), { recursive: true });
+    await writeFile(join(outside, 'X/renderer.ini'), 'OUTSIDE\n');
+    const base = deps();
+    let swapped = false;
+    const d: ApplyDeps = { ...base, authority: authority(), readFileBytes: (p) => {
+      const bytes = base.readFileBytes(p);
+      if (p === target() && !swapped) {
+        swapped = true;
+        rmSync(join(user, 'AppData/Local'), { recursive: true });
+        fs.symlinkSync(outside, join(user, 'AppData/Local'));
+      }
+      return bytes;
+    } };
+    const result = await applyRecipe(recipe([step()]), facts, d);
+    expect(result).toMatchObject({ ok: false, reason: expect.stringMatching(/outside the game's Wine prefix/) });
+    expect(readFileSync(join(outside, 'X/renderer.ini'), 'utf8')).toBe('OUTSIDE\n');
+  });
+
+  it('applies normally through the managed path', async () => {
+    await gameFirstLaunch();
+    const result = await applyRecipe(recipe([step()]), facts, { ...deps(), authority: authority() });
+    expect(result).toMatchObject({ ok: true, appliedCount: 1 });
+    expect(readFileSync(target(), 'utf8')).toBe('VSync=0\n');
+  });
+});
+
+describe('a dangling symlink as the final component', () => {
+  it('is refused at write time and nothing is created outside', async () => {
+    await gameFirstLaunch();
+    const plan = planRecipe(recipe([step()]), facts, deps());
+    const change = plan.planned[0];
+    if (change.kind !== 'config-edit') throw new Error('x');
+    const outsideFile = join(root, 'outside-new.ini');
+    rmSync(target());
+    fs.symlinkSync(outsideFile, target());
+    const { writeConfigEdit } = await import('./config-edit');
+    expect(() => writeConfigEdit(change, { writeFile: (p, s) => writeFileSync(p, s) })).toThrow(/outside the game's Wine prefix/);
+    expect(existsSync(outsideFile)).toBe(false);
+  });
+});

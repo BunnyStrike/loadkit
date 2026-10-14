@@ -138,8 +138,13 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
           else await deps.profiles!.removeRecipeLayer(deps.installationId!, layerKey);
           authority.assertCurrent();
         }
+        const roots = new Map(writes.flatMap(w => w.root ? [[w.path, w.root] as const] : []));
         for (const backup of attemptBackups.filter(b => attempted.has(b.path))) {
           authority.assertCurrent();
+          // The path that just failed its containment check is in `attempted` too: restoring or
+          // deleting through a swapped symlink would perform the very write the check refused.
+          const root = roots.get(backup.path);
+          if (root) { try { assertContained(backup.path, root); } catch { continue; } }
           if (backup.base64 === null) deps.deleteFile(backup.path);
           else deps.writeFileBytes(backup.path, Buffer.from(backup.base64, 'base64'));
         }

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { StepEntry } from '../../shared/types';
 import { AUTOMATABLE_CONFIG_ROOTS } from '../../shared/recipe-automation';
@@ -43,7 +43,11 @@ export function assertContained(path: string, root: string): void {
   try {
     const parent = canonicalDeepest(dirname(path));
     inside = parent !== null && (parent === root || parent.startsWith(root + sep));
-    if (inside && existsSync(path)) { const real = realpathSync(path); inside = real.startsWith(root + sep); }
+    // lstat, not exists: exists follows symlinks, so a dangling link out of the prefix would read
+    // as "not there" and the write would create the file outside. No prefix file is a symlink.
+    let leaf: ReturnType<typeof lstatSync> | null = null;
+    try { leaf = lstatSync(path); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+    if (inside && leaf) inside = !leaf.isSymbolicLink() && realpathSync(path).startsWith(root + sep);
   } catch { inside = false; }
   if (!inside) throw new Error(ESCAPED_MESSAGE);
 }
