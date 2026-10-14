@@ -6,19 +6,23 @@ import type { InstallJob } from './journal';
 
 const job = { launch: { kind: 'umu', prefixPath: '/pfx' }, identity: { loadkitUserId: 'owner', storeAccountId: 'acct', gameId: 'app' } } as InstallJob;
 const signal = new AbortController().signal;
+const session = { on: true };
 function setup(status: 'ready' | 'error' | 'expired' = 'ready') {
   const credentials = { accessToken: 'a', refreshToken: 'r', userId: 'acct', expiresAt: 1 };
   const inner = () => ({ credentials: { ...credentials }, assertCurrent: vi.fn(), saveCredentials: vi.fn(async () => {}), release: vi.fn() });
   const local = { acquireInstallLease: vi.fn(async () => inner()), readOfflineLease: vi.fn(async () => inner()),
     getLibrary: vi.fn(async () => ({ connection: { userId: 'acct', username: 'Player', status, lastSyncedAt: null }, games: [{ appId: 'app', name: 'App' }] })) };
   const info = vi.fn(async () => ({ game: { cloud_saves_supported: true, cloud_save_folder: '{AppData}/Save' } }));
-  return { local, info, leases: createEpicLaunchLeases({ local: local as never, job, backend: async () => ({ info }) as never }) };
+  session.on = true;
+  return { local, info, leases: createEpicLaunchLeases({ local: local as never, job, backend: async () => ({ info }) as never, hasSession: async () => session.on, probeHoldMs: 20 }), session };
 }
 it('is online when the normal lease works, probing and releasing it, then leases with the account display name', async () => {
   const { local, leases } = setup();
   expect(await leases.online(signal)).toBe(true);
-  expect((await local.acquireInstallLease.mock.results[0].value).release).toHaveBeenCalled();
+  const probe = await local.acquireInstallLease.mock.results[0].value;
+  expect(probe.release).not.toHaveBeenCalled(); // handed to the first lease() instead
   const lease = await leases.lease(signal);
+  expect(local.acquireInstallLease).toHaveBeenCalledTimes(1);
   expect(lease.displayName).toBe('Player'); expect(local.readOfflineLease).not.toHaveBeenCalled();
   lease.release();
 });
@@ -52,7 +56,7 @@ it('returns to online on a later probe and refuses to lease without a known disp
   await expect(leases.lease(signal)).rejects.toMatchObject({ code: 'session' });
 });
 it('reads cloud-save facts once under the lease, and fails the launch (releasing it) when they cannot be read', async () => {
-  const { local, leases, info } = setup();
+  const { leases, info } = setup();
   await leases.online(signal);
   const lease = await leases.lease(signal);
   expect(info).toHaveBeenCalledWith('app', expect.objectContaining({ lease }));
@@ -62,6 +66,21 @@ it('reads cloud-save facts once under the lease, and fails the launch (releasing
   const failing = setup(); failing.info.mockRejectedValue(new Error('boom'));
   await failing.leases.online(signal);
   await expect(failing.leases.lease(signal)).rejects.toThrow('boom');
-  expect((await failing.local.acquireInstallLease.mock.results[1].value).release).toHaveBeenCalled();
-  void local;
+  expect((await failing.local.acquireInstallLease.mock.results[0].value).release).toHaveBeenCalled();
+});
+it('releases an unclaimed probe lease after the hold, and when the next probe replaces it', async () => {
+  const { local, leases } = setup();
+  await leases.online(signal);
+  const first = await local.acquireInstallLease.mock.results[0].value;
+  await leases.online(signal);
+  expect(first.release).toHaveBeenCalledTimes(1);
+  const second = await local.acquireInstallLease.mock.results[1].value;
+  await vi.waitFor(() => expect(second.release).toHaveBeenCalledTimes(1));
+  leases.dispose();
+});
+it('goes offline when there is no Loadkit session at all, but a session error with a live session still fails', async () => {
+  const gone = setup(); gone.local.acquireInstallLease.mockRejectedValue(new GogError('session')); session.on = false;
+  expect(await gone.leases.online(signal)).toBe(false); expect(gone.leases.isOffline()).toBe(true);
+  const live = setup(); live.local.acquireInstallLease.mockRejectedValue(new GogError('session'));
+  await expect(live.leases.online(signal)).rejects.toMatchObject({ code: 'session' });
 });

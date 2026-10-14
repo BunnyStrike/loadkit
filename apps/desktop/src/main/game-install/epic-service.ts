@@ -62,6 +62,8 @@ export interface ManagedEpicInstallService {
   quiesce(): Promise<void>;
   installed(loadkitUserId?: string): InstalledGame[];
   readyJob(appName: string, loadkitUserId?: string): InstallJob | undefined;
+  /** Any managed job for this app and owner except a canceled one (held, recovering, failed, running...). */
+  hasJob(appName: string, loadkitUserId?: string): boolean;
   adoptable(loadkitUserId?: string): Promise<{ appName: string; title: string }[]>;
 }
 
@@ -116,7 +118,7 @@ export function createUnavailableManagedEpicInstallService(): ManagedEpicInstall
   return {
     get: async () => null, start: unavailable, adopt: unavailable, retry: unavailable, cancel: unavailable, update: unavailable,
     repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', quiesce: async () => {},
-    installed: () => [], readyJob: () => undefined, adoptable: async () => [],
+    installed: () => [], readyJob: () => undefined, hasJob: () => false, adoptable: async () => [],
   };
 }
 
@@ -644,6 +646,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       if (!loadkitUserId) return undefined;
       return d.journal.list().find(job => job.identity.loadkitUserId === loadkitUserId && job.identity.gameId === appName
         && job.state === 'ready' && !!job.launch && !recoveryMessage(job) && !loadHolds().has(job.id));
+    },
+    hasJob(appName: string, loadkitUserId?: string) {
+      return !!loadkitUserId && d.journal.list().some(job => job.identity.loadkitUserId === loadkitUserId && job.identity.gameId === appName && job.state !== 'canceled');
     },
     async adoptable(loadkitUserId?: string) {
       if (!loadkitUserId || !route) return [];

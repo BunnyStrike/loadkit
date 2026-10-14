@@ -6,7 +6,7 @@ import { epicAppId } from '../epic/provider';
 
 export const LEGACY_RECIPE_RECOVERY_MESSAGE = 'This game has legacy recipe backups. Recover that history manually before applying or reverting recipes.';
 
-type ManagedAccount = { getEpoch(): number; getLibrary(): Promise<{ connection: { userId: string; status: string } | null; games: { appId: string }[] }> };
+type ManagedAccount = { getEpoch(): number; resolveOwner?(): Promise<string | null>; getLibrary(): Promise<{ connection: { userId: string; status: string } | null; games: { appId: string }[] }> };
 interface ManagedAccessDependencies {
   auth: { getToken(): string | null; getSession(): Promise<{ userId: string } | null> };
   local: ManagedAccount;
@@ -28,9 +28,12 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     const unchanged = () => {
       if (!token || d.auth.getToken() !== token || local.getEpoch() !== epoch) throw new Error('The game account changed. Refresh your library.');
     };
-    const session = await d.auth.getSession(), library = await local.getLibrary();
+    // Offline there is no Loadkit session; the owner is then the one bound to the stored account for this token.
+    const session = options?.offline ? await d.auth.getSession().catch(() => null) : await d.auth.getSession();
+    const owner = session?.userId ?? (options?.offline ? await local.resolveOwner?.() : undefined);
+    const library = await local.getLibrary();
     unchanged();
-    if (!job.selection || job.recovery || job.state !== 'ready' || !job.launch || session?.userId !== job.identity.loadkitUserId
+    if (!job.selection || job.recovery || job.state !== 'ready' || !job.launch || owner !== job.identity.loadkitUserId
       || !(library.connection?.status === 'ready' || (options?.offline === true && job.identity.store === 'epic' && library.connection?.status === 'error')) || library.connection.userId !== job.identity.storeAccountId
       || !library.games.some(game => game.appId === job.identity.gameId)) throw new Error('The game account or ownership could not be confirmed.');
     return unchanged;
@@ -44,6 +47,15 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     if (!job) throw new Error('The managed installation could not be confirmed.');
     return job;
   }
+  /** The managed job behind an `epic:` key, or undefined for a Heroic-only game (which stays unscoped, as before
+   *  managed Epic existed). A malformed key is refused outright. */
+  async function managedEpicJob(gameKey: string) {
+    const app = gameKey.slice(5);
+    if (!epicAppId.safeParse(app).success || !/^[A-Za-z0-9]/.test(app)) throw new Error('The managed installation could not be confirmed.');
+    if (!d.epic) return undefined;
+    const session = await d.auth.getSession();
+    return d.epic.readyJob(app, session?.userId);
+  }
   function scopedKey(gameKey: string, job: InstallJob) {
     if (d.hasUnscopedRecipeHistory?.(gameKey)) throw new Error(LEGACY_RECIPE_RECOVERY_MESSAGE);
     return `${gameKey}:installation:${job.id}`;
@@ -53,7 +65,12 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     async withMutation<T>(gameKey: string, operation: (context?: RecipeMutationContext) => Promise<T>): Promise<T> {
       if (typeof gameKey !== 'string') throw new Error('Invalid game.');
       if (!/^(gog|epic):/.test(gameKey)) return operation();
-      const job = await current(gameKey);
+      let job: InstallJob;
+      if (gameKey.startsWith('epic:')) {
+        const managed = await managedEpicJob(gameKey);
+        if (!managed) return operation();
+        job = managed;
+      } else job = await current(gameKey);
       return d.runner.processes.withMutation(job.id, async () => {
         const guard = await authorize(job);
         const context: RecipeMutationContext = { journalKey: scopedKey(gameKey, job), assertCurrent: guard,
@@ -70,7 +87,8 @@ export function createManagedAccess(d: ManagedAccessDependencies) {
     },
     async journalKey(gameKey: string, install: InstalledGame) {
       if (install.store !== 'gog' && install.store !== 'epic') return gameKey;
-      const job = await current(gameKey);
+      const job = install.store === 'epic' ? await managedEpicJob(gameKey) : await current(gameKey);
+      if (!job) return gameKey; // Heroic-only Epic game
       if (job.identity.installDir !== install.installDir) throw new Error('The managed installation changed.');
       return scopedKey(gameKey, job);
     },

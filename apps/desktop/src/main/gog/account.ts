@@ -23,6 +23,9 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
   /** Offline-launch credentials: the stored record as-is. No network, no token refresh, no busy slot,
    *  no ownership refresh, and saveCredentials always rejects (nothing may be rotated while offline). */
   readOfflineLease(owner: string, accountId: string): Promise<GogInstallCredentialLease>;
+  /** The Loadkit user for the current token: the live session, or (session unavailable) the owner of the stored
+   *  record bound to this exact session hash. Null when neither exists. */
+  resolveOwner(): Promise<string | null>;
 } {
   let epoch = 0;
   let operation: AbortController | null = null;
@@ -128,6 +131,15 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
           release,
         };
       } catch (error) { release(); throw error; }
+    },
+    async resolveOwner() {
+      const token = deps.getToken();
+      if (!token) return null;
+      const session = await deps.getSession().catch(() => null);
+      if (deps.getToken() !== token) return null;
+      if (session) return session.userId;
+      const record = deps.store.read();
+      return record?.sessionHash === hash(token) ? record.owner : null;
     },
     async readOfflineLease(owner, accountId) {
       const token = deps.getToken();

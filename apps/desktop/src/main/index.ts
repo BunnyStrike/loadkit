@@ -28,6 +28,7 @@ import { createEpicProvider } from './epic/provider';
 import { createManagedEpicInstallService, createUnavailableManagedEpicInstallService, type ManagedEpicInstallService } from './game-install/epic-service';
 import { registerManagedEpicInstallIpc } from './game-install/epic-ipc';
 import { launchManagedEpicGame } from './game-install/epic-launch';
+import { launchEpicInstalled } from './game-install/epic-launch-dispatch';
 import { createEpicLaunchLeases } from './game-install/epic-launch-leases';
 import { createLegendaryBackend, LegendaryError, type LegendaryBackend } from './epic/legendary';
 import { legendaryBackendArtifact } from './epic/legendary-artifact';
@@ -1985,7 +1986,7 @@ else {
       let backend: LegendaryBackend;
       try { backend = await epicBackend(); } catch { return { ok: false as const, reason: 'open-failed' as const }; }
       // One credential session per launch: online with a refreshed lease, or offline from the stored account.
-      const leases = createEpicLaunchLeases({ local: epicLocal, job, backend: epicBackend });
+      const leases = createEpicLaunchLeases({ local: epicLocal, job, backend: epicBackend, hasSession: async () => !!(await auth.getSession().catch(() => null)) });
       return launchManagedEpicGame(job, {
         runner, backend,
         lease: (_job, signal) => leases.lease(signal),
@@ -2005,9 +2006,9 @@ else {
         return launchManagedGogGame(job, { runnerService: runner, beforeSpawn: job ? () => managedAccess.authorize(job) : undefined });
       }
       if (installed?.store === 'epic') {
-        const session = await auth.getSession();
-        const job = managedEpic.readyJob(installed.appId, session?.userId);
-        if (job) return launchManagedEpic(job); // otherwise it is Heroic's: fall through to heroic://
+        // Offline there is no session; the owner then comes from the stored Epic account bound to this token.
+        return launchEpicInstalled(installed.appId, { owner: () => epicLocal.resolveOwner(), service: managedEpic,
+          launchManaged: launchManagedEpic, launchHeroic: () => launchGame(installed, shell.openExternal) });
       }
       if (installed?.store === 'battlenet') {
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };

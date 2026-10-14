@@ -20,9 +20,13 @@ type Lease = LegendaryLease & { release(): void };
  * "Could not be reached" is `unavailable`, or `invalid` while the stored library status is `error`
  * (the shared account service records a failed sync as `error` and then reports `invalid`).
  */
-export function createEpicLaunchLeases(d: { local: Local; job: InstallJob; backend(): Promise<Pick<LegendaryBackend, 'info'>> }) {
+export function createEpicLaunchLeases(d: { local: Local; job: InstallJob; backend(): Promise<Pick<LegendaryBackend, 'info'>>;
+  /** No Loadkit session means no network to ask: the launch continues offline from the stored account. */
+  hasSession(): Promise<boolean>; probeHoldMs?: number }) {
   const { job } = d;
   let offline = false, info: LegendaryInfo | null = null;
+  let probe: { lease: Awaited<ReturnType<Local['acquireInstallLease']>>; timer: ReturnType<typeof setTimeout> } | null = null;
+  const dropProbe = () => { if (probe) { clearTimeout(probe.timer); try { probe.lease.release(); } catch { /* already gone */ } probe = null; } };
   const owner = job.identity.loadkitUserId, account = job.identity.storeAccountId, game = job.identity.gameId;
   async function unreachable(error: unknown) {
     if (!(error instanceof GogError)) return false;
@@ -43,16 +47,28 @@ export function createEpicLaunchLeases(d: { local: Local; job: InstallJob; backe
   };
   return {
     isOffline: () => offline,
+    /** Release an unclaimed probe lease. */
+    dispose: dropProbe,
     async online(signal: AbortSignal): Promise<boolean> {
-      try { (await d.local.acquireInstallLease(owner, account, game, signal)).release(); offline = false; return true; }
+      dropProbe();
+      try {
+        // Kept for the first lease() call: no second acquisition and no window where another request takes the lease.
+        // If nobody claims it (e.g. nothing to upload after exit) it is released after a short hold.
+        const lease = await d.local.acquireInstallLease(owner, account, game, signal);
+        const timer = setTimeout(dropProbe, d.probeHoldMs ?? 30_000); timer.unref?.();
+        probe = { lease, timer }; offline = false; return true;
+      }
       catch (error) {
-        if (!await unreachable(error)) throw error;
+        if (!await unreachable(error) && !(error instanceof GogError && error.code === 'session' && !await d.hasSession())) throw error;
         offline = true; return false;
       }
     },
     async lease(signal: AbortSignal): Promise<Lease> {
       if (offline) return wrap(await d.local.readOfflineLease(owner, account));
-      const lease = await wrap(await d.local.acquireInstallLease(owner, account, game, signal));
+      let held = probe?.lease;
+      if (probe) { clearTimeout(probe.timer); probe = null; }
+      held ??= await d.local.acquireInstallLease(owner, account, game, signal);
+      const lease = await wrap(held);
       // Cloud-save facts need the lease and the launcher asks for them synchronously while it holds it,
       // so read them once here. Failing to read them fails the launch rather than risking stale saves.
       try { info = await (await d.backend()).info(game, { lease, signal }); }

@@ -170,3 +170,13 @@ it('refuses an offline lease for another owner, account, session or after discon
   s.setToken(null);
   await expect(s.service.readOfflineLease('user1', '7')).rejects.toMatchObject({ code: 'session' });
 });
+it('resolves the owner from the live session, else from the stored record bound to this session, else null', async () => {
+  const s = setup(); await connect(s);
+  expect(await s.service.resolveOwner()).toBe('user1');
+  s.getSession.mockRejectedValue(new Error('offline'));
+  expect(await s.service.resolveOwner()).toBe('user1');
+  s.setToken('different-session');
+  expect(await s.service.resolveOwner()).toBeNull();
+  s.setToken(null);
+  expect(await s.service.resolveOwner()).toBeNull();
+});
