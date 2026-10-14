@@ -18,9 +18,7 @@ import { join } from 'node:path';
 import { desktopFixture, NOW, HOUR, recipeId } from './fixtures/signed-catalog-v3';
 import { readCatalogConfig, configuredCatalog, attachCatalogStatus } from './signed-catalog';
 import { joinLibrary } from './library-join';
-const roots: string[] = [];
-afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); });
-async function fixture(empty = false) { const f = await desktopFixture(empty ? { schemaVersion: 2, games: [] } : undefined); roots.push(f.root); return f; }
+const fixture = (empty = false) => desktopFixture(empty ? { schemaVersion: 2, games: [] } : undefined);
 function track(s: ReturnType<typeof createSignedCatalog>) { services.push(s); return s; }
 function barrier<T>() { let resolve!: (value:T)=>void; const promise=new Promise<T>(r=>{resolve=r;}); return {promise,resolve}; }
 const tick = async () => { for(let i=0;i<10;i++) await Promise.resolve(); };

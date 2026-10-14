@@ -57,7 +57,8 @@ export function cacheFixture() {
 }
 
 
-import { mkdtempSync, realpathSync, chmodSync } from 'node:fs';
+import { mkdtempSync, realpathSync, chmodSync, rmSync } from 'node:fs';
+import { onTestFinished } from 'vitest';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -76,7 +77,10 @@ export function makeCatalog(): CatalogV2 {
  }]}]};
 }
 export async function desktopFixture(catalog = makeCatalog()) {
- const f = cacheFixture(), root = mkdtempSync(join(realpathSync(tmpdir()), 'load114-d-')); chmodSync(root,0o700);
+ const f = cacheFixture(), root = mkdtempSync(join(realpathSync(tmpdir()), 'load114-d-'));
+ // Removed when the calling test finishes (after afterEach disposes services), pass or fail.
+ try { onTestFinished(() => rmSync(root, { recursive: true, force: true })); } catch (error) { rmSync(root, { recursive: true, force: true }); throw error; }
+ chmodSync(root,0o700);
  const SQL = await (sql ??= initSqlJs({locateFile:()=>require.resolve('sql.js/dist/sql-wasm.wasm')}));
  const bytes = buildSqliteV2(SQL,catalog,1), hash=createHash('sha256').update(bytes).digest('hex');
  const approval=f.release({catalogSha256:fixtureDigest(catalog),snapshot:{path:`/v3/catalog/snapshots/${hash}.sqlite`,sha256:hash,size:bytes.length}});
