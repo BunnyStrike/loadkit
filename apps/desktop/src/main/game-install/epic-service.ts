@@ -683,13 +683,17 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     const marked = fresh(jobId); if (marked) emit(marked);
     return 'changed';
   }
-  /** Update checks hold the single Epic lease, so any real operation cancels them first. */
+  /** Update checks hold the single Epic lease, so any real operation stops or waits them out first. */
   const background = new Set<{ stop: AbortController; done: Promise<void>; spawned?: boolean }>();
-  const BACKGROUND_GRACE_MS = 10_000;
-  /** Abort background checks and wait until their lease is released (bounded, in case the lease never answers). */
+  const BACKGROUND_GRACE_MS = 30_000;
+  /**
+   * Stop background checks that have not started Legendary yet, and WAIT for the ones that have: every Legendary
+   * call refreshes the Epic session, and killing it mid-refresh can lose the rotated token (forcing a reconnect).
+   * Bounded, in case a call or the lease never answers.
+   */
   async function quiesce(): Promise<void> {
     const pending = [...background];
-    for (const check of pending) check.stop.abort();
+    for (const check of pending) if (!check.spawned) check.stop.abort();
     if (!pending.length) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     await Promise.race([Promise.allSettled(pending.map(check => check.done)),
@@ -703,15 +707,16 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     if (installPending() || (seen && now() - seen.checkedAt < UPDATE_CHECK_MS)) return Promise.resolve();
     updates.set(job.id, { checkedAt: now(), version: seen?.version });
     const stop = new AbortController();
-    const entry = { stop, done: Promise.resolve() };
+    const entry = { stop, done: Promise.resolve(), spawned: false };
     background.add(entry);
     entry.done = (async () => {
-      const timer = setTimeout(() => stop.abort(), 20_000);
+      // Gives up on a lease that never comes; a started Legendary call runs to the end (it has its own timeout).
+      const timer = setTimeout(() => { if (!entry.spawned) stop.abort(); }, 20_000);
       try {
         const { session, connection } = await context();
         if (session.userId !== job.identity.loadkitUserId || connection.userId !== job.identity.storeAccountId) return;
         const info = await withLease(session.userId, connection.userId, connection.username, job.identity.gameId, stop.signal,
-          (backend, o) => backend.info(job.identity.gameId, o));
+          (backend, o) => { entry.spawned = true; return backend.info(job.identity.gameId, o); });
         const version = info.manifest?.build_version;
         updates.set(job.id, { checkedAt: now(), version: version && version !== job.identity.buildId ? version : undefined });
       } catch { /* best effort: an offline check never blocks the game page */ }

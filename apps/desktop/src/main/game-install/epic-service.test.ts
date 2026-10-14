@@ -761,3 +761,27 @@ it('without a Loadkit session the game page and library still show the managed g
   const stranger = createManagedEpicInstallService({ ...f.dependencies, getSession: async () => null, resolveOwner: async () => 'someone-else' });
   expect(await stranger.get(APP)).toBeNull();
 });
+
+it('quiesce waits for a background check that already started Legendary instead of killing it mid-refresh', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  let finishInfo!: () => void; let started!: () => void;
+  const whenStarted = new Promise<void>(resolve => { started = resolve; });
+  let infoSignal: AbortSignal | undefined;
+  f.backend.info.mockImplementationOnce((async (_app: string, o: { signal: AbortSignal }) => {
+    infoSignal = o.signal; started();
+    await new Promise<void>(resolve => { finishInfo = resolve; });
+    return { game: { app_name: APP, title: 'Alan Wake 2' }, manifest: { disk_size: 1, download_size: 1, launch_exe: 'a.exe', build_version: '1.2.11' } };
+  }) as never);
+  await f.service.get(APP);
+  await whenStarted;
+  let quiet = false;
+  const quiescing = f.service.quiesce().then(() => { quiet = true; });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(quiet).toBe(false);
+  expect(infoSignal?.aborted).toBe(false);
+  finishInfo();
+  await quiescing;
+  expect(quiet).toBe(true);
+  expect((await f.service.get(APP))?.updateAvailable).toBe('1.2.11');
+});
