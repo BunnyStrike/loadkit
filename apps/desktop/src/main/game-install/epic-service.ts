@@ -60,8 +60,11 @@ export interface ManagedEpicInstallService {
   update(jobId: string): Promise<ManagedGameInstall>;
   repair(jobId: string): Promise<ManagedGameInstall>;
   resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud'): Promise<ManagedGameInstall>;
-  /** Refresh the installed-version evidence for a ready job. Call before every launch. */
-  checkContent(jobId: string): Promise<'ok' | 'changed'>;
+  /** Refresh the installed-version evidence for a ready job. Call before every launch. `unknown`: Loadkit's Epic
+   *  component is unavailable (e.g. first run offline), so nothing could be checked and nothing is marked. */
+  checkContent(jobId: string): Promise<'ok' | 'changed' | 'unknown'>;
+  /** The last evidence this process saw for a job, if any. */
+  cachedContent(jobId: string): 'ok' | 'changed' | undefined;
   /** Cancel background Epic checks and wait for their lease to be released. Call before taking the Epic lease to launch. */
   quiesce(): Promise<void>;
   installed(loadkitUserId?: string): InstalledGame[];
@@ -127,7 +130,7 @@ export function createUnavailableManagedEpicInstallService(): ManagedEpicInstall
   };
   return {
     get: async () => null, start: unavailable, adopt: unavailable, retry: unavailable, cancel: unavailable, update: unavailable,
-    repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', quiesce: async () => {},
+    repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', cachedContent: () => 'changed', quiesce: async () => {},
     installed: () => [], readyJob: () => undefined, hasJob: () => false, adoptable: async () => [],
     cloudSaves: { baseline: () => null, synced: unavailable, hold: unavailable, uploadPending: () => false, markUploadPending: unavailable,
       fingerprint: unavailable },
@@ -664,12 +667,15 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
 
   // ---- content and update checks -------------------------------------------------------------
   /** 'changed' means the job must not launch: the installed build differs, or the job is held in any recovery state. */
-  async function checkContent(jobId: string): Promise<'ok' | 'changed'> {
+  async function checkContent(jobId: string): Promise<'ok' | 'changed' | 'unknown'> {
     const job = fresh(jobId);
     if (!job || job.state !== 'ready') return 'ok';
     if (job.recovery) return 'changed';
+    let backend: LegendaryBackend;
+    // An unavailable component says nothing about the game's files: never report them as changed outside Loadkit.
+    try { backend = await d.backend(); } catch { return 'unknown'; }
     let record: Awaited<ReturnType<LegendaryBackend['installedRecord']>>;
-    try { record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId); }
+    try { record = await backend.installedRecord(job.identity.storeAccountId, job.identity.gameId); }
     catch { content.set(jobId, 'changed'); return 'changed'; }
     // An unreadable record blocks launch for now but is not persisted: it may be transient.
     if (!record) { content.set(jobId, 'changed'); return 'changed'; }
@@ -822,6 +828,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
 
   const service: ManagedEpicInstallService = {
     checkContent, quiesce,
+    cachedContent: jobId => content.get(jobId),
     cloudSaves: {
       baseline: job => cloudSyncStore.load().get(job.id)?.baseline ?? null,
       synced: (job, savePath, kind) => recordSynced(job.id, savePath, kind),

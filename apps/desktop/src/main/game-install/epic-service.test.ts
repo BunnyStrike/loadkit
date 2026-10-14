@@ -801,3 +801,18 @@ it('copies Heroic saves from both Epic\'s save folder and the researched fallbac
   expect(await readFile(join(prefix, 'drive_c', 'users', 'steamuser', 'Documents', 'AW2', 'cloud.sav'), 'utf8')).toBe('epic-folder');
   expect(await readFile(join(prefix, 'drive_c', 'users', 'steamuser', 'AppData', 'Local', 'Remedy', 'AlanWake2', 'slot1.sav'), 'utf8')).toBe('deck-save');
 });
+
+it('an unavailable Epic component is unknown, never "changed outside Loadkit"', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  const id = f.journal.list()[0].id;
+  const offline = createManagedEpicInstallService({ ...f.dependencies, backend: async () => { throw new LegendaryError('backend'); } });
+  expect(await offline.checkContent(id)).toBe('unknown');
+  expect(offline.cachedContent(id)).toBeUndefined();
+  const page = await offline.get(APP);
+  expect(page).toMatchObject({ state: 'ready' });
+  expect(page?.message ?? '').not.toMatch(/changed outside Loadkit/);
+  expect(offline.readyJob(APP, 'owner')).toBeDefined();
+  expect(f.journal.list()[0].recovery).toBeUndefined();
+  expect(f.service.cachedContent(id)).toBe('ok');
+});

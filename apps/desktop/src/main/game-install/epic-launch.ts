@@ -27,7 +27,9 @@ export interface EpicLaunchDependencies {
   online(): Promise<boolean>;
   /** Aborts and awaits background update checks holding the single Epic lease. */
   quiesce(): Promise<void>;
-  checkContent(job: InstallJob): Promise<'ok' | 'changed'>;
+  checkContent(job: InstallJob): Promise<'ok' | 'changed' | 'unknown'>;
+  /** The last content evidence for this job: an `unknown` check launches only when this was 'ok'. */
+  cachedContent?(job: InstallJob): 'ok' | 'changed' | undefined;
   cloud: EpicCloudSaveState;
   signal?: AbortSignal;
   beforeSpawn?: BeforeSpawn;
@@ -52,7 +54,8 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   try {
     // Heroic-updated or changed content must not launch (and background checks must not hold the lease).
     await d.quiesce();
-    if (await d.checkContent(job) !== 'ok') return { ok: false, reason: 'invalid-route' };
+    const content = await d.checkContent(job);
+    if (content === 'changed' || (content === 'unknown' && d.cachedContent?.(job) !== 'ok')) return { ok: false, reason: 'invalid-route' };
     launchedOnline = await d.online();
     const online = launchedOnline;
     if (!online) emit('offline');

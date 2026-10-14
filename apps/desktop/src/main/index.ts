@@ -2001,6 +2001,7 @@ else {
         online: () => leases.online(new AbortController().signal),
         quiesce: managedEpic.quiesce,
         checkContent: current => managedEpic.checkContent(current.id),
+        cachedContent: current => managedEpic.cachedContent(current.id),
         cloud: managedEpic.cloudSaves,
         beforeSpawn: () => managedAccess.authorize(job, { offline: leases.isOffline() }),
         diagnostic: ({ event, code }) => console.info('[loadkit] epic', event, code),

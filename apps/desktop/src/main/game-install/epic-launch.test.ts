@@ -75,6 +75,13 @@ describe('launchManagedEpicGame', () => {
     expect(t.runner.launch).not.toHaveBeenCalled(); expect(t.release).toHaveBeenCalledTimes(1);
     expect(t.diagnostics).toEqual([{ event: 'launch', code: 'cloud-sync-failed' }]);
   });
+  it('an unknown content check launches only when the last known result was ok', async () => {
+    const t = deps(); t.checkContent.mockResolvedValue('unknown' as never);
+    await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
+    const u = deps(); u.checkContent.mockResolvedValue('unknown' as never);
+    const result = launchManagedEpicGame(job, { ...u.d, cachedContent: () => 'ok' } as never); u.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+  });
   it('releases the lease when the spawn fails', async () => {
     const t = deps(); t.runner.launch.mockRejectedValue(new Error('no'));
     await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'open-failed' });
