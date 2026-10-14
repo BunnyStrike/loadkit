@@ -194,6 +194,17 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     adoptions().set(id, { heroicVersion: '', savesMigrated: false, ...current, ...patch });
     await adoptionStore.save();
   }
+  /** Why the last attempt failed, when only Repair can fix it: Retry would re-run the same failing path. */
+  type RepairOnly = 'verify' | 'content-changed';
+  const failureStore = persisted<RepairOnly>('failures.json', v => v === 'verify' || v === 'content-changed' ? v : null);
+  async function setFailure(id: string, value: RepairOnly | null) {
+    const map = failureStore.load();
+    if ((map.get(id) ?? null) === value) return;
+    if (value) map.set(id, value); else map.delete(id);
+    await failureStore.save();
+  }
+  const repairOnly = (error: unknown): RepairOnly | null => error instanceof ContentChangedError ? 'content-changed'
+    : error instanceof LegendaryError && error.code === 'verify' ? 'verify' : null;
   const noteOf = (id: string) => [savesNotes.get(id) ?? adoptions().get(id)?.note, cloudNotes.get(id)].filter(Boolean).join(' ') || undefined;
   async function setSavesNote(id: string, note: string) { savesNotes.set(id, note); if (adoptions().has(id)) await setAdoption(id, { note }); }
   const isAdopted = (job: InstallJob) => job.identity.store === 'epic' && job.identity.origin === 'adopted';
@@ -397,8 +408,11 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
           const record = await backend.installedRecord(current.identity.storeAccountId, app);
           if (!record || record.install_path !== current.identity.installDir)
             throw new EpicInstallError('Epic could not recognise the game files in this folder.');
-          // Import records the newest build; bring older Heroic files up to it in place.
-          if (outdated) await backend.repair(app, o);
+          // A first import records the newest build, so plain repair brings older Heroic files up to it in place.
+          // Import is a no-op once a record exists (a retried or replanned adoption): plain repair would then restore
+          // that older recorded build, so move the record and the files to the latest build instead.
+          if (record.version !== current.identity.buildId) await backend.repairAndUpdate(app, o);
+          else if (outdated) await backend.repair(app, o);
         } };
         // Every write path into an adopted folder proves Heroic is idle immediately before writing.
         const idle = (current: InstallJob) => { if (isAdopted(current)) assertHeroicIdle(current); };
@@ -440,9 +454,12 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       emit(job);
       try {
         const finished = await executor.start(job.id, job.identity.loadkitUserId);
+        await setFailure(job.id, null).catch(() => { /* a stale entry only routes the next Retry through Repair */ });
         messages.delete(job.id); updates.delete(job.id); content.set(job.id, 'ok'); emit(finished); return view(finished);
       } catch (error) {
         if (error instanceof InstallPlanChangedError) planChanged.add(job.id);
+        const kind = repairOnly(error);
+        if (kind) await setFailure(job.id, kind).catch(() => { /* Repair stays offered on the page either way */ });
         messages.set(job.id, error instanceof Error ? error.message : 'The installation could not finish.');
         emit(fresh(job.id) ?? job);
         throw error;
@@ -634,6 +651,37 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     return entry.done;
   }
 
+  /** Repair a ready, content-changed, failed or interrupted job. Callers have quiesced and resolved the owner. */
+  async function repairNow(jobId: string, userId: string): Promise<ManagedGameInstall> {
+    let job = owned(jobId, userId);
+    if (job.recovery && job.recovery.code !== 'content-changed') throw new EpicInstallError(job.recovery.message);
+    if (installRunning()) throw new EpicInstallError('Another game installation is already running.');
+    if (isAdopted(job)) assertHeroicIdle(job);
+    if (job.state === 'ready' || job.recovery) {
+      // Keep the exact selection, drop the hold, and adopt whatever build the files now are.
+      if (job.recovery) job = await d.journal.adoptSelection(job.id, job.attempt, job.selection!, { finalized: job.selectionFinalized });
+      selectedRoute(job);
+      const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
+      const buildId = record?.version || job.identity.buildId;
+      await rewriteInstallMarker(job, { ...job.identity, buildId } as InstallIdentity);
+      job = await d.journal.beginUpdate(job.id, job.attempt, buildId);
+      // Legendary repair restores the build Loadkit has recorded; we only refresh what we remember of Heroic's version.
+      const heroicNow = isAdopted(job) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
+      if (heroicNow) await setAdoption(job.id, { heroicVersion: heroicNow });
+    } else {
+      selectedRoute(job);
+      // A stopped update leaves the planned build ahead of the installed one; repair restores the installed build.
+      const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
+      if (record && record.install_path === job.identity.installDir && record.version !== job.identity.buildId) {
+        const identity = { ...job.identity, buildId: record.version } as InstallIdentity;
+        await rewriteMarkerIfPresent(job, identity);
+        job = await d.journal.replan(job.id, job.attempt, identity);
+      }
+    }
+    content.delete(job.id);
+    return run(job, 'repair');
+  }
+
   const service: ManagedEpicInstallService = {
     checkContent, quiesce,
     installed(loadkitUserId?: string): InstalledGame[] {
@@ -709,7 +757,10 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     async retry(jobId: string) {
       await mutating();
       const { session } = await context();
-      owned(jobId, session.userId);
+      const current = owned(jobId, session.userId);
+      // Damaged or mismatched files fail the same way on every plain retry: only Repair fixes them.
+      if (!current.recovery && (current.state === 'failed' || current.state === 'interrupted') && failureStore.load().has(jobId))
+        return repairNow(jobId, session.userId);
       const planned = await serializePlanning(async () => replanIfStale(owned(jobId, session.userId)));
       return begin(planned);
     },
@@ -750,33 +801,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     async repair(jobId: string) {
       await mutating();
       const { session } = await context();
-      let job = owned(jobId, session.userId);
-      if (job.recovery && job.recovery.code !== 'content-changed') throw new EpicInstallError(job.recovery.message);
-      if (installRunning()) throw new EpicInstallError('Another game installation is already running.');
-      if (isAdopted(job)) assertHeroicIdle(job);
-      if (job.state === 'ready' || job.recovery) {
-        // Keep the exact selection, drop the hold, and adopt whatever build the files now are.
-        if (job.recovery) job = await d.journal.adoptSelection(job.id, job.attempt, job.selection!, { finalized: job.selectionFinalized });
-        selectedRoute(job);
-        const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
-        const buildId = record?.version || job.identity.buildId;
-        await rewriteInstallMarker(job, { ...job.identity, buildId } as InstallIdentity);
-        job = await d.journal.beginUpdate(job.id, job.attempt, buildId);
-        // Legendary repair restores the build Loadkit has recorded; we only refresh what we remember of Heroic's version.
-        const heroicNow = isAdopted(job) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
-        if (heroicNow) await setAdoption(job.id, { heroicVersion: heroicNow });
-      } else {
-        selectedRoute(job);
-        // A stopped update leaves the planned build ahead of the installed one; repair restores the installed build.
-        const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
-        if (record && record.install_path === job.identity.installDir && record.version !== job.identity.buildId) {
-          const identity = { ...job.identity, buildId: record.version } as InstallIdentity;
-          await rewriteMarkerIfPresent(job, identity);
-          job = await d.journal.replan(job.id, job.attempt, identity);
-        }
-      }
-      content.delete(job.id);
-      return run(job, 'repair');
+      return repairNow(jobId, session.userId);
     },
     async resolveCloud(jobId: string, choice: 'keep-local' | 'use-cloud') {
       await mutating();

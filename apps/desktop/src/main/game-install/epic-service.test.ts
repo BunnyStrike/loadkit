@@ -44,11 +44,16 @@ async function fixture(options: { platform?: NodeJS.Platform } = {}) {
       o.progress?.({ writtenBytes: 5, totalBytes: 10 });
     }),
     update: vi.fn(async () => { record = { ...record!, version: buildVersion }; }),
+    // Like real Legendary: import is a no-op ("already installed") while a record exists, and records the latest build otherwise.
     importGame: vi.fn(async (_app: string, installDir: string) => {
+      if (record) return;
       record = { install_path: installDir, executable: 'AlanWake2.exe', version: buildVersion, platform: 'Windows' };
     }),
     verify: vi.fn(async () => {}),
+    // Plain repair restores the RECORDED build; --repair-and-update moves the record to the latest build.
     repair: vi.fn(async () => {}),
+    repairAndUpdate: vi.fn(async () => { record = { ...record!, version: buildVersion }; }),
+    uninstallKeepFiles: vi.fn(async () => { record = null; }),
     launchParams: vi.fn(),
     syncSaves: vi.fn(async (_app: string, _path: string, mode: string) => (mode === 'report' ? cloudStatus : 'same')),
     installedRecord: vi.fn(async () => record),
@@ -558,6 +563,67 @@ it('an interrupted outdated adoption that meets a newer build re-adopts and repa
   expect(done.state).toBe('ready');
   expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
   expect(f.backend.importGame).toHaveBeenCalledTimes(2);
-  expect(f.backend.repair).toHaveBeenCalledTimes(2);
+  // The second import was a no-op on the 1.2.11 record: plain repair would restore 1.2.11 and loop on verify.
+  expect(f.backend.repair).toHaveBeenCalledTimes(1);
+  expect(f.backend.repairAndUpdate).toHaveBeenCalledTimes(1);
+  expect(await f.backend.installedRecord()).toMatchObject({ version: '1.2.12' });
   expect(f.backend.update).not.toHaveBeenCalled();
+});
+
+it('retrying a replanned adoption whose first import already recorded an older build reaches ready', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  // First attempt imports (records 1.2.10) and then fails before verification finishes.
+  f.backend.verify.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.adopt(APP)).rejects.toThrow();
+  expect(await f.backend.installedRecord()).toMatchObject({ version: '1.2.10' });
+  f.setBuild('1.2.11');
+  const done = await f.service.retry(f.journal.list()[0].id);
+  expect(done.state).toBe('ready');
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.11');
+  expect(f.backend.repairAndUpdate).toHaveBeenCalledOnce();
+  expect(f.backend.repair).not.toHaveBeenCalled();
+});
+
+it('a verify failure offers Repair, which repairs the files and ends ready', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  f.backend.verify.mockRejectedValueOnce(new LegendaryError('verify'));
+  await expect(f.service.adopt(APP)).rejects.toThrow(/Use Repair/);
+  const id = f.journal.list()[0].id;
+  expect(f.journal.list()[0].state).toBe('failed');
+  const done = await f.service.repair(id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repair).toHaveBeenCalledOnce();
+  expect(f.service.readyJob(APP, 'owner')?.id).toBe(id);
+});
+
+it('Retry after a verify failure repairs instead of re-running the same failing path', async () => {
+  const f = await fixture();
+  await f.installHeroic();
+  f.backend.verify.mockRejectedValueOnce(new LegendaryError('verify'));
+  await expect(f.service.adopt(APP)).rejects.toThrow(/Use Repair/);
+  const id = f.journal.list()[0].id;
+  // A restarted service still knows the last failure was a verify mismatch.
+  const again = createManagedEpicInstallService(f.dependencies);
+  const done = await again.retry(id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repair).toHaveBeenCalledOnce();
+  expect(f.backend.importGame).toHaveBeenCalledTimes(1);
+  // Success clears the remembered failure: a later ordinary failure retries normally.
+  expect(JSON.parse(await readFile(join(f.dir, 'state', 'failures.json'), 'utf8'))).toEqual({});
+});
+
+it('Retry after a content-changed failure also repairs', async () => {
+  const f = await fixture();
+  await f.service.start(APP);
+  const id = f.journal.list()[0].id;
+  f.setBuild('1.2.11');
+  // The update reaches a different build than planned: verification refuses it.
+  f.backend.update.mockImplementationOnce(async () => { f.setRecord({ ...(await f.backend.installedRecord())!, version: '1.2.12' }); });
+  await expect(f.service.update(id)).rejects.toThrow(/changed outside Loadkit/);
+  const done = await f.service.retry(id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repair).toHaveBeenCalledOnce();
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
 });
