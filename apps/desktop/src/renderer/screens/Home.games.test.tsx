@@ -215,6 +215,8 @@ describe('Home, games first', () => {
     expect(await screen.findByRole('heading', { name: 'Loadkit can help with' })).toBeInTheDocument();
     expect(screen.getByText('2 FIXES')).toBeInTheDocument();
     const shelf = screen.getByRole('heading', { name: 'Loadkit can help with' }).closest('section')!;
+    // Every tile on the shelf owns a mounted node: no node-less registration to steal D-pad focus.
+    expect(nodelessFocusableKeys()).toEqual([]);
     fireEvent.click(within(shelf).getByRole('button', { name: /Celeste/ }));
     expect(onOpenGame).toHaveBeenCalledWith(expect.objectContaining({ applicableRecipes: expect.any(Array) }));
   });

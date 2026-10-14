@@ -39,6 +39,7 @@ import { MinecraftRoute } from './screens/Minecraft';
 import { Guides } from './screens/Guides';
 import { useFlag } from './lib/flags';
 import { ButtonHintBar } from './components/ButtonHintBar';
+import { hintsFor } from './lib/hintBar';
 import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
@@ -606,14 +607,7 @@ export function App() {
                 onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />
             )}
           </main>
-          <ButtonHintBar family={family}
-            hints={{
-              confirm: 'Select', back: 'Back',
-              // X opens a context menu only on Games' tiles; Home's tiles have no X handler.
-              altAction: route.name === 'games' ? 'Game options' : undefined,
-              north: canSearch(route.name) ? 'Search' : undefined,
-              start: 'Settings',
-            }} />
+          <ButtonHintBar family={family} hints={hintsFor(route.name)} />
           {/* Press Play's confirm sheet and result reveal, over whatever route is showing. */}
           <PressPlayLayer />
         </>
