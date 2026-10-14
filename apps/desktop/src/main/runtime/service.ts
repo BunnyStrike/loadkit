@@ -172,9 +172,11 @@ export function createRunnerService(d: RunnerServiceDependencies) {
     } catch { return { status: 'recovery', message: 'The existing game or legacy runner could not be verified. Restore its original files and configuration before retrying.' }; }
   }
   return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, planLaunch, inspectInstallation, verifyLegacy,
-    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn) => {
+    processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = []) => {
       if (job.state !== 'ready') return Promise.reject(new Error('The installation is not ready.'));
-      return processes.launch(job.id, () => planLaunch(job), signal, beforeSpawn);
+      // Transient args (e.g. a one-time Epic exchange code) live only in this closure: never stored or logged.
+      const transient = [...extraArgs];
+      return processes.launch(job.id, async () => { const plan = await planLaunch(job); return { ...plan, args: [...plan.args, ...transient] }; }, signal, beforeSpawn);
     } };
 }
 export type RunnerService = ReturnType<typeof createRunnerService>;

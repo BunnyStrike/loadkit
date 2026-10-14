@@ -24,6 +24,7 @@ export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: Lifeti
         release: () => releasePromise ??= (async () => { try { await durable?.release(); } finally { active.delete(id); } })() };
     } catch (error) { active.delete(id); throw error; }
   };
+  // Never include argv in diagnostics: Epic launches carry one-time auth codes.
   const emit = (event: RuntimeDiagnostic) => { try { d.diagnostic?.(event); } catch { /* diagnostics cannot own lifetime */ } };
   return {
     async withMutation<T>(id: string, operation: () => Promise<T>): Promise<T> {
