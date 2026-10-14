@@ -87,6 +87,8 @@ export interface ManagedEpicInstallDependencies {
   backend(): Promise<LegendaryBackend>;
   heroic: Parameters<typeof findHeroicInstall>[0];
   processes: Parameters<typeof heroicIsRunning>[0];
+  /** Paths only Loadkit's own processes carry (its pinned Legendary): never mistaken for Heroic. */
+  ownProcessPaths?: string[];
   /** Absolute; holds cloud-holds.json. */
   stateRoot: string;
   now?(): number;
@@ -239,9 +241,15 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
   const isAdopted = (job: InstallJob) => job.identity.store === 'epic' && job.identity.origin === 'adopted';
   const activeStates = new Set(['preflight', 'adopting', 'downloading', 'verifying', 'configuring']);
   const installRunning = () => runs.size > 0 || d.journal.list().some(job => activeStates.has(job.state));
+  const HEROIC_BUSY = 'Close the game in Heroic before Loadkit takes it over.';
+  const heroicBusy = (install: Pick<HeroicInstall, 'installPath' | 'appName'>, extra: string[] = []) =>
+    heroicIsRunning(d.processes, install, { exclude: [...extra, ...(d.ownProcessPaths ?? [])] });
   function assertHeroicIdle(job: InstallJob) {
-    if (heroicIsRunning(d.processes, { installPath: job.identity.installDir } as HeroicInstall))
-      throw new EpicInstallError('Close the game in Heroic before Loadkit takes it over.');
+    // Loadkit's own running game touches the same folder, but it is not Heroic's to close.
+    if (d.runner.processes.isLaunched?.(job.id)) throw new EpicInstallError('Quit the game before updating or repairing it.');
+    let prefix: string[] = [];
+    try { prefix = [d.runner.paths(job).prefixPath]; } catch { /* no runner paths: nothing of Loadkit's to exclude */ }
+    if (heroicBusy({ installPath: job.identity.installDir, appName: job.identity.gameId }, prefix)) throw new EpicInstallError(HEROIC_BUSY);
   }
   const BUSY = 'Epic is busy with another operation. Try again in a moment.';
   const isBusy = (error: unknown) => error instanceof GogError && error.code === 'busy';
@@ -588,7 +596,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     if (!owned) throw new EpicInstallError('Refresh your Epic library before installing this game.');
     const heroic = findHeroicInstall(d.heroic, app);
     if (!heroic) throw new EpicInstallError('This game is not installed in Heroic.');
-    if (heroicIsRunning(d.processes, heroic)) throw new EpicInstallError('Close the game in Heroic before Loadkit takes it over.');
+    if (heroicBusy(heroic)) throw new EpicInstallError(HEROIC_BUSY);
     if (!isAbsolute(heroic.installPath) || resolve(heroic.installPath) !== heroic.installPath)
       throw new EpicInstallError('The Heroic game folder could not be used.');
     const inspected = await d.inspectStorage(dirname(heroic.installPath));
@@ -844,7 +852,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       for (const appName of names) {
         if (taken.has(appName) || !ownedNow.has(appName)) continue;
         const found = findHeroicInstall(d.heroic, appName);
-        if (found && !heroicIsRunning(d.processes, found)) result.push({ appName, title: found.title });
+        if (found && !heroicBusy(found)) result.push({ appName, title: found.title });
       }
       return result;
     },

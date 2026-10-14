@@ -50,15 +50,28 @@ export function findHeroicInstall(deps: EpicScanDeps & { isDirectory(p: string):
   return null;
 }
 
-/** True when any process command line references the install folder (path-prefix boundary). */
-export function heroicIsRunning(deps: { listProcesses(): { pid: number; cmdline: string }[] }, install: HeroicInstall): boolean {
+const LEGENDARY = /^legendary(?:\.(?:exe|py|pyz|AppImage))?$/i;
+const basenameOf = (token: string) => token.replace(/^["']|["']$/g, '').split('/').pop() ?? '';
+
+/**
+ * True when a process may be writing this game's files: anything whose command line references the install
+ * folder (path-prefix boundary), or a Legendary process naming the app as its own argument (Heroic's update,
+ * repair and verify name the app, not the folder). Command lines containing any `exclude` path (Loadkit's own
+ * Wine prefix for this game, Loadkit's own Legendary) are Loadkit's and are skipped.
+ */
+export function heroicIsRunning(deps: { listProcesses(): { pid: number; cmdline: string }[] },
+  install: Pick<HeroicInstall, 'installPath'> & { appName?: string }, options: { exclude?: string[] } = {}): boolean {
   const base = install.installPath.replace(/\/+$/, '');
   if (!base) return false;
+  const exclude = (options.exclude ?? []).map(path => path.replace(/\/+$/, '')).filter(Boolean);
   return deps.listProcesses().some(({ cmdline }) => {
+    if (exclude.some(path => cmdline.includes(path))) return false;
     for (let at = cmdline.indexOf(base); at !== -1; at = cmdline.indexOf(base, at + 1)) {
       const next = cmdline[at + base.length];
       if (next === undefined || next === '/' || next === '\0' || /\s/.test(next)) return true;
     }
-    return false;
+    if (!install.appName) return false;
+    const tokens = cmdline.split(/\s+/);
+    return tokens.includes(install.appName) && tokens.some(token => LEGENDARY.test(basenameOf(token)));
   });
 }

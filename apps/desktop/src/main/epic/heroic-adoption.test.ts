@@ -54,6 +54,25 @@ describe('heroicIsRunning', () => {
     expect(heroicIsRunning({ listProcesses: () => [{ pid: 1, cmdline: 'wine /home/deck/Games/Heroic/AlanWake2/AlanWake2.exe' }] }, install)).toBe(true);
     expect(heroicIsRunning({ listProcesses: () => [{ pid: 1, cmdline: 'bash' }] }, install)).toBe(false);
   });
+  it('detects Heroic\'s own Legendary update, repair or verify, which name the app rather than the folder', () => {
+    const named = { installPath: '/home/deck/Games/Heroic/AlanWake2', appName: app };
+    for (const cmdline of [
+      `/opt/Heroic/resources/app.asar.unpacked/build/bin/x64/linux/legendary update ${app} --base-path /x`,
+      `/app/bin/heroic/resources/app.asar.unpacked/build/bin/x64/linux/legendary repair ${app} -y`,
+      `python3 -m legendary verify ${app}`,
+    ]) expect(heroicIsRunning({ listProcesses: () => [{ pid: 2, cmdline }] }, named)).toBe(true);
+    // The app name alone, or Legendary working on another game, is not this game.
+    expect(heroicIsRunning({ listProcesses: () => [{ pid: 2, cmdline: `/opt/Heroic/legendary update other${app.slice(5)}` }] }, named)).toBe(false);
+    expect(heroicIsRunning({ listProcesses: () => [{ pid: 2, cmdline: `grep ${app}` }] }, named)).toBe(false);
+  });
+  it('skips processes that belong to Loadkit (its own prefix or Legendary)', () => {
+    const named = { installPath: '/home/deck/Games/Heroic/AlanWake2', appName: app };
+    const exclude = ['/home/deck/Games/Heroic/AlanWake2.loadkit-prefix', '/home/deck/.config/Loadkit/loadkit/backends'];
+    expect(heroicIsRunning({ listProcesses: () => [{ pid: 3,
+      cmdline: 'umu-run /home/deck/Games/Heroic/AlanWake2/AlanWake2.exe WINEPREFIX=/home/deck/Games/Heroic/AlanWake2.loadkit-prefix' }] }, named, { exclude })).toBe(false);
+    expect(heroicIsRunning({ listProcesses: () => [{ pid: 4, cmdline: `/usr/bin/python3 -I /home/deck/.config/Loadkit/loadkit/backends/legendary/legendary install ${app}` }] }, named, { exclude })).toBe(false);
+    expect(heroicIsRunning({ listProcesses: () => [{ pid: 5, cmdline: 'wine /home/deck/Games/Heroic/AlanWake2/AlanWake2.exe' }] }, named, { exclude })).toBe(true);
+  });
   it('does not match a sibling folder sharing the prefix', () => {
     expect(heroicIsRunning({ listProcesses: () => [{ pid: 1, cmdline: 'wine /home/deck/Games/Heroic/AlanWake2Old/a.exe' }] }, install)).toBe(false);
   });

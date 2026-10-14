@@ -1285,6 +1285,7 @@ else {
         getSession: auth.getSession, getStorage: gameStorage.get,
         inspectStorage: (path, expected) => inspectGameFolder(path, expected),
         backend: epicBackend, heroic: epicHeroicDeps, processes: { listProcesses: listProcfsProcesses },
+        ownProcessPaths: [join(app.getPath('userData'), 'loadkit', 'backends')],
         stateRoot: installStateRoot,
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())

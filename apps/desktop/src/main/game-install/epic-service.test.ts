@@ -719,3 +719,34 @@ it('remembers an owed upload, says so, and retries it from the game page when id
   expect(restarted.cloudSaves.uploadPending(job)).toBe(false);
   expect((await restarted.get(APP))?.message ?? '').not.toMatch(/not reached Epic cloud yet/);
 });
+
+it('refuses Update and Repair while Heroic\'s own Legendary works on the game, naming only the app', async () => {
+  const f = await fixture();
+  const { ready } = await adoptedReady(f);
+  f.setBuild('1.2.11');
+  f.processes.listProcesses.mockReturnValue([{ pid: 7, cmdline: `/opt/Heroic/resources/app.asar.unpacked/build/bin/x64/linux/legendary update ${APP} -y` }]);
+  await expect(f.service.update(ready.id)).rejects.toThrow(/Close the game in Heroic/);
+  await expect(f.service.repair(ready.id)).rejects.toThrow(/Close the game in Heroic/);
+  expect(f.journal.list()[0].state).toBe('ready');
+});
+
+it('tells the player to quit Loadkit\'s own running game instead of blaming Heroic', async () => {
+  const f = await fixture();
+  const { ready, heroic } = await adoptedReady(f);
+  f.setBuild('1.2.11');
+  vi.spyOn(f.runner.processes, 'isLaunched').mockReturnValue(true);
+  f.processes.listProcesses.mockReturnValue([{ pid: 8, cmdline: `umu-run ${heroic.installDir}/AlanWake2.exe` }]);
+  await expect(f.service.update(ready.id)).rejects.toThrow('Quit the game before updating or repairing it.');
+  await expect(f.service.repair(ready.id)).rejects.toThrow('Quit the game before updating or repairing it.');
+});
+
+it('ignores Loadkit\'s own Legendary and Wine prefix when checking for Heroic', async () => {
+  const f = await fixture();
+  const { ready, heroic } = await adoptedReady(f);
+  const own = createManagedEpicInstallService({ ...f.dependencies, ownProcessPaths: ['/loadkit/backends'] });
+  f.processes.listProcesses.mockReturnValue([
+    { pid: 9, cmdline: `/usr/bin/python3 -I /loadkit/backends/legendary/legendary info ${APP} --json` },
+    { pid: 10, cmdline: `wineserver ${heroic.installDir}.loadkit-prefix` },
+  ]);
+  expect((await own.repair(ready.id)).state).toBe('ready');
+});
