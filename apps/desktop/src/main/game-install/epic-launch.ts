@@ -38,6 +38,8 @@ export interface EpicLaunchDependencies {
   profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
   /** Called after a successful spawn. Failures are swallowed. */
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
+  /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
+  refresh?(job: InstallJob): InstallJob | undefined;
   /** Event and code only: never argv, params, paths or error messages. */
   diagnostic?(event: { event: string; code: string }): void;
 }
@@ -56,6 +58,7 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   const app = job.identity.gameId;
   let exited: Promise<void>;
   let launchedOnline = false;
+  let live = job;
   try {
     // Heroic-updated or changed content must not launch (and background checks must not hold the lease).
     await d.quiesce();
@@ -78,7 +81,8 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
       const params = await d.backend.launchParams(app, !online, { lease, signal });
       const extraArgs = [...params.game_parameters, ...params.user_parameters, ...params.egl_parameters];
       const profile = await profileSafely(job, d, () => emit('profile-unavailable'));
-      ({ exited } = profile ? await d.runner.launch(job, signal, d.beforeSpawn, extraArgs, profile) : await d.runner.launch(job, signal, d.beforeSpawn, extraArgs));
+      live = d.refresh?.(job) ?? job;
+      ({ exited } = profile ? await d.runner.launch(live, signal, d.beforeSpawn, extraArgs, profile) : await d.runner.launch(live, signal, d.beforeSpawn, extraArgs));
     } finally {
       // The session file must not sit on disk while the game runs (tmp/ with the ownership token stays).
       try { lease.release(); } catch { emit('lease-release-failed'); }
@@ -88,7 +92,7 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
     if (error instanceof GogError && error.code === 'busy') { emit('busy'); return { ok: false, reason: 'busy' }; }
     return { ok: false, reason: 'open-failed' };
   }
-  await recordRunSafely(job, d, () => emit('record-run-failed'));
+  await recordRunSafely(live, d, () => emit('record-run-failed'));
   void afterExit(job, exited, d, emit, launchedOnline);
   return { ok: true };
 }

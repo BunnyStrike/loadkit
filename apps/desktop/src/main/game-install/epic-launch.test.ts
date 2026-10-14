@@ -74,6 +74,18 @@ describe('launchManagedEpicGame', () => {
     expect(t.runner.launch.mock.calls[0]![4]).toBeUndefined();
     expect(JSON.stringify(t.diagnostics)).not.toContain('SECRET');
   });
+  it('launches and records the journal copy of the job after the profile may have switched the runner', async () => {
+    const t = deps();
+    const stale = { ...(job as object), selection: { releaseId: 'old' } } as never;
+    const fresh = { ...(job as object), selection: { releaseId: 'new' } } as never;
+    const recordRun = vi.fn(async () => {});
+    const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+    const result = launchManagedEpicGame(stale, { ...t.d, profile: async () => profile, refresh: () => fresh, recordRun } as never);
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    expect(t.runner.launch.mock.calls[0]![0]).toBe(fresh);
+    expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
+  });
   it('launches offline without syncing', async () => {
     const t = deps(false);
     const result = launchManagedEpicGame(job, t.d as never);

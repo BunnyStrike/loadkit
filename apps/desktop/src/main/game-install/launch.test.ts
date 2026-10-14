@@ -37,3 +37,21 @@ it('launches without a profile when the lookup fails, and a recordRun failure ne
     profile: async () => { throw new Error('boom'); }, recordRun: async () => { throw new Error('boom'); } })).resolves.toEqual({ ok: true });
   expect(launch).toHaveBeenCalledWith(job, undefined, undefined);
 });
+it('reports only codes when the profile lookup or recordRun fails', async () => {
+  const launch = vi.fn(async () => ({ exited: Promise.resolve() }));
+  const diagnostic = vi.fn();
+  const job = { state: 'ready', launch: { kind: 'native' }, selection: { releaseId: 'r' } } as unknown as InstallJob;
+  await launchManagedGogGame(job, { runnerService: { launch }, diagnostic,
+    profile: async () => { throw new Error('PROFILE-SECRET'); }, recordRun: async () => { throw new Error('RECORD-SECRET'); } });
+  expect(diagnostic.mock.calls).toEqual([[{ event: 'launch', code: 'profile-unavailable' }], [{ event: 'launch', code: 'record-run-failed' }]]);
+});
+it('launches and records the journal copy of the job after the profile may have switched the runner', async () => {
+  const launch = vi.fn(async () => ({ exited: Promise.resolve() }));
+  const recordRun = vi.fn(async () => {});
+  const stale = { id: 'a', state: 'ready', launch: { kind: 'native' }, selection: { releaseId: 'old' } } as unknown as InstallJob;
+  const fresh = { ...stale, selection: { releaseId: 'new' } } as unknown as InstallJob;
+  const profile = { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] };
+  await launchManagedGogGame(stale, { runnerService: { launch }, profile: async () => profile, refresh: () => fresh, recordRun });
+  expect(launch).toHaveBeenCalledWith(fresh, undefined, undefined, undefined, profile);
+  expect(recordRun).toHaveBeenCalledWith(fresh, { runner: 'new', order: 0 });
+});

@@ -103,3 +103,17 @@ it('launch applies the profile, keeps required env, and puts only the hash in th
   expect(JSON.stringify(diagnostics)).not.toMatch(/secret/);
   child.emit('exit', 0); await exited;
 });
+
+it('forwards the diagnostic sink to the process service it creates', async () => {
+  const f = await fixture();
+  const { EventEmitter } = await import('node:events');
+  const diagnostics: unknown[] = [];
+  const service = createRunnerService({ root: f.runtimeRoot, host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43', env: { PATH: '/usr/bin' },
+    spawn: f.spawn, fetch: f.fetch, diagnostic: e => diagnostics.push(e) });
+  const child = Object.assign(new EventEmitter(), { pid: 4244 });
+  f.spawn.mockImplementation(() => { queueMicrotask(() => child.emit('spawn')); return child; });
+  const { exited } = await service.launch(f.job);
+  child.emit('exit', 0); await exited;
+  expect(diagnostics).toContainEqual({ event: 'spawn', code: 'started' });
+  expect(diagnostics).toContainEqual({ event: 'exit', code: 'finished', exitCode: 0 });
+});

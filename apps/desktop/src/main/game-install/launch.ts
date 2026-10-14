@@ -14,6 +14,10 @@ interface Dependencies {
   profile?(job: InstallJob): Promise<EffectiveProfile | undefined>;
   /** Called after a successful spawn. Failures are swallowed. */
   recordRun?(job: InstallJob, run: { runner: string; order: number }): Promise<void>;
+  /** The journal's current copy of the job. Resolving the profile can switch the runner, which changes the job. */
+  refresh?(job: InstallJob): InstallJob | undefined;
+  /** Event and code only: never argv, paths or error messages. */
+  diagnostic?(event: { event: string; code: string }): void;
 }
 
 /** Remembers which runner last ran this install. Never fails or delays a launch. */
@@ -33,12 +37,15 @@ export type ManagedLaunchResult = { ok: true } | { ok: false; reason: 'not-found
 export async function launchManagedGogGame(job: InstallJob | undefined, d: Dependencies): Promise<ManagedLaunchResult> {
   if (!job || job.state !== 'ready' || !job.launch) return { ok: false, reason: 'not-found' };
   if (job.recovery || !d.runnerService) return { ok: false, reason: 'invalid-route' };
+  const emit = (code: string) => { try { d.diagnostic?.({ event: 'launch', code }); } catch { /* diagnostics are best effort */ } };
+  let live = job;
   try {
-    const profile = await profileSafely(job, d);
+    const profile = await profileSafely(job, d, () => emit('profile-unavailable'));
+    live = d.refresh?.(job) ?? job;
     // Without a profile the call is exactly what it was before profiles existed.
-    if (profile) await d.runnerService.launch(job, d.signal, d.beforeSpawn, undefined, profile);
-    else await d.runnerService.launch(job, d.signal, d.beforeSpawn);
+    if (profile) await d.runnerService.launch(live, d.signal, d.beforeSpawn, undefined, profile);
+    else await d.runnerService.launch(live, d.signal, d.beforeSpawn);
   } catch { return { ok: false, reason: 'open-failed' }; }
-  await recordRunSafely(job, d);
+  await recordRunSafely(live, d, () => emit('record-run-failed'));
   return { ok: true };
 }

@@ -13,7 +13,7 @@ import { applyProfileToPlan } from '../launch-profile/apply-to-plan';
 import { profileHash } from '../launch-profile/profile-hash';
 import type { EffectiveProfile } from '../../shared/launch-profile';
 import { REQUIRED_UMU_ENV, ensureManagedUmuRuntime, managedUmuEnvironment, type ManagedUmuRuntime, type RuntimeProgress, type UmuDependencies } from './umu';
-import { createProcessService, type BeforeSpawn, type LaunchPlan, type ProcessService, type RuntimeSpawn } from './process';
+import { createProcessService, type BeforeSpawn, type LaunchPlan, type ProcessService, type RuntimeDiagnostic, type RuntimeSpawn } from './process';
 import { digest, directory, regular, runtimePaths, trustedEntrypoint, verifyContent, type VerifiedContent } from './paths';
 import { observeSteamRuntime } from './observation';
 import { RUNNER_METADATA, type RunnerMetadata } from './runner-metadata';
@@ -45,10 +45,12 @@ export interface RunnerServiceDependencies {
   checkPrerequisites?: () => Promise<void>;
   /** Presentation and ordering data; defaults to the built-in table. */
   metadata?: readonly RunnerMetadata[];
+  /** Receives spawn/exit/failure events: {event, code, exitCode?, profileHash?} only. Ignored when `processService` is given. */
+  diagnostic?: (event: RuntimeDiagnostic) => void;
 }
 export function createRunnerService(d: RunnerServiceDependencies) {
   const registry = d.registry ?? builtInRunnerRegistry;
-  const processes = d.processService ?? createProcessService({ spawn: d.spawn, lifetime: createLifetimeStore(join(d.root, 'use-leases')) });
+  const processes = d.processService ?? createProcessService({ spawn: d.spawn, lifetime: createLifetimeStore(join(d.root, 'use-leases')), diagnostic: d.diagnostic });
   function resolve(job: InstallJob) {
     const selection = installationSelectionSchema.parse(job.selection);
     const release = registry.resolve(selection.releaseId, selection.manifestDigest);
