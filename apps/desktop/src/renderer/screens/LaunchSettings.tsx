@@ -36,7 +36,7 @@ function Btn({ focusKey, label, onPress, disabled, pressed, expanded, ariaLabel,
   const centerOnFocus = useFocusScroll();
   const { ref, focused } = useFocusable({ focusKey, onEnterPress: disabled ? undefined : onPress, onFocus: centerOnFocus });
   return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" disabled={disabled}
+    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" data-focus-key={focusKey} disabled={disabled}
       aria-pressed={pressed} aria-expanded={expanded} aria-label={ariaLabel} onClick={onPress}
       className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] disabled:cursor-not-allowed disabled:opacity-50 ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'} ${className}`}>
       {label}
@@ -52,7 +52,7 @@ function Field({ focusKey, label, value, onChange, disabled }: {
   const { ref, focused } = useFocusable({ focusKey, onEnterPress: () => input.current?.focus(), onFocus: centerOnFocus });
   return (
     <span ref={ref as React.RefObject<HTMLSpanElement>} data-focusable="true" className={`inline-block rounded-sm2 ${focused ? 'is-focused ring-1 ring-info' : ''}`}>
-      <input ref={input} aria-label={label} placeholder={label} value={value} disabled={disabled} autoComplete="off" spellCheck={false}
+      <input ref={input} data-focus-key={focusKey} aria-label={label} placeholder={label} value={value} disabled={disabled} autoComplete="off" spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => { if (e.key === 'Escape' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); input.current?.blur(); setFocus(focusKey); } }}
         className="rounded-sm2 border border-line bg-surface px-2 py-1 text-[0.85em] text-fg disabled:opacity-50" />
@@ -115,7 +115,11 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
   const pendingOpen = pending !== null;
   useEffect(() => { if (pendingOpen) setFocus(FK('confirm')); }, [pendingOpen]);
   useEffect(() => {
-    if (focusAfter) { setFocus(focusAfter); setFocusAfter(null); }
+    if (focusAfter) {
+      setFocus(focusAfter);
+      document.querySelector<HTMLElement>(`[data-focus-key="${focusAfter}"]`)?.focus?.();
+      setFocusAfter(null);
+    }
   }, [focusAfter, view]);
 
   const refetch = useCallback(async () => {
@@ -133,7 +137,7 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     try {
       let result;
       try { result = await window.loadkit.launchProfile.setUser(store, gameId, layer, allowDowngrade ? { allowDowngrade: true } : undefined); }
-      catch { if (alive.current) { setMessage("Launch settings couldn't be saved."); await refetch(); } return false; }
+      catch { if (alive.current) { setMessage("Launch settings couldn't be saved."); await refetch(); if (returnFocus) setFocusAfter(returnFocus); } return false; }
       if (!alive.current) return false;
       if (result.ok) { setView(result.view); setPending(null); if (returnFocus) setFocusAfter(returnFocus); return true; }
       if (result.code === 'downgrade') { setPending({ layer, returnFocus: returnFocus ?? FK('advanced') }); return false; }
@@ -147,6 +151,7 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
       setProblems(p => ({ ...p, ...next }));
       setMessage(banner ?? (Object.keys(next).length ? null : result.message));
       await refetch();
+      if (returnFocus) setFocusAfter(returnFocus);
       return false;
     } finally { busyRef.current = false; if (alive.current) setBusy(false); }
   }, [store, gameId, refetch]);
@@ -163,8 +168,6 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
     return apply(tidied, false, focusKey);
   };
   const currentLabel = view.runners.find(r => r.current)?.label ?? 'the current build';
-  // The view does not mark the default build; the first non-downgrade entry is the newest one offered.
-  const defaultLabel = view.runners.find(r => !r.downgrade)?.label ?? 'the default build';
   const userOwns = (source: LayerSource | { kind: 'default' } | undefined) => source?.kind === 'user';
 
   const checkEnv = (): LayerError[] => {
@@ -228,7 +231,7 @@ export function LaunchSettings({ store, gameId }: { store: LaunchProfileStore; g
         <div role="alertdialog" aria-label={pending.layer === null ? 'Return to the default Proton build' : 'Use an older Proton build'} className="mt-3 rounded-sm2 border border-line-strong p-3">
           <p className="text-[0.85em] text-fg">
             {pending.layer === null
-              ? `Resetting returns this game to ${defaultLabel}, an older Proton build. Your saves stay in place.`
+              ? 'Resetting returns this game to the default Proton build, which is older than the current one. Your saves stay in place.'
               : `This game last ran with ${currentLabel}. Older Proton may not start it; your saves stay in place.`}
           </p>
           <div className="mt-2 flex gap-2">
@@ -331,7 +334,7 @@ function RunnerOption({ id, label, selected, disabled, onPick }: {
   const centerOnFocus = useFocusScroll();
   const { ref, focused } = useFocusable({ focusKey: FK(`runner::${id}`), onEnterPress: disabled ? undefined : onPick, onFocus: centerOnFocus });
   return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" role="radio" aria-checked={selected} data-focusable="true"
+    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" role="radio" aria-checked={selected} data-focusable="true" data-focus-key={FK(`runner::${id}`)}
       disabled={disabled} onClick={onPick}
       className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] disabled:cursor-not-allowed disabled:opacity-50 ${selected ? 'border-info text-fg' : 'border-line text-fg-2'} ${focused ? 'bg-surface-2 is-focused' : ''}`}>
       {label}

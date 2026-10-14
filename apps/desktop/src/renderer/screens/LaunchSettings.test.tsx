@@ -108,10 +108,10 @@ describe('LaunchSettings', () => {
 
   it('Reset all my changes calls setUser(null) and confirms a downgrade-back', async () => {
     setUser.mockResolvedValueOnce({ ok: false, code: 'downgrade', message: 'x' });
-    await mount(view({ userLayer: { runner: 'proton-9', confirmedDowngrade: true } }));
+    await mount(view({ userLayer: { runner: 'ge-10', confirmedDowngrade: true }, runners: runners([{ current: false, downgrade: true }, { current: true, downgrade: false }]) }));
     fireEvent.click(screen.getByRole('button', { name: 'Reset all my changes' }));
     await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', null, undefined));
-    expect(await screen.findByText('Resetting returns this game to Proton 10, an older Proton build. Your saves stay in place.')).toBeTruthy();
+    expect(await screen.findByText('Resetting returns this game to the default Proton build, which is older than the current one. Your saves stay in place.')).toBeTruthy();
     fireEvent.click(await screen.findByRole('button', { name: 'Use it anyway' }));
     await waitFor(() => expect(setUser).toHaveBeenLastCalledWith('gog', '123', null, { allowDowngrade: true }));
   });
@@ -273,6 +273,14 @@ describe('LaunchSettings', () => {
       expect(screen.getByRole('button', { name: 'Advanced (show)' }).getAttribute('aria-expanded')).toBe('false');
       fireEvent.click(screen.getByRole('button', { name: 'Advanced (show)' }));
       expect(screen.getByRole('button', { name: 'Advanced (hide)' }).getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('restores DOM focus to the triggering control after a failed save', async () => {
+      setUser.mockResolvedValueOnce({ ok: false, code: 'busy', message: 'busy' });
+      await mount();
+      fireEvent.click(screen.getByRole('button', { name: 'MangoHud overlay' }));
+      await waitFor(() => expect(nav.setFocus).toHaveBeenCalledWith('launch-settings::toggle::mangohud'));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'MangoHud overlay' })));
     });
   });
 });
