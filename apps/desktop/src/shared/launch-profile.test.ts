@@ -12,13 +12,13 @@ describe('effectiveProfile', () => {
     expect(eff).toEqual({ runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] });
   });
   it('lets the user layer override recipe env and attributes the winner', () => {
-    const eff = effectiveProfile(profile(recipe('r1', { env: { PROTON_FOO: 'a', PROTON_BAR: 'x' } }), user({ env: { PROTON_FOO: 'b' } })), none);
-    expect(eff.env.PROTON_FOO).toEqual({ value: 'b', source: { kind: 'user' } });
-    expect(eff.env.PROTON_BAR.source).toMatchObject({ kind: 'recipe', recipeId: 'r1' });
+    const eff = effectiveProfile(profile(recipe('r1', { env: { DXVK_HUD: 'a', DXVK_ASYNC: 'x' } }), user({ env: { DXVK_HUD: 'b' } })), none);
+    expect(eff.env.DXVK_HUD).toEqual({ value: 'b', source: { kind: 'user' } });
+    expect(eff.env.DXVK_ASYNC.source).toMatchObject({ kind: 'recipe', recipeId: 'r1' });
   });
   it('removes a recipe variable when the user layer sets it to null', () => {
-    const eff = effectiveProfile(profile(recipe('r1', { env: { PROTON_FOO: 'a' } }), user({ env: { PROTON_FOO: null } })), none);
-    expect(eff.env).not.toHaveProperty('PROTON_FOO');
+    const eff = effectiveProfile(profile(recipe('r1', { env: { DXVK_HUD: 'a' } }), user({ env: { DXVK_HUD: null } })), none);
+    expect(eff.env).not.toHaveProperty('DXVK_HUD');
   });
   it('marks fsr4-upgrade unsupported and sets no env when the runner lacks the capability', () => {
     const eff = effectiveProfile(profile(user({ runner: 'old', toggles: { 'fsr4-upgrade': true } })), id => (id === 'new' ? ['fsr4-upgrade'] : []));
