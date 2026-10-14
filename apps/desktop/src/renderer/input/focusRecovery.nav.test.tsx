@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe('focus recovery through the real Norigin focus graph', () => {
   it('a direction press with nothing selected brings the selector back instead of being swallowed', async () => {
-    render(<><Library entries={entries} onOpen={() => {}} /><Harness /></>);
+    render(<><Library browse="apps" entries={entries} onOpen={() => {}} /><Harness /></>);
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     const recoveriesBefore = navTrace.focusState().recoveries;
 
@@ -62,7 +62,7 @@ describe('focus recovery through the real Norigin focus graph', () => {
   });
 
   it('a tagged controller arrow recovers too: every screen root is forceFocus, which is what gives the ROOT_FOCUS_KEY fallback somewhere to land', async () => {
-    render(<Library entries={entries} onOpen={() => {}} />);
+    render(<Library browse="apps" entries={entries} onOpen={() => {}} />);
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     setFocus('no-such-component');
     await waitFor(() => expect(focusedTile()).toBeNull());
@@ -77,7 +77,7 @@ describe('focus recovery through the real Norigin focus graph', () => {
 
   it('a confirm press with nothing selected does NOT activate anything', async () => {
     const onOpen = vi.fn();
-    render(<><Library entries={entries} onOpen={onOpen} /><Harness /></>);
+    render(<><Library browse="apps" entries={entries} onOpen={onOpen} /><Harness /></>);
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     setFocus('no-such-component');
     await waitFor(() => expect(focusedTile()).toBeNull());

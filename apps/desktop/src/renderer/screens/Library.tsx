@@ -6,6 +6,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
   from '../lib/focusKeys';
 import { Home } from './Home';
+import { AppShelves } from '../components/AppShelves';
 import { Screen } from '../components/Screen';
 import type { LaunchOutcome } from '../lib/useLaunchHint';
 
@@ -52,7 +53,7 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source, onOpenGame, onLaunchGame }: {
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source, onOpenGame, onLaunchGame, onOpenApps, browse = 'home' }: {
   entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
   /** Where `entries` came from. `seed` means the live fetch failed and these are the bundled
    *  offline list, which the screen must SAY rather than presenting as the live catalog — a
@@ -61,6 +62,10 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
    *  Undefined = unknown; the notice stays hidden rather than guessing. */
   source?: 'live' | 'seed';
   onOpen: (e: AppEntry) => void; favorites?: string[];
+  /** 'home' browses Home (games first, a small apps preview); 'apps' browses the full app shelves. */
+  browse?: 'home' | 'apps';
+  /** Home's "All apps" button. */
+  onOpenApps?: () => void;
   /** Passed through to Home's Recently played shelf and Continue-playing banner. */
   onOpenGame?: (g: LibraryGame) => void; onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
@@ -132,19 +137,20 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   const failed = !loading && !!error && entries.length === 0;
   useEffect(() => { if (failed) setFocus(RETRY_FOCUS_KEY); }, [failed]);
 
-  // Home (the no-query browse view) puts its Recent/Favorites/category shelves directly under
-  // the TopBar, Steam Big Picture-style — a "Library" heading above them would just be dead
-  // vertical space on a screen that's already scoped by the top bar. Every other branch (loading
-  // skeleton, failed load, search results/no-results) still wants the heading, so it's gated to
-  // exactly the one case that renders Home.
+  // Home (the no-query browse view) puts its shelves directly under the TopBar, Steam Big
+  // Picture-style — a heading above them would just be dead vertical space on a screen that's
+  // already scoped by the top bar. The Apps tab (browse="apps") always keeps its "Apps" heading;
+  // every other branch (loading skeleton, failed load, search results/no-results) wants it too,
+  // because that's what they list.
   const browsing = !loading && !failed && !query;
+  const showHeading = !browsing || browse === 'apps';
 
   return (
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="bleed" className="px-shell">
-        {!browsing && (
+        {showHeading && (
           <div className="mb-8">
-            <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Library</h1>
+            <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Apps</h1>
             <p className="mt-2 text-[0.85em] text-muted">
               {loading ? 'Loading your library…' : `${entries.length} ${entries.length === 1 ? 'app' : 'apps & shortcuts'} ready to launch`}
             </p>
@@ -177,9 +183,12 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
           ) : (
             <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
           )
+        ) : browse === 'apps' ? (
+          <AppShelves entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
+            recentTitle="Recent apps" />
         ) : (
           <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
-            onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
+            onOpenApps={onOpenApps} onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
         )}
       </Screen>
     </FocusProvider>

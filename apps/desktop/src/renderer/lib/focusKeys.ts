@@ -5,3 +5,13 @@
 // unnavigable.
 export const LIBRARY_SEARCH_FOCUS_KEY = 'library-search';
 export const LIBRARY_GRID_FOCUS_KEY = 'library-grid';
+
+/** Every shelf's Norigin key is derived from its own stable identity (`shelf-recent`,
+ *  `shelf-favorites`, `shelf-cat-<category>`), never from its position. Norigin registers a
+ *  focus key ONCE, at mount (`useFocusable`'s register effect has no deps), so a key that moved
+ *  to whichever shelf happened to be first non-empty — the previous `home-first-shelf` scheme —
+ *  left two mounted shelves believing they owned the same key the moment Recent/Favorites
+ *  arrived after the catalog: the newcomer's registration overwrote the category shelf's, that
+ *  shelf's tiles stayed parented to a key it no longer held, and unmounting it deleted the
+ *  newcomer's registration. Initial focus targets the first non-empty shelf by ITS key instead. */
+export const shelfFocusKey = (shelfKey: string): string => `shelf-${shelfKey}`;

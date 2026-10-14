@@ -8,9 +8,10 @@
  * pure half: which tab a press lands on. App.tsx turns the answer into a route.
  */
 
-/** The routes that are top-bar tabs, in TopBar.tsx's rendering order. `minecraft` is present
- *  only when its feature flag is on (TopBar hides the button otherwise, so it must not be a
- *  bumper stop either). */
+/** The routes that are top-bar tabs. Besides the bumper stops (see `tabOrder`) the union also
+ *  includes non-stop tabs (`settings`, `account`) used only for the top bar's highlight.
+ *  `minecraft` is present only when its feature flag is on (TopBar hides the button otherwise,
+ *  so it must not be a bumper stop either). */
 export type TabName = 'library' | 'games' | 'apps' | 'guides' | 'minecraft' | 'settings' | 'account';
 
 /** Every route the app has, mapped to the tab it lives under — the same mapping TopBar uses for
@@ -52,8 +53,9 @@ export function tabOrder(opts: { minecraftEnabled: boolean }): TabName[] {
 /**
  * The tab a bumper press lands on from `routeName`, or null when the route isn't under any tab
  * (unknown route — leave it alone rather than teleporting). A route under a tab that the order
- * doesn't currently contain (Minecraft with its flag off) is treated as sitting before Library,
- * so RB goes to Library and LB wraps to Account.
+ * doesn't currently contain (Minecraft with its flag off, and Settings/Account/Login, which are
+ * never stops) is treated as sitting before the first stop, so RB goes to the first stop (Home)
+ * and LB to the last content tab.
  */
 export function nextTab(
   routeName: string,

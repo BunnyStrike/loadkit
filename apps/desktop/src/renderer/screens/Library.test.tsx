@@ -25,7 +25,7 @@ beforeEach(() => { vi.mocked(setFocus).mockClear(); });
 
 describe('Library', () => {
   it('renders all entries by default', () => {
-    render(<Library entries={entries} onOpen={() => {}} />);
+    render(<Library browse="apps" entries={entries} onOpen={() => {}} />);
     expect(screen.getByText('Netflix')).toBeTruthy();
     expect(screen.getByText('Spotify')).toBeTruthy();
   });
@@ -43,7 +43,7 @@ describe('Library', () => {
   });
   it('opens an entry on select', () => {
     const onOpen = vi.fn();
-    render(<Library entries={entries} onOpen={onOpen} />);
+    render(<Library browse="apps" entries={entries} onOpen={onOpen} />);
     screen.getByText('Netflix').closest('button')!.click();
     expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ id: 'netflix' }));
   });
@@ -52,10 +52,22 @@ describe('Library', () => {
       { id: 'netflix', name: 'Netflix', url: '', art: {}, category: 'Entertainment' },
       { id: 'spotify', name: 'Spotify', url: '', art: {}, category: 'Music' },
     ];
-    render(<Library entries={entries} loading={false} onOpen={() => {}} favorites={['spotify']} />);
+    render(<Library browse="apps" entries={entries} loading={false} onOpen={() => {}} favorites={['spotify']} />);
     const section = screen.getByText('Favorites').closest('section')!;
     expect(section.textContent).toContain('Spotify');
     expect(section.textContent).not.toContain('Netflix');
+  });
+
+  it('browse="apps" always shows the "Apps" heading and the category shelves', () => {
+    render(<Library entries={entries} onOpen={() => {}} browse="apps" />);
+    expect(screen.getByRole('heading', { level: 1, name: 'Apps' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'E' })).toBeInTheDocument();
+  });
+
+  it('the heading never says "Library"', () => {
+    render(<Library entries={[]} loading onOpen={() => {}} />);
+    expect(screen.queryByRole('heading', { name: 'Library' })).toBeNull();
+    expect(screen.getByRole('heading', { level: 1, name: 'Apps' })).toBeInTheDocument();
   });
 
   describe('initial focus (the exact hardware regression: nothing focused, arrow keys no-op)', () => {
@@ -72,7 +84,7 @@ describe('Library', () => {
     });
 
     it('focuses the first Home shelf, and never the search field, when entries are present on mount in browse view', () => {
-      render(<Library entries={entries} onOpen={() => {}} />);
+      render(<Library browse="apps" entries={entries} onOpen={() => {}} />);
       // Browse (no query) now renders Home, which owns its own initial-focus effect and targets
       // its first non-empty shelf — the GRID_FOCUS_KEY path is reserved for search results now
       // (see Library.tsx's auto-focus effect, guarded on `query`).
@@ -87,13 +99,13 @@ describe('Library', () => {
     });
 
     it('mounts empty and later receives entries: ends up focused on the first shelf, never left unfocused', () => {
-      const { rerender } = render(<Library entries={[]} onOpen={() => {}} />);
+      const { rerender } = render(<Library browse="apps" entries={[]} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('library-search');
       expect(setFocus).not.toHaveBeenCalledWith('shelf-cat-E');
 
       // Catalog load resolves after mount (the real-world ordering: Library renders before
       // App.tsx's getCatalog() promise settles).
-      rerender(<Library entries={entries} onOpen={() => {}} />);
+      rerender(<Library browse="apps" entries={entries} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('shelf-cat-E');
     });
   });
@@ -127,7 +139,7 @@ describe('Library', () => {
     });
 
     it('does not show the error when entries arrived despite one (seed fallback)', () => {
-      render(<Library entries={entries} loading={false} error="live fetch failed" onOpen={() => {}} />);
+      render(<Library browse="apps" entries={entries} loading={false} error="live fetch failed" onOpen={() => {}} />);
       expect(screen.queryByText(/Couldn’t load your library/)).toBeNull();
       expect(screen.getByText('Netflix')).toBeTruthy();
     });
@@ -157,7 +169,7 @@ describe('Library — offline/bundled catalog is admitted, not passed off as liv
   });
 
   it('still shows the apps while offline — the notice explains them, it does not replace them', () => {
-    const { container } = render(<Library entries={entries} source="seed" onOpen={() => {}} />);
+    const { container } = render(<Library browse="apps" entries={entries} source="seed" onOpen={() => {}} />);
     expect(container.textContent).toContain('Netflix');
   });
 });

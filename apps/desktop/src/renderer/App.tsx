@@ -104,6 +104,7 @@ type LaunchResult = { ok: boolean; reason?: string; notice?: string };
 
 type Route =
   | { name: 'library' }
+  | { name: 'apps' }
   | { name: 'detail'; entry: AppEntry }
   | { name: 'settings' }
   | { name: 'login' }
@@ -406,9 +407,10 @@ export function App() {
         // the next Back. Child panels consume Escape before it reaches this handler.
         if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
         if (r.name === 'game-details') return originRoute(r.from);
+        if (r.name === 'detail') return { name: 'apps' };
         if (
-          r.name === 'detail' || r.name === 'settings' || r.name === 'login' ||
-          r.name === 'account' || r.name === 'games' || r.name === 'minecraft'
+          r.name === 'settings' || r.name === 'login' ||
+          r.name === 'account' || r.name === 'games' || r.name === 'apps' || r.name === 'minecraft'
         ) {
           return { name: 'library' };
         }
@@ -446,7 +448,7 @@ export function App() {
         // addFocusable's `focusOnPresetKey` check (on by default, per our init() call not opting
         // out) re-focuses that exact preset key the moment the component registers. So this works
         // identically whether we were already on library or just navigated there.
-        setRoute((r) => (r.name === 'library' || r.name === 'games' ? r : { name: 'library' }));
+        setRoute((r) => (r.name === 'library' || r.name === 'games' || r.name === 'apps' ? r : { name: 'library' }));
         setFocus(LIBRARY_SEARCH_FOCUS_KEY);
       }
     };
@@ -488,7 +490,7 @@ export function App() {
             route={route.name}
             // Library and Games use independent searches in the
             // header rather than between the nav and the first tile.
-            search={route.name === 'library' ? { value: query, onChange: setQuery } : route.name === 'games' ? { value: gameQuery, onChange: setGameQuery } : undefined}
+            search={route.name === 'library' || route.name === 'apps' ? { value: query, onChange: setQuery } : route.name === 'games' ? { value: gameQuery, onChange: setGameQuery } : undefined}
             updateStatus={updateStatus}
             onInstallStart={setInstallingVersion}
             onHome={() => setRoute({ name: 'library' })}
@@ -509,14 +511,19 @@ export function App() {
             {route.name === 'library' && (
               <Library entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
+                onOpenApps={() => setRoute({ name: 'apps' })}
                 onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
                 onLaunchGame={(e) => requestLaunch(e, 'library')} />
+            )}
+            {route.name === 'apps' && (
+              <Library browse="apps" entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}
+                query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })} />
             )}
             {route.name === 'detail' && (
               // `nodePlatform` is process.platform as reported by the main process (IPC
               // getPlatformInfo). Detail resolves the entry's install source against it — the same
               // question installer/index.ts asks — instead of assuming Linux.
-              <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'library' })}
+              <Detail entry={route.entry} platform={platform.nodePlatform} onBack={() => setRoute({ name: 'apps' })}
                 favorited={favorites.includes(route.entry.id)}
                 onToggleFavorite={session ? (on) => toggleFavorite(route.entry.id, on) : undefined} />
             )}

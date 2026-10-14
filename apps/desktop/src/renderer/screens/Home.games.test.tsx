@@ -118,8 +118,8 @@ describe('Home, games first', () => {
     expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Hades II'), expect.stringContaining('Balatro')]);
     fireEvent.click(tiles[1]);
     expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[1]);
-    // The app shelf keeps its place below, renamed so two "Recent" rows don't collide.
-    expect(screen.getByRole('heading', { name: 'Recent apps' })).toBeInTheDocument();
+    // The apps preview keeps its place below.
+    expect(screen.getByRole('heading', { name: 'Apps' })).toBeInTheDocument();
   });
 
   it('puts fps on a tile only when the game has been measured on this rig', async () => {
@@ -158,7 +158,7 @@ describe('Home, games first', () => {
     renderHome();
     await waitFor(() => expect(focused()?.textContent).toContain('Netflix'));
     expect(screen.queryByTestId('home-hero')).toBeNull();
-    expect(screen.getByRole('heading', { name: 'Recent' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Apps' })).toBeInTheDocument();
   });
 
   it('shows no banner when the caller cannot launch games (no dead Resume button)', async () => {

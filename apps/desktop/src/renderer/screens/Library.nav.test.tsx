@@ -14,7 +14,7 @@ const focusedTile = () => document.querySelector('.is-focused[data-focusable="tr
 describe('Library keyboard navigation (real Norigin focus graph)', () => {
   it('focuses a tile on mount, ArrowRight moves focus, and Enter opens the focused entry', async () => {
     const onOpen = vi.fn();
-    render(<Library entries={entries} onOpen={onOpen} />);
+    render(<Library browse="apps" entries={entries} onOpen={onOpen} />);
 
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     // The tile text includes the decorative CoverArt initials ("N") plus the name.
@@ -43,7 +43,7 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
       { id: 'spotify', name: 'Spotify', url: 'x', category: 'E',
         art: { 'cover-2:3': { url: 'c2', motionUrl: 'm2.webm' } } },
     ];
-    render(<Library entries={motionEntries} onOpen={() => {}} />);
+    render(<Library browse="apps" entries={motionEntries} onOpen={() => {}} />);
 
     // Scoped to shelf tiles ([data-shelf-track]): browse is Home now, whose shelves are the only
     // place motion art can mount. The invariant this test actually guards — Norigin's single
