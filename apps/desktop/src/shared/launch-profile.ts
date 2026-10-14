@@ -23,6 +23,8 @@ export interface LaunchProfile {
   lastRunBy?: { runner: string; order: number; at: string };
   /** Newest runner order that ever ran Proton over this installation's prefix (a runner switch prepares the prefix). Only rises. */
   prefixTouchedOrder?: number;
+  /** Who made the last runner switch. Only a user's own choice falls back to the default build when removed; a reverted recipe leaves the install where it is. */
+  lastSwitchBy?: 'user' | 'recipe';
 }
 
 export interface ToggleDef { id: string; label: string; env: Record<string, string>; requires?: string }

@@ -125,6 +125,17 @@ describe('launch profile store', () => {
     expect((await store.peek(A)).profile?.prefixTouchedOrder).toBe(1200);
   });
 
+  it('records who made the last switch and forgets it on null', async () => {
+    const store = createLaunchProfileStore(file);
+    await store.recordSwitch(A, 'recipe');
+    expect((await store.peek(A)).profile?.lastSwitchBy).toBe('recipe');
+    await store.recordSwitch(A, 'user');
+    expect((await createLaunchProfileStore(file).peek(A)).profile?.lastSwitchBy).toBe('user');
+    await store.recordSwitch(A, null);
+    expect((await store.peek(A)).profile).toBeNull();
+    await expect(store.recordSwitch(A, 'x' as never)).rejects.toThrow('Invalid switch source.');
+  });
+
   it('rejects an invalid prefix order and a bad id', async () => {
     const store = createLaunchProfileStore(file);
     await expect(store.recordPrefixTouched(A, Number.NaN)).rejects.toThrow('Invalid runner order.');

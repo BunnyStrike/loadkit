@@ -16,6 +16,8 @@ export interface LaunchProfileStore {
   recordRun(installationId: string, run: { runner: string; order: number }): Promise<void>;
   /** Raises the prefix high-water mark (the newest runner order that ever ran over this prefix); never lowers it. */
   recordPrefixTouched(installationId: string, order: number): Promise<void>;
+  /** Remembers who made the last runner switch; null forgets it. */
+  recordSwitch(installationId: string, by: 'user' | 'recipe' | null): Promise<void>;
   deleteInstallation(installationId: string): Promise<void>;
 }
 
@@ -38,6 +40,7 @@ const profileSchema = z.object({
   layers: z.array(layerSchema),
   lastRunBy: z.object({ runner: z.string(), order: z.number(), at: z.string() }).optional(),
   prefixTouchedOrder: z.number().optional(),
+  lastSwitchBy: z.enum(['user', 'recipe']).optional(),
 });
 const envelopeSchema = z.object({ version: z.literal(1), profiles: z.record(z.unknown()) });
 const installationIdSchema = z.string().uuid();
@@ -125,7 +128,7 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
   };
   const tidy = (data: Loaded, id: string) => {
     const profile = data.profiles.get(id);
-    if (profile && profile.layers.length === 0 && !profile.lastRunBy && profile.prefixTouchedOrder === undefined) data.profiles.delete(id);
+    if (profile && profile.layers.length === 0 && !profile.lastRunBy && profile.prefixTouchedOrder === undefined && !profile.lastSwitchBy) data.profiles.delete(id);
   };
   const userIndex = (layers: ProfileLayer[]) => layers.findIndex(l => l.source.kind === 'user');
   const validId = (id: unknown) => installationIdSchema.safeParse(id).success;
@@ -212,6 +215,16 @@ export function createLaunchProfileStore(file: string, now: () => number = Date.
       return mutate(data => {
         const profile = profileOf(data, id);
         profile.prefixTouchedOrder = Math.max(profile.prefixTouchedOrder ?? 0, order);
+      });
+    },
+
+    recordSwitch: (id, by) => {
+      if (!validId(id)) return badId();
+      if (by !== null && by !== 'user' && by !== 'recipe') return Promise.reject(new Error('Invalid switch source.'));
+      return mutate(data => {
+        const profile = profileOf(data, id);
+        if (by === null) delete profile.lastSwitchBy; else profile.lastSwitchBy = by;
+        tidy(data, id);
       });
     },
 

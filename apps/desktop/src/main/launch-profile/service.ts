@@ -33,7 +33,7 @@ export interface LaunchProfileService {
 const IN_USE = /in use/i;
 
 export interface LaunchProfileServiceDependencies {
-  store: Pick<LaunchProfileStore, 'get' | 'peek' | 'setUserLayer' | 'recordRun' | 'recordPrefixTouched'>;
+  store: Pick<LaunchProfileStore, 'get' | 'peek' | 'setUserLayer' | 'recordRun' | 'recordPrefixTouched' | 'recordSwitch'>;
   registry: Pick<RunnerRegistry, 'byReleaseId' | 'defaultFor'>;
   metadata?: readonly RunnerMetadata[];
   /** The installation behind a store/game id for the signed-in owner, in any non-canceled state. */
@@ -137,11 +137,13 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     stored = input;
     // The build this save leaves in charge: the user's own choice, else (no recipe names one) the default build.
     const recipeRunner = [...(before?.layers ?? [])].reverse().find(l => l.source.kind === 'recipe' && l.runner !== undefined)?.runner;
-    const after = input?.runner ?? (recipeRunner === undefined && canChooseRunner(job) ? defaultRunner(job) : undefined);
+    // A save that does not change the runner never asks for (or records) a downgrade confirmation. The default build comes
+    // back only when the user's own runner choice is removed; a recipe's runner that disappears leaves the install where it is.
+    const removesOwnChoice = input?.runner === undefined && existing?.runner !== undefined && before?.lastSwitchBy === 'user'
+      && recipeRunner === undefined && canChooseRunner(job);
+    const after = input?.runner ?? (removesOwnChoice ? defaultRunner(job) : undefined);
     const target = after ? meta(after) : undefined;
-    // Falling back to the default only matters once a profile has switched this prefix.
-    const relevant = input?.runner !== undefined || before?.prefixTouchedOrder !== undefined;
-    if (target && relevant && isDowngrade(job, before, target)) {
+    if (target && isDowngrade(job, before, target)) {
       const carried = existing?.confirmedDowngrade === true && existing.runner !== undefined && existing.runner === input?.runner;
       if (options?.allowDowngrade !== true && !carried)
         throw new LaunchProfileError('downgrade', new RunnerDowngradeError(table.find(entry => entry.order === reference(job, before))?.label ?? 'A newer Proton build').message);
@@ -156,8 +158,8 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
   async function reconcileRunner(job: InstallJob, profile: LaunchProfile, effective: EffectiveProfile, signal?: AbortSignal): Promise<InstallJob> {
     const user = profile.layers.find(layer => layer.source.kind === 'user');
     let desired: { value: string; source: { kind: string } } | null = effective.runner;
-    // No layer names a runner: a prefix a profile once switched goes back to the default build.
-    if (!desired && profile.prefixTouchedOrder !== undefined && canChooseRunner(job)) {
+    // The user's own runner choice was removed: back to the default build. (A reverted recipe's runner leaves the install as is.)
+    if (!desired && profile.lastSwitchBy === 'user' && canChooseRunner(job)) {
       const fallback = defaultRunner(job);
       if (fallback) desired = { value: fallback, source: { kind: 'default' } };
     }
@@ -172,13 +174,16 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     try {
       switched = await d.switchRunner(job, desired.value, { allowDowngrade, lastRunOrder: profile.lastRunBy?.order, prefixTouchedOrder: profile.prefixTouchedOrder }, signal);
     } catch (error) {
-      notify(job.id, error instanceof RunnerDowngradeError ? 'runner-downgrade-blocked'
+      notify(job.id, signal?.aborted ? 'runner-switch-cancelled' : error instanceof RunnerDowngradeError ? 'runner-downgrade-blocked'
         : error instanceof Error && IN_USE.test(error.message) ? 'runner-busy' : 'runner-unavailable');
       return job;
     }
     // The switch ran the target Proton over the prefix: remember how new it was (the downgrade reference only rises).
     await d.store.recordPrefixTouched(job.id, switched.preparedOrder).catch(() => undefined);
-    if (desired.source.kind === 'default' && loneConfirmation(user)) await d.store.setUserLayer(job.id, null).catch(() => undefined);
+    if (desired.source.kind === 'default') {
+      await d.store.recordSwitch(job.id, null).catch(() => undefined);
+      if (loneConfirmation(user)) await d.store.setUserLayer(job.id, null).catch(() => undefined);
+    } else await d.store.recordSwitch(job.id, desired.source.kind === 'user' ? 'user' : 'recipe').catch(() => undefined);
     return switched.job;
   }
 
@@ -191,7 +196,8 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     if (!profile) return undefined;
     const wanted = effectiveProfile(profile, id => capabilities(id ?? currentRelease(live)));
     const ran = await reconcileRunner(live, profile, wanted, signal);
-    if (profile.layers.length === 0) return undefined;
+    // The hidden lone confirmation is bookkeeping, not a layer.
+    if (profile.layers.every(loneConfirmation)) return undefined;
     const actual = currentRelease(ran);
     if (wanted.runner && wanted.runner.value !== actual) {
       // The launch runs on the current build: judge toggles against it and keep the hash honest.

@@ -13,7 +13,7 @@ export interface LaunchProfileView {
   /** Fixed wording when the runner picker must be disabled. */
   runnerPickerDisabled?: string;
   toggles: { id: string; label: string; supported: boolean; on: boolean; source: string }[];
-  notice?: 'corrupt-reset' | 'runner-unavailable' | 'runner-busy' | 'runner-downgrade-blocked' | 'profile-unavailable';
+  notice?: 'corrupt-reset' | 'runner-unavailable' | 'runner-busy' | 'runner-switch-cancelled' | 'runner-downgrade-blocked' | 'profile-unavailable';
   /** False while the game runs or an install/repair is active. */
   editable: boolean;
 }

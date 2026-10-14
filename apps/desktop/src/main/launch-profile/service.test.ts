@@ -319,6 +319,46 @@ describe('reset and fallback', () => {
     expect(switchRunner).toHaveBeenLastCalledWith(expect.anything(), NEW, expect.objectContaining({ allowDowngrade: false }), undefined);
   });
 
+  it('a reverted recipe runner leaves the install where it is: no prompt, no switch, no notice', async () => {
+    const service = make();
+    await store.putRecipeLayer(A, { source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, runner: NEW });
+    await service.effectiveForLaunch(current);
+    expect(current.selection!.releaseId).toBe(NEW);
+    expect((await store.peek(A)).profile!.lastSwitchBy).toBe('recipe');
+    await store.removeRecipeLayer(A, 'k');
+    const view = await service.setUser('gog', '1207', { toggles: { mangohud: true } });
+    expect(view.userLayer).toEqual({ toggles: { mangohud: true } });
+    switchRunner.mockClear();
+    const effective = await service.effectiveForLaunch(current);
+    expect(effective).toBeDefined();
+    expect(switchRunner).not.toHaveBeenCalled();
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+
+  it('a save that does not change the runner never asks for or attaches a confirmation', async () => {
+    const service = make();
+    await service.setUser('gog', '1207', { runner: NEW });
+    await service.effectiveForLaunch(current);
+    const view = await service.setUser('gog', '1207', { runner: NEW, toggles: { mangohud: true } });
+    expect(view.userLayer).toEqual({ runner: NEW, toggles: { mangohud: true } });
+  });
+
+  it('does not count the hidden confirmation layer as a layer at launch', async () => {
+    await store.setUserLayer(A, { confirmedDowngrade: true });
+    await store.recordRun(A, { runner: OLD, order: 1000 });
+    expect(await make().effectiveForLaunch(current)).toBeUndefined();
+  });
+
+  it('reports a distinct notice when the switch is cancelled', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    const controller = new AbortController();
+    controller.abort();
+    switchRunner.mockRejectedValueOnce(new Error('aborted'));
+    const service = make();
+    await service.effectiveForLaunch(current, controller.signal);
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-switch-cancelled');
+  });
+
   it('never switches an install that no profile has ever switched', async () => {
     await store.recordRun(A, { runner: OLD, order: 1000 });
     current = gogJob(NEW);

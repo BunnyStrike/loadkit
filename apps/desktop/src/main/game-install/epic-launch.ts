@@ -61,6 +61,9 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   let live = job;
   let profile: EffectiveProfile | undefined;
   try {
+    // Deliberately before the content and cloud checks (not just before the lease): an exchange code is short-lived, so a slow
+    // runner switch must finish before one is fetched. A switch touches only the runner and prefix; the game's files are
+    // untouched, so the content check below is still valid afterwards.
     // Resolve the profile first: reconciling the runner can download a Proton build and prepare the prefix (minutes), which must
     // not happen while the single Epic lease is held or after the one-time exchange code has been fetched.
     profile = await profileSafely(job, d, () => emit('profile-unavailable'), signal);
