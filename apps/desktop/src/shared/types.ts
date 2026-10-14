@@ -110,6 +110,7 @@ export interface LoadkitApi {
   epicInstall: import('./game-install').ManagedEpicInstallApi & {
     onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;
   };
+  launchProfile: import('./launch-profile-api').LaunchProfileApi;
   accountSync: import('./account-sync').AccountSyncApi;
   steam: import('./steam').SteamAccountApi;
   gog: import('./gog').GogAccountApi;

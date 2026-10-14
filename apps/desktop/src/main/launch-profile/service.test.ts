@@ -1,0 +1,308 @@
+// @vitest-environment node
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { InstallJob } from '../game-install/journal';
+import { RunnerDowngradeError, RunnerSwitchError } from '../runtime/service';
+import type { RunnerMetadata } from '../runtime/runner-metadata';
+import { createLaunchProfileService, LaunchProfileError } from './service';
+import { createLaunchProfileStore, type LaunchProfileStore } from './store';
+
+const A = '11111111-1111-4111-8111-111111111111';
+const OLD = 'rel:old', NEW = 'rel:new', NATIVE = 'rel:native';
+const metadata: RunnerMetadata[] = [
+  { releaseId: OLD, label: 'Old 10', protonVersion: '10', order: 1000, capabilities: [] },
+  { releaseId: NEW, label: 'New 11', protonVersion: '11', order: 1100, capabilities: ['fsr4-upgrade'], interim: { removeWhen: 'later' } },
+  { releaseId: NATIVE, label: 'Native', protonVersion: '', order: 1, capabilities: [] },
+];
+const releases: Record<string, { adapterId: string }> = { [OLD]: { adapterId: 'umu' }, [NEW]: { adapterId: 'umu' }, [NATIVE]: { adapterId: 'native' } };
+const registry = { byReleaseId: (id: string) => releases[id] as never };
+
+let current: InstallJob;
+const gogJob = (releaseId = OLD, extra: Record<string, unknown> = {}): InstallJob => ({
+  id: A, state: 'ready', attempt: 1, updatedAt: '2026-10-14T00:00:00.000Z',
+  identity: { store: 'gog', gameId: '1207', name: 'Game' }, launch: { kind: 'umu' },
+  selection: { installationId: A, releaseId, layout: 'managed' }, ...extra,
+} as unknown as InstallJob);
+const epicJob = (): InstallJob => ({ ...gogJob(), identity: { store: 'epic', gameId: 'Sugar', name: 'Epic Game' } } as unknown as InstallJob);
+
+let dir: string;
+let store: LaunchProfileStore;
+let launched = false;
+let switchRunner: ReturnType<typeof vi.fn>;
+function make() {
+  return createLaunchProfileService({
+    store, registry, metadata,
+    findJob: async (kind, gameId) => (current.identity.store === kind && current.identity.gameId === gameId ? current : undefined),
+    refresh: () => current,
+    isLaunched: () => launched,
+    switchRunner: switchRunner as never,
+  });
+}
+beforeEach(async () => {
+  dir = await realpath(await mkdtemp(path.join(tmpdir(), 'lp-service-')));
+  store = createLaunchProfileStore(path.join(dir, 'profiles.json'));
+  current = gogJob();
+  launched = false;
+  switchRunner = vi.fn(async (job: InstallJob, releaseId: string) => {
+    current = gogJob(releaseId);
+    return { job: current, preparedOrder: metadata.find(m => m.releaseId === releaseId)!.order };
+  });
+});
+afterEach(async () => { await rm(dir, { recursive: true, force: true }); });
+
+describe('view', () => {
+  it('describes a managed GOG installation', async () => {
+    const view = await make().view('gog', '1207');
+    expect(view).toMatchObject({ installationId: A, userLayer: null, editable: true });
+    expect(view!.runners).toEqual([
+      { id: OLD, label: 'Old 10', capabilities: [], interim: false, current: true, downgrade: false },
+      { id: NEW, label: 'New 11', capabilities: ['fsr4-upgrade'], interim: true, current: false, downgrade: false },
+    ]);
+    expect(view!.toggles.find(t => t.id === 'fsr4-upgrade')).toMatchObject({ supported: false, on: false });
+    expect(view!.toggles.find(t => t.id === 'mangohud')).toMatchObject({ supported: true, on: false });
+  });
+
+  it('describes a managed Epic installation and returns null for an unknown game', async () => {
+    current = epicJob();
+    expect(await make().view('epic', 'Sugar')).toMatchObject({ installationId: A });
+    expect(await make().view('gog', 'Sugar')).toBeNull();
+    expect(await make().view('epic', 'Other')).toBeNull();
+  });
+
+  it('flags a downgrade against the current runner', async () => {
+    current = gogJob(NEW);
+    const view = await make().view('gog', '1207');
+    expect(view!.runners.find(r => r.id === OLD)!.downgrade).toBe(true);
+    expect(view!.runners.find(r => r.id === NEW)).toMatchObject({ current: true, downgrade: false });
+  });
+
+  it('flags a downgrade against the last run and the prefix mark', async () => {
+    await store.recordPrefixTouched(A, 1100);
+    expect((await make().view('gog', '1207'))!.runners.find(r => r.id === NEW)!.downgrade).toBe(false);
+    current = gogJob(NEW);
+    await store.recordRun(A, { runner: NEW, order: 1100 });
+    expect((await make().view('gog', '1207'))!.runners.find(r => r.id === OLD)!.downgrade).toBe(true);
+  });
+
+  it('disables the picker for a legacy layout and offers no runners for native', async () => {
+    current = gogJob(OLD, { selection: { installationId: A, releaseId: OLD, layout: 'legacy' } });
+    const legacy = await make().view('gog', '1207');
+    expect(legacy!.runners).toEqual([]);
+    expect(legacy!.runnerPickerDisabled).toBe('This installation predates runner choice; reinstall it to choose a Proton build.');
+    current = gogJob(NATIVE, { launch: { kind: 'native' } });
+    const native = await make().view('gog', '1207');
+    expect(native!.runners).toEqual([]);
+    expect(native!.runnerPickerDisabled).toBeUndefined();
+  });
+
+  it('is not editable while the game runs or the installation is not ready', async () => {
+    launched = true;
+    expect((await make().view('gog', '1207'))!.editable).toBe(false);
+    launched = false;
+    current = gogJob(OLD, { state: 'downloading', launch: undefined });
+    expect((await make().view('gog', '1207'))!.editable).toBe(false);
+  });
+
+  it('shows the stored layers through effectiveProfile with attribution and capability-gated toggles', async () => {
+    await store.setUserLayer(A, { runner: NEW, toggles: { 'fsr4-upgrade': true, mangohud: true } });
+    const view = await make().view('gog', '1207');
+    expect(view!.userLayer).toEqual({ runner: NEW, toggles: { 'fsr4-upgrade': true, mangohud: true } });
+    expect(view!.effective.runner?.value).toBe(NEW);
+    expect(view!.toggles.find(t => t.id === 'fsr4-upgrade')).toMatchObject({ supported: true, on: true, source: 'You' });
+    expect(view!.toggles.find(t => t.id === 'dxvk-hud-fps')).toMatchObject({ on: false, source: 'Default' });
+  });
+
+  it('surfaces the corrupt-reset notice exactly once', async () => {
+    const wrapped = { ...store, get: vi.fn().mockResolvedValueOnce({ profile: null, notice: 'corrupt-reset' }).mockResolvedValue({ profile: null }) };
+    const service = createLaunchProfileService({ store: wrapped as never, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never });
+    expect((await service.view('gog', '1207'))!.notice).toBe('corrupt-reset');
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+});
+
+describe('setUser', () => {
+  it('stores a valid layer and returns the new view', async () => {
+    const view = await make().setUser('gog', '1207', { env: { DXVK_HUD: 'fps' }, toggles: { mangohud: true } });
+    expect(view.userLayer).toEqual({ env: { DXVK_HUD: 'fps' }, toggles: { mangohud: true } });
+    expect(view.effective.env.DXVK_HUD.value).toBe('fps');
+    expect((await store.peek(A)).profile!.layers).toHaveLength(1);
+  });
+
+  it('removes the user layer with null', async () => {
+    await store.setUserLayer(A, { toggles: { mangohud: true } });
+    const view = await make().setUser('gog', '1207', null);
+    expect(view.userLayer).toBeNull();
+  });
+
+  it('rejects an invalid layer with data, not thrown text', async () => {
+    const error = await make().setUser('gog', '1207', { env: { LD_PRELOAD: '/x' } }).catch(e => e);
+    expect(error).toBeInstanceOf(LaunchProfileError);
+    expect(error.code).toBe('invalid');
+    expect(error.errors).toEqual([{ field: 'env.LD_PRELOAD', message: expect.any(String) }]);
+    expect((await store.peek(A)).profile).toBeNull();
+  });
+
+  it('ignores a renderer-supplied confirmedDowngrade', async () => {
+    const view = await make().setUser('gog', '1207', { toggles: { mangohud: true }, confirmedDowngrade: true } as never);
+    expect(view.userLayer).not.toHaveProperty('confirmedDowngrade');
+  });
+
+  it('rejects an unknown runner, a native installation and a legacy layout', async () => {
+    expect(await make().setUser('gog', '1207', { runner: 'rel:nope' }).catch(e => e)).toMatchObject({ code: 'invalid', errors: [{ field: 'runner' }] });
+    expect(await make().setUser('gog', '1207', { runner: NATIVE }).catch(e => e)).toMatchObject({ code: 'invalid', errors: [{ field: 'runner' }] });
+    current = gogJob(OLD, { selection: { installationId: A, releaseId: OLD, layout: 'legacy' } });
+    expect(await make().setUser('gog', '1207', { runner: NEW }).catch(e => e)).toMatchObject({ code: 'invalid',
+      errors: [{ field: 'runner', message: 'This installation predates runner choice; reinstall it to choose a Proton build.' }] });
+  });
+
+  it('requires allowDowngrade for a downgrade and persists the confirmation', async () => {
+    current = gogJob(NEW);
+    const refused = await make().setUser('gog', '1207', { runner: OLD }).catch(e => e);
+    expect(refused).toBeInstanceOf(LaunchProfileError);
+    expect(refused.code).toBe('downgrade');
+    expect(refused.message).toContain('New 11');
+    expect((await store.peek(A)).profile).toBeNull();
+    const view = await make().setUser('gog', '1207', { runner: OLD }, { allowDowngrade: true });
+    expect(view.userLayer).toEqual({ runner: OLD, confirmedDowngrade: true });
+  });
+
+  it('does not set a confirmation for a forward runner choice', async () => {
+    const view = await make().setUser('gog', '1207', { runner: NEW });
+    expect(view.userLayer).toEqual({ runner: NEW });
+  });
+
+  it('refuses changes while the game runs and for an unknown game', async () => {
+    launched = true;
+    expect(await make().setUser('gog', '1207', { toggles: { mangohud: true } }).catch(e => e)).toMatchObject({ code: 'busy' });
+    launched = false;
+    expect(await make().setUser('gog', '9999', null).catch(e => e)).toMatchObject({ code: 'not-found' });
+  });
+});
+
+describe('effectiveForLaunch', () => {
+  it('returns undefined when there is no profile or no layers', async () => {
+    expect(await make().effectiveForLaunch(current)).toBeUndefined();
+    await store.setUserLayer(A, { toggles: { mangohud: true } });
+    await store.setUserLayer(A, null);
+    await store.recordRun(A, { runner: OLD, order: 1000 });
+    expect(await make().effectiveForLaunch(current)).toBeUndefined();
+  });
+
+  it('goes through effectiveProfile (invalid stored layers are ignored, not trusted)', async () => {
+    const file = path.join(dir, 'profiles.json');
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(file, JSON.stringify({ version: 1, profiles: { [A]: { installationId: A, layers: [
+      { source: { kind: 'user' }, env: { LD_PRELOAD: '/evil', DXVK_HUD: 'fps' } }] } } }));
+    const effective = await make().effectiveForLaunch(current);
+    expect(effective!.env).toEqual({ DXVK_HUD: expect.objectContaining({ value: 'fps' }) });
+    expect(effective!.ignored.length).toBeGreaterThan(0);
+  });
+
+  it('switches the runner once, records the prefix mark, and is a no-op the next time', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    const service = make();
+    const first = await service.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledTimes(1);
+    expect(switchRunner).toHaveBeenCalledWith(expect.objectContaining({ id: A }), NEW, { allowDowngrade: false, lastRunOrder: undefined, prefixTouchedOrder: undefined });
+    expect(first!.runner?.value).toBe(NEW);
+    expect((await store.peek(A)).profile!.prefixTouchedOrder).toBe(1100);
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledTimes(1);
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+
+  it('passes the last-run and prefix marks into the switch', async () => {
+    current = gogJob(NEW);
+    await store.recordRun(A, { runner: NEW, order: 1100 });
+    await store.recordPrefixTouched(A, 1100);
+    await store.setUserLayer(A, { runner: OLD, confirmedDowngrade: true });
+    await make().effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, { allowDowngrade: true, lastRunOrder: 1100, prefixTouchedOrder: 1100 });
+  });
+
+  it('never downgrades for a recipe-chosen runner and tells the panel', async () => {
+    current = gogJob(NEW);
+    await store.putRecipeLayer(A, { source: { kind: 'recipe', recipeId: 'r', journalKey: 'k' }, runner: OLD });
+    switchRunner.mockRejectedValueOnce(new RunnerDowngradeError('New 11'));
+    const service = make();
+    const effective = await service.effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }));
+    expect(effective!.runner).toBeNull();
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-downgrade-blocked');
+  });
+
+  it('does not treat a user runner without a confirmation as permission to downgrade', async () => {
+    current = gogJob(NEW);
+    await store.setUserLayer(A, { runner: OLD });
+    switchRunner.mockRejectedValueOnce(new RunnerDowngradeError('New 11'));
+    await make().effectiveForLaunch(current);
+    expect(switchRunner).toHaveBeenCalledWith(expect.anything(), OLD, expect.objectContaining({ allowDowngrade: false }));
+  });
+
+  it('keeps the current runner on a failed switch and the launch continues', async () => {
+    await store.setUserLayer(A, { runner: NEW, toggles: { 'fsr4-upgrade': true } });
+    switchRunner.mockRejectedValueOnce(new RunnerSwitchError('The Proton build could not be switched.'));
+    const service = make();
+    const effective = await service.effectiveForLaunch(current);
+    expect(effective!.runner).toBeNull();
+    // FSR 4 is judged against the runner that will actually run.
+    expect(effective!.toggles['fsr4-upgrade'].supported).toBe(false);
+    expect(effective!.env.PROTON_FSR4_UPGRADE).toBeUndefined();
+    expect((await store.peek(A)).profile!.prefixTouchedOrder).toBeUndefined();
+    const view = await service.view('gog', '1207');
+    expect(view!.notice).toBe('runner-unavailable');
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+
+  it('treats an unknown runner id as unavailable without trying to switch', async () => {
+    const file = path.join(dir, 'profiles.json');
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(file, JSON.stringify({ version: 1, profiles: { [A]: { installationId: A, layers: [{ source: { kind: 'user' }, runner: 'rel:ghost' }] } } }));
+    const service = make();
+    const effective = await service.effectiveForLaunch(current);
+    expect(switchRunner).not.toHaveBeenCalled();
+    expect(effective!.runner).toBeNull();
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-unavailable');
+  });
+
+  it('does not attempt a switch on a legacy layout', async () => {
+    current = gogJob(OLD, { selection: { installationId: A, releaseId: OLD, layout: 'legacy' } });
+    const file = path.join(dir, 'profiles.json');
+    const { writeFile } = await import('node:fs/promises');
+    await writeFile(file, JSON.stringify({ version: 1, profiles: { [A]: { installationId: A, layers: [{ source: { kind: 'user' }, runner: NEW }] } } }));
+    const service = make();
+    await service.effectiveForLaunch(current);
+    expect(switchRunner).not.toHaveBeenCalled();
+    expect((await service.view('gog', '1207'))!.notice).toBe('runner-unavailable');
+  });
+
+  it('rejects on a store failure (the launch fails open) and the next view says so', async () => {
+    let fail = true;
+    const flaky = { ...store, peek: vi.fn(async (id: string) => { if (fail) throw new Error('Could not read launch profiles.'); return store.peek(id); }) };
+    const service = createLaunchProfileService({ store: flaky as never, registry, metadata, findJob: async () => current, refresh: () => current,
+      isLaunched: () => false, switchRunner: switchRunner as never });
+    await expect(service.effectiveForLaunch(current)).rejects.toThrow('Could not read');
+    fail = false;
+    expect((await service.view('gog', '1207'))!.notice).toBe('profile-unavailable');
+    expect((await service.view('gog', '1207'))!.notice).toBeUndefined();
+  });
+});
+
+describe('recordRun', () => {
+  it('stores lastRunBy for the runner the job is on', async () => {
+    current = gogJob(NEW);
+    await make().recordRun(current);
+    expect((await store.peek(A)).profile!.lastRunBy).toMatchObject({ runner: NEW, order: 1100 });
+  });
+
+  it('records the refreshed runner after a switch', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    const service = make();
+    await service.effectiveForLaunch(current);
+    await service.recordRun(gogJob(OLD));
+    expect((await store.peek(A)).profile!.lastRunBy).toMatchObject({ runner: NEW });
+  });
+});

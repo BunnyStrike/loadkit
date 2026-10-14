@@ -1,0 +1,28 @@
+import type { EffectiveProfile, LayerError, ProfileLayer } from './launch-profile';
+
+export type LaunchProfileStore = 'gog' | 'epic';
+export type UserLayerInput = Omit<ProfileLayer, 'source' | 'confirmedDowngrade'>;
+
+/** What the panel needs about one managed installation's launch settings. Contains no paths, argv or credentials. */
+export interface LaunchProfileView {
+  installationId: string;
+  effective: EffectiveProfile;
+  userLayer: Omit<ProfileLayer, 'source'> | null;
+  /** Empty when the installation cannot choose a runner (native, or a legacy layout). */
+  runners: { id: string; label: string; capabilities: string[]; interim: boolean; current: boolean; downgrade: boolean }[];
+  /** Fixed wording when the runner picker must be disabled. */
+  runnerPickerDisabled?: string;
+  toggles: { id: string; label: string; supported: boolean; on: boolean; source: string }[];
+  notice?: 'corrupt-reset' | 'runner-unavailable' | 'runner-downgrade-blocked' | 'profile-unavailable';
+  /** False while the game runs or an install/repair is active. */
+  editable: boolean;
+}
+
+export type LaunchProfileSetResult =
+  | { ok: true; view: LaunchProfileView }
+  | { ok: false; code: 'invalid' | 'downgrade' | 'busy' | 'not-found' | 'unavailable'; message: string; errors?: LayerError[] };
+
+export interface LaunchProfileApi {
+  view(store: LaunchProfileStore, gameId: string): Promise<LaunchProfileView | null>;
+  setUser(store: LaunchProfileStore, gameId: string, layer: UserLayerInput | null, options?: { allowDowngrade?: boolean }): Promise<LaunchProfileSetResult>;
+}
