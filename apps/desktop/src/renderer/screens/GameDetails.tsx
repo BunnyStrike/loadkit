@@ -207,6 +207,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [tab, setTab] = useState<'fixes' | 'guides' | 'bench'>('fixes');
   const [benchTarget, setBenchTarget] = useState<BenchmarkTarget | null>(null);
   const os = useAtomValue(platformAtom).os;
+  const [epicHint, setEpicHint] = useState<string | null>(null);
   const openPressPlay = useSetAtom(pressPlayAtom);
   // Guides and benchmarks need a catalog match. Without one, only Fixes & Mods remains
   // and TabStrip hides the single tab.
@@ -339,6 +340,13 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             </button>
           </div>
           {launchHint && <p role="status" className="mt-2 truncate text-[0.8em] text-muted">{launchHint}</p>}
+          {/* A Heroic-only Epic copy can be taken over; an already-managed one needs its cloud
+              choice, repair and update controls. Its Play is the button above. */}
+          {installed.store === 'epic' && os === 'linux' && !!window.loadkit?.epicInstall && (!installed.alsoIn || installed.managed) ? <>
+            <EpicInstallControls entry={installed} launchEntry={entry} heroicInstalled={!installed.managed}
+              showPlay={!installed.managed} onLaunch={onLaunch} onHint={setEpicHint} />
+            {epicHint && <p role="status" className="mt-2 text-muted">{epicHint}</p>}
+          </> : null}
         </GameHero>
 
         <div className={game
@@ -434,6 +442,25 @@ function CancelInstallButton({ onPress }: { onPress: () => void }) {
     className={`focus-ring rounded-sm2 border border-line px-4 py-2 text-muted ${focused ? 'is-focused' : ''}`}>Cancel installation</button>;
 }
 
+const ACTIVE_STATES: ManagedGameInstall['state'][] = ['queued', 'preflight', 'downloading', 'adopting', 'verifying', 'configuring'];
+
+/** The progress bar and status line shared by every managed-install control (GOG, Epic). `text`
+ *  overrides the per-state line for stores whose wording differs. */
+function InstallStatus({ job, name = job.name, text }: { job: ManagedGameInstall; name?: string; text?: string }) {
+  const active = ['queued', 'preflight', 'downloading', 'verifying', 'configuring'].includes(job.state);
+  return <>
+    {job.progress && active && <div role="progressbar" aria-label={`Installing ${name}`} aria-valuemin={0} aria-valuemax={100}
+      aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
+      <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
+    </div>}
+    <p role="status" className="mt-2 text-muted">{text ?? { 'recovery-needed': job.message ?? 'Restore this installation before using it.', queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
+      adopting: job.message ?? 'Checking the existing game files.',
+      downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
+      configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
+      failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>
+  </>;
+}
+
 function GogInstallControls({ entry, onLaunch, onHint }: {
   entry: OwnedLibraryGame; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; onHint: (value: string | null) => void;
 }) {
@@ -481,15 +508,96 @@ function GogInstallControls({ entry, onLaunch, onHint }: {
         className={`focus-ring rounded-sm2 bg-accent px-4 py-2 text-accent-ink ${focused ? 'is-focused' : ''}`}>{label}</button>
       {active && <CancelInstallButton onPress={cancel} />}
     </div>
-    {job?.progress && active && <div role="progressbar" aria-label={`Installing ${entry.owned.name}`} aria-valuemin={0} aria-valuemax={100}
-      aria-valuenow={job.progress.percent} className="mt-3 h-2 overflow-hidden rounded-full bg-surface-2">
-      <div className="h-full bg-accent" style={{ width: `${job.progress.percent}%` }} />
-    </div>}
-    {job && <p role="status" className="mt-2 text-muted">{{ 'recovery-needed': job.message ?? 'Restore this installation before using it.', queued: job.message ?? 'Preparing the installation.', preflight: job.message ?? 'Checking your account, build and game folder.',
-      adopting: job.message ?? 'Checking the existing game files.',
-      downloading: job.message ?? (job.progress ? `Downloaded ${job.progress.percent}%.` : 'Downloading game files.'), verifying: job.message ?? 'Verifying the downloaded files.',
-      configuring: job.message ?? 'Preparing the Play button.', ready: 'Installed and ready to play.', interrupted: 'Installation was interrupted. Your partial files are kept.',
-      failed: job.message ?? 'Installation did not finish. Your partial files are kept.', canceled: 'Installation canceled. Your partial files are kept.' }[job.state]}</p>}
+    {job && <InstallStatus job={job} name={entry.owned.name} />}
+  </div>;
+}
+
+function InstallActionButton({ focusKey, label, onPress, primary = true, disabled = false, busy = false }: {
+  focusKey: string; label: string; onPress: () => void; primary?: boolean; disabled?: boolean; busy?: boolean;
+}) {
+  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
+  return <button ref={ref} data-focusable="true" onClick={onPress} aria-busy={busy || undefined} aria-disabled={disabled || undefined}
+    className={`focus-ring rounded-sm2 px-4 py-2 ${primary ? 'bg-accent text-accent-ink' : 'border border-line text-muted'} ${focused ? 'is-focused' : ''}`}>{label}</button>;
+}
+
+const EPIC_STATUS: Partial<Record<ManagedGameInstall['state'], string>> = {
+  adopting: 'Registering the Heroic installation.',
+  verifying: 'Checking every game file. Large games can take several minutes.',
+};
+const EPIC_ADOPT_NOTE = "Loadkit will check the game files and copy your saves. Heroic's copy is left as it is.";
+const EPIC_CLOUD_NOTE = 'Your Epic cloud save is newer than the save copied from Heroic. Choose which one to keep.';
+
+/** Managed Epic install, adopt, cloud-choice, repair, update and Play. The primary slot always
+ *  owns the `game-details::install` focus key so the screen can aim initial focus at it whatever
+ *  state the job is in. `showPlay` is off where the surrounding screen already has its own Play. */
+function EpicInstallControls({ entry, heroicInstalled, onLaunch, onHint, showPlay = true, launchEntry }: {
+  entry: { appId: string; name: string }; heroicInstalled: boolean; showPlay?: boolean;
+  onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; onHint: (value: string | null) => void;
+  launchEntry: LibraryGame | OwnedLibraryGame;
+}) {
+  const [job, setJob] = useState<ManagedGameInstall | null>(null);
+  const [preparing, setPreparing] = useState(false);
+  const appName = entry.appId;
+  const api = window.loadkit.epicInstall;
+  const active = !!job && ACTIVE_STATES.includes(job.state);
+  const run = useCallback(async (call: () => Promise<ManagedGameInstall>, fallback: string) => {
+    if (preparing) return;
+    setPreparing(true); onHint(null);
+    try { setJob(await call()); }
+    catch (error) {
+      const raw = error instanceof Error ? error.message : '';
+      onHint(raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') || fallback);
+    } finally { setPreparing(false); }
+  }, [onHint, preparing]);
+  useEffect(() => {
+    let live = true;
+    void api.get(appName).then(value => { if (live) setJob(value); }).catch(() => {});
+    const unsubscribe = api.onChanged(value => { if (value.gameId === appName) setJob(value); });
+    return () => { live = false; unsubscribe(); };
+  }, [api, appName]);
+  const cancel = useCallback(async () => {
+    if (!job || !active) return;
+    try { await api.cancel(job.id); }
+    catch { onHint('The installation could not be stopped. It may already have finished.'); }
+  }, [active, api, job, onHint]);
+  const resolveCloud = (choice: 'keep-local' | 'use-cloud') => {
+    if (job) void run(() => api.resolveCloud(job.id, choice), 'Could not apply that choice. Try again.');
+  };
+  const press = () => {
+    if (preparing || active) return;
+    if (!job) {
+      void run(() => heroicInstalled ? api.adopt(appName) : api.start(appName), 'The installation could not start. Check your Epic connection and game folder.');
+    } else if (job.state === 'recovery-needed') {
+      void run(() => api.repair(job.id), 'The game could not be repaired. Try again.');
+    } else if (job.state === 'ready') {
+      onLaunch?.({ ...(launchEntry), installed: { appId: appName, name: entry.name, installDir: job.installDir, store: 'epic' } } as LibraryGame);
+    } else {
+      void run(() => api.retry(job.id), 'The installation could not start. Check your Epic connection and game folder.');
+    }
+  };
+  const choosing = job?.state === 'ready' && job.cloud === 'remote-newer';
+  const label = !job ? (heroicInstalled ? 'Manage with Loadkit' : 'Install with Loadkit')
+    : job.state === 'adopting' ? 'Taking over…' : job.state === 'verifying' ? 'Checking files…'
+      : active ? `Installing${job.progress ? ` ${job.progress.percent}%` : '…'}`
+        : job.state === 'recovery-needed' ? 'Repair' : job.state === 'ready' ? 'Play'
+          : 'Retry installation';
+  const text = !job ? (heroicInstalled ? EPIC_ADOPT_NOTE : undefined)
+    : choosing ? EPIC_CLOUD_NOTE
+      : job.state === 'ready' ? undefined : EPIC_STATUS[job.state];
+  const play = job?.state === 'ready' && !choosing;
+  return <div className="mt-3">
+    <div className="flex flex-wrap gap-2">
+      {choosing ? <>
+        <InstallActionButton focusKey="game-details::install" label="Use cloud save" disabled={preparing} onPress={() => resolveCloud('use-cloud')} />
+        <InstallActionButton focusKey="game-details::keep-save" label="Keep my Heroic save" primary={false} disabled={preparing} onPress={() => resolveCloud('keep-local')} />
+      </> : play && !showPlay ? null
+        : <InstallActionButton focusKey="game-details::install" label={label} onPress={press} busy={preparing || active} disabled={preparing || active} />}
+      {active && job.state !== 'adopting' && <CancelInstallButton onPress={cancel} />}
+      {play && job.updateAvailable && <InstallActionButton focusKey="game-details::update" primary={false} disabled={preparing}
+        label={`Update to ${job.updateAvailable}`} onPress={() => void run(() => api.update(job.id), 'The update could not start. Try again.')} />}
+    </div>
+    {job ? <InstallStatus job={job} name={entry.name} text={text} /> : text ? <p role="status" className="mt-2 text-muted">{text}</p> : null}
+    {play && job.origin === 'adopted' && <p className="mt-1 text-muted">Also in Heroic — update this game from Loadkit only.</p>}
   </div>;
 }
 
@@ -517,7 +625,9 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   const platforms = entry.storeMetadata?.platforms ?? [];
   const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
     || (platform.os === 'linux' && platforms.includes('windows')));
-  useEffect(() => { setFocus(store === 'steam' || canInstallGog ? 'game-details::install' : 'game-details::back'); }, [canInstallGog, store]);
+  // Without the managed Epic API (an older preload) fall back to the Heroic hint below.
+  const canInstallEpic = store === 'epic' && platform.os === 'linux' && !!window.loadkit?.epicInstall;
+  useEffect(() => { setFocus(store === 'steam' || canInstallGog || canInstallEpic ? 'game-details::install' : 'game-details::back'); }, [canInstallGog, canInstallEpic, store]);
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="w-full">
@@ -534,6 +644,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
           </p>}
           {store === 'steam' ? <SteamInstallButton busy={busy} install={install} />
             : canInstallGog ? <GogInstallControls entry={entry} onLaunch={onLaunch} onHint={setHint} />
+              : canInstallEpic ? <EpicInstallControls entry={entry.owned} launchEntry={entry} heroicInstalled={false} onLaunch={onLaunch} onHint={setHint} />
               : <p className="mt-3 text-muted">{store === 'epic' ? 'Install this game with Heroic, then refresh Games to detect it.'
                 : platform.os === 'macos' ? 'This GOG copy has no native Mac build listed, so Loadkit cannot install it on this Mac yet.'
                   : platform.os === 'linux' ? 'This GOG copy has no Windows build listed, so Loadkit cannot install it with the managed Proton runner.'
