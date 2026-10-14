@@ -47,4 +47,31 @@ describe('ButtonHintBar', () => {
     expect(screen.getByText('Scroll')).toBeInTheDocument();
     viewport.remove();
   });
+
+  it('shows Search and Settings with family glyphs only when given', () => {
+    const store = createStore();
+    store.set(modalityAtom, 'gamepad');
+    render(
+      <Provider store={store}>
+        <ButtonHintBar family="playstation"
+          hints={{ confirm: 'Select', back: 'Back', north: 'Search', start: 'Settings' }} />
+      </Provider>,
+    );
+    expect(screen.getByText('△')).toBeInTheDocument();
+    expect(screen.getByText('☰')).toBeInTheDocument();
+    expect(screen.getByText('Search')).toBeInTheDocument();
+    expect(screen.getByText('Settings')).toBeInTheDocument();
+  });
+
+  it('omits Search and the X hint where they do nothing', () => {
+    const store = createStore();
+    store.set(modalityAtom, 'gamepad');
+    render(
+      <Provider store={store}>
+        <ButtonHintBar family="xbox" hints={{ confirm: 'Select', back: 'Back', start: 'Settings' }} />
+      </Provider>,
+    );
+    expect(screen.queryByText('Search')).toBeNull();
+    expect(screen.queryByText('X')).toBeNull();
+  });
 });

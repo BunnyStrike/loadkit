@@ -607,7 +607,13 @@ export function App() {
             )}
           </main>
           <ButtonHintBar family={family}
-            hints={{ confirm: 'Select', back: 'Back', altAction: 'Menu' }} />
+            hints={{
+              confirm: 'Select', back: 'Back',
+              // X opens a context menu only on Games' tiles; Home's tiles have no X handler.
+              altAction: route.name === 'games' ? 'Game options' : undefined,
+              north: canSearch(route.name) ? 'Search' : undefined,
+              start: 'Settings',
+            }} />
           {/* Press Play's confirm sheet and result reveal, over whatever route is showing. */}
           <PressPlayLayer />
         </>
