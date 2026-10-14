@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, LibraryGame } from '@shared/types';
+import type { AppEntry, GameLibraryEntry, LibraryGame } from '@shared/types';
 import { Grid } from '../components/Grid';
 import { FocusProvider } from '../lib/FocusProvider';
 import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
@@ -67,7 +67,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   /** Home's "All apps" button. */
   onOpenApps?: () => void;
   /** Passed through to Home's Recently played shelf and Continue-playing banner. */
-  onOpenGame?: (g: LibraryGame) => void; onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
+  onOpenGame?: (g: GameLibraryEntry) => void; onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
    *  through to Home's Recent shelf. Not used on the search-results path. */
   recent?: { slug: string; at: string }[];

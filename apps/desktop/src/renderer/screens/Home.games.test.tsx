@@ -206,4 +206,24 @@ describe('Home, games first', () => {
     const chip = await within(await screen.findByTestId('home-hero')).findByTestId('rig-verdict');
     expect(chip.textContent).toBe('144 fps');
   });
+
+  it('renders "Loadkit can help with" with a badge, and opens the game on select', async () => {
+    mockBridge();
+    const fix = (id: string) => ({ id, title: id, category: 'fix', riskClass: 'standard', steps: [], appliesTo: [], provenance: [], verifiedOn: [] } as never);
+    (win.loadkit as any).getGameLibrary = vi.fn(async () => [{ ...LIBRARY[2], applicableRecipes: [fix('a'), fix('b')] }]);
+    const { onOpenGame } = renderHome();
+    expect(await screen.findByRole('heading', { name: 'Loadkit can help with' })).toBeInTheDocument();
+    expect(screen.getByText('2 FIXES')).toBeInTheDocument();
+    const shelf = screen.getByRole('heading', { name: 'Loadkit can help with' }).closest('section')!;
+    fireEvent.click(within(shelf).getByRole('button', { name: /Celeste/ }));
+    expect(onOpenGame).toHaveBeenCalledWith(expect.objectContaining({ applicableRecipes: expect.any(Array) }));
+  });
+
+  it('hides the shelf when nothing qualifies, leaving no nodeless focusable', async () => {
+    mockBridge();
+    renderHome();
+    await screen.findAllByText('Hades II');
+    expect(screen.queryByRole('heading', { name: 'Loadkit can help with' })).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
 });

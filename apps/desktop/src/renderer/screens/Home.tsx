@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { AppEntry, LibraryGame } from '@shared/types';
+import { libraryGameKey, type AppEntry, type GameLibraryEntry, type LibraryGame } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { focusedEntryAtom } from '../lib/focusedEntry';
 import { Shelf, ShelfRow } from '../components/Shelf';
@@ -9,6 +9,7 @@ import { appShelfList } from '../components/AppShelves';
 import { shelfFocusKey } from '../lib/focusKeys';
 import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
+import { HelpWithTile } from '../components/HelpWithTile';
 import { useHomeGames } from '../lib/useHomeGames';
 import type { LaunchOutcome } from '../lib/useLaunchHint';
 
@@ -50,7 +51,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   favorites: string[];
   onOpen: (e: AppEntry) => void;
   onOpenApps?: () => void;
-  onOpenGame?: (g: LibraryGame) => void;
+  onOpenGame?: (g: GameLibraryEntry) => void;
   onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
 }) {
   const games = useHomeGames();
@@ -70,7 +71,10 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   const appsPreview = useMemo(
     () => appShelfList(entries, recent, favorites, 'Apps').slice(0, 2).find((x) => x.items.length > 0),
     [entries, recent, favorites]);
-  const firstNonEmpty = recentGames.length > 0 ? 'recent-games' : appsPreview ? 'apps-preview' : undefined;
+  const helpWith = onOpenGame ? games.helpWith : [];
+  const firstNonEmpty = recentGames.length > 0 ? 'recent-games'
+    : helpWith.length > 0 ? 'help-with'
+      : appsPreview ? 'apps-preview' : undefined;
   // Initial focus waits for the game library (bounded by GAMES_FOCUS_WAIT_MS), so a player with
   // a game to continue lands on Resume rather than on an app tile the banner then appears above.
   const gamesSettled = games.loaded || waitedForGames;
@@ -102,6 +106,13 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
                 <div key={`${g.entry.installed.store}:${g.entry.installed.appId}`} className="shrink-0">
                   <RecentGameTile game={g} onSelect={(x) => onOpenGame(x.entry)} />
                 </div>
+              ))}
+            </ShelfRow>
+          ) : null}
+          {helpWith.length > 0 && onOpenGame ? (
+            <ShelfRow title="Loadkit can help with" focusKey={shelfFocusKey('help-with')}>
+              {helpWith.map((e) => (
+                <div key={libraryGameKey(e)} className="shrink-0"><HelpWithTile entry={e} onSelect={onOpenGame} /></div>
               ))}
             </ShelfRow>
           ) : null}
