@@ -1,7 +1,8 @@
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
 import type { GlyphFamily, UpdateStatus } from '@shared/types';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
 import { displayModeAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
 import { SearchField } from './SearchField';
@@ -149,10 +150,17 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
       <div className="flex items-center gap-4">
         {updateStatus && <UpdateStatusLine status={updateStatus} onInstallStart={onInstallStart} />}
         {search && searchShown && (
-          <SearchField value={search.value} onChange={search.onChange} onClose={() => search.onOpenChange(false)} />
+          <SearchField value={search.value} onChange={search.onChange} autoFocus={search.open}
+            onClose={() => {
+              search.onOpenChange(false);
+              // The magnifier mounts next render; Norigin re-focuses a preset key on register.
+              // Handheld/tv has no magnifier, so leave Norigin's own recovery to pick a target.
+              if (!handheld) setFocus(TOPBAR_SEARCH_FOCUS_KEY);
+            }} />
         )}
         {search && !searchShown && !handheld && (
-          <IconButton label="Search" focusKey="topbar::search" icon={SearchIcon} onPress={() => search.onOpenChange(true)} />
+          <IconButton label="Search" focusKey={TOPBAR_SEARCH_FOCUS_KEY} icon={SearchIcon}
+            onPress={() => { search.onOpenChange(true); setFocus(LIBRARY_SEARCH_FOCUS_KEY); }} />
         )}
         <nav className="flex items-center gap-1">
           {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperL}</kbd>}

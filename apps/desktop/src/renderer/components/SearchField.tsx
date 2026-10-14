@@ -14,8 +14,11 @@ import { LIBRARY_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
  * the tree and still used by the sign-in screen, where there is no game grid to get trapped
  * above and text entry is unavoidable.
  */
-export function SearchField({ value, onChange, onClose }: {
+export function SearchField({ value, onChange, onClose, autoFocus }: {
   value: string; onChange: (v: string) => void;
+  /** Focus the input on mount — set when the user just opened the search, not when it merely
+   *  re-renders because it still holds text. */
+  autoFocus?: boolean;
   /** Escape on an empty field collapses the search (Back should close it before leaving the screen). */
   onClose?: () => void;
 }) {
@@ -34,7 +37,7 @@ export function SearchField({ value, onChange, onClose }: {
       </svg>
       <input ref={ref} data-searchfield="true"
         className="w-full bg-transparent text-[0.8em] outline-hidden placeholder:text-muted-2"
-        placeholder="Search" value={value} onChange={(e) => onChange(e.target.value)}
+        placeholder="Search" autoFocus={autoFocus} value={value} onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape' && value === '' && onClose) { e.stopPropagation(); onClose(); }
         }} />

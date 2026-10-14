@@ -15,3 +15,6 @@ export const LIBRARY_GRID_FOCUS_KEY = 'library-grid';
  *  shelf's tiles stayed parented to a key it no longer held, and unmounting it deleted the
  *  newcomer's registration. Initial focus targets the first non-empty shelf by ITS key instead. */
 export const shelfFocusKey = (shelfKey: string): string => `shelf-${shelfKey}`;
+
+/** The collapsed top-bar magnifier. Exists only outside handheld/tv mode. */
+export const TOPBAR_SEARCH_FOCUS_KEY = 'topbar::search';

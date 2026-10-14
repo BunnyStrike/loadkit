@@ -19,7 +19,7 @@ import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
-import { LIBRARY_SEARCH_FOCUS_KEY } from './lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from './lib/focusKeys';
 import { nextTab, routeForTab } from './lib/tabs';
 import { canSearch, onBackWithSearch } from './lib/searchKeys';
 import { useInput } from './input/useInput';
@@ -160,6 +160,8 @@ export function App() {
   const modality = useAtomValue(modalityAtom);
   const sawNonGamepadInput = useAtomValue(sawNonGamepadInputAtom);
   const mode = useAtomValue(displayModeAtom);
+  const handheldRef = useRef(false);
+  useLayoutEffect(() => { handheldRef.current = mode === 'handheld' || mode === 'tv'; });
   // Recorded in the diagnostics snapshot so a wrong resolved mode can be traced to an override.
   const manual = useAtomValue(manualModeAtom);
   const [session, setSession] = useAtom(sessionAtom);
@@ -418,6 +420,7 @@ export function App() {
       if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || isEditing(e.target)) return;
       if (onBackWithSearch({ searchOpen: searchOpenRef.current, query: activeQueryRef.current }) === 'close-search') {
         setSearchOpen(false);
+        if (!handheldRef.current) setFocus(TOPBAR_SEARCH_FOCUS_KEY);
         return;
       }
       setRoute((r) => {
@@ -466,7 +469,10 @@ export function App() {
         // addFocusable's `focusOnPresetKey` check (on by default, per our init() call not opting
         // out) re-focuses that exact preset key the moment the component registers. So this works
         // identically whether we were already on library or just navigated there.
-        setRoute((r) => (r.name === 'library' || r.name === 'games' || r.name === 'apps' ? r : { name: 'library' }));
+        // Leaving a non-searchable route would normally collapse the search (collapse-on-route-
+        // change), so carry the open intent across by marking the target route as already seen.
+        if (!canSearch(routeRef.current)) setSearchRoute('library');
+        setRoute((r) => (canSearch(r.name) ? r : { name: 'library' }));
         setSearchOpen(true);
         setFocus(LIBRARY_SEARCH_FOCUS_KEY);
       }
