@@ -49,7 +49,7 @@ function resolveUnder(baseDir: string, relative: string): string | null {
  *
  *  `artifactDest` names the DIRECTORY to extract into, relative to the install dir. An empty or
  *  "." value means the install dir itself, which is what MarkerPatch wants. */
-export function planArchive(step: StepEntry, stepIndex: number, facts: MachineFacts): PlanResult {
+export function planArchive(step: StepEntry, stepIndex: number, facts: MachineFacts): PlanResult<Extract<PlannedChange, { kind: 'archive' }>> {
   const { artifact, artifactDest } = step;
   if (!artifact) {
     return { status: 'manual', reason: 'archive step is missing its artifact' };

@@ -4,6 +4,7 @@ import { prepareArtifact } from './artifact';
 import { verifiedArchiveFiles } from './archive';
 import { hashSteps, readJournal, removeJournal, upsertJournal } from './journal';
 import type { ApplyDeps, ApplyResult, PlanRecipeResult } from './index';
+import { mergeProfilePatches, profileChanges, profileLayerKey, recipeProfileLayer, type RecipeProfileLayer } from './profile-steps';
 import type { FileBackup, JournalRecord, RecipeEntry } from './types';
 
 const recoveryResult = (): ApplyResult => ({ ok: false, recoveryNeeded: true,
@@ -22,6 +23,19 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
     upsertJournal(deps.journal, record);
     if (JSON.stringify(lookup()) !== JSON.stringify(record)) throw new Error('Recipe backups could not be saved and verified.');
   };
+  const layerKey = profileLayerKey(deps.gameKey, recipe.id);
+  const noProfileStore = 'Launch settings could not be saved for this installation.';
+  // The recipe's launch-setting layer as it was before this apply: what a rollback puts back. Read
+  // here, in the preparation phase, because everything after `beforeWrite` must not wait on anything.
+  let layerBefore: RecipeProfileLayer | undefined;
+  let layerRead = false;
+  const readLayer = async () => {
+    if (!deps.profiles || !deps.installationId) throw new Error(noProfileStore);
+    const { profile } = await deps.profiles.get(deps.installationId);
+    const found = profile?.layers.find(l => l.source.kind === 'recipe' && l.source.journalKey === layerKey);
+    layerBefore = found ? structuredClone(found) as RecipeProfileLayer : undefined;
+    layerRead = true;
+  };
   let snapshot: PlanRecipeResult;
   const prepared = new Map<number, { path: string; data: Buffer }[]>();
   try {
@@ -31,11 +45,18 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
       if (change.kind === 'artifact') prepared.set(change.stepIndex, [{ path: change.targetPath, data: await prepareArtifact(change, deps) }]);
       else if (change.kind === 'archive') prepared.set(change.stepIndex, await verifiedArchiveFiles(change, deps));
     }
+    if (profileChanges(snapshot.planned).length || previous?.profileLayer) await readLayer();
     await authority.beforeWrite(); // Also after archive extraction and verification.
     authority.assertCurrent();
     snapshot = plan(); // Include user config edits made during network preparation.
     if (snapshot.refused.length) throw new Error(snapshot.refused.map(r => r.reason).join('; '));
+    if ((profileChanges(snapshot.planned).length || previous?.profileLayer) && !layerRead) throw new Error('The recipe changed while it was being prepared. Try again.');
   } catch (error) { return { ok: false, reason: message(error) }; }
+  // One layer per recipe. A recipe that no longer has launch settings (an update dropped them)
+  // removes the layer its earlier apply wrote.
+  const profileSteps = profileChanges(snapshot.planned);
+  const patch = profileSteps.length ? mergeProfilePatches(profileSteps) : null;
+  const reconcileLayer = patch !== null || !!previous?.profileLayer;
 
   const writes = snapshot.planned.flatMap(change => change.kind === 'config-edit'
     ? [{ path: change.targetPath, data: Buffer.from(change.after), config: true }]
@@ -60,7 +81,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
     }
     const backups = previous ? [...previous.backups, ...attemptBackups.filter(b => !previous.backups.some(old => old.path === b.path))] : attemptBackups;
     pending = { recipeId: recipe.id, gameKey: deps.gameKey, stepsHash: hashSteps(recipe.steps), appliedAt: deps.now(),
-      changes: snapshot.planned, backups, recovery: { temporaryPaths: [...temporaryPaths.values()], directoryPaths: [...directoryPaths], attemptBackups } };
+      changes: snapshot.planned, backups, ...(reconcileLayer ? { profileLayer: { journalKey: layerKey } } : {}), recovery: { temporaryPaths: [...temporaryPaths.values()], directoryPaths: [...directoryPaths], attemptBackups } };
     authority.assertCurrent();
     persist(pending); // Verify saved originals before any target/directory/temp mutation.
   } catch (error) { return { ok: false, reason: message(error) }; }
@@ -68,6 +89,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
   const attempted = new Set<string>();
   const attemptedDirectories = new Set<string>();
   let mutated = false;
+  let layerTouched = false;
   const mutate = (operation: () => void, path?: string) => {
     authority.assertCurrent(); mutated = true;
     if (path) attempted.add(path);
@@ -86,6 +108,13 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
         mutate(() => deps.rename(temp, write.path), write.path);
       }
     }
+    if (reconcileLayer) {
+      // Last, so a failure anywhere above never leaves a layer behind; the catch below puts the
+      // previous state back if this write is the one that fails.
+      authority.assertCurrent(); mutated = true; layerTouched = true;
+      if (patch) await deps.profiles!.putRecipeLayer(deps.installationId!, recipeProfileLayer(recipe, layerKey, patch));
+      else await deps.profiles!.removeRecipeLayer(deps.installationId!, layerKey);
+    }
     const outputs = [...new Set(writes.map(w => w.path))].map(path => {
       const bytes = deps.readFileBytes(path);
       if (!bytes) throw new Error('Recipe output could not be verified.');
@@ -93,6 +122,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
     });
     authority.assertCurrent();
     const completed = { ...pending, outputs }; delete completed.recovery;
+    if (!patch) delete completed.profileLayer;
     persist(completed);
     return { ok: true, appliedCount: snapshot.planned.length, manualCount: snapshot.manual.length };
   } catch (error) {
@@ -100,6 +130,11 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
       if (mutated) {
         await (authority.beforeRecovery ?? authority.beforeWrite)();
         authority.assertCurrent();
+        if (layerTouched) {
+          if (layerBefore) await deps.profiles!.putRecipeLayer(deps.installationId!, layerBefore);
+          else await deps.profiles!.removeRecipeLayer(deps.installationId!, layerKey);
+          authority.assertCurrent();
+        }
         for (const backup of attemptBackups.filter(b => attempted.has(b.path))) {
           authority.assertCurrent();
           if (backup.base64 === null) deps.deleteFile(backup.path);

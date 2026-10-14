@@ -1,4 +1,5 @@
 import type { CatalogV2 } from "@rig/catalog/catalog-format-v2";
+import type { ProfileLayer } from './launch-profile';
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
@@ -240,7 +241,8 @@ export type AppliedChange =
       targetPath: string;
       artifact: ArtifactRef;
       summary: string;
-    };
+    }
+  | { kind: 'profile'; stepIndex: number; layerPatch: Omit<ProfileLayer, 'source'>; summary: string };
 
 export interface RecipeApplyRequest {
   recipe: RecipeEntry; installDir: string; gameKey: string;
@@ -403,6 +405,9 @@ export interface StepEntry {
   kind: string;
   note?: string;
   launchOption?: string;
+  /** With target `loadkit-args`: whether `launchOption` is added to or removed from Loadkit's launch
+   *  arguments. Optional and wire data: older catalogs never send it. */
+  argAction?: 'add' | 'remove';
   // Where a launch-option/proton-setting step actually applies (steam-launch-options |
   // heroic-env | heroic-wine-version | prefix-env). Wire data — same reasoning as
   // StepEntry.kind: not narrowed to a literal union. See apps/loadkit-catalog/lib/game-entry.ts

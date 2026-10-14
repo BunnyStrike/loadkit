@@ -1,3 +1,4 @@
+import type { ProfileLayer } from '../../shared/launch-profile';
 import type { ArtifactRef, RecipeEntry, StepEntry } from '../../shared/types';
 
 // Re-exported for convenience — every apply-engine module (planners, writers, core, IPC) needs
@@ -38,6 +39,15 @@ export type PlannedChange =
       targetPath: string;
       artifact: ArtifactRef;
       summary: string;
+    }
+  | {
+      /** A launch setting for the installation (env, argument or runner), written to its launch
+       *  profile rather than to a file. A recipe's profile changes together form ONE recipe layer;
+       *  the layer is applied and rolled back with the recipe's file changes. */
+      kind: 'profile';
+      stepIndex: number;
+      layerPatch: Omit<ProfileLayer, 'source'>;
+      summary: string;
     };
 
 /** The pre-change bytes of one file the apply engine is about to overwrite, captured so
@@ -69,6 +79,9 @@ export interface JournalRecord {
   backups: FileBackup[];
   /** Optional for journals written before disk-state tracking shipped. */
   outputs?: AppliedOutput[];
+  /** The recipe layer this apply put in the installation's launch profile (its journalKey in the
+   *  profile store), so revert and recovery know to remove it. Absent when the recipe has none. */
+  profileLayer?: { journalKey: string };
   /** Managed write-ahead record. Never automatically apply/revert while this is present. */
   recovery?: { temporaryPaths: string[]; directoryPaths: string[]; attemptBackups: FileBackup[] };
 }
@@ -90,7 +103,7 @@ export interface MachineFacts {
  *  unsupported configPathRoot) — either way it renders as the existing manual checklist, never
  *  a crash. `refused` is reserved for a planned-but-unsafe result (e.g. a path-traversal
  *  target) — the caller must NOT proceed with a partial apply when any step is refused. */
-export type PlanResult =
-  | { status: 'planned'; change: PlannedChange }
+export type PlanResult<C extends PlannedChange = PlannedChange> =
+  | { status: 'planned'; change: C }
   | { status: 'manual'; reason: string }
   | { status: 'refused'; reason: string };
