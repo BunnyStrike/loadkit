@@ -17,7 +17,7 @@ function deps(online = true) {
     launchParams: vi.fn(async () => { order.push('params'); return { game_parameters: ['-dx12'], user_parameters: [], egl_parameters: ['-AUTH_PASSWORD=SECRET', '-EpicPortal'],
       game_executable: 'AlanWake2.exe', game_directory: '/g', launch_command: ['wine'], working_directory: '/g', environment: {}, pre_launch_command: '', pre_launch_wait: false }; }),
   };
-  const runner = { launch: vi.fn(async (_j: unknown, _s: unknown, _b: unknown, extra: string[]) => { order.push(`spawn:${extra.join(' ')}`); return { exited }; }) };
+  const runner = { launch: vi.fn(async (_j: unknown, _s: unknown, _b: unknown, extra: string[], _profile?: unknown) => { order.push(`spawn:${extra.join(' ')}`); return { exited }; }) };
   const release = vi.fn(() => { order.push('release'); });
   const diagnostics: unknown[] = [];
   const quiesce = vi.fn(async () => { order.push('quiesce'); });

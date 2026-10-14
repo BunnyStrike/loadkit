@@ -400,7 +400,7 @@ async function readyManaged() {
   job = await journal.complete(job.id, job.attempt, umuLaunch);
   return { journal, job, prefixId };
 }
-const next = (job: { id: string; selection?: ReturnType<typeof selection> & { prefixId?: string } }, patch: object = {}) =>
+const next = (job: { id: string; selection?: Omit<ReturnType<typeof selection>, 'layout'> & { layout: 'managed' | 'legacy'; prefixId?: string } }, patch: object = {}) =>
   ({ ...job.selection!, generation: 2, releaseId: 'loadkit:new', manifestDigest: 'd'.repeat(64), ...patch });
 it('switchSelection swaps selection and launch atomically, follows the identity profile and resets finalization', async () => {
   const { journal, job } = await readyManaged();

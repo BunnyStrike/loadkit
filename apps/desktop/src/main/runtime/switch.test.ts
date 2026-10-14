@@ -48,9 +48,9 @@ async function fixture(options: { journal?: boolean; realIds?: boolean } = {}) {
   });
   // Every prefix setup run "creates" the prefix and exits cleanly.
   const hooks: { afterPrefix?: () => Promise<void> } = {};
-  const spawn = vi.fn((_c: string, _a: string[], o: { env: NodeJS.ProcessEnv }) => {
+  const spawn = vi.fn((_c: string, _a: string[], o: { env?: NodeJS.ProcessEnv }) => {
     const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true) });
-    queueMicrotask(async () => { await mkdir(o.env.WINEPREFIX!, { recursive: true }); await hooks.afterPrefix?.(); child.emit('exit', 0); });
+    queueMicrotask(async () => { await mkdir(o.env!.WINEPREFIX!, { recursive: true }); await hooks.afterPrefix?.(); child.emit('exit', 0); });
     return child;
   });
   const d = { root: runtimeRoot, host: { os: 'linux' as const, arch: 'x64' as const }, clientVersion: '0.1.43', env: {}, registry, fetch, extractProton, spawn, ...(options.realIds ? {} : { metadata }), checkPrerequisites: async () => {} };
@@ -301,7 +301,7 @@ it('a switch while the installation lease is held is refused and changes nothing
 it('the entry point maps filesystem and journal failures to one fixed message and heals', async () => {
   const f = await fixture({ journal: true });
   const failing = { list: () => f.journal.list(), finalizeSelection: f.journal.finalizeSelection, switchSelection: vi.fn(async () => { throw new Error('ENOSPC /secret/path'); }) };
-  const error = await switchInstallationRunner({ runner: f.service, journal: failing, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW }).catch(e => e as Error);
+  const error = await switchInstallationRunner({ runner: f.service, journal: failing, jobId: f.job.id, releaseId: f.b.releaseId, options: ALLOW }).then(() => new Error('did not reject'), (e: unknown) => e as Error);
   expect(error.message).toBe('The Proton build could not be switched.');
   expect(await installMarker(f)).toEqual({ id: f.job.id, identity: f.job.identity }); expect((await f.owner()).profile).toBe(f.a.releaseId);
   await expect(f.service.planLaunch(f.job)).resolves.toBeDefined();
