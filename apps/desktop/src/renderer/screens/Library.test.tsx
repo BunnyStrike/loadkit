@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Library } from './Library';
 import { nodelessFocusableKeys } from '../input/navTrace';
+import { __resetHomeGamesCache } from '../lib/useHomeGames';
 
 // jsdom has no layout engine, so geometry-based spatial navigation (which tile ArrowRight lands
 // on) can't be exercised here — that's covered separately by Library.nav.test.tsx using the real
@@ -98,10 +99,42 @@ describe('Library', () => {
       getGameRecents: vi.fn(async () => [{ key: 'steam:1', at: new Date().toISOString() }]),
       benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
     };
-    render(<Library entries={[]} loading onOpen={() => {}} onOpenGame={() => {}} />);
-    expect(await screen.findByText('Hades II')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
-    delete (window as any).loadkit;
+    try {
+      render(<Library entries={[]} loading onOpen={() => {}} onOpenGame={() => {}} />);
+      expect(await screen.findByText('Hades II')).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { level: 1 })).toBeNull();
+    } finally {
+      delete (window as any).loadkit;
+      __resetHomeGamesCache();
+    }
+  });
+
+  // Home remounts on every return to the route, and starts from the cached library, so its
+  // one-shot Resume focus fires in its own (child) mount effect. Library's empty-catalog fallback
+  // used to fire in the parent's mount effect right after it — whenever the app catalog was still
+  // loading or had failed — and steal focus back to Settings.
+  it.each([
+    ['loading', { loading: true }],
+    ['failed', { loading: false, error: 'offline' }],
+  ])('a Home remount with cached games keeps Resume focused while the app catalog is %s', async (_, state) => {
+    (window as any).loadkit = {
+      getGameLibrary: vi.fn(async () => [{ installed: { appId: '1', name: 'Hades II', installDir: '/g', store: 'steam' }, game: { id: 'hades-ii', name: 'Hades II', art: {} }, applicableRecipes: [] }]),
+      getGameRecents: vi.fn(async () => [{ key: 'steam:1', at: new Date().toISOString() }]),
+      benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
+    };
+    try {
+      const first = render(<Library entries={[]} {...state} onOpen={() => {}} onOpenGame={() => {}} onLaunchGame={() => {}} />);
+      await screen.findByTestId('home-hero');
+      first.unmount();
+      vi.mocked(setFocus).mockClear();
+
+      render(<Library entries={[]} {...state} onOpen={() => {}} onOpenGame={() => {}} onLaunchGame={() => {}} />);
+      expect(screen.getByTestId('home-hero')).toBeInTheDocument();
+      expect(vi.mocked(setFocus).mock.calls).toEqual([['home-resume']]);
+    } finally {
+      delete (window as any).loadkit;
+      __resetHomeGamesCache();
+    }
   });
 
   describe('initial focus (the exact hardware regression: nothing focused, arrow keys no-op)', () => {
@@ -117,17 +150,16 @@ describe('Library', () => {
       expect(setFocus).not.toHaveBeenCalledWith('library-grid');
     });
 
-    it('focuses the first Home shelf, and never the search field, when entries are present on mount in browse view', () => {
+    it('focuses the first Apps shelf, and never the search field, when entries are present on mount', () => {
       render(<Library browse="apps" entries={entries} onOpen={() => {}} />);
-      // Browse (no query) now renders Home, which owns its own initial-focus effect and targets
-      // its first non-empty shelf — the GRID_FOCUS_KEY path is reserved for search results now
-      // (see Library.tsx's auto-focus effect, guarded on `query`).
+      // The Apps tab renders AppShelves, which owns its own initial-focus effect and targets its
+      // first non-empty shelf — the GRID_FOCUS_KEY path is reserved for search results (see
+      // Library.tsx's auto-focus effect, guarded on `query`).
       expect(setFocus).toHaveBeenCalledWith('shelf-cat-E');
       expect(setFocus).not.toHaveBeenCalledWith('library-grid');
-      // Library's own search-focus effect is gated to the empty-catalog case (entries.length ===
-      // 0 at mount) specifically so it never fights Home for focus: with entries present, it
-      // must not fire at all, not just "fire and then lose a last-call race" — the two effects
-      // no longer race, they're mutually exclusive by construction.
+      // Library's own Settings fallback is gated to an empty catalog at mount specifically so it
+      // never fights the shelves for focus: with entries present it must not fire at all, not
+      // just "fire and then lose a last-call race".
       expect(setFocus).not.toHaveBeenCalledWith('topbar::settings');
       expect(vi.mocked(setFocus).mock.calls).toEqual([['shelf-cat-E']]);
     });
@@ -141,6 +173,12 @@ describe('Library', () => {
       // App.tsx's getCatalog() promise settles).
       rerender(<Library browse="apps" entries={entries} onOpen={() => {}} />);
       expect(setFocus).toHaveBeenCalledWith('shelf-cat-E');
+    });
+    it('Home mounts empty and later receives entries: Settings first, then the apps preview', () => {
+      const { rerender } = render(<Library entries={[]} favorites={['netflix']} onOpen={() => {}} />);
+      expect(vi.mocked(setFocus).mock.calls).toEqual([['topbar::settings']]);
+      rerender(<Library entries={entries} favorites={['netflix']} onOpen={() => {}} />);
+      expect(vi.mocked(setFocus).mock.calls).toEqual([['topbar::settings'], ['shelf-apps-preview']]);
     });
   });
 

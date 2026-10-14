@@ -6,7 +6,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { focusedEntryAtom } from '../lib/focusedEntry';
 import { Shelf, ShelfRow } from '../components/Shelf';
 import { appShelfList } from '../components/AppShelves';
-import { shelfFocusKey } from '../lib/focusKeys';
+import { shelfFocusKey, TOPBAR_SETTINGS_FOCUS_KEY } from '../lib/focusKeys';
 import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
 import { HelpWithTile } from '../components/HelpWithTile';
@@ -94,6 +94,12 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   // a Recent shelf arriving above the catalog a moment later must not yank focus off the tile
   // the user is already on — it just becomes reachable with UP.
   const didFocus = useRef(false);
+  // Nothing of Home's own to focus at mount — no apps yet and no settled game library: put focus
+  // on the top bar's Settings button so a controller has an origin (nothing focused and every
+  // D-pad press no-ops; see Library.tsx). Not one-shot: the effect below still moves focus once
+  // a game or shelf arrives. Declared first so, on a mount that already has a target, it skips.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (entries.length === 0 && initialFocus === undefined) setFocus(TOPBAR_SETTINGS_FOCUS_KEY); }, []);
   useEffect(() => {
     if (initialFocus !== undefined && !didFocus.current) {
       didFocus.current = true;
