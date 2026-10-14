@@ -18,3 +18,7 @@ export const shelfFocusKey = (shelfKey: string): string => `shelf-${shelfKey}`;
 
 /** The collapsed top-bar magnifier. Exists only outside handheld/tv mode. */
 export const TOPBAR_SEARCH_FOCUS_KEY = 'topbar::search';
+
+/** The top bar's Settings button: present in every display mode and on every route, so it is the
+ *  one focusable a screen can always fall back to when it has nothing of its own to focus. */
+export const TOPBAR_SETTINGS_FOCUS_KEY = 'topbar::settings';

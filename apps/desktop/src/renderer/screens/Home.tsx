@@ -20,11 +20,13 @@ const GAMES_FOCUS_WAIT_MS = 1500;
 
 export { shelfFocusKey };
 
+const ALL_APPS_FOCUS_KEY = 'home::all-apps';
+
 /** Its own component so the Norigin registration exists only when the button does (the same
  *  pattern as Library's RetryButton): a hook paired with a conditional node registers a
  *  node-less focusable that steals D-pad focus. */
 function AllAppsButton({ onOpenApps }: { onOpenApps: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'home::all-apps', onEnterPress: onOpenApps });
+  const { ref, focused } = useFocusable({ focusKey: ALL_APPS_FOCUS_KEY, onEnterPress: onOpenApps });
   return (
     <button ref={ref} onClick={onOpenApps}
       className={`focus-ring rounded-sm2 border border-line bg-surface px-4 py-1
@@ -72,6 +74,9 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     () => appShelfList(entries, recent, favorites, 'Apps').slice(0, 2).find((x) => x.items.length > 0),
     [entries, recent, favorites]);
   const helpWith = onOpenGame ? games.helpWith : [];
+  // With no recent/favorite apps (first run, a Mac without store games) the Apps row would be
+  // empty, leaving Home with nothing to focus: show the All apps button on its own instead.
+  const allAppsOnly = !appsPreview && entries.length > 0 && !!onOpenApps;
   const firstNonEmpty = recentGames.length > 0 ? 'recent-games'
     : helpWith.length > 0 ? 'help-with'
       : appsPreview ? 'apps-preview' : undefined;
@@ -80,7 +85,8 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   const gamesSettled = games.loaded || waitedForGames;
   const initialFocus = !gamesSettled ? undefined
     : hero ? HOME_RESUME_FOCUS_KEY
-      : firstNonEmpty !== undefined ? shelfFocusKey(firstNonEmpty) : undefined;
+      : firstNonEmpty !== undefined ? shelfFocusKey(firstNonEmpty)
+        : allAppsOnly ? ALL_APPS_FOCUS_KEY : undefined;
 
   // Focus the first non-empty shelf once, when entries first arrive — mirrors Library's old
   // grid-focus-on-mount behavior (see Library.tsx's initial-focus comments for the hardware
@@ -124,6 +130,13 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
                 // Parented to Home, not the shelf, so the shelf's own focus delegation lands on a tile.
                 <FocusProvider value={focusKey}><AllAppsButton onOpenApps={onOpenApps} /></FocusProvider>
               ) : undefined} />
+          ) : allAppsOnly && onOpenApps ? (
+            <section className="mb-8">
+              <div className="mb-3 flex items-center gap-4 px-shell">
+                <h2 className="font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">Apps</h2>
+                <AllAppsButton onOpenApps={onOpenApps} />
+              </div>
+            </section>
           ) : null}
         </div>
       </div>

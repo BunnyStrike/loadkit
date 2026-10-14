@@ -529,7 +529,7 @@ export function App() {
             onGames={() => setRoute({ name: 'games' })}
             onApps={() => setRoute({ name: 'apps' })}
             family={family}
-            account={{ signedIn: !!session, initial: session ? (session.name || session.email || '?').trim().charAt(0).toUpperCase() : null }}
+            account={{ signedIn: !!session, initial: session ? (session.name?.trim() || session.email?.trim() || '?').charAt(0).toUpperCase() : null }}
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}

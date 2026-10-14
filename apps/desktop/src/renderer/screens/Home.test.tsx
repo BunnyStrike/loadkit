@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
-import { init, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
+import { init, doesFocusableExist, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { Home } from './Home';
 import { nodelessFocusableKeys } from '../input/navTrace';
 init({ debug: false });
@@ -22,10 +22,22 @@ describe('Home', () => {
     expect(onOpenApps).toHaveBeenCalled();
   });
 
-  it('with no recent or favorite apps, Home shows no apps preview at all', async () => {
-    render(<Home entries={entries} recent={[]} favorites={[]} onOpen={() => {}} onOpenApps={() => {}} />);
+  it('with no recent or favorite apps (and no games), Home shows just the All apps button and focuses it', async () => {
+    const onOpenApps = vi.fn();
+    render(<Home entries={entries} recent={[]} favorites={[]} onOpen={() => {}} onOpenApps={onOpenApps} />);
+    const button = await screen.findByRole('button', { name: 'All apps' });
+    expect(screen.queryByText('Hades')).toBeNull();
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('home::all-apps'));
+    expect(doesFocusableExist('home::all-apps')).toBe(true);
+    expect(button).toHaveClass('is-focused');
+    expect(nodelessFocusableKeys()).toEqual([]);
+    button.click();
+    expect(onOpenApps).toHaveBeenCalled();
+  });
+
+  it('with an empty catalog there is no All apps button and nothing node-less registers', async () => {
+    render(<Home entries={[]} recent={[]} favorites={[]} onOpen={() => {}} onOpenApps={() => {}} />);
     await waitFor(() => expect(nodelessFocusableKeys()).toEqual([]));
-    expect(screen.queryByRole('heading', { name: 'Apps' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'All apps' })).toBeNull();
     expect(doesFocusableExist('home::all-apps')).toBe(false);
   });

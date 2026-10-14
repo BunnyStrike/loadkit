@@ -461,6 +461,12 @@ describe('Owned game details', () => {
 });
 
 
+it('an uninstalled game\'s tab uses the same "Fixes & mods · N" label as the installed variant', () => {
+  const entry = { ...game([recipe({ id: 'a' }), recipe({ id: 'b' })]), installed: null, owned: { appId: '47780', name: 'Dead Space 2' } };
+  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  expect(screen.getByRole('tab', { name: /^Fixes & mods/ })).toHaveTextContent('Fixes & mods · 2');
+});
+
 it('labels a saved owned game with the last refresh and failed check state', () => {
   render(<GameDetails entry={{ ...game([]), installed: null, owned: { appId: '620', name: 'Portal 2', source: 'live', status: 'unavailable', lastSyncedAt: '2026-09-10T10:00:00Z' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
   expect(screen.getByText(/Showing saved ownership/)).toHaveTextContent('Last successful refresh:');

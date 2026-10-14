@@ -116,7 +116,7 @@ describe('withLimiterRestore', () => {
   it('records that LoadKit put the limits back after rigbench stopped early', () => {
     const out = withLimiterRestore(success, 'restored', '/bench/limiters-journal.json', NOW);
     expect(out.kind === 'success' && out.events.at(-1)).toEqual({
-      at: NOW, kind: 'limiter_restored', detail: 'LoadKit put the frame limits back after rigbench stopped early',
+      at: NOW, kind: 'limiter_restored', detail: 'Loadkit put the frame limits back after rigbench stopped early',
     });
   });
   it('records a failed restore naming the journal', () => {

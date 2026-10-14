@@ -116,10 +116,10 @@ export async function restoreLeftoverLimiters(deps: LimiterRestoreDeps): Promise
 export function withLimiterRestore(outcome: BenchmarkOutcome, result: LimiterRestoreResult, journalPath: string, nowIso: string): BenchmarkOutcome {
   if (outcome.kind !== 'success' && outcome.kind !== 'failed') return outcome;
   if (result === 'restored') {
-    return { ...outcome, events: [...outcome.events, { at: nowIso, kind: 'limiter_restored', detail: 'LoadKit put the frame limits back after rigbench stopped early' }] };
+    return { ...outcome, events: [...outcome.events, { at: nowIso, kind: 'limiter_restored', detail: 'Loadkit put the frame limits back after rigbench stopped early' }] };
   }
   if (result === 'failed') {
-    return { ...outcome, events: [...outcome.events, { at: nowIso, kind: 'limiter_restore_failed', detail: `LoadKit couldn’t restore from ${journalPath}` }] };
+    return { ...outcome, events: [...outcome.events, { at: nowIso, kind: 'limiter_restore_failed', detail: `Loadkit couldn’t restore from ${journalPath}` }] };
   }
   return outcome;
 }

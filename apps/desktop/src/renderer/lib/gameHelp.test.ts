@@ -29,6 +29,9 @@ describe('helpBadge', () => {
     expect(helpBadge(installed('1', [r('a', 'mod'), r('b', 'mod'), r('c', 'fix')]))).toBe('3 MODS');
     expect(helpBadge(installed('1', []))).toBeNull();
   });
+  it.each(['constructor', 'toString', '__proto__'])('a prototype-named wire category (%s) is worded as a fix, never "undefined"', (cat) => {
+    expect(helpBadge(installed('1', [r('a', cat), r('b', cat)]))).toBe('2 FIXES');
+  });
   it('an unknown category still counts, worded as fixes', () => {
     expect(helpBadge(installed('1', [r('a', 'shader')]))).toBe('1 FIX');
   });

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, getCurrentFocusKey, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import { Library } from './Library';
+import { TopBar } from '../components/TopBar';
+import { nodelessFocusableKeys } from '../input/navTrace';
 
 init({ debug: false });
 const entries = [
@@ -60,5 +62,23 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
       expect(vs).toHaveLength(1);
       expect(vs[0].querySelector('source')).toHaveAttribute('src', 'm2.webm');
     });
+  });
+
+  // Cold start: the catalog is fetched async, so Library mounts with no entries. Focus must land
+  // on a node that exists (not a ghost key, which leaves Norigin with no origin and every D-pad
+  // press a no-op). Real focus system, no setFocus mock.
+  it('a cold start with an empty catalog leaves focus on a mounted node', async () => {
+    render(<>
+      <TopBar route="library" onHome={() => {}} onGames={() => {}} onApps={() => {}} onGuides={() => {}}
+        onSettings={() => {}} onAccount={() => {}} account={{ signedIn: false, initial: null }}
+        search={{ value: '', onChange: () => {}, open: false, onOpenChange: () => {} }} />
+      <Library entries={[]} loading onOpen={() => {}} />
+    </>);
+    await waitFor(() => expect(focusedTile()).toBeNull());
+    const key = getCurrentFocusKey();
+    expect(doesFocusableExist(key)).toBe(true);
+    expect(key).toBe('topbar::settings');
+    expect(document.querySelector('.is-focused')).toBeTruthy();
+    expect(nodelessFocusableKeys()).toEqual([]);
   });
 });

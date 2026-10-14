@@ -3,8 +3,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { AppEntry, GameLibraryEntry, LibraryGame } from '@shared/types';
 import { Grid } from '../components/Grid';
 import { FocusProvider } from '../lib/FocusProvider';
-import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, LIBRARY_SEARCH_FOCUS_KEY as SEARCH_FOCUS_KEY }
-  from '../lib/focusKeys';
+import { LIBRARY_GRID_FOCUS_KEY as GRID_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from '../lib/focusKeys';
 import { Home } from './Home';
 import { AppShelves } from '../components/AppShelves';
 import { Screen } from '../components/Screen';
@@ -96,8 +95,10 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // root — an empty `<div>` — and stayed there; every arrow press no-opped. A container only
   // delegates focus if it already has a registered focusable child at the moment setFocus
   // resolves, so it's not a substitute for targeting a real element. Focus a leaf the user can
-  // act on directly instead: the search field, which the TopBar renders for the whole time this
-  // screen is mounted regardless of catalog size, so it's always a safe target.
+  // act on directly instead: the TopBar's Settings button, which exists in every display mode for
+  // the whole time this screen is mounted. (Not the search field: since the top-bar redesign it
+  // mounts only while search is open or non-empty, and focusing a key nothing owns leaves
+  // Norigin on a ghost key with no origin.)
   //
   // Gated to entries.length === 0: when entries exist, browse is Home now, and Home owns initial
   // focus itself (setFocus(shelfFocusKey(firstNonEmpty)), via its own mount effect). An earlier
@@ -113,7 +114,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // exhaustive-deps asks, re-runs this the moment the catalog loads and steals focus back from
   // Home — the exact race the gating was introduced to remove.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { if (entries.length === 0) setFocus(SEARCH_FOCUS_KEY); }, []);
+  useEffect(() => { if (entries.length === 0) setFocus(TOPBAR_SETTINGS_FOCUS_KEY); }, []);
 
   // Auto-focus the search-results grid once a query is active and results exist — NOT on every
   // keystroke, so retyping a search query doesn't yank focus back mid-typing. Scoped to `query`
@@ -134,16 +135,16 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   // A failed catalog load is the one state with a single obviously-useful action, so put focus
   // on it rather than leaving the user to find it. Declared AFTER the mount effect above so it
   // wins the initial render when the failure is already known.
+  const onHome = browse === 'home' && !query;
   const failed = !loading && !!error && entries.length === 0;
-  useEffect(() => { if (failed) setFocus(RETRY_FOCUS_KEY); }, [failed]);
+  useEffect(() => { if (failed && !onHome) setFocus(RETRY_FOCUS_KEY); }, [failed, onHome]);
 
   // Home (the no-query browse view) puts its shelves directly under the TopBar, Steam Big
-  // Picture-style — a heading above them would just be dead vertical space on a screen that's
-  // already scoped by the top bar. The Apps tab (browse="apps") always keeps its "Apps" heading;
-  // every other branch (loading skeleton, failed load, search results/no-results) wants it too,
-  // because that's what they list.
-  const browsing = !loading && !failed && !query;
-  const showHeading = !browsing || browse === 'apps';
+  // Picture-style: no page title, and none of the apps catalog's loading/failed/offline states —
+  // those belong to Apps (spec §2/§3). Home renders even while the catalog loads or has failed
+  // (it only needs entries for its apps preview), so a catalog failure never hides the user's
+  // games. The Apps tab and search results keep the "Apps" heading and those states.
+  const showHeading = !onHome;
 
   return (
     <FocusProvider value={focusKey}>
@@ -160,7 +161,7 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
         {/* Rendered above the grid, not instead of it: the apps ARE usable offline (they are
             web/flatpak entries with their own launch paths), so the notice explains what the
             list is rather than replacing it. Hidden entirely on the happy path. */}
-        {!loading && source === 'seed' && entries.length > 0 && (
+        {!onHome && !loading && source === 'seed' && entries.length > 0 && (
           <div
             role="status"
             className="mb-6 rounded-tile border border-line bg-surface/40 px-5 py-3 text-[0.85em] text-muted"
@@ -170,7 +171,10 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
           </div>
         )}
 
-        {loading ? (
+        {onHome ? (
+          <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
+            onOpenApps={onOpenApps} onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
+        ) : loading ? (
           <SkeletonGrid />
         ) : failed ? (
           <CatalogError message={error!} onRetry={onRetry} />
@@ -183,12 +187,9 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
           ) : (
             <Grid focusKey={GRID_FOCUS_KEY} entries={filtered} onSelect={onOpen} renderFavorited={(e) => favSet.has(e.id)} />
           )
-        ) : browse === 'apps' ? (
+        ) : (
           <AppShelves entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
             recentTitle="Recent apps" />
-        ) : (
-          <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
-            onOpenApps={onOpenApps} onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
         )}
       </Screen>
     </FocusProvider>

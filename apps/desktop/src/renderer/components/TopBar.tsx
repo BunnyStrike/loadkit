@@ -2,7 +2,7 @@ import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation
 import type { ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
 import type { GlyphFamily, UpdateStatus } from '@shared/types';
-import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from '../lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from '../lib/focusKeys';
 import { displayModeAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
 import { SearchField } from './SearchField';
@@ -173,7 +173,7 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
           )}
           {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperR}</kbd>}
         </nav>
-        <IconButton label="Settings" focusKey="topbar::settings" icon={GearIcon} onPress={onSettings} />
+        <IconButton label="Settings" focusKey={TOPBAR_SETTINGS_FOCUS_KEY} icon={GearIcon} onPress={onSettings} />
         <AccountButton account={account} compact={handheld} active={tabForRoute(route) === 'account'} onPress={onAccount} />
       </div>
     </header>

@@ -17,7 +17,7 @@ export function helpBadge(entry: GameLibraryEntry): string | null {
   if (n === 0) return null;
   const tally = new Map<string, number>();
   for (const recipe of entry.applicableRecipes) {
-    const key = recipe.category in WORD ? recipe.category : 'fix';
+    const key = Object.hasOwn(WORD, recipe.category) ? recipe.category : 'fix';
     tally.set(key, (tally.get(key) ?? 0) + 1);
   }
   const top = [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];

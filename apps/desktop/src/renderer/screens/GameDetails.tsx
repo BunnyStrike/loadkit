@@ -685,6 +685,8 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
+  const uninstalledRecipeCount = entry.applicableRecipes.length;
+  const uninstalledFixesLabel = uninstalledRecipeCount > 0 ? `Fixes & mods · ${uninstalledRecipeCount}` : 'Fixes & mods';
   const platforms = entry.storeMetadata?.platforms ?? [];
   const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
     || (platform.os === 'linux' && platforms.includes('windows')));
@@ -717,7 +719,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
 
         <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
         {platform.os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} /> : null}
-        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: 'Fixes & mods' }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes & mods' }]}
+        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: uninstalledFixesLabel }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: uninstalledFixesLabel }]}
           active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
         {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
           backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
