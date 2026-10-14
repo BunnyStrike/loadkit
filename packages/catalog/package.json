@@ -18,7 +18,9 @@
     "./slug": "./src/slug.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build:keychain-helper": "sh native/build.sh"
   },
   "dependencies": {
     "zod": "^4.6.5",
@@ -27,7 +29,8 @@
   "devDependencies": {
     "@types/node": "^24",
     "@types/sql.js": "^1.4.9",
-    "typescript": "^5.9.0"
+    "typescript": "^5.9.0",
+    "vitest": "^2.1.0"
   },
   "engines": {
     "node": ">=24.0.0"
