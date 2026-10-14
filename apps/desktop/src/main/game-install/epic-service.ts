@@ -27,7 +27,8 @@ import type { ManagedGogInstallDependencies } from './service';
 
 type EpicLocal = Pick<ReturnType<typeof createEpicLocalService>, 'getLibrary' | 'acquireInstallLease'>;
 type Progress = { writtenBytes: number; totalBytes: number };
-type Mode = 'download' | 'adopt' | 'update' | 'repair';
+/** `reimport`: re-register files Heroic already moved to Epic's latest build. `repair-update`: repair to the latest build. */
+type Mode = 'download' | 'adopt' | 'update' | 'repair' | 'repair-update' | 'reimport';
 type Hold = 'remote-newer';
 
 const GIB = 1024 ** 3;
@@ -375,7 +376,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
       async requiredBytes(job, lease, signal) {
         const mode = modeOf(job);
         // Adoption has no folder to prepare yet (the claim creates the marker); its space check is in the fetch step.
-        if (mode === 'adopt' || mode === 'repair') return null;
+        if (mode === 'adopt' || mode === 'repair' || mode === 'repair-update' || mode === 'reimport') return null;
         const info = await (await d.backend()).info(job.identity.gameId, optionsFor(job, lease, signal));
         signal.throwIfAborted(); lease.assertCurrent();
         if (!info.manifest) throw new EpicInstallError(NO_BUILD);
@@ -422,6 +423,21 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         if (mode === 'repair') return { state: 'downloading', run: async (current, lease, signal) => {
           idle(current);
           await (await d.backend()).repair(app, optionsFor(current, lease, signal)); } };
+        if (mode === 'repair-update') return { state: 'downloading', run: async (current, lease, signal) => {
+          idle(current);
+          await (await d.backend()).repairAndUpdate(app, optionsFor(current, lease, signal)); } };
+        if (mode === 'reimport') return { state: 'adopting', run: async (current, lease, signal) => {
+          // Drops only Loadkit's own Legendary record (its private config dir); Heroic's files and records are untouched.
+          idle(current);
+          const backend = await d.backend(), o = optionsFor(current, lease, signal);
+          await backend.uninstallKeepFiles(app, o);
+          signal.throwIfAborted(); lease.assertCurrent(); idle(current);
+          await backend.importGame(app, current.identity.installDir, o);
+          const record = await backend.installedRecord(current.identity.storeAccountId, app);
+          if (!record || record.install_path !== current.identity.installDir)
+            throw new EpicInstallError('Epic could not recognise the game files in this folder.');
+          if (record.version !== current.identity.buildId) await backend.repairAndUpdate(app, o);
+        } };
         return { state: 'downloading', run: async (current, lease, signal) => {
           await (await d.backend()).install(app, current.identity.storage.path, basename(current.identity.installDir), optionsFor(current, lease, signal)); } };
       },
@@ -441,7 +457,11 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         await migrate(job, info, launch);
         await syncCloud(job, info, launch, backend, o);
         content.set(job.id, 'ok');
-        if (isAdopted(job)) await setAdoption(job.id, { completed: true });
+        // Heroic's version when Loadkit last proved the files: a later change there means Heroic touched them.
+        if (isAdopted(job)) {
+          const heroicNow = heroicFor(job)?.version;
+          await setAdoption(job.id, { completed: true, ...(heroicNow ? { heroicVersion: heroicNow } : {}) });
+        }
         return launch;
       },
     },
@@ -651,35 +671,61 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     return entry.done;
   }
 
+  /** Epic's current build for this job's game. */
+  async function latestBuild(job: InstallJob): Promise<string> {
+    const { session, connection } = await context();
+    const stop = new AbortController();
+    const info = await withLease(session.userId, connection.userId, connection.username, job.identity.gameId, stop.signal,
+      (backend, o) => backend.info(job.identity.gameId, o));
+    if (!info.manifest) throw new EpicInstallError(NO_BUILD);
+    return info.manifest.build_version;
+  }
+  /**
+   * How to repair, and the build the job ends on. Plain repair restores Loadkit's RECORDED build, so it is used only
+   * when Heroic has not changed the files since Loadkit last verified them; it never takes them back below Heroic's.
+   * Null: nothing is recorded for a downloaded game, so there is nothing to repair; install it again instead.
+   */
+  async function repairTarget(job: InstallJob): Promise<{ mode: Mode; buildId: string } | null> {
+    const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
+    const recorded = record && record.install_path === job.identity.installDir ? record.version : undefined;
+    if (!isAdopted(job)) return recorded ? { mode: 'repair', buildId: recorded } : null;
+    const heroicNow = heroicFor(job)?.version;
+    const baseline = adoptions().get(job.id)?.heroicVersion || job.identity.buildId;
+    const heroicMoved = !!heroicNow && heroicNow !== baseline;
+    if (recorded && !heroicMoved) return { mode: 'repair', buildId: recorded };
+    const latest = await latestBuild(job);
+    // Loadkit has no record of these files: import them again (records the latest build; older files are repaired up).
+    if (!recorded) return { mode: 'adopt', buildId: latest };
+    // Heroic already brought the files to Epic's current build: re-register them there without downloading.
+    if (heroicNow === latest) return { mode: 'reimport', buildId: latest };
+    return { mode: 'repair-update', buildId: latest };
+  }
   /** Repair a ready, content-changed, failed or interrupted job. Callers have quiesced and resolved the owner. */
   async function repairNow(jobId: string, userId: string): Promise<ManagedGameInstall> {
     let job = owned(jobId, userId);
     if (job.recovery && job.recovery.code !== 'content-changed') throw new EpicInstallError(job.recovery.message);
     if (installRunning()) throw new EpicInstallError('Another game installation is already running.');
     if (isAdopted(job)) assertHeroicIdle(job);
-    if (job.state === 'ready' || job.recovery) {
-      // Keep the exact selection, drop the hold, and adopt whatever build the files now are.
-      if (job.recovery) job = await d.journal.adoptSelection(job.id, job.attempt, job.selection!, { finalized: job.selectionFinalized });
-      selectedRoute(job);
-      const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
-      const buildId = record?.version || job.identity.buildId;
-      await rewriteInstallMarker(job, { ...job.identity, buildId } as InstallIdentity);
-      job = await d.journal.beginUpdate(job.id, job.attempt, buildId);
-      // Legendary repair restores the build Loadkit has recorded; we only refresh what we remember of Heroic's version.
-      const heroicNow = isAdopted(job) ? findHeroicInstall(d.heroic, job.identity.gameId)?.version : undefined;
-      if (heroicNow) await setAdoption(job.id, { heroicVersion: heroicNow });
-    } else {
-      selectedRoute(job);
-      // A stopped update leaves the planned build ahead of the installed one; repair restores the installed build.
-      const record = await (await d.backend()).installedRecord(job.identity.storeAccountId, job.identity.gameId);
-      if (record && record.install_path === job.identity.installDir && record.version !== job.identity.buildId) {
-        const identity = { ...job.identity, buildId: record.version } as InstallIdentity;
-        await rewriteMarkerIfPresent(job, identity);
-        job = await d.journal.replan(job.id, job.attempt, identity);
-      }
+    // Keep the exact selection and drop the content-changed hold.
+    if (job.recovery) job = await d.journal.adoptSelection(job.id, job.attempt, job.selection!, { finalized: job.selectionFinalized });
+    selectedRoute(job);
+    const target = await repairTarget(job);
+    if (!target) {
+      if (job.state === 'ready') throw new EpicInstallError('Epic has no record of this game. Install it again from Loadkit.');
+      const planned = await serializePlanning(async () => replanIfStale(owned(jobId, userId)));
+      return begin(planned);
+    }
+    const identity = { ...job.identity, buildId: target.buildId } as InstallIdentity;
+    if (job.state === 'ready') {
+      await rewriteInstallMarker(job, identity);
+      job = await d.journal.beginUpdate(job.id, job.attempt, target.buildId);
+    } else if (target.buildId !== job.identity.buildId) {
+      // A stopped update or adoption may plan a build other than the one the repair ends on.
+      await rewriteMarkerIfPresent(job, identity);
+      job = await d.journal.replan(job.id, job.attempt, identity);
     }
     content.delete(job.id);
-    return run(job, 'repair');
+    return run(job, target.mode);
   }
 
   const service: ManagedEpicInstallService = {

@@ -627,3 +627,48 @@ it('Retry after a content-changed failure also repairs', async () => {
   expect(f.backend.repair).toHaveBeenCalledOnce();
   expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
 });
+
+it('Repair after Heroic updated the game to Epic\'s current build re-registers it there without downloading', async () => {
+  const f = await fixture();
+  const { heroic, ready } = await adoptedReady(f);
+  f.setBuild('1.2.12');
+  await writeFile(heroic.installedFile, heroic.installedText.replace('1.2.10', '1.2.12'));
+  expect(await f.service.checkContent(ready.id)).toBe('changed');
+  const done = await f.service.repair(ready.id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.uninstallKeepFiles).toHaveBeenCalledOnce();
+  expect(f.backend.importGame).toHaveBeenCalledTimes(2);
+  expect(f.backend.uninstallKeepFiles.mock.invocationCallOrder[0]).toBeLessThan(f.backend.importGame.mock.invocationCallOrder[1]);
+  expect(f.backend.repair).not.toHaveBeenCalled();
+  expect(f.backend.repairAndUpdate).not.toHaveBeenCalled();
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
+  // Heroic's files are never written, and the new Heroic version is the baseline from now on.
+  expect(await readFile(heroic.installedFile, 'utf8')).toBe(heroic.installedText.replace('1.2.10', '1.2.12'));
+  expect(await f.service.checkContent(ready.id)).toBe('ok');
+});
+
+it('Repair after Heroic moved the game to a build older than Epic\'s current one repairs to the latest, never back', async () => {
+  const f = await fixture();
+  const { heroic, ready } = await adoptedReady(f);
+  await writeFile(heroic.installedFile, heroic.installedText.replace('1.2.10', '1.2.11'));
+  f.setBuild('1.2.12');
+  expect(await f.service.checkContent(ready.id)).toBe('changed');
+  const done = await f.service.repair(ready.id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repairAndUpdate).toHaveBeenCalledOnce();
+  expect(f.backend.repair).not.toHaveBeenCalled();
+  expect(f.backend.uninstallKeepFiles).not.toHaveBeenCalled();
+  expect(f.journal.list()[0].identity.buildId).toBe('1.2.12');
+  expect(await f.backend.installedRecord()).toMatchObject({ version: '1.2.12' });
+  expect(await f.service.checkContent(ready.id)).toBe('ok');
+});
+
+it('Repair of a failed download that Epic never recorded installs it again instead of repairing nothing', async () => {
+  const f = await fixture();
+  f.backend.install.mockRejectedValueOnce(new LegendaryError('failed'));
+  await expect(f.service.start(APP)).rejects.toThrow();
+  const done = await f.service.repair(f.journal.list()[0].id);
+  expect(done.state).toBe('ready');
+  expect(f.backend.repair).not.toHaveBeenCalled();
+  expect(f.backend.install).toHaveBeenCalledTimes(2);
+});
