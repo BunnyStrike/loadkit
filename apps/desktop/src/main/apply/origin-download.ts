@@ -23,6 +23,8 @@ export interface OriginDownloadDeps {
   signal?: AbortSignal;
   /** Test seam; production uses the catalog-wide MAX_DOWNLOAD_BYTES. */
   maxBytes?: number;
+  /** Test seam for the temp file name. */
+  tempName?: string;
 }
 export interface OriginDownloadResult { path: string; byteLength: number; sha256: string }
 
@@ -38,8 +40,12 @@ export async function downloadVerifiedOrigin(
   const cap = Math.min(byteLength ?? Infinity, deps.maxBytes ?? MAX_DOWNLOAD_BYTES);
   const fetchHttps = deps.fetchHttps ?? fetchHttpsOnly;
 
-  const temp = join(dirname(targetPath), `.${basename(targetPath)}.${randomBytes(6).toString('hex')}.part`);
+  const temp = join(dirname(targetPath), deps.tempName ?? `.${basename(targetPath)}.${randomBytes(6).toString('hex')}.part`);
   let handle: fs.FileHandle | undefined;
+  let created = false; // only delete a temp file this call created
+  let body: ReadableStream<Uint8Array> | null = null;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let finished = false;
   try {
     let res: Response;
     try {
@@ -50,6 +56,7 @@ export async function downloadVerifiedOrigin(
     // fetchHttpsOnly already refuses every non-https hop; checked again on the final URL as defence in depth.
     if (res.url && new URL(res.url).protocol !== 'https:') throw new OriginDownloadError('not-https', 'origin download redirected away from https');
     if (!res.ok) throw new OriginDownloadError('http-status', `origin download failed (${res.status})`);
+    body = res.body;
     if (!res.body) throw new OriginDownloadError('no-body', 'origin download had no body');
     const declared = Number(res.headers.get('content-length'));
     if (Number.isFinite(declared) && declared > cap) {
@@ -58,9 +65,10 @@ export async function downloadVerifiedOrigin(
     }
 
     handle = await fs.open(temp, 'wx', 0o600);
+    created = true;
     const hash = createHash('sha256');
     let received = 0;
-    const reader = res.body.getReader();
+    reader = res.body.getReader();
     for (;;) {
       let chunk: ReadableStreamReadResult<Uint8Array>;
       try {
@@ -79,6 +87,7 @@ export async function downloadVerifiedOrigin(
     }
     await handle.close();
     handle = undefined;
+    finished = true;
 
     if (byteLength !== undefined && received !== byteLength) throw new OriginDownloadError('size-mismatch', 'origin download size does not match the signed catalog');
     const digest = hash.digest('hex');
@@ -86,8 +95,10 @@ export async function downloadVerifiedOrigin(
     await fs.rename(temp, targetPath);
     return { path: targetPath, byteLength: received, sha256: digest };
   } catch (error) {
+    // Release the connection on every failure after the response arrived.
+    if (!finished) await (reader ?? body)?.cancel().catch(() => undefined);
     await handle?.close().catch(() => undefined);
-    await fs.rm(temp, { force: true }).catch(() => undefined);
+    if (created) await fs.rm(temp, { force: true }).catch(() => undefined);
     throw error;
   }
 }

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -107,5 +107,34 @@ describe('downloadVerifiedOrigin', () => {
     await expect(downloadVerifiedOrigin(descriptor(), target, { fetchHttps: vi.fn(async () => new Response(dying)) }))
       .rejects.toMatchObject({ code: 'network' });
     expect(leftovers()).toEqual([]);
+  });
+
+  it('cancels the response body when the temp file cannot be opened, and keeps a pre-existing temp file', async () => {
+    const tempName = '.fixed.part';
+    writeFileSync(join(dir, tempName), 'someone else');
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(BYTES)); }, cancel });
+    await expect(downloadVerifiedOrigin(descriptor(), target, { fetchHttps: vi.fn(async () => new Response(body)), tempName }))
+      .rejects.toThrow();
+    expect(cancel).toHaveBeenCalled();
+    expect(readFileSync(join(dir, tempName), 'utf8')).toBe('someone else');
+  });
+
+  it('cancels the reader on a hash mismatch before the stream is drained, and on write failure', async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(new Uint8Array(Buffer.alloc(40, 1))); },
+      pull(c) { c.enqueue(new Uint8Array(Buffer.alloc(40, 1))); },
+      cancel,
+    });
+    await expect(downloadVerifiedOrigin(descriptor({ sha256: sha(BYTES) }), target, { fetchHttps: vi.fn(async () => new Response(body)), maxBytes: 50 }))
+      .rejects.toMatchObject({ code: 'too-large' });
+    expect(cancel).toHaveBeenCalled();
+    // Unwritable destination directory: open fails after the response arrived.
+    const cancel2 = vi.fn();
+    const body2 = new ReadableStream<Uint8Array>({ start(c) { c.enqueue(new Uint8Array(BYTES)); }, cancel: cancel2 });
+    await expect(downloadVerifiedOrigin(descriptor(), join(dir, 'missing', 'tool.zip'), { fetchHttps: vi.fn(async () => new Response(body2)) }))
+      .rejects.toThrow();
+    expect(cancel2).toHaveBeenCalled();
   });
 });

@@ -41,7 +41,18 @@ export const hostedDownloadDescriptorV2Schema = z
     "Exact canonical download path required",
   );
 export const MAX_ORIGIN_URL_LENGTH = 2048;
-/** Printable ASCII only (no whitespace, control or bidi characters), https, no credentials or fragment. */
+/**
+ * Printable ASCII, https, no credentials or fragment, and already in WHATWG canonical form
+ * (`value === new URL(value).href`), so what the signer reads is exactly what is fetched: no
+ * backslash userinfo tricks, percent-encoded hosts or alternate numeric IP spellings. Hosts must be
+ * public-looking DNS names: no IP literals, no localhost/*.localhost, no single-label names.
+ */
+export function isPublicHostname(hostname: string): boolean {
+  if (hostname === "" || hostname.startsWith("[") || !hostname.includes("."))
+    return false;
+  if (hostname === "localhost" || hostname.endsWith(".localhost")) return false;
+  return !/^\d{1,3}(\.\d{1,3}){3}$/.test(hostname);
+}
 export const originUrlSchema = z
   .string()
   .min(9)
@@ -51,16 +62,17 @@ export const originUrlSchema = z
     try {
       const url = new URL(value);
       return (
+        url.href === value &&
         url.protocol === "https:" &&
         !url.username &&
         !url.password &&
         !url.hash &&
-        url.hostname !== ""
+        isPublicHostname(url.hostname)
       );
     } catch {
       return false;
     }
-  }, "Expected an https origin URL without credentials or fragment");
+  }, "Expected a canonical https origin URL on a public DNS host, without credentials or fragment");
 /**
  * Origin: a deliberately link-only artifact that we never host. The desktop fetches originUrl
  * and trusts the bytes only if their SHA-256 (and byteLength when pinned) match this descriptor.
