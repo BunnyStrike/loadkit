@@ -226,11 +226,12 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     if (next.baseline === undefined && !next.uploadPending) map.delete(id); else map.set(id, next);
     await cloudSyncStore.save();
   }
-  async function recordSynced(id: string, savePath: string, kind: 'same' | 'download' | 'upload') {
+  /** After any confirmed sync this device and the cloud agree, so nothing is owed any more. */
+  async function recordSynced(id: string, savePath: string, _kind: 'same' | 'download' | 'upload') {
     const { fingerprint } = await saveFingerprint(savePath);
-    const current = cloudSyncStore.load().get(id) ?? {};
-    await setCloudSync(id, { baseline: fingerprint, ...(current.uploadPending && kind !== 'upload' ? { uploadPending: true as const } : {}) });
+    await setCloudSync(id, { baseline: fingerprint });
   }
+  const uploadConfirmed = (status: string) => status === 'local-newer' || status === 'same' || status === 'none';
   const UPLOAD_PENDING = 'Your latest save has not reached Epic cloud yet. Loadkit will upload it when Epic is reachable.';
   const noteOf = (id: string) => [savesNotes.get(id) ?? adoptions().get(id)?.note, cloudNotes.get(id),
     cloudSyncStore.load().get(id)?.uploadPending ? UPLOAD_PENDING : undefined].filter(Boolean).join(' ') || undefined;
@@ -783,8 +784,9 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
           const savePath = info.game.cloud_saves_supported ? savePathFor(info, job, job.launch!) : null;
           // The game started meanwhile: its saves are in use; the launch itself uploads afterwards.
           if (!savePath || d.runner.processes.isLaunched?.(job.id)) return;
-          await backend.syncSaves(job.identity.gameId, savePath, 'upload', o);
-          await recordSynced(job.id, savePath, 'upload');
+          // `upload` sends only a newer local save; anything else is not a confirmed sync and stays owed.
+          const status = await backend.syncSaves(job.identity.gameId, savePath, 'upload', o);
+          if (uploadConfirmed(status)) await recordSynced(job.id, savePath, 'upload');
         });
       } catch { /* best effort: stays pending for the next launch or visit */ }
       finally {

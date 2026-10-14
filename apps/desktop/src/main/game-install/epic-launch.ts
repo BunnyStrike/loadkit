@@ -10,7 +10,7 @@ type Lease = LegendaryLease & { release(): void };
 export interface EpicCloudSaveState {
   /** Fingerprint of this device's saves after the last successful sync, or null if none is known. */
   baseline(job: InstallJob): string | null;
-  /** After a successful sync: remember this device's saves; an upload also clears a pending upload. */
+  /** After a confirmed sync: remember this device's saves and clear any owed upload. */
   synced(job: InstallJob, savePath: string, kind: 'same' | 'download' | 'upload'): Promise<void>;
   /** Stop launches until the player chooses which save to keep. */
   hold(job: InstallJob): Promise<void>;
@@ -83,6 +83,9 @@ export async function launchManagedEpicGame(job: InstallJob | undefined, d: Epic
   return { ok: true };
 }
 
+/** `upload` only sends a newer local save; these outcomes mean device and cloud now agree. */
+const uploadConfirmed = (status: string) => status === 'local-newer' || status === 'same' || status === 'none';
+
 /**
  * Spec section 4: the cloud save is downloaded before play only when this device's saves are unchanged since the
  * last sync (or there are none). Changed local saves, or no known baseline, put the game on hold so the player
@@ -93,8 +96,11 @@ async function syncBeforePlay(job: InstallJob, app: string, savePath: string, le
   // A lost baseline only makes a later launch ask instead of downloading: never a reason not to play now.
   const remember = (kind: 'same' | 'download' | 'upload') => d.cloud.synced(job, savePath, kind).catch(() => emit('cloud-baseline-unsaved'));
   if (d.cloud.uploadPending(job)) {
-    try { await d.backend.syncSaves(app, savePath, 'upload', { lease, signal }); await remember('upload'); }
-    catch { emit('cloud-upload-failed'); }
+    try {
+      // A newer cloud save is not overwritten by `upload`: the upload stays owed and the report below decides.
+      if (uploadConfirmed(await d.backend.syncSaves(app, savePath, 'upload', { lease, signal }))) await remember('upload');
+      else emit('cloud-upload-not-confirmed');
+    } catch { emit('cloud-upload-failed'); }
   }
   const status = await d.backend.syncSaves(app, savePath, 'report', { lease, signal });
   if (status === 'same' || status === 'none') { await remember('same'); return 'play'; }
@@ -137,8 +143,10 @@ async function afterExit(job: InstallJob, exited: Promise<void>, d: EpicLaunchDe
     const signal = new AbortController().signal;
     const lease = await d.lease(job, signal);
     try {
-      await d.backend.syncSaves(job.identity.gameId, savePath, 'upload', { lease, signal });
-      await d.cloud.synced(job, savePath, 'upload').catch(() => emit('cloud-baseline-unsaved'));
+      // Unconfirmed (the cloud became newer meanwhile, or no status): owed, and the next launch asks before downloading.
+      if (!uploadConfirmed(await d.backend.syncSaves(job.identity.gameId, savePath, 'upload', { lease, signal })))
+        await pending('cloud-upload-not-confirmed');
+      else await d.cloud.synced(job, savePath, 'upload').catch(() => emit('cloud-baseline-unsaved'));
     } finally { try { lease.release(); } catch { emit('lease-release-failed'); } }
   } catch { await pending('cloud-upload-failed'); }
 }

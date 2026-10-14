@@ -97,6 +97,17 @@ describe('launchManagedEpicGame', () => {
     expect(next.order.slice(0, 6)).toEqual(['quiesce', 'check', 'lease', 'sync:upload', 'synced:upload', 'sync:report']);
     expect(next.saves.pending).toBe(false);
   });
+  it('an upload the cloud refused (cloud became newer) stays owed and does not move the baseline', async () => {
+    const t = deps(); const result = launchManagedEpicGame(job, t.d as never);
+    await vi.waitFor(() => expect(t.runner.launch).toHaveBeenCalled());
+    t.backend.syncSaves.mockResolvedValueOnce('remote-newer' as never);
+    t.cloud.synced.mockClear(); t.saves.local = '2:9:5000';
+    t.finish();
+    await expect(result).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(t.saves.pending).toBe(true));
+    expect(t.cloud.synced).not.toHaveBeenCalled();
+    expect(t.saves.baseline).toBe('1:3:1000');
+  });
   it('cloud newer and this device\'s saves changed since the last sync: holds, never downloads or spawns', async () => {
     const t = deps(); t.saves.local = '2:9:5000';
     await expect(launchManagedEpicGame(job, t.d as never)).resolves.toEqual({ ok: false, reason: 'invalid-route' });
