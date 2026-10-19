@@ -7,12 +7,6 @@ import { useFocusScroll } from '../lib/useFocusScroll';
 import { suppressAutoApply } from '../lib/prelaunch';
 import { Screen } from '../components/Screen';
 
-// Same "no themed token for this" idiom Login.tsx already uses for its error text
-// (`var(--danger, #ff5f6d)`) — reused here rather than a hardcoded Tailwind color, and rather
-// than inventing a new token for one screen.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
-
 // Manual-step tick state used to live in a plain `useState` here, so navigating away (Back, or
 // the global Escape handler) and back reset every checkbox — annoying on a recipe with several
 // manual steps worked through across multiple sessions. There's no apply-engine IPC for this
@@ -81,7 +75,7 @@ function TargetTag({ target }: { target?: string }) {
 // leaves someone following an incomplete fix and believing they finished it.
 function UnknownStepPlaceholder({ kind }: { kind: string }) {
   return (
-    <p className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+    <p className={`rounded-sm2 border border-danger p-2.5 text-[0.85em] text-danger`}>
       This step needs a newer version of Loadkit ({kind}).
     </p>
   );
@@ -100,7 +94,7 @@ function MutatesWarning({ artifact }: { artifact?: StepEntry['artifact'] }) {
   const mutates = artifact?.mutates ?? [];
   if (mutates.length === 0) return null;
   return (
-    <div className={`mt-1.5 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-2.5 text-[0.8em] ${WARN}`}>
+    <div className={`mt-1.5 rounded-sm2 border border-danger bg-surface/60 p-2.5 text-[0.8em] text-danger`}>
       <div className="font-semibold">This changes files the game already has:</div>
       <ul className="mt-1 space-y-0.5">
         {mutates.map((m, i) => (
@@ -226,7 +220,7 @@ export function StepBody({ step }: { step: StepEntry }) {
               visual weight as the unverified-recipe warning at the top of the screen, not a
               muted note. */}
           {step.firmwareWarning ? (
-            <p className={`mt-1.5 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-2.5 text-[0.8em] ${WARN}`}>
+            <p className={`mt-1.5 rounded-sm2 border border-danger bg-surface/60 p-2.5 text-[0.8em] text-danger`}>
               {step.firmwareWarning}
             </p>
           ) : null}
@@ -242,7 +236,7 @@ export function StepBody({ step }: { step: StepEntry }) {
           <div className="mt-1 font-mono text-[0.78em] text-muted">sha256: {step.prefixExecArtifact?.sha256}</div>
           {step.prefixExecArgs ? <div className="mt-1 font-mono text-[0.78em] text-muted">args: {step.prefixExecArgs}</div> : null}
           {step.prefixExecWorkingDir ? <div className="text-[0.78em] text-muted">in: {typeof step.prefixExecWorkingDir === 'object' ? `Unresolved instruction: ${step.prefixExecWorkingDir.text}` : step.prefixExecWorkingDir}</div> : null}
-          <div className={`mt-1.5 text-[0.8em] ${WARN}`}>Runs inside the game&apos;s Proton prefix, not on the host system.</div>
+          <div className={`mt-1.5 text-[0.8em] text-danger`}>Runs inside the game&apos;s Proton prefix, not on the host system.</div>
           <MutatesWarning artifact={step.prefixExecArtifact} />
         </div>
       );
@@ -306,8 +300,8 @@ function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   if (status.applied) {
     return <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">Installed</p>;
   }
-  if (status.removedSinceApplied) return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Removed since applied</p>;
-  if (status.installState === 'partial') return <p className={`mt-3 text-[0.8em] font-semibold ${WARN}`} data-testid="recipe-apply-status">Partly installed</p>;
+  if (status.removedSinceApplied) return <p className={`mt-3 text-[0.8em] font-semibold text-danger`} data-testid="recipe-apply-status">Removed since applied</p>;
+  if (status.installState === 'partial') return <p className={`mt-3 text-[0.8em] font-semibold text-danger`} data-testid="recipe-apply-status">Partly installed</p>;
   if (status.installState === 'finishing') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Finishing a fix you applied — the game created its settings.</p>;
   if (status.installState === 'waiting-first-launch') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Launch the game once so it creates its settings, then this will finish.</p>;
   if (status.installState === 'unknown') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Install state unknown</p>;
@@ -375,12 +369,12 @@ function ApplyPreviewPanel({
 
   if (plan.refused.length > 0) {
     return (
-      <section className={`mt-4 rounded-tile border ${WARN_BORDER} bg-surface/60 p-4`}>
-        <h2 className={`font-display text-[0.8em] font-semibold uppercase tracking-wider ${WARN}`}>
+      <section className={`mt-4 rounded-tile border border-danger bg-surface/60 p-4`}>
+        <h2 className={`font-display text-[0.8em] font-semibold uppercase tracking-wider text-danger`}>
           This fix can&apos;t be applied automatically
         </h2>
         <ul className="mt-2 space-y-1 text-[0.82em]">
-          {plan.refused.map((r, i) => <li key={i} className={WARN}>{r.reason}</li>)}
+          {plan.refused.map((r, i) => <li key={i} className="text-danger">{r.reason}</li>)}
         </ul>
         <div className="mt-3">
           <CancelButton onPress={onCancel} />
@@ -557,7 +551,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
         {reverting && <p className="mt-2 text-[0.78em] text-muted-2">Reverting…</p>}
         {previewOpen && plan && <ApplyPreviewPanel plan={plan} onConfirm={handleConfirm} onCancel={handleCancel} />}
         {applyResult && (
-          <p className={`mt-2 text-[0.82em] ${applyResult.ok ? 'text-accent' : WARN}`} data-testid="recipe-apply-result">
+          <p className={`mt-2 text-[0.82em] ${applyResult.ok ? 'text-accent' : 'text-danger'}`} data-testid="recipe-apply-result">
             {applyResult.ok
               ? (applyResult.waitingReason && applyResult.appliedCount === 0
                 ? applyResult.waitingReason
@@ -569,7 +563,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
             explain why Apply isn't offered, same visual weight as the unverified-recipe warning
             below, since it's the same kind of "don't proceed blind" information. */}
         {plan && plan.refused.length > 0 && !status?.applied && !previewOpen && (
-          <p className={`mt-2 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+          <p className={`mt-2 rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
             This fix can&apos;t be applied automatically: {plan.refused.map((r) => r.reason).join('; ')}
           </p>
         )}
@@ -595,7 +589,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
         {/* An unverified recipe must NEVER look the same as a verified one — same visual
             weight as any other warning, not grey small print. */}
         {recipe.verifiedOn.length === 0 ? (
-          <p className={`mt-4 rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+          <p className={`mt-4 rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
             This fix has not been verified on any device yet. Treat it as unproven.
           </p>
         ) : null}

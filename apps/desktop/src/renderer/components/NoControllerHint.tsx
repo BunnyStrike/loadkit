@@ -7,11 +7,6 @@ import { expectsController, selectHintMessageKind, shouldShowNoControllerHint } 
 const GRACE_MS = 6000;
 const POLL_INTERVAL_MS = 500;
 
-// Same "no themed token for this" idiom RecipeView.tsx/Login.tsx use for warning text
-// (`var(--danger, #ff5f6d)`) — reused here rather than inventing a new token for one banner.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
-
 const EMPTY_READER_STATS = { devices: 0, eventsRead: 0, intentsEmitted: 0 };
 
 /**
@@ -204,7 +199,7 @@ export function NoControllerHint({
     <div
       role="status"
       data-testid="no-controller-hint"
-      className={`mx-1 mt-2 rounded-sm2 border ${WARN_BORDER} bg-surface/80 p-2.5 text-[0.85em] ${WARN} backdrop-blur-xl`}
+      className={`mx-1 mt-2 rounded-sm2 border border-danger bg-surface/80 p-2.5 text-[0.85em] text-danger backdrop-blur-xl`}
     >
       {kind === 'unfocused' ? (
         <>

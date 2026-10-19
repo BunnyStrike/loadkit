@@ -4,7 +4,6 @@ import type { LaunchProfileStore, LaunchProfileView, UserLayerInput } from '@sha
 import { validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
 import { useFocusScroll } from '../lib/useFocusScroll';
 
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
 const FK = (name: string) => `launch-settings::${name}`;
 
 const NOTICES: Record<NonNullable<LaunchProfileView['notice']>, (v: LaunchProfileView) => string> = {
@@ -228,7 +227,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
       {/* Only when the game really is running or installing; a save in flight just disables the controls for a moment. */}
       {!view.editable ? <p role="status" className="mt-1 text-[0.82em] text-muted">Settings can&apos;t change while the game is running or installing.</p> : null}
       {view.notice ? <p role="status" className="mt-1 text-[0.82em] text-muted">{NOTICES[view.notice](view)}</p> : null}
-      {message ? <p role="alert" className={`mt-1 text-[0.82em] ${WARN}`}>{message}</p> : null}
+      {message ? <p role="alert" className={`mt-1 text-[0.82em] text-danger`}>{message}</p> : null}
 
       {picker ? (
         <div className="mt-3">
@@ -324,7 +323,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
                 <Btn focusKey={FK('env::unset')} label="Unset" pressed={envUnset} disabled={disabled} onPress={() => setEnvUnset(u => !u)} />
                 <Btn focusKey={FK('env::add')} label="Add variable" disabled={disabled} onPress={addEnv} />
               </div>
-              {problems.env ? <p role="alert" className={`mt-1 text-[0.78em] ${WARN}`}>{problems.env}</p> : null}
+              {problems.env ? <p role="alert" className={`mt-1 text-[0.78em] text-danger`}>{problems.env}</p> : null}
             </div>
             {(['addArgs', 'removeArgs'] as const).map(key => {
               const isAdd = key === 'addArgs';
@@ -348,7 +347,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
                     <Btn focusKey={FK(`${key}::add`)} label={isAdd ? 'Add argument' : 'Remove argument'} disabled={disabled}
                       onPress={() => addArgTo(key, text, () => setText(''))} />
                   </div>
-                  {problems[key] ? <p role="alert" className={`mt-1 text-[0.78em] ${WARN}`}>{problems[key]}</p> : null}
+                  {problems[key] ? <p role="alert" className={`mt-1 text-[0.78em] text-danger`}>{problems[key]}</p> : null}
                 </div>
               );
             })}

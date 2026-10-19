@@ -3,10 +3,6 @@ import { pause, resume } from '@noriginmedia/norigin-spatial-navigation';
 
 export type ContextMenuItem = { label: string; onSelect: () => void; danger?: boolean };
 
-// Same "no themed token for this" idiom RecipeView.tsx/Login.tsx/NoControllerHint.tsx use for
-// warning/destructive text (`var(--danger, #ff5f6d)`) — reused here for the Remove item.
-const DANGER = 'text-[color:var(--danger,#ff5f6d)]';
-
 /**
  * A right-click context menu, positioned at a viewport point (`x`/`y` — pass `e.clientX/clientY`
  * directly, since this renders `position: fixed`). The game tile also opens it through the
@@ -105,7 +101,7 @@ export function ContextMenu({ x, y, items, onClose }: {
           onMouseEnter={() => setHighlighted(i)}
           className={`block w-full truncate px-3 py-1.5 text-left text-[0.8em] font-medium transition-colors
             ${i === highlighted ? 'bg-surface-2' : ''}
-            ${item.danger ? DANGER : i === highlighted ? 'text-fg' : 'text-muted'}`}>
+            ${item.danger ? 'text-danger' : i === highlighted ? 'text-fg' : 'text-muted'}`}>
           {item.label}
         </button>
       ))}

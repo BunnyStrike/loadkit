@@ -7,10 +7,6 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { Screen } from '../components/Screen';
 import { pressPlayAtom } from '../lib/pressPlay';
 
-// Same "no themed token for this" idiom RecipeView.tsx already uses.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
-
 // couchrig's provenance gate requires at least this many sealed passes before a result is
 // approved (see the plan's "One pass is not three" honesty rule) — a local run under this count
 // must never read as authoritative.
@@ -102,7 +98,7 @@ type Phase =
  *  shown by Press Play's confirm sheet, which is where every run now starts. */
 function RefusedView({ detail }: { detail: string }) {
   return (
-    <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+    <p className={`rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
       {detail}
     </p>
   );
@@ -120,7 +116,7 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
           single-instance lock — so by the time anyone can READ this line, they have already
           reopened Loadkit themselves. The old copy told them to do the thing they had just done. */}
       {outcome.windowRestoreFailed ? (
-        <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+        <p className={`rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
           Loadkit could not recreate its window after this run and had to be reopened. The result
           below is unaffected — nothing about the measurement depends on the window coming back.
         </p>
@@ -138,7 +134,7 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
       ) : null}
 
       {outcome.kind === 'failed' ? (
-        <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+        <p className={`rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
           Run failed: {outcome.error}
         </p>
       ) : null}
@@ -155,7 +151,7 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
               field; only an EXPLICIT `false` (a real preflight() call actually confirmed the
               build) may suppress this notice. */}
           {unverified !== false ? (
-            <p className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.85em] ${WARN}`}>
+            <p className={`rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
               This result was captured against an unverified (or unconfirmable) installed build —
               treat it with caution.
             </p>
@@ -169,7 +165,7 @@ function ResultView({ outcome, unverified }: { outcome: BenchmarkOutcome; unveri
               exists was honest in the code; it was not honest in the pixels. So every success
               renders EXACTLY ONE of these two lines — never neither. */}
           {isFrameCapped(outcome.events).capped ? (
-            <p role="alert" className={`rounded-sm2 border ${WARN_BORDER} bg-surface/60 p-3 text-[0.9em] font-semibold ${WARN}`}>
+            <p role="alert" className={`rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.9em] font-semibold text-danger`}>
               FRAME-CAPPED{isFrameCapped(outcome.events).hz ? ` at ${isFrameCapped(outcome.events).hz} Hz` : ''} — this
               is not a throughput number. The panel refresh rate limited the capture; treat this
               result as pacing/stutter evidence only.

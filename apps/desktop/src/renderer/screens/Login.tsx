@@ -106,7 +106,7 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
               <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
               <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
             </div>
-            {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
+            {error && <div data-testid="login-error" className="text-[0.82em] text-danger">{error}</div>}
             <div className="flex items-center gap-3">
               <Btn type="submit" id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
               <Btn id="login-back" label="Back" onPress={onBack} />

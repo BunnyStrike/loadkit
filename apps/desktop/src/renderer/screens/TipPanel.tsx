@@ -12,10 +12,6 @@ import { FocusProvider } from '../lib/FocusProvider';
 
 type SendState = 'editing' | 'sending' | 'sent' | 'rate-limited' | 'refused' | 'failed';
 
-// Same "no themed token for this" idiom RecipeView/GameDetails/Login already use, rather than
-// inventing a token for one screen.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-
 const FIELD_LABEL = 'font-display text-[0.72em] font-medium uppercase tracking-wide text-muted';
 const FIELD_HINT = 'text-[0.74em] text-muted-2';
 const FIELD_INPUT = 'focus-ring rounded-sm2 border border-line bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 ' +
@@ -357,14 +353,14 @@ export function TipPanel({ entry, mode, onClose }: {
                 <span className={FIELD_HINT}>
                   Up to {MAX_TIP_LINKS}, one per line. Full URLs only, like https://example.com/thread.
                 </span>
-                {linkProblem ? <span className={`text-[0.78em] ${WARN}`}>{linkProblem}</span> : null}
+                {linkProblem ? <span className={`text-[0.78em] text-danger`}>{linkProblem}</span> : null}
               </label>
 
               <label className="flex flex-col gap-1.5">
                 <span className={FIELD_LABEL}>Your email, optional</span>
                 <input aria-label="Your email, optional" type="email" value={contact}
                   onChange={(e) => setContact(e.target.value)} className={FIELD_INPUT} />
-                {contactProblem ? <span className={`text-[0.78em] ${WARN}`}>{contactProblem}</span> : null}
+                {contactProblem ? <span className={`text-[0.78em] text-danger`}>{contactProblem}</span> : null}
               </label>
             </div>
 
@@ -396,7 +392,7 @@ export function TipPanel({ entry, mode, onClose }: {
             {/* A refusal and a network failure need DIFFERENT copy: one is worth retrying unchanged
                 and the other never is. One "try again" for both is a permanent dead end. */}
             {state === 'failed' ? (
-              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+              <p className={`mt-3 text-[0.85em] text-danger`}>
                 That did not reach us. Check your connection and send it again.
               </p>
             ) : null}
@@ -405,7 +401,7 @@ export function TipPanel({ entry, mode, onClose }: {
                 the reason for a refusal, and sending someone to check a field that is fine is how
                 a dead end gets longer. */}
             {state === 'refused' ? (
-              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+              <p className={`mt-3 text-[0.85em] text-danger`}>
                 The site would not accept that as written, so sending it again will not help. Check that
                 every link starts with https://, that there are no more than {MAX_TIP_LINKS} of them, and
                 that the tip is under {MAX_TIP_BODY_CHARS} characters.

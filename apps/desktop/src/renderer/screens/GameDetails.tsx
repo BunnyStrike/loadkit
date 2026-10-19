@@ -30,11 +30,6 @@ import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } f
 
 const loadGuides = () => window.loadkit.getGuides();
 
-// Same "no themed token for this" idiom RecipeView and Login already use, rather than
-// inventing a token for one screen.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
-
 export type RecipeCtx = { installDir: string; gameKey: string };
 
 /** Which section a category belongs to. `fix` and `patch` share one — from a user's point of
@@ -49,7 +44,7 @@ function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
 
 function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' | 'ok' }) {
   const cls =
-    tone === 'warn' ? `${WARN} ${WARN_BORDER}`
+    tone === 'warn' ? `text-danger border-danger`
       : tone === 'ok' ? 'text-info border-info'
         : 'text-muted border-line';
   return (
@@ -65,7 +60,7 @@ function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?:
  *  openable: this build cannot be trusted to render a category it has never heard of. */
 function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
   return (
-    <li className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+    <li className={`rounded-sm2 border border-danger p-2.5 text-[0.85em] text-danger`}>
       <div className="font-semibold">{recipe.title}</div>
       <div className="mt-0.5">This needs a newer version of Loadkit ({recipe.category}).</div>
     </li>
@@ -120,7 +115,7 @@ function RecipeRow({
           <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
         ) : null}
         {applied?.updatedUpstream ? (
-          <div className={`mt-1 text-[0.78em] ${WARN}`}>Updated since you applied it.</div>
+          <div className={`mt-1 text-[0.78em] text-danger`}>Updated since you applied it.</div>
         ) : null}
       </button>
     </li>

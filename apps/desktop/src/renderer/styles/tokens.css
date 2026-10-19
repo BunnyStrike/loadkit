@@ -85,6 +85,8 @@
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-great: var(--great);
@@ -122,7 +124,8 @@
   /* accent: focus, the primary action and live state only */
   --accent: #c6ff3a; --accent-ink: #0b0f02;
   --accent-glow: rgba(198,255,58,0.32); --accent-soft: rgba(198,255,58,0.12);
-  --info: #5cc8ff; --info-soft: rgba(92,200,255,0.12);
+  --danger: var(--rig-danger); --warn: var(--rig-warn);
+  --info: var(--rig-info); --info-soft: rgba(92,200,255,0.12);
 
   /* perf verdicts: defined once in @novalite/rig-ui/theme.css, shared with CouchRig so "Great"
      means the same thing in both apps */
