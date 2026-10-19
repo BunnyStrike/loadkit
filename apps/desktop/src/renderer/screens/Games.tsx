@@ -16,6 +16,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { Screen } from '../components/Screen';
+import { FocusButton } from '../components/FocusButton';
 import { useLaunchHint } from '../lib/useLaunchHint';
 import { fixCount } from '../lib/gameHelp';
 
@@ -267,26 +268,18 @@ function AddGameRow({
 }
 
 function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: string }) {
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
-  return (
-    <button ref={ref} onClick={onPress}
-      className={`focus-ring mt-8 rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
-        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
-      Back
-    </button>
-  );
+  // Natural width (self-start) under the empty card; it is still the screen's one focus target there.
+  return <FocusButton variant="ghost" focusKey={focusKey} onPress={onPress} className="mt-8 self-start">Back</FocusButton>;
 }
 
 function LibraryControl({ label, focusKey, onPress, pressed, busy = false }: {
   label: string; focusKey: string; onPress: () => void; pressed?: boolean; busy?: boolean;
 }) {
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: () => { if (!busy) onPress(); } });
-  const hover = useHoverFocus(focusKey);
-  return <button ref={ref} type="button" data-focusable="true" aria-pressed={pressed}
-    aria-disabled={busy || undefined} onMouseEnter={hover} onClick={() => { if (!busy) onPress(); }}
-    className={`focus-ring rounded-sm2 border px-3 py-2 text-[0.8em] ${pressed ? 'border-accent text-fg bg-surface-2' : 'border-line text-muted bg-surface'} ${focused ? 'is-focused' : ''}`}>
+  // A busy control stays focusable (so D-pad focus is not dropped) but inert.
+  return <FocusButton focusKey={focusKey} variant={pressed ? 'secondary' : 'ghost'} pressed={pressed}
+    ariaDisabled={busy || undefined} hoverFocus onPress={() => { if (!busy) onPress(); }}>
     {label}
-  </button>;
+  </FocusButton>;
 }
 
 export function Games({

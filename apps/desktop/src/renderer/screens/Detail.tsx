@@ -13,6 +13,7 @@ import { platformAtom } from '../input/inputMode';
 import { BenchmarkAffordance, Benchmark } from './Benchmark';
 import { MotionArt } from '../components/MotionArt';
 import { Screen } from '../components/Screen';
+import { FocusButton } from '../components/FocusButton';
 
 /**
  * Where the transparent logo sits over the hero. This cannot be derived from the image: Steam
@@ -35,17 +36,7 @@ function logoAnchorClasses(anchor?: string): string {
 function Action({ label, disabled, onPress, variant = 'secondary' }: {
   label: string; disabled?: boolean; onPress?: () => void; variant?: 'primary' | 'secondary';
 }) {
-  const { ref, focused } = useFocusable({ focusable: !disabled, onEnterPress: onPress });
-  const styles = variant === 'primary'
-    ? 'bg-accent text-accent-ink hover:brightness-110 shadow-[0_0_20px_-4px_var(--accent-glow)]'
-    : 'border border-line-strong bg-surface text-fg hover:bg-surface-2';
-  return (
-    <button ref={ref} disabled={disabled} onClick={onPress}
-      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
-        transition disabled:opacity-40 ${styles} ${focused ? 'is-focused' : ''}`}>
-      {label}
-    </button>
-  );
+  return <FocusButton variant={variant} disabled={disabled} onPress={() => onPress?.()}>{label}</FocusButton>;
 }
 
 // How each runner is described to a player. An appimage deliberately shows no installSource:

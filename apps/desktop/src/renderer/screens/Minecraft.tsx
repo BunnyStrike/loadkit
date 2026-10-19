@@ -3,6 +3,7 @@ import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { MinecraftState, PrismInstance, Tile } from '@shared/minecraft';
 import { FocusProvider } from '../lib/FocusProvider';
 import { Screen } from '../components/Screen';
+import { FocusButton } from '../components/FocusButton';
 
 /** Same composite-key shape as `pins.ts`'s `tileKey`, and the same idea as the Games screen's
  *  `compositeId`: namespace + a unique id. `instanceId` is the DIRECTORY name, which is unique
@@ -35,14 +36,11 @@ export function collidingNames(instances: PrismInstance[]): Set<string> {
 }
 
 function Action({ label, onPress, hint }: { label: string; onPress: () => void; hint?: string }) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
   return (
-    <button ref={ref} onClick={onPress}
-      className={`focus-ring rounded-sm2 border border-line bg-surface px-4 py-2 text-left
-        font-display text-[0.82em] text-fg transition-colors hover:border-line-strong ${focused ? 'is-focused' : ''}`}>
+    <FocusButton variant="secondary" onPress={onPress}>
       {label}
       {hint && <span className="ml-2 text-[0.9em] text-muted">{hint}</span>}
-    </button>
+    </FocusButton>
   );
 }
 

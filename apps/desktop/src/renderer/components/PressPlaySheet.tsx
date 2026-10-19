@@ -3,6 +3,7 @@ import { pause, resume, setFocus, useFocusable } from '@noriginmedia/norigin-spa
 import type { BenchmarkCheckResult, BenchmarkRefusalReason, BenchmarkReveal } from '@shared/bench-types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { REFUSAL_CHECK, asSentence } from '../lib/pressPlay';
+import { FocusButton } from './FocusButton';
 
 export const SHEET_START_KEY = 'press-play::start';
 export const SHEET_CANCEL_KEY = 'press-play::cancel';
@@ -13,15 +14,7 @@ export const SHEET_OK_KEY = 'press-play::ok';
 export function PressPlayButton({ focusKey, onPress, primary = false, children }: {
   focusKey: string; onPress: () => void; primary?: boolean; children: ReactNode;
 }) {
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
-  return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" onClick={onPress}
-      className={primary
-        ? `focus-ring inline-flex items-center gap-2 rounded-sm2 bg-accent px-6 py-3 text-[0.95em] font-semibold text-accent-ink transition hover:brightness-110 ${focused ? 'is-focused' : ''}`
-        : `focus-ring rounded-sm2 border border-line-strong bg-s3 px-5 py-3 text-[0.95em] font-medium text-fg transition-colors hover:bg-s4 ${focused ? 'is-focused' : ''}`}>
-      {children}
-    </button>
-  );
+  return <FocusButton focusKey={focusKey} onPress={onPress} variant={primary ? 'primary' : 'secondary'} className="gap-2">{children}</FocusButton>;
 }
 
 export function PlayGlyph() {
