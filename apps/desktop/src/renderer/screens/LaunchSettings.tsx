@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileStore, LaunchProfileView, UserLayerInput } from '@shared/launch-profile-api';
 import { validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
+import { FocusButton } from '../components/FocusButton';
 import { useFocusScroll } from '../lib/useFocusScroll';
 
 const FK = (name: string) => `launch-settings::${name}`;
@@ -27,20 +28,6 @@ const sourceText = (source: LayerSource | { kind: 'default' } | undefined): stri
 function SourceTag({ source }: { source: LayerSource | { kind: 'default' } | undefined }) {
   const text = sourceText(source);
   return text ? <span className="text-[0.75em] text-muted-2">{text}</span> : null;
-}
-
-function Btn({ focusKey, label, onPress, disabled, pressed, expanded, ariaLabel, className = '' }: {
-  focusKey: string; label: string; onPress: () => void; disabled?: boolean; pressed?: boolean; expanded?: boolean; ariaLabel?: string; className?: string;
-}) {
-  const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: disabled ? undefined : onPress, onFocus: centerOnFocus });
-  return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" data-focus-key={focusKey} disabled={disabled}
-      aria-pressed={pressed} aria-expanded={expanded} aria-label={ariaLabel} onClick={onPress}
-      className={`focus-ring rounded-sm2 border px-3 py-1.5 text-[0.85em] disabled:cursor-not-allowed disabled:opacity-50 ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'} ${className}`}>
-      {label}
-    </button>
-  );
 }
 
 function Field({ focusKey, label, value, onChange, disabled }: {
@@ -256,7 +243,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
           {view.effective.runner ? (
             <p className="mt-1 flex items-center gap-2 text-[0.8em] text-muted">
               <SourceTag source={view.effective.runner.source} />
-              {userOwns(view.effective.runner.source) ? <Btn focusKey={FK('reset::runner')} label="Reset" ariaLabel="Reset Proton build" disabled={disabled} onPress={() => void change(l => { delete l.runner; }, false, FK(`runner::${view.runners.find(r => r.current)?.id ?? ''}`))} /> : null}
+              {userOwns(view.effective.runner.source) ? <FocusButton scrollOnFocus focusKey={FK('reset::runner')} ariaLabel="Reset Proton build" disabled={disabled} onPress={() => void change(l => { delete l.runner; }, false, FK(`runner::${view.runners.find(r => r.current)?.id ?? ''}`))}>Reset</FocusButton> : null}
             </p>
           ) : null}
         </div>
@@ -270,8 +257,8 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
               : `This game last ran with ${currentLabel}. Older Proton may not start it; your saves stay in place.`}
           </p>
           <div className="mt-2 flex gap-2">
-            <Btn focusKey={FK('confirm')} label="Use it anyway" disabled={busy} onPress={() => void apply(pending.layer, true, pending.returnFocus)} />
-            <Btn focusKey={FK('cancel')} label="Cancel" onPress={() => { setFocusAfter(pending.returnFocus); setPending(null); }} />
+            <FocusButton scrollOnFocus focusKey={FK('confirm')} disabled={busy} onPress={() => void apply(pending.layer, true, pending.returnFocus)}>Use it anyway</FocusButton>
+            <FocusButton scrollOnFocus focusKey={FK('cancel')} onPress={() => { setFocusAfter(pending.returnFocus); setPending(null); }}>Cancel</FocusButton>
           </div>
         </div>
       ) : null}
@@ -283,13 +270,10 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
             const eff = view.effective.toggles[t.id];
             return (
               <li key={t.id} className="flex flex-wrap items-center gap-2">
-                <Btn focusKey={FK(`toggle::${t.id}`)} label={`${t.label}: ${t.on ? 'On' : 'Off'}`} ariaLabel={t.label} pressed={t.on}
-                  disabled={disabled || !t.supported}
-                  onPress={() => void change(l => { l.toggles = { ...(l.toggles ?? {}), [t.id]: !t.on }; }, false, FK(`toggle::${t.id}`))} />
+                <FocusButton scrollOnFocus focusKey={FK(`toggle::${t.id}`)} ariaLabel={t.label} pressed={t.on} disabled={disabled || !t.supported} onPress={() => void change(l => { l.toggles = { ...(l.toggles ?? {}), [t.id]: !t.on }; }, false, FK(`toggle::${t.id}`))}>{`${t.label}: ${t.on ? 'On' : 'Off'}`}</FocusButton>
                 {!t.supported ? <span className="text-[0.78em] text-muted">Not supported by {currentLabel}</span> : <SourceTag source={eff?.source} />}
                 {layer.toggles && t.id in layer.toggles ? (
-                  <Btn focusKey={FK(`reset::toggle::${t.id}`)} label="Reset" ariaLabel={`Reset ${t.label}`} disabled={disabled}
-                    onPress={() => void change(l => { delete l.toggles?.[t.id]; }, false, FK(`toggle::${t.id}`))} />
+                  <FocusButton scrollOnFocus focusKey={FK(`reset::toggle::${t.id}`)} ariaLabel={`Reset ${t.label}`} disabled={disabled} onPress={() => void change(l => { delete l.toggles?.[t.id]; }, false, FK(`toggle::${t.id}`))}>Reset</FocusButton>
                 ) : null}
               </li>
             );
@@ -298,7 +282,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
       </div>
 
       <div className="mt-3">
-        <Btn focusKey={FK('advanced')} label={`Advanced ${advanced ? '(hide)' : '(show)'}`} expanded={advanced} onPress={() => setAdvanced(a => !a)} />
+        <FocusButton scrollOnFocus focusKey={FK('advanced')} expanded={advanced} onPress={() => setAdvanced(a => !a)}>{`Advanced ${advanced ? '(hide)' : '(show)'}`}</FocusButton>
         {advanced ? (
           <div className="mt-2 space-y-4" data-testid="launch-settings-advanced">
             <div>
@@ -307,21 +291,21 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
                 {Object.entries(view.effective.env).map(([name, a]) => (
                   <li key={name} className="flex flex-wrap items-center gap-2 text-[0.85em]">
                     <span className="font-mono">{name}={a.value}</span><SourceTag source={a.source} />
-                    {layer.env && name in layer.env ? <Btn focusKey={FK(`reset::env::${name}`)} label="Reset" ariaLabel={`Reset ${name}`} disabled={disabled} onPress={() => void change(l => { delete l.env?.[name]; }, false, FK('env::name'))} /> : null}
+                    {layer.env && name in layer.env ? <FocusButton scrollOnFocus focusKey={FK(`reset::env::${name}`)} ariaLabel={`Reset ${name}`} disabled={disabled} onPress={() => void change(l => { delete l.env?.[name]; }, false, FK('env::name'))}>Reset</FocusButton> : null}
                   </li>
                 ))}
                 {Object.entries(layer.env ?? {}).filter(([, v]) => v === null).map(([name]) => (
                   <li key={`unset-${name}`} className="flex flex-wrap items-center gap-2 text-[0.85em]">
                     <span className="font-mono">{name} (unset)</span><span className="text-[0.75em] text-muted-2">Your change</span>
-                    <Btn focusKey={FK(`reset::env::${name}`)} label="Reset" ariaLabel={`Reset ${name}`} disabled={disabled} onPress={() => void change(l => { delete l.env?.[name]; }, false, FK('env::name'))} />
+                    <FocusButton scrollOnFocus focusKey={FK(`reset::env::${name}`)} ariaLabel={`Reset ${name}`} disabled={disabled} onPress={() => void change(l => { delete l.env?.[name]; }, false, FK('env::name'))}>Reset</FocusButton>
                   </li>
                 ))}
               </ul>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Field focusKey={FK('env::name')} label="Variable name" value={envName} onChange={(v) => { setEnvName(v); setProblem('env', ''); }} disabled={disabled} />
                 <Field focusKey={FK('env::value')} label="Value" value={envValue} onChange={(v) => { setEnvValue(v); setProblem('env', ''); }} disabled={disabled || envUnset} />
-                <Btn focusKey={FK('env::unset')} label="Unset" pressed={envUnset} disabled={disabled} onPress={() => setEnvUnset(u => !u)} />
-                <Btn focusKey={FK('env::add')} label="Add variable" disabled={disabled} onPress={addEnv} />
+                <FocusButton scrollOnFocus focusKey={FK('env::unset')} pressed={envUnset} disabled={disabled} onPress={() => setEnvUnset(u => !u)}>Unset</FocusButton>
+                <FocusButton scrollOnFocus focusKey={FK('env::add')} disabled={disabled} onPress={addEnv}>Add variable</FocusButton>
               </div>
               {problems.env ? <p role="alert" className={`mt-1 text-[0.78em] text-danger`}>{problems.env}</p> : null}
             </div>
@@ -337,15 +321,13 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
                     {view.effective[key].map((a, i) => (
                       <li key={`${a.value}-${i}`} className="flex flex-wrap items-center gap-2 text-[0.85em]">
                         <span className="font-mono">{a.value}</span><SourceTag source={a.source} />
-                        {a.source.kind === 'user' ? <Btn focusKey={FK(`reset::${key}::${i}`)} label="Reset" ariaLabel={`Reset ${a.value}`} disabled={disabled}
-                          onPress={() => void change(l => { l[key] = (l[key] ?? []).filter(x => x !== a.value); }, false, FK(`${key}::input`))} /> : null}
+                        {a.source.kind === 'user' ? <FocusButton scrollOnFocus focusKey={FK(`reset::${key}::${i}`)} ariaLabel={`Reset ${a.value}`} disabled={disabled} onPress={() => void change(l => { l[key] = (l[key] ?? []).filter(x => x !== a.value); }, false, FK(`${key}::input`))}>Reset</FocusButton> : null}
                       </li>
                     ))}
                   </ul>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
                     <Field focusKey={FK(`${key}::input`)} label={title} value={text} onChange={(v) => { setText(v); setProblem(key, ''); }} disabled={disabled} />
-                    <Btn focusKey={FK(`${key}::add`)} label={isAdd ? 'Add argument' : 'Remove argument'} disabled={disabled}
-                      onPress={() => addArgTo(key, text, () => setText(''))} />
+                    <FocusButton scrollOnFocus focusKey={FK(`${key}::add`)} disabled={disabled} onPress={() => addArgTo(key, text, () => setText(''))}>{isAdd ? 'Add argument' : 'Remove argument'}</FocusButton>
                   </div>
                   {problems[key] ? <p role="alert" className={`mt-1 text-[0.78em] text-danger`}>{problems[key]}</p> : null}
                 </div>
@@ -356,8 +338,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
       </div>
 
       <div className="mt-4">
-        <Btn focusKey={FK('reset-all')} label="Reset all my changes" disabled={disabled || !view.userLayer}
-          onPress={() => void apply(null, false, FK('advanced'))} />
+        <FocusButton scrollOnFocus variant="danger" focusKey={FK('reset-all')} disabled={disabled || !view.userLayer} onPress={() => void apply(null, false, FK('advanced'))}>Reset all my changes</FocusButton>
       </div>
     </section>
   );
