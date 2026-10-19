@@ -22,7 +22,7 @@ export function FocusButton({
   return (
     <Button ref={ref} type={type} variant={variant} size={size} disabled={disabled} data-testid={testId}
       onClick={type === 'submit' ? undefined : onPress}
-      className={`focus-ring tracking-wide ${focused ? 'is-focused' : ''} ${className ?? ''}`.trim()}>
+      className={['focus-ring', 'tracking-wide', focused && 'is-focused', className].filter(Boolean).join(' ')}>
       {children}
     </Button>
   );

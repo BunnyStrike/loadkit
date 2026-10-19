@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import type { ReactNode } from 'react';
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { init, useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { init, useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { FocusButton } from './FocusButton';
 import { FocusProvider } from '../lib/FocusProvider';
 
@@ -59,6 +59,9 @@ describe('FocusButton', () => {
     render(<FocusHost><FocusButton onPress={onPress} testId="go" disabled>Go</FocusButton></FocusHost>);
     const b = screen.getByTestId('go');
     expect(b.hasAttribute('disabled')).toBe(true);
+    await act(async () => {}); // let the host's mount-time focus settle
+    // a disabled button is not focusable, so focus stays on the host rather than landing on it
+    expect(getCurrentFocusKey()).toBe('fb-host');
     fireEvent.keyDown(window, { key: 'Enter' });
     expect(onPress).not.toHaveBeenCalled();
   });
