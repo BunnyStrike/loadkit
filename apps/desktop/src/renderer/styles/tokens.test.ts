@@ -27,5 +27,10 @@ describe('status tokens', () => {
     expect(offenders).toEqual([]);
   });
 
-  it.todo('makes no runtime request to fonts.googleapis.com');
+  it('makes no runtime request to fonts.googleapis.com', () => {
+    const offenders = walk(root)
+      .filter((f) => /\.(tsx?|css|html)$/.test(f) && !f.endsWith('tokens.test.ts'))
+      .filter((f) => readFileSync(f, 'utf8').includes('fonts.googleapis.com'));
+    expect(offenders).toEqual([]);
+  });
 });
