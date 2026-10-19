@@ -136,6 +136,8 @@
   --rig-accent: var(--accent); --rig-accent-ink: var(--accent-ink);
   --rig-ink: var(--ink); --rig-font-display: var(--font-display);
   --rig-fg: var(--fg); --rig-fg-2: var(--fg-2); --rig-muted: var(--muted); --rig-faint: var(--faint);
+  /* rig-ui Button: Loadkit's buttons are display-face, uppercase */
+  --rig-button-font: var(--font-display); --rig-button-case: uppercase;
 
   /* older LoadKit names */
   --surface: var(--s2); --surface-2: var(--s3); --muted-2: var(--faint);
