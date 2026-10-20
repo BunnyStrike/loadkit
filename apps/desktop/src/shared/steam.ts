@@ -1,5 +1,14 @@
 /** Wire contract for the optional Steam account connection. Owned games do not imply a local install. */
-export interface OwnedSteamGame { appId: string; name: string }
+export interface OwnedSteamGame {
+  appId: string;
+  name: string;
+  /** Steam's own lifetime playtime, synced through the Rig account. Absent when never played or
+   *  the Steam profile hides game details. */
+  playtimeMinutes?: number;
+  /** When Steam last saw it played (ISO), synced through the Rig account. Home's "Recently
+   *  played" uses it on a device that has never launched the game. */
+  lastPlayedAt?: string;
+}
 export interface SteamLibraryState {
   configured: boolean;
   connection: { steamId: string; generation: string; lastSyncedAt: string | null; status: 'never' | 'ready' | 'unavailable' | 'error' } | null;

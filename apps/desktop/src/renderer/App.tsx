@@ -549,7 +549,10 @@ export function App() {
                 query={query} favorites={favorites} recent={recent} onOpen={(e) => setRoute({ name: 'detail', entry: e })}
                 onOpenApps={() => setRoute({ name: 'apps' })}
                 onOpenGame={(e) => setRoute({ name: 'game-details', entry: e, from: 'library' })}
-                onLaunchGame={(e) => requestLaunch(e, 'library')} />
+                onLaunchGame={(e) => requestLaunch(e, 'library')}
+                onOpenGames={() => setRoute({ name: 'games' })}
+                onOpenGuides={() => setRoute({ name: 'guides' })}
+                onOpenAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })} />
             )}
             {route.name === 'apps' && (
               <Library browse="apps" entries={entries} loading={!loaded} error={catalogError} onRetry={refreshCatalog} source={catalogSource}

@@ -11,6 +11,7 @@ import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
 import { HelpWithTile } from '../components/HelpWithTile';
 import { useHomeGames } from '../lib/useHomeGames';
+import { BROWSE_FOCUS_KEYS, FIRST_RUN_FOCUS_KEY, FirstRun, HomeSkeleton, LibraryCards } from '../components/HomeStates';
 import type { LaunchOutcome } from '../lib/useLaunchHint';
 
 /** How long initial focus waits for the game library before settling on the app shelves. The
@@ -38,16 +39,19 @@ function AllAppsButton({ onOpenApps }: { onOpenApps: () => void }) {
 
 /**
  * Steam Big Picture-style browse, games first: a "Continue playing" banner for the last game
- * launched, a "Recently played" games shelf, then a small "Apps" preview (the first non-empty of
- * Recent apps / Favorites) with an All apps button; the full app shelves live on the Apps tab
- * (AppShelves). Replaces Library's old flat category-grid browse view — search still uses the
+ * played (here, or anywhere the synced store account saw it), a "Recently played" games shelf,
+ * "Loadkit can help with", "Installed here", then a small "Apps" preview (the first non-empty of
+ * Recent apps / Favorites) with an All apps button, and "Your library" cards into each tab; the
+ * full app shelves live on the Apps tab (AppShelves). With nothing connected and nothing
+ * installed it opens on the first run (FirstRun); while the first scan runs, a skeleton. No row is
+ * ever drawn without tiles under its heading. Replaces Library's old flat category-grid browse view — search still uses the
  * plain Grid (see Library.tsx), this screen is only the no-query browse branch.
  *
  * The banner came back on 2026-09-22 in a different form from the one removed on 2026-09-04
  * (whose Open/Details buttons duplicated a tile): one Resume action, focused on open. See
  * HomeHero. It and the games shelf only appear when the caller can launch and open games.
  */
-export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGame, onLaunchGame }: {
+export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGame, onLaunchGame, onOpenGames, onOpenGuides, onOpenAccount }: {
   entries: AppEntry[];
   recent: { slug: string; at: string }[];
   favorites: string[];
@@ -55,10 +59,23 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   onOpenApps?: () => void;
   onOpenGame?: (g: GameLibraryEntry) => void;
   onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
+  onOpenGames?: () => void;
+  onOpenGuides?: () => void;
+  /** Where stores are connected (the account screen, or sign-in first). Enables the first run. */
+  onOpenAccount?: () => void;
 }) {
   const games = useHomeGames();
   const recentGames = onOpenGame ? games.recent : [];
-  const hero = onLaunchGame ? games.recent[0] : undefined;
+  const installedHere = onOpenGame ? games.installedHere : [];
+  // One action either way: Resume launches a game installed here; a game last played elsewhere
+  // opens its page, where it can be installed.
+  const lead = games.recent[0];
+  const hero = lead && (lead.entry.installed ? onLaunchGame : onOpenGame) ? lead : undefined;
+  // Before the first scan answers there's nothing honest to show for games: a skeleton holds
+  // their place. Only for a caller that shows games at all.
+  const scanning = !!onOpenGame && games.available && !games.loaded;
+  // Nothing installed and no store connected: the library is empty, not unknown.
+  const firstRun = !!onOpenGame && !!onOpenAccount && games.available && games.loaded && games.summary.total === 0;
   const [waitedForGames, setWaitedForGames] = useState(false);
   useEffect(() => {
     const t = setTimeout(() => setWaitedForGames(true), GAMES_FOCUS_WAIT_MS);
@@ -74,19 +91,26 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     () => appShelfList(entries, recent, favorites, 'Apps').slice(0, 2).find((x) => x.items.length > 0),
     [entries, recent, favorites]);
   const helpWith = onOpenGame ? games.helpWith : [];
-  // With no recent/favorite apps (first run, a Mac without store games) the Apps row would be
-  // empty, leaving Home with nothing to focus: show the All apps button on its own instead.
-  const allAppsOnly = !appsPreview && entries.length > 0 && !!onOpenApps;
+  // "Your library" cards replace the bare "Apps" heading + All apps button that used to stand in
+  // for an empty apps preview (a label with no tiles: the 2026-10-19 empty-Home report). They are
+  // also Home's focus target of last resort. The Apps card is left out when the preview's own
+  // All apps button is there.
+  const appsCard = !appsPreview && entries.length > 0 ? onOpenApps : undefined;
+  const gamesCard = onOpenGame ? onOpenGames : undefined;
+  const browseFocus = gamesCard ? BROWSE_FOCUS_KEYS.games : appsCard ? BROWSE_FOCUS_KEYS.apps
+    : onOpenGuides ? BROWSE_FOCUS_KEYS.guides : undefined;
   const firstNonEmpty = recentGames.length > 0 ? 'recent-games'
     : helpWith.length > 0 ? 'help-with'
-      : appsPreview ? 'apps-preview' : undefined;
+      : installedHere.length > 0 ? 'installed-here'
+        : appsPreview ? 'apps-preview' : undefined;
   // Initial focus waits for the game library (bounded by GAMES_FOCUS_WAIT_MS), so a player with
   // a game to continue lands on Resume rather than on an app tile the banner then appears above.
   const gamesSettled = games.loaded || waitedForGames;
   const initialFocus = !gamesSettled ? undefined
     : hero ? HOME_RESUME_FOCUS_KEY
-      : firstNonEmpty !== undefined ? shelfFocusKey(firstNonEmpty)
-        : allAppsOnly ? ALL_APPS_FOCUS_KEY : undefined;
+      : firstRun ? FIRST_RUN_FOCUS_KEY
+        : firstNonEmpty !== undefined ? shelfFocusKey(firstNonEmpty)
+          : browseFocus;
 
   // Focus the first non-empty shelf once, when entries first arrive — mirrors Library's old
   // grid-focus-on-mount behavior (see Library.tsx's initial-focus comments for the hardware
@@ -110,12 +134,17 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="screen-in">
-        {hero && onLaunchGame ? <HomeHero game={hero} onResume={(g) => onLaunchGame(g.entry)} /> : null}
-        <div className={hero ? '' : 'pt-6'}>
+        {scanning ? <HomeSkeleton /> : null}
+        {hero ? (
+          <HomeHero game={hero} onResume={(g) => { if (g.entry.installed) return onLaunchGame?.(g.entry); }}
+            onView={(g) => onOpenGame?.(g.entry)} />
+        ) : null}
+        {firstRun && onOpenAccount ? <FirstRun onConnect={onOpenAccount} onAddGame={onOpenGames} /> : null}
+        <div className={hero || scanning || firstRun ? '' : 'pt-6'}>
           {recentGames.length > 0 && onOpenGame ? (
             <ShelfRow title="Recently played" focusKey={shelfFocusKey('recent-games')}>
               {recentGames.map((g) => (
-                <div key={`${g.entry.installed.store}:${g.entry.installed.appId}`} className="shrink-0">
+                <div key={libraryGameKey(g.entry)} className="shrink-0">
                   <RecentGameTile game={g} onSelect={(x) => onOpenGame(x.entry)} />
                 </div>
               ))}
@@ -128,6 +157,15 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
               ))}
             </ShelfRow>
           ) : null}
+          {installedHere.length > 0 && onOpenGame ? (
+            <ShelfRow title="Installed here" focusKey={shelfFocusKey('installed-here')}>
+              {installedHere.map((e) => (
+                <div key={libraryGameKey(e)} className="shrink-0">
+                  <RecentGameTile game={{ entry: e }} onSelect={(x) => onOpenGame(x.entry)} />
+                </div>
+              ))}
+            </ShelfRow>
+          ) : null}
           {appsPreview ? (
             <Shelf title="Apps" entries={appsPreview.items} focusKey={shelfFocusKey('apps-preview')}
               onSelect={onOpen} onFocusEntry={(e) => setFocused(e)} favoriteIds={favorites}
@@ -136,14 +174,11 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
                 // Parented to Home, not the shelf, so the shelf's own focus delegation lands on a tile.
                 <FocusProvider value={focusKey}><AllAppsButton onOpenApps={onOpenApps} /></FocusProvider>
               ) : undefined} />
-          ) : allAppsOnly && onOpenApps ? (
-            <section className="mb-8">
-              <div className="mb-3 flex items-center gap-4 px-shell">
-                <h2 className="font-display text-[0.9em] font-semibold uppercase tracking-[0.14em] text-muted">Apps</h2>
-                <AllAppsButton onOpenApps={onOpenApps} />
-              </div>
-            </section>
           ) : null}
+          {scanning || firstRun ? null : (
+            <LibraryCards summary={games.available ? games.summary : undefined}
+              onOpenGames={gamesCard} onOpenApps={appsCard} onOpenGuides={onOpenGuides} />
+          )}
         </div>
       </div>
     </FocusProvider>

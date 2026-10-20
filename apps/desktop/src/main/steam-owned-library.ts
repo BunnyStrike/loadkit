@@ -89,7 +89,15 @@ export function parseSteamLibraryState(value: unknown): SteamLibraryState {
     )
       throw new Error("Invalid Steam game.");
     seen.add(g.appId);
-    return { appId: g.appId, name: g.name };
+    return {
+      appId: g.appId,
+      name: g.name,
+      // Play history only feeds Home's shelves: a bad value is dropped, never fatal.
+      ...(Number.isSafeInteger(g.playtimeMinutes) && (g.playtimeMinutes as number) > 0
+        ? { playtimeMinutes: g.playtimeMinutes as number }
+        : {}),
+      ...(validDate(g.lastPlayedAt) ? { lastPlayedAt: g.lastPlayedAt } : {}),
+    };
   });
   if (!connection && games.length)
     throw new Error("Steam games have no connection.");
