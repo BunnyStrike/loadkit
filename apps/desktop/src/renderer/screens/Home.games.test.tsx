@@ -156,8 +156,10 @@ describe('Home, games first', () => {
   it('has no banner and focuses the first shelf when nothing has been played yet', async () => {
     mockBridge({ recents: [] });
     renderHome();
-    await waitFor(() => expect(focused()?.textContent).toContain('Netflix'));
+    // Installed games lead, games first; the apps preview keeps its place below.
+    await waitFor(() => expect(focused()?.textContent).toContain('Hades II'));
     expect(screen.queryByTestId('home-hero')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'Installed here' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Apps' })).toBeInTheDocument();
   });
 

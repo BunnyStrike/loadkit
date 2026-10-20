@@ -22,16 +22,20 @@ describe('Home', () => {
     expect(onOpenApps).toHaveBeenCalled();
   });
 
-  it('with no recent or favorite apps (and no games), Home shows just the All apps button and focuses it', async () => {
+  // Was a bare "Apps" heading with only an All apps button beside it: a label with no tiles
+  // (the 2026-10-19 empty-Home report). Now an Apps card, still Home's focus target.
+  it('with no recent or favorite apps (and no games), Home shows an Apps card and focuses it', async () => {
     const onOpenApps = vi.fn();
     render(<Home entries={entries} recent={[]} favorites={[]} onOpen={() => {}} onOpenApps={onOpenApps} />);
-    const button = await screen.findByRole('button', { name: 'All apps' });
+    const card = await screen.findByRole('button', { name: /^Apps/ });
     expect(screen.queryByText('Hades')).toBeNull();
-    await waitFor(() => expect(getCurrentFocusKey()).toBe('home::all-apps'));
-    expect(doesFocusableExist('home::all-apps')).toBe(true);
-    expect(button).toHaveClass('is-focused');
+    expect(screen.queryByRole('heading', { name: 'Apps' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'All apps' })).toBeNull();
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('home::browse-apps'));
+    expect(doesFocusableExist('home::browse-apps')).toBe(true);
+    expect(card).toHaveClass('is-focused');
     expect(nodelessFocusableKeys()).toEqual([]);
-    button.click();
+    card.click();
     expect(onOpenApps).toHaveBeenCalled();
   });
 

@@ -19,11 +19,11 @@ describe('useHomeGames', () => {
     const getGameRecents = vi.fn(async () => [{ key: 'steam:1', at: '2026-09-22T10:00:00Z' }]);
     win.loadkit = { getGameLibrary, getGameRecents };
     const { result } = renderHook(() => useHomeGames());
-    await waitFor(() => expect(result.current.recent.map((r) => r.entry.installed.name)).toEqual(['Hades II']));
+    await waitFor(() => expect(result.current.recent.map((r) => r.entry.installed?.name)).toEqual(['Hades II']));
 
     getGameRecents.mockResolvedValue([{ key: 'steam:2', at: '2026-09-22T12:00:00Z' }, { key: 'steam:1', at: '2026-09-22T10:00:00Z' }]);
     act(() => { window.dispatchEvent(new Event('focus')); });
-    await waitFor(() => expect(result.current.recent[0].entry.installed.name).toBe('Balatro'));
+    await waitFor(() => expect(result.current.recent[0].entry.installed?.name).toBe('Balatro'));
     expect(getGameLibrary).toHaveBeenCalledTimes(1);
   });
 
@@ -34,7 +34,7 @@ describe('useHomeGames', () => {
     first.unmount();
     const second = renderHook(() => useHomeGames());
     expect(second.result.current.loaded).toBe(true);
-    expect(second.result.current.recent[0].entry.installed.name).toBe('Hades II');
+    expect(second.result.current.recent[0].entry.installed?.name).toBe('Hades II');
   });
 
   // Review finding: overlapping loads could land out of order and put an older game back on
@@ -47,9 +47,9 @@ describe('useHomeGames', () => {
     win.loadkit = { getGameLibrary: vi.fn(async () => LIB), getGameRecents };
     const { result } = renderHook(() => useHomeGames());
     act(() => { window.dispatchEvent(new Event('focus')); });
-    await waitFor(() => expect(result.current.recent[0]?.entry.installed.name).toBe('Balatro'));
+    await waitFor(() => expect(result.current.recent[0]?.entry.installed?.name).toBe('Balatro'));
     await act(async () => { resolveSlow([{ key: 'steam:1', at: '2026-09-22T10:00:00Z' }]); });
-    expect(result.current.recent[0].entry.installed.name).toBe('Balatro');
+    expect(result.current.recent[0].entry.installed?.name).toBe('Balatro');
   });
 
   const withRecipes = (e: GameLibraryEntry, n: number): GameLibraryEntry => ({

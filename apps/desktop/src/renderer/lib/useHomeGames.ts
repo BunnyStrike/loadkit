@@ -1,19 +1,35 @@
 import { useEffect, useState } from 'react';
 import { helpWithGames } from './gameHelp';
 import { withoutCatalogGuidance } from './unavailable-catalog';
-import { isInstalledLibraryGame, libraryGameKey, type GameCatalogStatus, type GameLibraryEntry, type LibraryGame } from '@shared/types';
+import { isInstalledLibraryGame, libraryGameKey, libraryIdentity, type GameCatalogStatus, type GameLibraryEntry, type InstalledGame, type LibraryGame } from '@shared/types';
 
 export interface RecentGame {
-  entry: LibraryGame;
-  /** When LoadKit last launched it (ISO). */
+  /** Installed here, or only owned (synced from a store account and never installed here). */
+  entry: GameLibraryEntry;
+  /** When it was last played (ISO): here, or anywhere the store saw it. */
   at: string;
 }
 
 type Recents = { key: string; at: string }[];
 
-interface HomeGames { recent: RecentGame[]; helpWith: GameLibraryEntry[]; loaded: boolean }
+/** The whole library at a glance, for Home's "Your library" card: how many games, per store,
+ *  biggest store first. */
+export interface LibrarySummary { total: number; byStore: [InstalledGame['store'], number][] }
 
-const NONE: HomeGames = { recent: [], helpWith: [], loaded: true };
+interface HomeGames {
+  recent: RecentGame[];
+  helpWith: GameLibraryEntry[];
+  /** Installed games with no play history anywhere, so not already on "Recently played". */
+  installedHere: LibraryGame[];
+  summary: LibrarySummary;
+  loaded: boolean;
+  /** False when there is no game bridge at all (tests, an older preload): Home then has no
+   *  game library to speak of, which is not the same as an empty one. */
+  available: boolean;
+}
+
+const EMPTY_SUMMARY: LibrarySummary = { total: 0, byStore: [] };
+const NONE: HomeGames = { recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: true, available: false };
 /** Enough for a full shelf at every density; the rest of the library is on the Games tab. */
 const MAX_RECENT = 12;
 /** How old the cached library may get before a return to Home rescans it. The scan is heavy
@@ -38,16 +54,19 @@ export function __resetHomeGamesCache(): void {
   cache = null;
 }
 
-/** Every installed game with a known last-played time, newest first. A time comes from LoadKit's
- *  own launch log or from the store's record (Steam's LastPlayed, InstalledGame.lastPlayedAt),
- *  whichever is newer: most players start games from Steam, and a Home that only counted
- *  launches made inside LoadKit showed no games at all for them. */
+/** Every game with a known last-played time, newest first. A time comes from LoadKit's own launch
+ *  log, the store's record on disk (Steam's LastPlayed, InstalledGame.lastPlayedAt) or the
+ *  store account synced through Rig (OwnedSteamGame.lastPlayedAt), whichever is newest: most
+ *  players start games from Steam, and a new device or a Mac has no local history at all. The
+ *  last one is what kept Home empty on 2026-10-19 for a signed-in Mac with 3,467 synced games.
+ *  An owned game only counts with a synced time: the local log only ever names installed ones. */
 function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
   const logged = new Map(recents.map((r) => [r.key, r.at]));
   const out: RecentGame[] = [];
   for (const entry of library) {
-    if (!isInstalledLibraryGame(entry)) continue;
-    const times = [logged.get(libraryGameKey(entry)), entry.installed.lastPlayedAt]
+    const local = isInstalledLibraryGame(entry) ? [logged.get(libraryGameKey(entry)), entry.installed.lastPlayedAt] : [];
+    const synced = entry.owned && 'lastPlayedAt' in entry.owned ? entry.owned.lastPlayedAt : undefined;
+    const times = [...local, synced]
       .filter((t): t is string => typeof t === 'string' && !Number.isNaN(Date.parse(t)));
     if (times.length === 0) continue;
     const at = times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a));
@@ -56,15 +75,29 @@ function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
   return out.sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, MAX_RECENT);
 }
 
+function summarize(library: GameLibraryEntry[]): LibrarySummary {
+  const counts = new Map<InstalledGame['store'], number>();
+  for (const entry of library) {
+    const { store } = libraryIdentity(entry);
+    counts.set(store, (counts.get(store) ?? 0) + 1);
+  }
+  return { total: library.length, byStore: [...counts].sort((a, b) => b[1] - a[1]) };
+}
+
 function snapshot(c: { library: GameLibraryEntry[]; recents: Recents }): HomeGames {
-  return { recent: join(c.library, c.recents), helpWith: helpWithGames(c.library), loaded: true };
+  const recent = join(c.library, c.recents);
+  const shown = new Set(recent.map((r) => libraryGameKey(r.entry)));
+  const installedHere = c.library.filter((e): e is LibraryGame => isInstalledLibraryGame(e) && !shown.has(libraryGameKey(e)))
+    .slice(0, MAX_RECENT);
+  return { recent, helpWith: helpWithGames(c.library), installedHere, summary: summarize(c.library), loaded: true, available: true };
 }
 
 /**
- * Installed games with a known last-played time, newest first, for Home's "Continue playing"
- * banner and "Recently played" shelf: the game library (getGameLibrary, which carries Steam's own
- * LastPlayed) joined with LoadKit's local launch log (getGameRecents). An uninstalled game drops
- * out. A game played from Steam shows up after the next library scan (LIBRARY_MAX_AGE_MS).
+ * Games with a known last-played time, newest first, for Home's "Continue playing" banner and
+ * "Recently played" shelf: the game library (getGameLibrary, which carries Steam's own LastPlayed
+ * and the synced account's last-played times) joined with LoadKit's local launch log
+ * (getGameRecents). Plus "Installed here", "Loadkit can help with" and the library's per-store
+ * counts. A game played from Steam shows up after the next library scan (LIBRARY_MAX_AGE_MS).
  *
  * Window focus (a player coming back from a game) refreshes only the launch log, which is a
  * small local file, so the banner shows what was just played without rescanning every store.
@@ -81,7 +114,7 @@ export function useHomeGames(): HomeGames {
   // test's partial mock may lack either.
   const hasApi = typeof window.loadkit?.getGameLibrary === 'function' && typeof window.loadkit?.getGameRecents === 'function';
   const [state, setState] = useState<HomeGames>(() =>
-    cache ? snapshot(cache) : { recent: [], helpWith: [], loaded: false });
+    cache ? snapshot(cache) : { recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: false, available: true });
 
   useEffect(() => {
     if (!hasApi) return;

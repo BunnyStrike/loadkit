@@ -284,3 +284,16 @@ it('refreshes stale Steam libraries when on and preserves them without refresh w
   await enabled.svc.getLibrary();
   expect(enabled.fetchImpl.mock.calls.filter(([url]) => String(url).endsWith('/refresh'))).toHaveLength(1);
 });
+describe("parseSteamLibraryState play history", () => {
+  it("carries Steam's playtime and last-played time through", () => {
+    const game = { appId: "620", name: "Portal 2", playtimeMinutes: 734, lastPlayedAt: "2025-10-09T08:53:20.000Z" };
+    expect(parseSteamLibraryState({ ...STATE, games: [game] }).games).toEqual([game]);
+  });
+  it("drops malformed play history without rejecting the library", () => {
+    const parsed = parseSteamLibraryState({
+      ...STATE,
+      games: [{ appId: "620", name: "Portal 2", playtimeMinutes: -1, lastPlayedAt: "not a date" }],
+    });
+    expect(parsed.games).toEqual([{ appId: "620", name: "Portal 2" }]);
+  });
+});

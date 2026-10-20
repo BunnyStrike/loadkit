@@ -6,7 +6,7 @@ import { useHoverFocus } from '../lib/useHoverFocus';
 import { useRigResults } from '../lib/useRigResults';
 import { formatLastPlayed } from '../lib/lastPlayed';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
-import type { RecentGame } from '../lib/useHomeGames';
+import { libraryIdentity, type GameLibraryEntry } from '@shared/types';
 
 const DOT = { great: 'bg-great', playable: 'bg-playable', rough: 'bg-rough', untested: '', capped: 'bg-muted' } as const;
 
@@ -29,22 +29,26 @@ function FpsPill({ gameSlug }: { gameSlug: string | undefined }) {
   );
 }
 
-/** A game on Home's "Recently played" shelf: the shared tile face inside LoadKit's
- *  controller-focusable button, like FocusableTile. Pressing it opens the game's page. */
-export function RecentGameTile({ game, onSelect }: { game: RecentGame; onSelect: (g: RecentGame) => void }) {
+type ShelfGame = { entry: GameLibraryEntry; at?: string };
+
+/** A game on Home's "Recently played" or "Installed here" shelf: the shared tile face inside
+ *  LoadKit's controller-focusable button, like FocusableTile. Pressing it opens the game's page.
+ *  A game played elsewhere (synced from the store account) says it is not installed here. */
+export function RecentGameTile<G extends ShelfGame>({ game, onSelect }: { game: G; onSelect: (g: G) => void }) {
   const centerOnFocus = useFocusScroll();
   const { ref, focused, focusKey } = useFocusable({ onEnterPress: () => onSelect(game), onFocus: centerOnFocus });
   const onHoverFocus = useHoverFocus(focusKey);
-  const { installed } = game.entry;
-  const subtitle = [STORE_LABEL[installed.store], formatLastPlayed(game.at)].filter(Boolean).join(' · ');
+  const identity = libraryIdentity(game.entry);
+  const subtitle = [STORE_LABEL[identity.store], game.entry.installed ? null : 'Not installed', game.at && formatLastPlayed(game.at)]
+    .filter(Boolean).join(' · ');
   return (
     <button ref={ref} data-focusable="true" type="button" onClick={() => onSelect(game)} onMouseEnter={onHoverFocus}
       className={`focus-ring group block overflow-hidden rounded-tile border border-line bg-surface text-left
         transition hover:border-line-strong hover:shadow-[0_14px_34px_-18px_rgba(0,0,0,0.85)] ${focused ? 'is-focused' : ''}`}
       style={{ width: 'var(--tile)' }}>
       <GameTileFace className="transition duration-200 group-hover:brightness-[1.08]"
-        title={installed.name} subtitle={subtitle}
-        art={<CoverArt name={installed.name} art={gameArt(game.entry)} kind="cover-2:3" className="h-full w-full" />}
+        title={identity.name} subtitle={subtitle}
+        art={<CoverArt name={identity.name} art={gameArt(game.entry)} kind="cover-2:3" className="h-full w-full" />}
         topLeft={<FpsPill gameSlug={game.entry.game?.id} />} />
     </button>
   );

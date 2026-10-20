@@ -52,7 +52,7 @@ function SkeletonGrid() {
   );
 }
 
-export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source, onOpenGame, onLaunchGame, onOpenApps, browse = 'home' }: {
+export function Library({ entries, loading, error, onRetry, onOpen, favorites, recent, query = '', source, onOpenGame, onLaunchGame, onOpenApps, onOpenGames, onOpenGuides, onOpenAccount, browse = 'home' }: {
   entries: AppEntry[]; loading?: boolean; error?: string; onRetry?: () => void;
   /** Where `entries` came from. `seed` means the live fetch failed and these are the bundled
    *  offline list, which the screen must SAY rather than presenting as the live catalog — a
@@ -65,6 +65,10 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
   browse?: 'home' | 'apps';
   /** Home's "All apps" button. */
   onOpenApps?: () => void;
+  onOpenGames?: () => void;
+  onOpenGuides?: () => void;
+  /** Where stores are connected (account, or sign-in first): enables Home's first run. */
+  onOpenAccount?: () => void;
   /** Passed through to Home's Recently played shelf and Continue-playing banner. */
   onOpenGame?: (g: GameLibraryEntry) => void; onLaunchGame?: (g: LibraryGame) => Promise<LaunchOutcome> | void;
   /** Recent-launch slugs from the backend (see shared/types.ts LibraryData.recent), threaded
@@ -169,7 +173,8 @@ export function Library({ entries, loading, error, onRetry, onOpen, favorites, r
 
         {onHome ? (
           <Home entries={entries} recent={recent ?? []} favorites={favorites ?? []} onOpen={onOpen}
-            onOpenApps={onOpenApps} onOpenGame={onOpenGame} onLaunchGame={onLaunchGame} />
+            onOpenApps={onOpenApps} onOpenGame={onOpenGame} onLaunchGame={onLaunchGame}
+            onOpenGames={onOpenGames} onOpenGuides={onOpenGuides} onOpenAccount={onOpenAccount} />
         ) : loading ? (
           <SkeletonGrid />
         ) : failed ? (
