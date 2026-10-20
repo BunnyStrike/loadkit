@@ -277,7 +277,8 @@ function LibraryControl({ label, focusKey, onPress, pressed, busy = false }: {
 }) {
   // A busy control stays focusable (so D-pad focus is not dropped) but inert.
   return <FocusButton focusKey={focusKey} variant={pressed ? 'secondary' : 'ghost'} pressed={pressed}
-    ariaDisabled={busy || undefined} hoverFocus onPress={() => { if (!busy) onPress(); }}>
+    ariaDisabled={busy || undefined} hoverFocus
+    className={pressed ? 'is-selected border-accent text-accent' : undefined} onPress={() => { if (!busy) onPress(); }}>
     {label}
   </FocusButton>;
 }
