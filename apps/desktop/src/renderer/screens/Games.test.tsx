@@ -465,6 +465,7 @@ describe('combined library controls', () => {
     await screen.findByText('Control Updated');
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Epic' })).toHaveClass('is-selected');
   });
 
   it('offers retry after an initial failure and prevents repeat refresh while busy', async () => {

@@ -8,13 +8,10 @@ import {
   type SubmissionKind, type TipContext, type TipDraft, type TipResult,
 } from '@shared/submission';
 import { tipHandoffUrl } from '@shared/tip-url';
+import { FocusButton } from '../components/FocusButton';
 import { FocusProvider } from '../lib/FocusProvider';
 
 type SendState = 'editing' | 'sending' | 'sent' | 'rate-limited' | 'refused' | 'failed';
-
-// Same "no themed token for this" idiom RecipeView/GameDetails/Login already use, rather than
-// inventing a token for one screen.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
 
 const FIELD_LABEL = 'font-display text-[0.72em] font-medium uppercase tracking-wide text-muted';
 const FIELD_HINT = 'text-[0.74em] text-muted-2';
@@ -55,22 +52,6 @@ function looksLikeEmail(raw: string): boolean {
   return /^(?!.*\.\.)[\w!#$%&'*+/=?^`{|}~-](?:[\w!#$%&'*+/=?^`{|}~.-]*[\w!#$%&'*+/=?^`{|}~-])?@[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*\.[a-z]{2,}$/i.test(raw);
 }
 
-function Btn({ id, focusKey, label, variant = 'secondary', disabled, onPress }: {
-  id: string; focusKey: string; label: string;
-  variant?: 'primary' | 'secondary'; disabled?: boolean; onPress: () => void;
-}) {
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: disabled ? undefined : onPress });
-  return (
-    <button ref={ref} type="button" data-testid={id} data-focusable="true" disabled={disabled} onClick={onPress}
-      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
-        transition-colors disabled:cursor-not-allowed disabled:opacity-50
-        ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
-        ${focused ? 'is-focused' : ''}`}>
-      {label}
-    </button>
-  );
-}
-
 /** The terminal states (sent / rate-limited). Its OWN registered root and its own mount focus,
  *  not a bare <p> and a button: the form's root and every control it held have just unmounted,
  *  so without this a controller user is left on a screen with no owned focus key and no way
@@ -85,7 +66,7 @@ function TipTerminal({ message, onClose }: { message: string; onClose: () => voi
       <div ref={ref} className="mx-auto max-w-lg p-5">
         <p className="text-[0.95em] text-fg">{message}</p>
         <div className="mt-4">
-          <Btn id="tip-done" focusKey={DONE_KEY} label="Done" onPress={onClose} />
+          <FocusButton testId="tip-done" focusKey={DONE_KEY} onPress={onClose}>Done</FocusButton>
         </div>
       </div>
     </FocusProvider>
@@ -118,7 +99,7 @@ function ResolvingContent({ onClose }: { onClose: () => void }) {
       <h2 className="font-display text-[1.1em] font-semibold text-fg">{TIP_PANEL_TITLE}</h2>
       <p className="mt-2 text-[0.9em] text-fg">One moment.</p>
       <div className="mt-5">
-        <Btn id="tip-resolving-close" focusKey={RESOLVING_CLOSE_KEY} label="Close" onPress={onClose} />
+        <FocusButton testId="tip-resolving-close" focusKey={RESOLVING_CLOSE_KEY} onPress={onClose}>Close</FocusButton>
       </div>
     </>
   );
@@ -323,7 +304,7 @@ export function TipPanel({ entry, mode, onClose }: {
               {handoff}
             </span>
             <div className="mt-5">
-              <Btn id="tip-qr-close" focusKey={QR_CLOSE_KEY} label="Close" onPress={onClose} />
+              <FocusButton testId="tip-qr-close" focusKey={QR_CLOSE_KEY} onPress={onClose}>Close</FocusButton>
             </div>
           </>
         ) : (
@@ -357,14 +338,14 @@ export function TipPanel({ entry, mode, onClose }: {
                 <span className={FIELD_HINT}>
                   Up to {MAX_TIP_LINKS}, one per line. Full URLs only, like https://example.com/thread.
                 </span>
-                {linkProblem ? <span className={`text-[0.78em] ${WARN}`}>{linkProblem}</span> : null}
+                {linkProblem ? <span className={`text-[0.78em] text-danger`}>{linkProblem}</span> : null}
               </label>
 
               <label className="flex flex-col gap-1.5">
                 <span className={FIELD_LABEL}>Your email, optional</span>
                 <input aria-label="Your email, optional" type="email" value={contact}
                   onChange={(e) => setContact(e.target.value)} className={FIELD_INPUT} />
-                {contactProblem ? <span className={`text-[0.78em] ${WARN}`}>{contactProblem}</span> : null}
+                {contactProblem ? <span className={`text-[0.78em] text-danger`}>{contactProblem}</span> : null}
               </label>
             </div>
 
@@ -389,14 +370,14 @@ export function TipPanel({ entry, mode, onClose }: {
             </section>
 
             <div className="mt-4 flex gap-3">
-              <Btn id="tip-send" focusKey={SEND_KEY} label="Send" variant="primary"
-                disabled={state === 'sending' || !body.trim() || blocked !== null} onPress={() => void send()} />
-              <Btn id="tip-cancel" focusKey="tip-panel::cancel" label="Cancel" onPress={onClose} />
+              <FocusButton testId="tip-send" focusKey={SEND_KEY} variant="primary"
+                disabled={state === 'sending' || !body.trim() || blocked !== null} onPress={() => void send()}>Send</FocusButton>
+              <FocusButton testId="tip-cancel" focusKey="tip-panel::cancel" onPress={onClose}>Cancel</FocusButton>
             </div>
             {/* A refusal and a network failure need DIFFERENT copy: one is worth retrying unchanged
                 and the other never is. One "try again" for both is a permanent dead end. */}
             {state === 'failed' ? (
-              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+              <p className={`mt-3 text-[0.85em] text-danger`}>
                 That did not reach us. Check your connection and send it again.
               </p>
             ) : null}
@@ -405,7 +386,7 @@ export function TipPanel({ entry, mode, onClose }: {
                 the reason for a refusal, and sending someone to check a field that is fine is how
                 a dead end gets longer. */}
             {state === 'refused' ? (
-              <p className={`mt-3 text-[0.85em] ${WARN}`}>
+              <p className={`mt-3 text-[0.85em] text-danger`}>
                 The site would not accept that as written, so sending it again will not help. Check that
                 every link starts with https://, that there are no more than {MAX_TIP_LINKS} of them, and
                 that the tip is under {MAX_TIP_BODY_CHARS} characters.

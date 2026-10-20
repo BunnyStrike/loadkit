@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useFocusScroll } from '../lib/useFocusScroll';
+import { FocusButton } from '../components/FocusButton';
 import type { AppInfo, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
@@ -48,20 +49,6 @@ function BackButton({ onPress }: { onPress: () => void }) {
       className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
         font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
       Back
-    </button>
-  );
-}
-
-/** Generic secondary button — same shape as BackButton, but with a caller-supplied label so it
- *  can be reused for other one-shot actions (e.g. Reset install id) without another near-copy. */
-function ActionButton({ label, onPress }: { label: string; onPress: () => void }) {
-  const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
-  return (
-    <button ref={ref} onClick={onPress}
-      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em]
-        font-semibold uppercase tracking-wide text-fg transition-colors hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}>
-      {label}
     </button>
   );
 }
@@ -155,10 +142,10 @@ function About({ onInstallStart }: { onInstallStart?: (version: string) => void 
       </dl>
       {info?.updateStatus.kind === 'ready' && install.state !== 'installing' ? (
         <div className="mt-4">
-          <ActionButton label="Restart to update" onPress={() => {
+          <FocusButton scrollOnFocus onPress={() => {
             if (info.updateStatus.kind === 'ready') onInstallStart?.(info.updateStatus.version);
             install.press();
-          }} />
+          }}>Restart to update</FocusButton>
         </div>
       ) : null}
       {info?.lastCheck.state === 'failed' ? (
@@ -327,7 +314,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
           <ToggleRow label="Send usage report" on={telemetry.enabled} onPress={() => void onToggleTelemetry()} />
           {telemetryError && <p className="mt-2 text-[0.8em] text-danger">{telemetryError}</p>}
           <div className="mt-4 flex flex-wrap items-center gap-4">
-            <ActionButton label="Reset install id" onPress={() => void onResetInstallId()} />
+            <FocusButton scrollOnFocus variant="danger" onPress={() => void onResetInstallId()}>Reset install id</FocusButton>
             {resetNote && <span className="text-[0.8em] text-muted">{resetNote}</span>}
           </div>
         </section>
@@ -345,7 +332,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
               no keyboard there, and the operator could not find a way to quit (2026-09-07). Goes
               through main's app.quit() so a pending update still applies on the way out. */}
           <div className="mt-4 flex flex-wrap items-center gap-3">
-            <ActionButton label="Quit Loadkit" onPress={() => { void window.loadkit?.quit?.(); }} />
+            <FocusButton scrollOnFocus onPress={() => { void window.loadkit?.quit?.(); }}>Quit Loadkit</FocusButton>
             {platform.isGameMode ? (
               <span className="text-[0.78em] text-muted">Or press the Steam button and choose Exit Game.</span>
             ) : null}

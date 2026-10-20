@@ -21,6 +21,8 @@ import { GameHero } from '../components/GameHero';
 import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
+import { FocusButton } from '../components/FocusButton';
+import { GameStateChip } from '../components/GameStateChip';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
@@ -29,11 +31,6 @@ import { useLaunchSummary } from '../lib/useLaunchSummary';
 import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
-
-// Same "no themed token for this" idiom RecipeView and Login already use, rather than
-// inventing a token for one screen.
-const WARN = 'text-[color:var(--danger,#ff5f6d)]';
-const WARN_BORDER = 'border-[color:var(--danger,#ff5f6d)]';
 
 export type RecipeCtx = { installDir: string; gameKey: string };
 
@@ -49,7 +46,7 @@ function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
 
 function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' | 'ok' }) {
   const cls =
-    tone === 'warn' ? `${WARN} ${WARN_BORDER}`
+    tone === 'warn' ? `text-danger border-danger`
       : tone === 'ok' ? 'text-info border-info'
         : 'text-muted border-line';
   return (
@@ -65,7 +62,7 @@ function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?:
  *  openable: this build cannot be trusted to render a category it has never heard of. */
 function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
   return (
-    <li className={`rounded-sm2 border ${WARN_BORDER} p-2.5 text-[0.85em] ${WARN}`}>
+    <li className={`rounded-sm2 border border-danger p-2.5 text-[0.85em] text-danger`}>
       <div className="font-semibold">{recipe.title}</div>
       <div className="mt-0.5">This needs a newer version of Loadkit ({recipe.category}).</div>
     </li>
@@ -108,11 +105,11 @@ function RecipeRow({
               around a copy-protection mechanism, and that should be legible before they open
               it, not after. */}
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
-          {applied?.installState === 'installed' ? <Badge tone="ok">Installed</Badge> : null}
-          {applied?.removedSinceApplied ? <Badge tone="warn">Removed since applied</Badge> : null}
-          {applied?.installState === 'finishing' ? <Badge>Finishing a fix you applied</Badge> : null}
-          {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <Badge tone="warn">Partly installed</Badge> : null}
-          {applied?.installState === 'waiting-first-launch' ? <Badge>Waiting for first launch</Badge> : null}
+          {applied?.installState === 'installed' ? <GameStateChip state="installed">Installed</GameStateChip> : null}
+          {applied?.removedSinceApplied ? <GameStateChip state="removed-since-applied">Removed since applied</GameStateChip> : null}
+          {applied?.installState === 'finishing' ? <GameStateChip state="finishing-fix">Finishing a fix you applied</GameStateChip> : null}
+          {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <GameStateChip state="partly-installed">Partly installed</GameStateChip> : null}
+          {applied?.installState === 'waiting-first-launch' ? <GameStateChip state="waiting-first-launch">Waiting for first launch</GameStateChip> : null}
           {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
@@ -120,7 +117,7 @@ function RecipeRow({
           <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
         ) : null}
         {applied?.updatedUpstream ? (
-          <div className={`mt-1 text-[0.78em] ${WARN}`}>Updated since you applied it.</div>
+          <div className={`mt-1 text-[0.78em] text-danger`}>Updated since you applied it.</div>
         ) : null}
       </button>
     </li>
@@ -166,44 +163,28 @@ function Section({
  * `GameDetails.test.tsx` asserts `nodelessFocusableKeys()` is empty precisely to catch it.
  */
 function PlayButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'game-details::play', onEnterPress: onPress });
   return (
-    <button
-      ref={ref as React.RefObject<HTMLButtonElement>}
-      type="button"
-      data-focusable="true"
-      onClick={onPress}
-      className={`focus-ring flex items-center gap-2 rounded-sm2 bg-accent px-5 py-2 text-[0.95em] font-semibold text-accent-ink ${focused ? 'is-focused' : ''}`}
-    >
+    <FocusButton focusKey="game-details::play" variant="primary" onPress={onPress} className="gap-2">
       <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
         <path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" />
       </svg>
       Play
-    </button>
+    </FocusButton>
   );
 }
 
 function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'game-details::automatic-fixes', onEnterPress: () => onChange(!enabled) });
   return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true"
-      aria-pressed={enabled} onClick={() => onChange(!enabled)}
-      className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}>
+    <FocusButton focusKey="game-details::automatic-fixes" variant="secondary" pressed={enabled} onPress={() => onChange(!enabled)}>
       Automatic fixes: {enabled ? 'On' : 'Off'}
-    </button>
+    </FocusButton>
   );
 }
 
 /** "Running with <build> · N fixes on": opens the Launch tab. Its own component so nothing is
  *  registered with Norigin unless it actually renders (no node-less focusable). */
 function RunningWithButton({ label, onPress }: { label: string; onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'game-details::running-with', onEnterPress: onPress });
-  return (
-    <button ref={ref as React.RefObject<HTMLButtonElement>} type="button" data-focusable="true" onClick={onPress}
-      className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}>
-      Running with {label}
-    </button>
-  );
+  return <FocusButton focusKey="game-details::running-with" variant="secondary" onPress={onPress}>Running with {label}</FocusButton>;
 }
 
 function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
@@ -300,11 +281,6 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
       if (next) announce(switchingHint(next.label, next.downloadBytes));
     }).catch(() => {});
   }, [runLaunch, announce, onLaunch, entry]);
-  const { ref: backRef, focused: backFocused } = useFocusable({
-    focusKey: 'game-details::back',
-    onEnterPress: onBack,
-  });
-
   // The tip form (LOAD user-submissions Task 10). Local open-state, not a new App-level route:
   // TipPanel is self-contained (its own Cancel/Done close it) and swaps in for this screen's own
   // content, the same way RecipeView swaps in as a full route from Games.tsx.
@@ -314,10 +290,6 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // 7732c6c5, "patches & mods S2") - this button is the reason a zero-recipe game's Details
   // screen is worth opening at all now.
   const [tipOpen, setTipOpen] = useState(false);
-  const { ref: tipRef, focused: tipFocused } = useFocusable({
-    focusKey: 'game-details::tip',
-    onEnterPress: () => setTipOpen(true),
-  });
 
   // A REGISTERED root, like every other screen. Until 2026-09-07 this screen's FocusProvider
   // named a key ("game-details") nothing had registered, and nothing was focused on mount: the
@@ -346,15 +318,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
         <GameHero name={installed.name} wide={Boolean(game)}
           art={gameArt(entry)}
           top={(
-            <button
-              ref={backRef as React.RefObject<HTMLButtonElement>}
-              type="button"
-              data-focusable="true"
-              onClick={onBack}
-              className={`focus-ring rounded-sm2 border px-2.5 py-1 text-[0.8em] ${backFocused ? 'border-info text-fg is-focused' : 'border-line text-muted'}`}
-            >
-              Back
-            </button>
+            <FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>
           )}>
           <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}</div>
           {/* The install path is shown because every fix on this screen applies THERE, and a
@@ -374,16 +338,9 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
               }} /> : null}
             {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
-            <button
-              ref={tipRef as React.RefObject<HTMLButtonElement>}
-              type="button"
-              data-focusable="true"
-              data-testid="game-details-tip"
-              onClick={() => setTipOpen(true)}
-              className={`focus-ring rounded-sm2 border px-4 py-2 text-[0.9em] ${tipFocused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line-strong bg-surface-2/70 text-fg-2'}`}
-            >
+            <FocusButton focusKey="game-details::tip" variant="secondary" testId="game-details-tip" onPress={() => setTipOpen(true)}>
               {TIP_PANEL_TITLE}
-            </button>
+            </FocusButton>
           </div>
           {launchHint && <p role="status" className="mt-2 truncate text-[0.8em] text-muted">{launchHint}</p>}
           {/* A Heroic-only Epic copy can be taken over; an already-managed one needs its cloud
@@ -489,9 +446,7 @@ function SteamInstallButton({ busy, install }: { busy: boolean; install: () => v
 }
 
 function CancelInstallButton({ onPress }: { onPress: () => void }) {
-  const { ref, focused } = useFocusable({ focusKey: 'game-details::cancel-install', onEnterPress: onPress });
-  return <button ref={ref} data-focusable="true" onClick={onPress}
-    className={`focus-ring rounded-sm2 border border-line px-4 py-2 text-muted ${focused ? 'is-focused' : ''}`}>Cancel installation</button>;
+  return <FocusButton focusKey="game-details::cancel-install" variant="ghost" onPress={onPress}>Cancel installation</FocusButton>;
 }
 
 const ACTIVE_STATES: ManagedGameInstall['state'][] = ['queued', 'preflight', 'downloading', 'adopting', 'verifying', 'configuring'];
@@ -694,7 +649,6 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
     finally { if (live.current) setBusy(false); }
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
-  const { ref: backRef, focused: backFocused } = useFocusable({ focusKey: 'game-details::back', onEnterPress: onBack });
   const uninstalledRecipeCount = entry.applicableRecipes.length;
   const uninstalledFixesLabel = uninstalledRecipeCount > 0 ? `Fixes & mods · ${uninstalledRecipeCount}` : 'Fixes & mods';
   const platforms = entry.storeMetadata?.platforms ?? [];
@@ -708,8 +662,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
       <div ref={ref} className="w-full">
         <GameHero name={entry.owned.name}
           art={gameArt(entry)}
-          top={<button ref={backRef} data-focusable="true" onClick={onBack}
-            className={`focus-ring rounded-sm2 border border-line px-3 py-2 text-muted ${backFocused ? 'is-focused' : ''}`}>Back</button>}>
+          top={<FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>}>
           <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
           <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
           {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">

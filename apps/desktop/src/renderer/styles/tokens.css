@@ -8,9 +8,9 @@
    ===================================================================== */
 
 :root {
-  --font-display: 'Archivo', ui-sans-serif, system-ui, sans-serif;
-  --font-body: 'Geist', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-display: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-body: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* density-driven (overridden per data-mode) */
   --tile: 176px;
@@ -85,6 +85,8 @@
   --color-accent: var(--accent);
   --color-accent-ink: var(--accent-ink);
   --color-accent-soft: var(--accent-soft);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-great: var(--great);
@@ -122,7 +124,8 @@
   /* accent: focus, the primary action and live state only */
   --accent: #c6ff3a; --accent-ink: #0b0f02;
   --accent-glow: rgba(198,255,58,0.32); --accent-soft: rgba(198,255,58,0.12);
-  --info: #5cc8ff; --info-soft: rgba(92,200,255,0.12);
+  --danger: var(--rig-danger); --warn: var(--rig-warn);
+  --info: var(--rig-info); --info-soft: rgba(92,200,255,0.12);
 
   /* perf verdicts: defined once in @novalite/rig-ui/theme.css, shared with CouchRig so "Great"
      means the same thing in both apps */
@@ -133,6 +136,8 @@
   --rig-accent: var(--accent); --rig-accent-ink: var(--accent-ink);
   --rig-ink: var(--ink); --rig-font-display: var(--font-display);
   --rig-fg: var(--fg); --rig-fg-2: var(--fg-2); --rig-muted: var(--muted); --rig-faint: var(--faint);
+  /* rig-ui Button: Loadkit's buttons are display-face, uppercase */
+  --rig-button-font: var(--font-display); --rig-button-case: uppercase;
 
   /* older LoadKit names */
   --surface: var(--s2); --surface-2: var(--s3); --muted-2: var(--faint);

@@ -25,3 +25,5 @@ export {
 export { isSafeHttpUrl } from "./url";
 export { CoverArt, coverHue, coverInitials } from "./cover";
 export { GameTileFace } from "./tile";
+export { Button, buttonClasses, type ButtonSize, type ButtonVariant } from "./button";
+export { StatusChip, type StatusTone } from "./status-chip";

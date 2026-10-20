@@ -4,32 +4,9 @@ import {
   setFocus,
   useFocusable,
 } from '@noriginmedia/norigin-spatial-navigation';
+import { FocusButton } from './FocusButton';
 import type { EpicLibraryState, EpicLinkState } from '@shared/epic';
 
-function Button({
-  id,
-  children,
-  onPress,
-}: {
-  id: string;
-  children: string;
-  onPress(): void;
-}) {
-  const { ref, focused } = useFocusable({
-    focusKey: id,
-    onEnterPress: onPress,
-  });
-  return (
-    <button
-      ref={ref}
-      data-focusable="true"
-      onClick={onPress}
-      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide text-fg hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}
-    >
-      {children}
-    </button>
-  );
-}
 export function EpicAccount() {
   const [syncEnabled, setSyncEnabled] = useState(false);
   const api = window.loadkit?.epic;
@@ -306,20 +283,20 @@ export function EpicAccount() {
               devices will lose Loadkit access to this connection when they next
               sync. Installed games stay on your devices.
             </p>
-            <Button
+            <FocusButton variant="danger"
               key="epic-remove-confirm"
-              id="epic-remove-confirm"
+              focusKey="epic-remove-confirm"
               onPress={disconnectEverywhere}
             >
               Disconnect Epic everywhere
-            </Button>
-            <Button
+            </FocusButton>
+            <FocusButton
               key="epic-remove-cancel"
-              id="epic-remove-cancel"
+              focusKey="epic-remove-cancel"
               onPress={() => setRemoving(false)}
             >
               Keep Epic connected
-            </Button>
+            </FocusButton>
           </>
         ) : candidate ? (
           <>
@@ -331,84 +308,84 @@ export function EpicAccount() {
                   ? 'Replace your connected Epic account?'
                   : 'Is this your Epic account?'}
             </p>
-            <Button key="epic-confirm" id="epic-confirm" onPress={confirm}>
+            <FocusButton key="epic-confirm" focusKey="epic-confirm" onPress={confirm}>
               {library?.connection?.userId === candidate.userId
                 ? 'Authorize this device'
                 : library?.connection
                   ? 'Replace Epic account'
                   : 'Confirm Epic account'}
-            </Button>
-            <Button
+            </FocusButton>
+            <FocusButton
               key="epic-cancel"
-              id="epic-cancel"
+              focusKey="epic-cancel"
               onPress={() => void cancel()}
             >
               Cancel Epic sign-in
-            </Button>
+            </FocusButton>
           </>
         ) : busy === 'connect' ? (
-          <Button
+          <FocusButton
             key="epic-cancel"
-            id="epic-cancel"
+            focusKey="epic-cancel"
             onPress={() => void cancel()}
           >
             Cancel Epic sign-in
-          </Button>
+          </FocusButton>
         ) : library && (library.available || library.connection) ? (
           <>
             {library.available && (
-              <Button key="epic-connect" id="epic-connect" onPress={connect}>
+              <FocusButton key="epic-connect" focusKey="epic-connect" onPress={connect}>
                 {library.connection
                   ? library.authorizedOnDevice === false
                     ? 'Authorize Epic on this device'
                     : 'Change Epic account'
                   : 'Connect Epic'}
-              </Button>
+              </FocusButton>
             )}
             {library.connection && (
               <>
                 {syncEnabled && (
-                  <Button
+                  <FocusButton
                     key="epic-refresh"
-                    id="epic-refresh"
+                    focusKey="epic-refresh"
                     onPress={refresh}
                   >
                     Refresh Epic library
-                  </Button>
+                  </FocusButton>
                 )}
                 {library.authorizedOnDevice !== false && (
-                  <Button
+                  <FocusButton variant="danger"
                     key="epic-disconnect"
-                    id="epic-disconnect"
+                    focusKey="epic-disconnect"
                     onPress={disconnect}
                   >
                     Remove access on this device
-                  </Button>
+                  </FocusButton>
                 )}
                 {syncEnabled && library.canSaveToAccount && (
-                  <Button key="epic-save" id="epic-save" onPress={save}>
+                  <FocusButton key="epic-save" focusKey="epic-save" onPress={save}>
                     Save to Loadkit account
-                  </Button>
+                  </FocusButton>
                 )}
                 {library.accountSync !== 'local' && (
-                  <Button
+                  <FocusButton variant="danger"
                     key="epic-remove"
-                    id="epic-remove"
+                    focusKey="epic-remove"
                     onPress={() => {
                       changed.current = true;
                       setRemoving(true);
                     }}
                   >
                     Disconnect Epic everywhere…
-                  </Button>
+                  </FocusButton>
                 )}
               </>
             )}
           </>
         ) : (
-          <Button key="epic-retry" id="epic-retry" onPress={retry}>
+          <FocusButton key="epic-retry" focusKey="epic-retry" onPress={retry}>
             Retry Epic connection check
-          </Button>
+          </FocusButton>
         )}
       </div>
     </section>

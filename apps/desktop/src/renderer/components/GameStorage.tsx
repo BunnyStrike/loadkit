@@ -1,16 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { GameStorageState } from '@shared/game-storage';
-import { useFocusScroll } from '../lib/useFocusScroll';
-import { useHoverFocus } from '../lib/useHoverFocus';
+import { FocusButton } from './FocusButton';
 
-function Button({ label, action, busy }: { label: string; action(): void; busy: boolean }) {
-  const scroll = useFocusScroll();
-  const { ref, focused, focusKey } = useFocusable({ onEnterPress: () => { if (!busy) action(); }, onFocus: scroll });
-  const hover = useHoverFocus(focusKey);
-  return <button ref={ref} type="button" data-focusable="true" aria-disabled={busy} onMouseEnter={hover}
-    onClick={() => { if (!busy) action(); }} className={`focus-ring rounded-sm2 border border-line bg-surface px-4 py-2 text-[0.8em] text-fg ${focused ? 'is-focused' : ''}`}>{label}</button>;
-}
 const reasons = {
   missing: 'This drive is disconnected. Reconnect it or choose another folder.',
   changed: 'This folder is on a different drive or its location changed. Choose the folder again before installing.',
@@ -56,10 +47,10 @@ export function GameStorage() {
     {!state && !error && <p className="my-3 text-muted">Checking game storage…</p>}
     {error && <p role="alert" className="my-3 text-muted">Could not check or save the game folder. Retry, or choose an available folder.</p>}
     <div className="mt-3 flex flex-wrap gap-2">
-      <Button label="Choose folder…" busy={busy} action={() => void run(api.browse)} />
-      <Button label={busy ? 'Checking…' : 'Refresh storage'} busy={busy} action={() => void run(api.get)} />
-      {state?.choices.map(choice => <Button key={choice.id} label={`Use ${choice.label} · ${free(choice.freeBytes)}`}
-        busy={busy || choice.status !== 'available'} action={() => void run(() => api.select(choice.id))} />)}
+      <FocusButton scrollOnFocus hoverFocus ariaDisabled={busy} onPress={() => { if (!busy) void run(api.browse); }}>Choose folder…</FocusButton>
+      <FocusButton scrollOnFocus hoverFocus ariaDisabled={busy} onPress={() => { if (!busy) void run(api.get); }}>{busy ? 'Checking…' : 'Refresh storage'}</FocusButton>
+      {state?.choices.map(choice => <FocusButton key={choice.id} scrollOnFocus hoverFocus ariaDisabled={busy || choice.status !== 'available'}
+        onPress={() => { if (!busy && choice.status === 'available') void run(() => api.select(choice.id)); }}>{`Use ${choice.label} · ${free(choice.freeBytes)}`}</FocusButton>)}
     </div>
   </section>;
 }

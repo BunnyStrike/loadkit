@@ -44,3 +44,14 @@ describe('App — gamepad B with the top-bar search open', () => {
     expect(await screen.findByText('library screen home')).toBeInTheDocument();
   });
 });
+
+describe('App — empty Games screen', () => {
+  it('puts focus on the Back button, the only focus target there', async () => {
+    setup();
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+    fireEvent.click(await screen.findByRole('button', { name: 'Games' }));
+    const back = await screen.findByRole('button', { name: 'Back' });
+    await vi.waitFor(() => expect(back).toHaveClass('is-focused'));
+    expect(back).toHaveAttribute('data-focus-key', 'games-back');
+  });
+});

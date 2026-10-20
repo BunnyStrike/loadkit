@@ -1,21 +1,9 @@
 import { AccountSyncToggle } from './AccountSyncToggle';
 import { useEffect, useRef, useState } from 'react';
 import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
+import { FocusButton } from './FocusButton';
 import type { GogLibraryState, GogLinkState } from '@shared/gog';
 
-function Button({ id, children, onPress }: { id: string; children: string; onPress(): void }) {
-  const { ref, focused } = useFocusable({ focusKey: id, onEnterPress: onPress });
-  return (
-    <button
-      ref={ref}
-      data-focusable="true"
-      onClick={onPress}
-      className={`focus-ring rounded-sm2 border border-line-strong bg-surface px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide text-fg hover:bg-surface-2 ${focused ? 'is-focused' : ''}`}
-    >
-      {children}
-    </button>
-  );
-}
 export function GogAccount() {
   const [syncEnabled, setSyncEnabled] = useState(false);
   const api = window.loadkit?.gog;
@@ -250,16 +238,16 @@ export function GogAccount() {
               Loadkit access to this connection when they next sync. Installed games stay on your
               devices.
             </p>
-            <Button key="gog-remove-confirm" id="gog-remove-confirm" onPress={disconnectEverywhere}>
+            <FocusButton variant="danger" key="gog-remove-confirm" focusKey="gog-remove-confirm" onPress={disconnectEverywhere}>
               Disconnect GOG everywhere
-            </Button>
-            <Button
+            </FocusButton>
+            <FocusButton
               key="gog-remove-cancel"
-              id="gog-remove-cancel"
+              focusKey="gog-remove-cancel"
               onPress={() => setRemoving(false)}
             >
               Keep GOG connected
-            </Button>
+            </FocusButton>
           </>
         ) : candidate ? (
           <>
@@ -271,66 +259,66 @@ export function GogAccount() {
                   ? 'Replace your connected GOG account?'
                   : 'Is this your GOG account?'}
             </p>
-            <Button key="gog-confirm" id="gog-confirm" onPress={confirm}>
+            <FocusButton key="gog-confirm" focusKey="gog-confirm" onPress={confirm}>
               {library?.connection?.userId === candidate.userId
                 ? 'Authorize this device'
                 : library?.connection
                   ? 'Replace GOG account'
                   : 'Confirm GOG account'}
-            </Button>
-            <Button key="gog-cancel" id="gog-cancel" onPress={() => void cancel()}>
+            </FocusButton>
+            <FocusButton key="gog-cancel" focusKey="gog-cancel" onPress={() => void cancel()}>
               Cancel GOG sign-in
-            </Button>
+            </FocusButton>
           </>
         ) : busy === 'connect' ? (
-          <Button key="gog-cancel" id="gog-cancel" onPress={() => void cancel()}>
+          <FocusButton key="gog-cancel" focusKey="gog-cancel" onPress={() => void cancel()}>
             Cancel GOG sign-in
-          </Button>
+          </FocusButton>
         ) : library && (library.available || library.connection) ? (
           <>
             {library.available && (
-              <Button key="gog-connect" id="gog-connect" onPress={connect}>
+              <FocusButton key="gog-connect" focusKey="gog-connect" onPress={connect}>
                 {library.connection
                   ? library.authorizedOnDevice === false
                     ? 'Authorize GOG on this device'
                     : 'Change GOG account'
                   : 'Connect GOG'}
-              </Button>
+              </FocusButton>
             )}
             {library.connection && (
               <>
-                {syncEnabled && <Button key="gog-refresh" id="gog-refresh" onPress={refresh}>
+                {syncEnabled && <FocusButton key="gog-refresh" focusKey="gog-refresh" onPress={refresh}>
                   Refresh GOG library
-                </Button>}
+                </FocusButton>}
                 {library.authorizedOnDevice !== false && (
-                  <Button key="gog-disconnect" id="gog-disconnect" onPress={disconnect}>
+                  <FocusButton variant="danger" key="gog-disconnect" focusKey="gog-disconnect" onPress={disconnect}>
                     Remove access on this device
-                  </Button>
+                  </FocusButton>
                 )}
                 {syncEnabled && library.canSaveToAccount && (
-                  <Button key="gog-save" id="gog-save" onPress={save}>
+                  <FocusButton key="gog-save" focusKey="gog-save" onPress={save}>
                     Save to Loadkit account
-                  </Button>
+                  </FocusButton>
                 )}
                 {library.accountSync !== 'local' && (
-                  <Button
+                  <FocusButton variant="danger"
                     key="gog-remove"
-                    id="gog-remove"
+                    focusKey="gog-remove"
                     onPress={() => {
                       changed.current = true;
                       setRemoving(true);
                     }}
                   >
                     Disconnect GOG everywhere…
-                  </Button>
+                  </FocusButton>
                 )}
               </>
             )}
           </>
         ) : (
-          <Button key="gog-retry" id="gog-retry" onPress={retry}>
+          <FocusButton key="gog-retry" focusKey="gog-retry" onPress={retry}>
             Retry GOG connection check
-          </Button>
+          </FocusButton>
         )}
       </div>
     </section>

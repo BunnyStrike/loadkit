@@ -1,3 +1,4 @@
+import { FocusButton } from '../components/FocusButton';
 import { useEffect, useState } from 'react';
 import { useStore } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
@@ -30,20 +31,6 @@ function Field({ id, label, type, value, onChange, onOpenOsk }: {
           outline-hidden transition-colors placeholder:text-muted-2 ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}
       />
     </label>
-  );
-}
-
-function Btn({ id, label, variant = 'secondary', type = 'button', onPress }: {
-  id: string; label: string; variant?: 'primary' | 'secondary'; type?: 'button' | 'submit'; onPress: () => void;
-}) {
-  const { ref, focused } = useFocusable({ onEnterPress: onPress });
-  return (
-    <button ref={ref} type={type} data-testid={id} onClick={type === 'submit' ? undefined : onPress}
-      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
-        transition-colors ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
-        ${focused ? 'is-focused' : ''}`}>
-      {label}
-    </button>
   );
 }
 
@@ -106,10 +93,10 @@ export function Login({ onAuthed, onBack }: { onAuthed: (s: Session) => void; on
               <Field id="email" label="Email" type="email" value={email} onChange={setEmail} onOpenOsk={() => openOsk('email')} />
               <Field id="password" label="Password" type="password" value={password} onChange={setPassword} onOpenOsk={() => openOsk('password')} />
             </div>
-            {error && <div data-testid="login-error" className="text-[0.82em] text-[color:var(--danger,#ff5f6d)]">{error}</div>}
+            {error && <div data-testid="login-error" className="text-[0.82em] text-danger">{error}</div>}
             <div className="flex items-center gap-3">
-              <Btn type="submit" id="login-submit" label={mode === 'sign-in' ? 'Sign in' : 'Sign up'} variant="primary" onPress={submit} />
-              <Btn id="login-back" label="Back" onPress={onBack} />
+              <FocusButton type="submit" testId="login-submit" variant="primary" onPress={submit}>{mode === 'sign-in' ? 'Sign in' : 'Sign up'}</FocusButton>
+              <FocusButton testId="login-back" onPress={onBack}>Back</FocusButton>
             </div>
             <button type="button" data-testid="login-toggle-mode" onClick={() => { setMode((m) => (m === 'sign-in' ? 'sign-up' : 'sign-in')); setError(null); }}
               className="self-start text-[0.8em] text-muted underline-offset-4 hover:text-fg hover:underline">

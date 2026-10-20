@@ -20,6 +20,9 @@
   --color-rig-great: var(--rig-great);
   --color-rig-playable: var(--rig-playable);
   --color-rig-rough: var(--rig-rough);
+  --color-rig-danger: var(--rig-danger);
+  --color-rig-warn: var(--rig-warn);
+  --color-rig-info: var(--rig-info);
   --color-rig-panel: var(--rig-panel);
   --color-rig-track: var(--rig-track);
   --color-rig-chip: var(--rig-chip);
@@ -39,4 +42,11 @@
   --rig-great: #3ddc97;
   --rig-playable: #f2c14e;
   --rig-rough: #ff6b5e;
+  /* Status colours for chips and buttons; dark defaults, light faces override. */
+  --rig-danger: #ff6b5e;
+  --rig-warn: #f2c14e;
+  --rig-info: #5cc8ff;
+  /* Per-app type hooks for Button: an app sets these to give buttons its own font/case. */
+  --rig-button-font: inherit;
+  --rig-button-case: none;
 }

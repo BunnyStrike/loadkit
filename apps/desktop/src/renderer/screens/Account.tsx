@@ -7,21 +7,8 @@ import type { SteamLibraryState, SteamLinkStart, SteamLinkStatus } from '@shared
 import type { Session } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { GogAccount } from '../components/GogAccount';
+import { FocusButton } from '../components/FocusButton';
 import { Screen } from '../components/Screen';
-
-function Btn({ id, label, variant = 'secondary', onPress, focusKey }: {
-  id: string; label: string; variant?: 'primary' | 'secondary'; onPress: () => void; focusKey?: string;
-}) {
-  const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
-  return (
-    <button ref={ref} data-focusable="true" data-testid={id} onClick={onPress}
-      className={`focus-ring rounded-sm2 px-5 py-2.5 font-display text-[0.82em] font-semibold uppercase tracking-wide
-        transition-colors ${variant === 'primary' ? 'bg-accent text-accent-ink' : 'border border-line-strong bg-surface text-fg hover:bg-surface-2'}
-        ${focused ? 'is-focused' : ''}`}>
-      {label}
-    </button>
-  );
-}
 
 const SIGNOUT_FOCUS_KEY = 'account-signout';
 const BACK_FOCUS_KEY = 'account-back';
@@ -53,7 +40,7 @@ export function Account({ session, onBack, onSignedOut, mode = 'desktop' }: {
             <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Account</h1>
             <p className="mt-2 text-[0.85em] text-muted">Your profile and connected game stores.</p>
           </div>
-          <Btn id="account-back" label="Back" onPress={onBack} focusKey={BACK_FOCUS_KEY} />
+          <FocusButton testId="account-back" focusKey={BACK_FOCUS_KEY} onPress={onBack}>Back</FocusButton>
         </header>
         <div className="flex flex-wrap items-center gap-4 rounded-tile border border-line bg-surface/80 p-5">
           <div className="flex h-14 w-14 items-center justify-center rounded-full bg-accent font-display text-[1.4em] font-semibold text-accent-ink">
@@ -63,7 +50,7 @@ export function Account({ session, onBack, onSignedOut, mode = 'desktop' }: {
             {session.name && <span className="font-display text-[1.05em] font-semibold text-fg">{session.name}</span>}
             <span className="text-[0.9em] text-muted">{session.email}</span>
           </div>
-          <Btn id="account-signout" label="Sign out" onPress={signOut} focusKey={SIGNOUT_FOCUS_KEY} />
+          <FocusButton testId="account-signout" focusKey={SIGNOUT_FOCUS_KEY} variant="danger" onPress={signOut}>Sign out</FocusButton>
         </div>
         <div>
           <h2 className="font-display text-[1.2em] font-semibold">Game stores</h2>
@@ -193,7 +180,7 @@ function SteamAccount({ mode }: { mode: 'desktop' | 'big-picture' }) {
     <p className="mt-1 text-[0.85em] text-muted">Connect Steam to browse owned games and guides before installing. Steam game details must be public to import your library.</p>
     {connectionUnavailable ? <div className="mt-3 space-y-3">
       <p className="text-muted">Could not check your Steam connection. Check your connection or sign in again, then retry.</p>
-      {api && !attempt && <Btn id="steam-retry" focusKey="steam-retry" label="Retry connection check" onPress={retryCheck} />}
+      {api && !attempt && <FocusButton testId="steam-retry" focusKey="steam-retry" onPress={retryCheck}>Retry connection check</FocusButton>}
     </div> : notConfigured ? <p className="mt-3 text-muted">Steam connections are not available yet.</p> : !library && !error ? <p className="mt-3 text-muted">Checking Steam connection…</p> : null}
     {library?.connection && <div className="mt-3 text-[0.85em] text-muted">
       <p>Connected Steam account: {library.connection.steamId}</p>
@@ -214,15 +201,15 @@ function SteamAccount({ mode }: { mode: 'desktop' | 'big-picture' }) {
       {attempt.status === 'verified' && attempt.steamId && <>
         <p className="text-fg">Verified Steam account: {attempt.steamId}</p>
         <p className="text-muted">{library?.connection ? `Replace Steam account ${library.connection.steamId} with this account?` : 'Confirm this is your Steam account to connect it to Loadkit.'}</p>
-        <Btn id="steam-confirm" focusKey="steam-confirm" variant="primary" label={library?.connection ? 'Replace Steam account' : 'Confirm Steam account'} onPress={confirm} />
+        <FocusButton testId="steam-confirm" focusKey="steam-confirm" variant="primary" onPress={confirm}>{library?.connection ? 'Replace Steam account' : 'Confirm Steam account'}</FocusButton>
       </>}
       {(attempt.status === 'expired' || attempt.status === 'cancelled') && <p className="text-muted">This Steam sign-in link has {attempt.status}. Cancel to start again.</p>}
-      <Btn id="steam-cancel" focusKey="steam-cancel" label="Cancel" onPress={cancel} />
+      <FocusButton testId="steam-cancel" focusKey="steam-cancel" onPress={cancel}>Cancel</FocusButton>
     </div> : !connectionUnavailable && (library?.configured || library?.connection) && <div className="mt-4 flex flex-wrap gap-2">
-      {library.configured && <Btn id="steam-connect" focusKey="steam-connect" label={library.connection ? 'Change Steam account' : 'Connect Steam'} onPress={start} />}
+      {library.configured && <FocusButton testId="steam-connect" focusKey="steam-connect" onPress={start}>{library.connection ? 'Change Steam account' : 'Connect Steam'}</FocusButton>}
       {library.connection && <>
-        {syncEnabled && <Btn id="steam-refresh" focusKey="steam-refresh" label="Refresh library" onPress={refresh} />}
-        <Btn id="steam-disconnect" focusKey="steam-disconnect" label="Disconnect Steam" onPress={disconnect} />
+        {syncEnabled && <FocusButton testId="steam-refresh" focusKey="steam-refresh" onPress={refresh}>Refresh library</FocusButton>}
+        <FocusButton testId="steam-disconnect" focusKey="steam-disconnect" variant="danger" onPress={disconnect}>Disconnect Steam</FocusButton>
       </>}
     </div>}
   </section>;

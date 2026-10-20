@@ -4,6 +4,7 @@ import type { LibraryGame, RecipeEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { dismissAll, pendingSummary } from '../lib/prelaunch';
 import { Screen } from '../components/Screen';
+import { FocusButton } from '../components/FocusButton';
 
 const PLAY_FOCUS_KEY = 'pre-launch::play';
 
@@ -38,22 +39,12 @@ export function PreLaunch({ entry, pending, notice, onPlay, onViewFixes, onDismi
     focusKey: 'pre-launch-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
     preferredChildFocusKey: PLAY_FOCUS_KEY,
   });
-  const { ref: playRef, focused: playFocused } = useFocusable({
-    focusKey: PLAY_FOCUS_KEY, onEnterPress: play,
-  });
-  const { ref: viewRef, focused: viewFocused } = useFocusable({ onEnterPress: onViewFixes });
-  const { ref: neverRef, focused: neverFocused } = useFocusable({ onEnterPress: dismissAndPlay });
 
   // The tile that held focus unmounts the instant this screen replaces it, so focus has to be
   // explicitly re-targeted or it falls off the focus tree and every D-pad press no-ops — the same
   // trap the manual-add name field documents. Targeting Play specifically is what makes
   // "press Enter again to just play" true.
   useEffect(() => { setFocus(PLAY_FOCUS_KEY); }, []);
-
-  const btn = (focused: boolean, primary = false) =>
-    `focus-ring w-full rounded-sm2 border px-4 py-2.5 text-left text-[0.9em] transition-colors ${
-      focused ? 'border-info bg-surface-2 text-fg is-focused' : 'border-line bg-surface text-muted'
-    } ${primary ? 'font-semibold' : ''}`;
 
   return (
     <FocusProvider value={rootKey}>
@@ -73,18 +64,11 @@ export function PreLaunch({ entry, pending, notice, onPlay, onViewFixes, onDismi
         </ul>
 
         <div className="mt-5 space-y-2">
-          <button ref={playRef as React.RefObject<HTMLButtonElement>} type="button"
-            onClick={play} className={btn(playFocused, true)}>
-            Play anyway
-          </button>
-          <button ref={viewRef as React.RefObject<HTMLButtonElement>} type="button"
-            onClick={onViewFixes} className={btn(viewFocused)}>
-            View fixes
-          </button>
-          <button ref={neverRef as React.RefObject<HTMLButtonElement>} type="button"
-            onClick={dismissAndPlay} className={btn(neverFocused)}>
+          <FocusButton focusKey={PLAY_FOCUS_KEY} variant="primary" onPress={play} className="w-full">Play anyway</FocusButton>
+          <FocusButton variant="secondary" onPress={onViewFixes} className="w-full">View fixes</FocusButton>
+          <FocusButton variant="secondary" onPress={dismissAndPlay} className="w-full">
             Don&apos;t show this again for {entry.installed.name}
-          </button>
+          </FocusButton>
         </div>
       </Screen>
     </FocusProvider>

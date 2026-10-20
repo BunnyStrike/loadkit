@@ -5,6 +5,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { useHoverFocus } from '../lib/useHoverFocus';
 import { Screen } from '../components/Screen';
+import { FocusButton } from '../components/FocusButton';
 import { parseMarkdown, parseInline, type MdSpan } from '../lib/markdown';
 
 const ROOT_KEY = 'guides-root';
@@ -86,21 +87,10 @@ function GuideRow({ guide, onOpen }: { guide: GuideEntry; onOpen: (g: GuideEntry
 function Action({ label, onPress, focusKey: key, tone = 'plain' }: {
   label: string; onPress: () => void; focusKey: string; tone?: 'plain' | 'quiet';
 }) {
-  const { ref, focused, focusKey } = useFocusable({ focusKey: key, onEnterPress: onPress });
-  const onHoverFocus = useHoverFocus(focusKey);
   return (
-    <button
-      ref={ref as React.RefObject<HTMLButtonElement>}
-      type="button"
-      data-focusable="true"
-      onClick={onPress}
-      onMouseEnter={onHoverFocus}
-      className={`focus-ring rounded-sm2 border px-4 py-2 font-display text-[0.82em] uppercase tracking-wide
-        ${tone === 'quiet' ? 'border-line text-muted' : 'border-line-strong bg-surface text-fg'}
-        ${focused ? 'is-focused' : ''}`}
-    >
+    <FocusButton focusKey={key} onPress={onPress} hoverFocus variant={tone === 'quiet' ? 'ghost' : 'secondary'}>
       {label}
-    </button>
+    </FocusButton>
   );
 }
 
