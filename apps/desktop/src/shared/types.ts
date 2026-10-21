@@ -102,6 +102,9 @@ export interface LibraryData {
   recent: { slug: string; at: string }[];
 }
 
+/** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
+export type GameStatus = { installing?: { percent: number }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number };
+
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
   gameInstall: import('./game-install').ManagedGameInstallApi & {
@@ -121,6 +124,9 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** Per-game status keyed by libraryGameKey. Cached in main; pushed on change. */
+  getGameStatuses(): Promise<Record<string, GameStatus>>;
+  onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by

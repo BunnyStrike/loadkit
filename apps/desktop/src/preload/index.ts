@@ -89,6 +89,12 @@ const baseApi: LoadkitApi = {
   // Apply engine (Task 5).
   planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
   applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
+  getGameStatuses: () => ipcRenderer.invoke('loadkit:getGameStatuses'),
+  onGameStatusesChanged: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, statuses: Parameters<typeof cb>[0]) => cb(statuses);
+    ipcRenderer.on('loadkit:gameStatuses:changed', listener);
+    return () => ipcRenderer.removeListener('loadkit:gameStatuses:changed', listener);
+  },
   listRecipeRecovery: (gameKey) => ipcRenderer.invoke('loadkit:listRecipeRecovery', gameKey),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
   recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),

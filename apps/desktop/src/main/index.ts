@@ -160,6 +160,8 @@ import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
+import { libraryGameKey } from '../shared/types';
+import { createGameStatusService, type GameStatusService } from './game-status';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -1247,6 +1249,10 @@ else {
       diagnostic: ({ event, code, exitCode, profileHash }) => diagnostics.log.info('runtime.process',
         { event, code, ...(exitCode !== undefined ? { exitCode } : {}), ...(profileHash ? { profileHash } : {}) }),
     });
+    // Per-game status cache (main/game-status.ts). Built after the managed services, so their
+    // onChanged callbacks reach it late-bound; invalidate() before then is a no-op.
+    const gameStatusHolder: { service?: GameStatusService } = {};
+    const invalidateGameStatuses = () => gameStatusHolder.service?.invalidate();
     let managedGog: ManagedGogInstallService;
     let gogJobJournal: InstallJournal | undefined;
     let epicJobJournal: InstallJournal | undefined;
@@ -1274,6 +1280,7 @@ else {
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
+          invalidateGameStatuses();
         },
       });
     } catch (error) {
@@ -1316,6 +1323,7 @@ else {
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:epicInstall:changed', job);
+          invalidateGameStatuses();
         },
       });
     } catch (error) {
@@ -1403,6 +1411,25 @@ else {
       const userId = (await auth.getSession())?.userId;
       return scanRecipeInstalls(userId, await managedEpicOwner({ getSession: async () => userId ? { userId } : null, resolveOwner: () => epicLocal.resolveOwner() })).installed;
     };
+    // Facts the status map reads without touching disk per game: the last joined library and its owners.
+    let statusLibrary: { key: string; recipeIds: string[] }[] = [];
+    let statusOwners: { gog?: string; epic?: string } = {};
+    const scopedKeyBase = (key: string) => key.replace(/:installation:[0-9a-f-]{36}$/i, '');
+    const buildGameStatuses = () => {
+      const service = createGameStatusService({
+        listManagedJobs: () => [...managedGog.views(statusOwners.gog), ...managedEpic.views(statusOwners.epic)],
+        listRecovery: () => readJournal(applyJournalDeps()).map(record => ({ gameKey: scopedKeyBase(record.gameKey), recoveryNeeded: !!record.recovery })),
+        applicableRecipeIds: key => statusLibrary.find(row => row.key === key)?.recipeIds ?? [],
+        appliedRecipeIds: key => readJournal(applyJournalDeps()).filter(record => scopedKeyBase(record.gameKey) === key).map(record => record.recipeId),
+        gameKeys: () => statusLibrary.map(row => row.key),
+      });
+      service.onChange(statuses => {
+        for (const window of BrowserWindow.getAllWindows())
+          if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameStatuses:changed', statuses);
+      });
+      return service;
+    };
+    gameStatusHolder.service = buildGameStatuses();
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
       const accountRevision = steamAccount.getEpoch();
@@ -1431,8 +1458,15 @@ else {
       // Scanning and artwork can finish after disconnect/account switching too.
       const finalRows = accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
-      return attachCatalogStatus(finalRows, catalogView.status);
+      const attached = attachCatalogStatus(finalRows, catalogView.status);
+      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
+      statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry),
+        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
+      statusOwners = { gog: session?.userId, epic: epicOwnerId };
+      invalidateGameStatuses();
+      return attached;
     });
+    ipcMain.handle('loadkit:getGameStatuses', event => { guardGameRequest(event); return gameStatusHolder.service!.get(); });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
     // called from a non-window context; getAllWindows()[0] covers that.
@@ -1580,7 +1614,7 @@ else {
             }
           },
         });
-        if (result.ok) rememberArchiveFootprints(recipe.id, gameKey);
+        if (result.ok) { rememberArchiveFootprints(recipe.id, gameKey); invalidateGameStatuses(); }
         return result;
       },
     });
@@ -1604,6 +1638,7 @@ else {
     ipcMain.handle('loadkit:applyRecipe', async (event, input) => {
       guardGameRequest(event);
       const result = await qualifiedRecipes.apply(input);
+      invalidateGameStatuses();
       void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
       return result;
     });
@@ -1626,6 +1661,7 @@ else {
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
+        invalidateGameStatuses();
         return result;
       }); }
       catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE

@@ -68,6 +68,8 @@ export interface ManagedEpicInstallService {
   /** Cancel background Epic checks and wait for their lease to be released. Call before taking the Epic lease to launch. */
   quiesce(): Promise<void>;
   installed(loadkitUserId?: string): InstalledGame[];
+  /** Every non-canceled job of this owner as the renderer sees it, newest first. */
+  views(loadkitUserId?: string): ManagedGameInstall[];
   readyJob(appName: string, loadkitUserId?: string): InstallJob | undefined;
   /** Any managed job for this app and owner except a canceled one (held, recovering, failed, running...). */
   hasJob(appName: string, loadkitUserId?: string): boolean;
@@ -131,7 +133,7 @@ export function createUnavailableManagedEpicInstallService(): ManagedEpicInstall
   return {
     get: async () => null, start: unavailable, adopt: unavailable, retry: unavailable, cancel: unavailable, update: unavailable,
     repair: unavailable, resolveCloud: unavailable, checkContent: async () => 'changed', cachedContent: () => 'changed', quiesce: async () => {},
-    installed: () => [], readyJob: () => undefined, hasJob: () => false, adoptable: async () => [],
+    installed: () => [], views: () => [], readyJob: () => undefined, hasJob: () => false, adoptable: async () => [],
     cloudSaves: { baseline: () => null, synced: unavailable, hold: unavailable, uploadPending: () => false, markUploadPending: unavailable,
       fingerprint: unavailable },
   };
@@ -839,6 +841,11 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
         const latest = fresh(job.id); if (latest) emit(latest);
       },
       fingerprint: saveFingerprint,
+    },
+    views(loadkitUserId?: string): ManagedGameInstall[] {
+      if (!loadkitUserId) return [];
+      return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state !== 'canceled')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view);
     },
     installed(loadkitUserId?: string): InstalledGame[] {
       if (!loadkitUserId) return [];
