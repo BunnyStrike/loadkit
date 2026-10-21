@@ -2,7 +2,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame } from '@shared/types';
+import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
+import { DEFAULT_GAMES_FILTER, gamesFilterAtom } from '../lib/gamesFilter';
 import { nodelessFocusableKeys } from '../input/navTrace';
 
 // Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
@@ -29,6 +31,7 @@ const libraryGame = (name: string, recipeCount: number, store: InstalledGame['st
 });
 
 beforeEach(() => {
+  getDefaultStore().set(gamesFilterAtom, DEFAULT_GAMES_FILTER);
   (window as any).loadkit = {
     getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Unknown', 0)]),
     launchGame: vi.fn(async () => ({ ok: true })),
@@ -430,6 +433,11 @@ describe('Games', () => {
   });
 });
 
+const pick = (select: RegExp, option: string) => {
+  fireEvent.click(screen.getByRole('button', { name: select }));
+  fireEvent.click(screen.getByRole('button', { name: option }));
+};
+
 describe('combined library controls', () => {
   const props = { onOpenRecipe: vi.fn(), onOpenGameDetails: vi.fn(), onLaunch: async () => ({ ok: true }), onBack: vi.fn() };
 
@@ -440,10 +448,10 @@ describe('combined library controls', () => {
     (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Control', 0), libraryGame('Other', 0, 'epic'), owned]);
     const { rerender } = render(<Games {...props} query="  CONTROL " />);
     await screen.findByText('2 of 3 games shown');
-    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    pick(/^Store/, 'Epic');
     expect(screen.getByText('1 of 3 games shown')).toBeInTheDocument();
     expect(screen.getByText('Control').closest('button')).toHaveTextContent('Not installed');
-    fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Installed' }));
     expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
     rerender(<Games {...props} query="" />);
     expect(screen.getByText('Other')).toBeInTheDocument();
@@ -457,17 +465,14 @@ describe('combined library controls', () => {
     window.loadkit.getGameLibrary = fetch;
     render(<Games {...props} query="Control" />);
     await screen.findByText('Control');
-    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    pick(/^Store/, 'Epic');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByRole('alert');
     expect(screen.getByText('Control')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('Control Updated');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Epic' })).toHaveClass('is-selected');
-    expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('data-selected', 'true');
-    expect(screen.getByRole('button', { name: 'Epic' }).className).toContain('data-[selected=true]:!border-accent');
+    expect(screen.getByRole('button', { name: /^Store/ })).toHaveTextContent('Epic');
   });
 
   it('offers retry after an initial failure and prevents repeat refresh while busy', async () => {
@@ -493,12 +498,12 @@ it('combines native platform and store filters without treating unknown games as
   ]);
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
   await screen.findByText('Mac candidate');
-  fireEvent.click(screen.getByRole('button', { name: 'Mac' }));
+  pick(/^Runs on/, 'Mac');
   expect(screen.getByText('Mac candidate')).toBeInTheDocument();
   expect(screen.queryByText('Windows game')).not.toBeInTheDocument();
   expect(screen.queryByText('Unverified game')).not.toBeInTheDocument();
   expect(screen.getByRole('presentation')).toHaveAttribute('src', 'https://images-2.gog-statics.com/test.jpg');
-  fireEvent.click(screen.getByRole('button', { name: 'Unknown platform' }));
+  pick(/^Runs on/, 'Unknown');
   expect(screen.getByText('Unverified game')).toBeInTheDocument();
 });
 
@@ -535,4 +540,54 @@ it.each(['older failure','older success'] as const)('metadata continuation %s ca
  fireEvent.click(screen.getByText('Ordered').closest('button')!);
  expect(open.mock.calls[0][0].catalogStatus).toMatchObject(older==='older failure'?{source:'signed-cache',version:2}:{source:'unavailable',version:null});
  }finally{vi.useRealTimers();}
+});
+
+describe('Games filter bar', () => {
+  const renderGames = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('renders the segmented status, selects, sort and info, and Clear filters only when active', async () => {
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    for (const name of ['All', 'Installed', 'Not installed', 'Has fixes']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Store/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Runs on/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sort/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Not installed' }));
+    expect(screen.getByRole('button', { name: 'Not installed' }).getAttribute('data-selected')).toBe('true');
+    expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByText('Dead Space')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('the info button opens the platform disclaimer and OK closes it', async () => {
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    expect(screen.queryByText(/Mac availability does not confirm/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'About platform labels' }));
+    expect(screen.getByText(/Mac availability does not confirm/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByText(/Mac availability does not confirm/)).toBeNull();
+  });
+
+  it('Has fixes uses the status map', async () => {
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => {
+      cb({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: 1 } });
+      return () => undefined;
+    };
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Has fixes' }));
+    expect(screen.getByText('Dead Space')).toBeInTheDocument();
+    expect(screen.queryByText('Unknown')).toBeNull();
+  });
+
+  it('an empty library still lands focus on Back', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('No games found.')).toBeInTheDocument());
+    expect(setFocus).toHaveBeenLastCalledWith('games-back');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
 });

@@ -1,13 +1,15 @@
 import { withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { GameCatalogNotice } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
-import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 import { isEditing } from '../input/navigation';
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, GameStatus, RecipeEntry } from '@shared/types';
 import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
-import { TabStrip } from '../components/TabStrip';
+import { worksOnAppleSilicon } from '../../shared/apple-silicon';
+import { useAtom } from 'jotai';
+import { GamesFilterBar } from '../components/GamesFilterBar';
+import { applyGamesFilter, gamesFilterAtom } from '../lib/gamesFilter';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
@@ -272,13 +274,12 @@ function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: str
   return <FocusButton variant="ghost" focusKey={focusKey} onPress={onPress} className="mt-8 self-start">Back</FocusButton>;
 }
 
-function LibraryControl({ label, focusKey, onPress, pressed, busy = false }: {
-  label: string; focusKey: string; onPress: () => void; pressed?: boolean; busy?: boolean;
+function LibraryControl({ label, focusKey, onPress, busy = false }: {
+  label: string; focusKey: string; onPress: () => void; busy?: boolean;
 }) {
   // A busy control stays focusable (so D-pad focus is not dropped) but inert.
-  return <FocusButton focusKey={focusKey} variant={pressed ? 'secondary' : 'ghost'} pressed={pressed} selected={pressed}
-    ariaDisabled={busy || undefined} hoverFocus
-    className={pressed ? 'is-selected data-[selected=true]:!border-accent data-[selected=true]:text-accent' : undefined} onPress={() => { if (!busy) onPress(); }}>
+  return <FocusButton focusKey={focusKey} variant="ghost" ariaDisabled={busy || undefined} hoverFocus
+    onPress={() => { if (!busy) onPress(); }}>
     {label}
   </FocusButton>;
 }
@@ -296,14 +297,20 @@ export function Games({
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onBack: () => void;
 }) {
-  const [filter, setFilter] = useState('all');
-  const [platformFilter, setPlatformFilter] = useState('all');
-  const [storeFilter, setStoreFilter] = useState('all');
+  const [filter, setFilter] = useAtom(gamesFilterAtom);
+  const [statuses, setStatuses] = useState<Record<string, GameStatus>>({});
+  const [recents, setRecents] = useState<Record<string, string>>({});
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
-  const filterChanged = useRef(false);
-  useEffect(() => { if (filterChanged.current) setFocus(`games-filter::${filter}`); }, [filter]);
+  useEffect(() => window.loadkit.onGameStatusesChanged?.(setStatuses), []);
+  useEffect(() => {
+    let live = true;
+    void Promise.resolve().then(() => window.loadkit.getGameRecents?.()).then((rows) => {
+      if (live && rows) setRecents(Object.fromEntries(rows.map((r) => [r.key, r.at])));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
   const [games, setGames] = useState<GameLibraryEntry[] | null>(null);
 
   // Lifted out of the mount-only effect it used to be (Task 4) so add/remove can re-run it —
@@ -437,13 +444,8 @@ export function Games({
   }
 
   const search = query.trim().toLocaleLowerCase();
-  const visibleGames = games.filter((entry) => {
-    const identity = libraryIdentity(entry);
-    return (filter === 'all' || (filter === 'installed' ? entry.installed !== null : entry.installed === null))
-      && (storeFilter === 'all' || identity.store === storeFilter)
-      && (platformFilter === 'all' || (platformFilter === 'apple-verified' ? worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'verified') : platformFilter === 'apple-reported' ? worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'reported') : platformFilter === 'unknown' ? !entry.storeMetadata?.platforms : entry.storeMetadata?.platforms?.includes(platformFilter as 'macos' | 'windows' | 'linux')))
-      && identity.name.toLocaleLowerCase().includes(search);
-  });
+  const visibleGames = applyGamesFilter(games, filter, statuses, recents)
+    .filter((entry) => libraryIdentity(entry).name.toLocaleLowerCase().includes(search));
   return (
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="bleed" className="px-shell">
@@ -464,22 +466,7 @@ export function Games({
           </p>
         )}
 
-        <TabStrip tabs={[{ id: 'all', label: 'All games' }, { id: 'installed', label: 'Installed' }, { id: 'owned', label: 'Not installed' }]}
-          active={filter} focusKeyPrefix="games-filter" onSelect={(id) => { filterChanged.current = true; setFilter(id); setFocus(`games-filter::${id}`); }} />
-
-        <div role="group" aria-label="Filter by store" className="mt-3 flex flex-wrap gap-2">
-          {[['all', 'All stores'], ...Object.entries(STORE_LABEL)].map(([id, label]) => (
-            <LibraryControl key={id} label={label} focusKey={`games-store::${id}`} pressed={storeFilter === id}
-              onPress={() => { setStoreFilter(id); setFocus(`games-store::${id}`); }} />
-          ))}
-        </div>
-        <div role="group" aria-label="Filter by platform and compatibility" className="mt-3 flex flex-wrap gap-2">
-          {[['all', 'All platforms'], ['macos', 'Mac'], ['windows', 'Windows'], ['linux', 'Linux'], ['unknown', 'Unknown platform'], ['apple-verified', 'Apple Silicon: verified'], ['apple-reported', 'Apple Silicon: reported']].map(([id, label]) => (
-            <LibraryControl key={id} label={label} focusKey={`games-platform::${id}`} pressed={platformFilter === id}
-              onPress={() => { setPlatformFilter(id); setFocus(`games-platform::${id}`); }} />
-          ))}
-        </div>
-        <p className="mt-2 text-[0.75em] text-muted">Native versions listed by the store. Mac availability does not confirm Apple Silicon support; Linux does not include Proton. Platform details and artwork load gradually. Epic store platform support is currently unknown. Apple Silicon filters use curated results checked within 180 days; open details for the tested configuration.</p>
+        <GamesFilterBar filter={filter} onChange={setFilter} />
         <p role="status" className="mt-3 text-[0.8em] text-muted">{visibleGames.length} of {games.length} games shown</p>
         {loadError && <p role="alert" className="mt-2 text-[0.8em] text-muted">Couldn't refresh your library. Try Refresh again. Any games already shown have been kept.</p>}
 
@@ -492,7 +479,7 @@ export function Games({
           <div className="mt-8 rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
             <p className="font-display text-[1.05em] text-fg">{games.length === 0 ? 'No games found.' : 'No games match your search and filters.'}</p>
             <p className="mt-1 text-[0.85em] text-muted">
-              {games.length === 0 ? 'Connect Steam, Epic or GOG in Account to see owned games, or add a game above.' : 'Try another name, All games, All stores, or All platforms.'}
+              {games.length === 0 ? 'Connect Steam, Epic or GOG in Account to see owned games, or add a game above.' : 'Try another name or clear the filters.'}
             </p>
           </div>
         ) : (

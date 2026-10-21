@@ -1,7 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
+import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, render, waitFor, screen, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
+import { DEFAULT_GAMES_FILTER, gamesFilterAtom } from '../lib/gamesFilter';
 import { nodelessFocusableKeys } from '../input/navTrace';
 
 // Companion to Games.test.tsx, which mocks `setFocus` (a no-op) so its assertions can check
@@ -21,6 +23,8 @@ const libraryGame = (name: string, recipeCount: number) => ({
     appliesTo: ['steamdeck-lcd'], provenance: [], verifiedOn: [],
   })),
 });
+
+beforeEach(() => { getDefaultStore().set(gamesFilterAtom, DEFAULT_GAMES_FILTER); });
 
 const focusedTile = () => document.querySelector('.is-focused[data-focusable="true"]');
 
@@ -101,7 +105,8 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     // `.is-focused` tile is the proof the centering path is safe under jsdom, same as
     // FocusableTile.test.tsx's "does not throw when centering under jsdom" assertion.
     await waitFor(() => expect(focusedTile()).toBeTruthy());
-    expect(focusedTile()!.textContent).toContain('Dead Space');
+    // Default sort is last played; with no play history ties fall back to name, so Control leads.
+    expect(focusedTile()!.textContent).toContain('Control');
   });
 });
 
@@ -119,13 +124,13 @@ it('owned-only activation opens details, and filtering leaves a real selector ev
   expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument();
   expect(onOpenRecipe).not.toHaveBeenCalled();
   expect(onLaunch).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Installed' }));
   expect(screen.queryByText('Owned game')).not.toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole('tab', { name: 'Installed' })).toHaveClass('is-focused'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Installed' })).toHaveClass('is-focused'));
   expect(nodelessFocusableKeys()).toEqual([]);
-  fireEvent.click(screen.getByRole('tab', { name: 'Not installed' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Not installed' }));
   expect(screen.getByText('Owned game')).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole('tab', { name: 'Not installed' })).toHaveClass('is-focused'));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Not installed' })).toHaveClass('is-focused'));
   expect(nodelessFocusableKeys()).toEqual([]);
 });
 
@@ -146,15 +151,16 @@ it('controller can select an empty store and return to all stores', async () => 
   (window as any).loadkit = { getGameLibrary: vi.fn(async () => [libraryGame('Control', 0)]) };
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
   await screen.findByText('Control');
-  await act(async () => { setFocus('games-store::epic'); });
-  fireEvent.keyDown(window, { key: 'Enter' });
-  fireEvent.keyUp(window, { key: 'Enter' });
+  const press = async () => { fireEvent.keyDown(window, { key: 'Enter' }); fireEvent.keyUp(window, { key: 'Enter' }); await act(async () => {}); };
+  await act(async () => { setFocus('games-bar::store'); });
+  await press();
+  await act(async () => { setFocus('games-bar::store::opt::epic'); });
+  await press();
   expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
-  expect(focusedTile()).toBe(screen.getByRole('button', { name: 'Epic' }));
-  await act(async () => { setFocus('games-store::all'); });
-  fireEvent.keyDown(window, { key: 'Enter' });
-  fireEvent.keyUp(window, { key: 'Enter' });
+  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: /^Store/ })));
+  await act(async () => { setFocus('games-bar::clear'); });
+  await press();
   expect(screen.getByText('Control')).toBeInTheDocument();
-  expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All stores' }));
+  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All' })));
   expect(nodelessFocusableKeys()).toEqual([]);
 });
