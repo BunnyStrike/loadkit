@@ -37,6 +37,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     const onLaunch = vi.fn(async () => ({ ok: true }));
     render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
+    await act(async () => {});
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'Enter' });
     fireEvent.keyUp(window, { key: 'Enter' });
@@ -58,6 +59,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     const onLaunch = vi.fn(async () => ({ ok: true }));
     render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
+    await act(async () => {});
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'x' });
     expect(screen.getByRole('menu')).toBeInTheDocument();
@@ -82,6 +84,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     // real Norigin focus/effects in act before testing a key against the open menu.
     await act(async () => { resolveLibrary([libraryGame('Dead Space', 1)]); });
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
+    await act(async () => {});
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'x' });
     expect(screen.getByRole('menu')).toBeInTheDocument();

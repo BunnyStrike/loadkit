@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedGameInstall } from '../shared/game-install';
 import { createGameStatusService, type GameStatusDeps } from './game-status';
 
@@ -14,6 +14,7 @@ function make(over: Partial<GameStatusDeps> = {}) {
 }
 
 describe('game status service', () => {
+  afterEach(() => { vi.useRealTimers(); });
   it('reports a downloading GOG job as installing with its percent', () => {
     const { service } = make({ listManagedJobs: () => [job({ state: 'downloading', progress: { writtenBytes: 42, totalBytes: 100, percent: 42 } })] });
     expect(service.get()['gog:1'].installing).toEqual({ percent: 42 });
@@ -47,7 +48,6 @@ describe('game status service', () => {
     expect(applicable).toHaveBeenCalledTimes(2);
     service.get();
     expect(applicable).toHaveBeenCalledTimes(2);
-    vi.useRealTimers();
   });
   it('reads the journal once per compute regardless of game count', () => {
     const records = vi.fn(() => [{ gameKey: 'gog:1', recipeId: 'a', recoveryNeeded: false }]);
@@ -65,7 +65,6 @@ describe('game status service', () => {
     expect(cb).not.toHaveBeenCalled();
     vi.advanceTimersByTime(300);
     expect(cb).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
   });
   it('skips a push whose map equals the last pushed one', () => {
     vi.useFakeTimers();
@@ -75,7 +74,22 @@ describe('game status service', () => {
     service.invalidate(); vi.advanceTimersByTime(300);
     service.invalidate(); vi.advanceTimersByTime(300);
     expect(cb).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
+  });
+  it('does not push again when only the fractional percent changes', () => {
+    vi.useFakeTimers();
+    let percent = 42.1;
+    const { service } = make({ listManagedJobs: () => [job({ state: 'downloading', progress: { writtenBytes: 1, totalBytes: 100, percent } })] });
+    const cb = vi.fn();
+    service.onChange(cb);
+    service.invalidate(); vi.advanceTimersByTime(300);
+    percent = 42.9;
+    service.invalidate(); vi.advanceTimersByTime(300);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(service.get()['gog:1'].installing).toEqual({ percent: 42 });
+  });
+  it('marks a queued job as queued', () => {
+    const { service } = make({ listManagedJobs: () => [job({ state: 'queued' })] });
+    expect(service.get()['gog:1'].installing).toEqual({ percent: 0, queued: true });
   });
   it('stops notifying after unsubscribe', () => {
     vi.useFakeTimers();
@@ -84,6 +98,5 @@ describe('game status service', () => {
     service.onChange(cb)();
     service.invalidate(); vi.advanceTimersByTime(300);
     expect(cb).not.toHaveBeenCalled();
-    vi.useRealTimers();
   });
 });

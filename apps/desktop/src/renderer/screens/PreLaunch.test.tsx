@@ -163,6 +163,35 @@ describe('PreLaunch', () => {
       await waitFor(() => expect(vi.mocked(setFocus)).toHaveBeenCalledWith('pre-launch::apply'));
     });
 
+    it('ignores Escape while applying, so Back cannot abandon the apply', async () => {
+      let release!: () => void;
+      const applyRecipe = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { release = () => resolve({ ok: true }); }));
+      const props = renderIt([recipe('a')], { loadStatus: vi.fn(async () => status(true)), applyRecipe });
+      fireEvent.click(await screen.findByText('Apply and play'));
+      await screen.findByText('Applying…');
+      const bubbled = vi.fn();
+      window.addEventListener('keydown', bubbled);
+      fireEvent.keyDown(window, { key: 'Escape' });
+      window.removeEventListener('keydown', bubbled);
+      expect(bubbled).not.toHaveBeenCalled();
+      release();
+      await waitFor(() => expect(props.onLaunch).toHaveBeenCalledOnce());
+    });
+
+    it('does not launch if the screen is gone before the apply finishes', async () => {
+      let release!: () => void;
+      const applyRecipe = vi.fn(() => new Promise<{ ok: boolean }>((resolve) => { release = () => resolve({ ok: true }); }));
+      const props = baseProps();
+      const { unmount } = render(<PreLaunch {...props} pending={[recipe('a')]} loadStatus={vi.fn(async () => status(true))} applyRecipe={applyRecipe} />);
+      fireEvent.click(await screen.findByText('Apply and play'));
+      await waitFor(() => expect(applyRecipe).toHaveBeenCalled());
+      unmount();
+      release();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(props.onLaunch).not.toHaveBeenCalled();
+      expect(props.onDone).not.toHaveBeenCalled();
+    });
+
     it('applies every fix, launches in place, and leaves when nothing failed', async () => {
       const props = renderIt([recipe('a'), recipe('b')], { loadStatus: vi.fn(async () => status(true)) });
       fireEvent.click(await screen.findByText('Apply and play'));

@@ -47,7 +47,7 @@ export function createGameStatusService(deps: GameStatusDeps): GameStatusService
       const running = own.find(job => ACTIVE.has(job.state));
       const applied = appliedBy.get(key) ?? new Set<string>();
       result[key] = {
-        ...(running ? { installing: { percent: running.progress?.percent ?? 0 } } : {}),
+        ...(running ? { installing: { percent: Math.floor(running.progress?.percent ?? 0), ...(running.state === 'queued' ? { queued: true } : {}) } } : {}),
         needsRepair: recovery.has(key) || own.some(job => job.state === 'recovery-needed'),
         // Only Epic managed installs know about newer builds.
         updateReady: own.some(job => job.store === 'epic' && !!job.updateAvailable),

@@ -29,7 +29,9 @@ export function SettingsSectionNav({ current, onSelect, onQuit, quitHint }: {
   // Norigin only asks the FOCUSED node about an arrow press, so every item carries the rule.
   const toPane = (direction: string): boolean => {
     if (direction !== 'right') return true;
-    setFocus(SETTINGS_PANE_KEY);
+    // Only redirect when the pane has something to focus (Updates with nothing ready has none);
+    // otherwise stay put rather than focusing an unfocusable container.
+    if (document.querySelector('[data-settings-pane] [data-focusable="true"]')) setFocus(SETTINGS_PANE_KEY);
     return false;
   };
   return (

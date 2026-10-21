@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { AppInfo } from '@shared/types';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Settings } from './Settings';
 import { manualModeAtom, displayModeAtom, platformAtom } from '../input/inputMode';
 import { betaOptInAtom } from '../lib/flags';
@@ -426,6 +426,17 @@ describe('Settings — sections, This device, Copy diagnostics', () => {
     expect(focused().closest('nav')).toBeTruthy();
     fireEvent.keyDown(window, { key: 'ArrowRight' });
     await waitFor(() => expect(focused().closest('main')).toBeTruthy());
+  });
+
+  it('D-pad Right does not leave the nav when the pane has nothing focusable', async () => {
+    setup();
+    await waitFor(() => expect(document.querySelector('.is-focused[data-focusable="true"]')).toBeTruthy());
+    openSection('updates');
+    await act(async () => { setFocus('settings-nav-updates'); });
+    expect(document.querySelector('main [data-focusable="true"]')).toBeNull();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await act(async () => {});
+    expect((document.querySelector('.is-focused[data-focusable="true"]') as HTMLElement).closest('nav')).toBeTruthy();
   });
 
   it('shows plain-language device lines with no raw true/false', () => {

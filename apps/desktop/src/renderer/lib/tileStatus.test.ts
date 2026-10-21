@@ -7,6 +7,9 @@ const notInst = { installed: null, owned: { appId: 'a', name: 'A', store: 'steam
 const s = (o: Partial<GameStatus> = {}): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, ...o });
 
 describe('tileStatus', () => {
+  it('says Waiting to start for a queued install', () => {
+    expect(tileStatus(inst, s({ installing: { percent: 0, queued: true } }))).toEqual({ tone: 'info', label: 'Waiting to start' });
+  });
   it('installing outranks everything', () => {
     expect(tileStatus(inst, s({ installing: { percent: 42 }, needsRepair: true, updateReady: true, unappliedFixes: 3 })))
       .toEqual({ tone: 'info', label: 'Installing 42%' });

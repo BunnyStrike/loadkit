@@ -2,7 +2,7 @@ import { withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { GameCatalogNotice } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { isEditing } from '../input/navigation';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, GameLibraryEntry, GameStatus, RecipeEntry } from '@shared/types';
 import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
@@ -53,7 +53,7 @@ const compositeId = libraryGameKey;
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
+const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
   entry: GameLibraryEntry; status: GameStatus | undefined; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
@@ -106,9 +106,11 @@ function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, on
   // Right-click and the controller secondary action share this menu.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuReturnFocus = useRef(focusKey);
+  const focusedRef = useRef(focused);
+  useEffect(() => { focusedRef.current = focused; });
   useEffect(() => {
     const openMenu = (event: KeyboardEvent) => {
-      if (menu || !focused || event.key !== 'x' || event.repeat || event.isComposing || isEditing(event.target)) return;
+      if (menu || !focusedRef.current || event.key !== 'x' || event.repeat || event.isComposing || isEditing(event.target)) return;
       event.preventDefault();
       menuReturnFocus.current = focusKey;
       const rect = ref.current?.getBoundingClientRect();
@@ -116,7 +118,7 @@ function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, on
     };
     window.addEventListener('keydown', openMenu);
     return () => window.removeEventListener('keydown', openMenu);
-  }, [menu, focused, focusKey, ref]);
+  }, [menu, focusKey, ref]);
   const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
   const menuItems: ContextMenuItem[] = [
     { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : 'Game details', onSelect: launch },
@@ -167,6 +169,16 @@ function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, on
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
     </div>
   );
+}, (a, b) => a.entry === b.entry && sameStatus(a.status, b.status) && a.onOpenRecipe === b.onOpenRecipe
+  && a.onOpenGameDetails === b.onOpenGameDetails && a.onLaunch === b.onLaunch && a.onLibraryChange === b.onLibraryChange);
+
+/** Status pushes arrive as fresh objects every time; only a changed field should re-render a tile. */
+function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.needsRepair === b.needsRepair && a.updateReady === b.updateReady && a.unappliedFixes === b.unappliedFixes
+    && a.installing?.percent === b.installing?.percent && a.installing?.queued === b.installing?.queued
+    && !a.installing === !b.installing;
 }
 
 function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
@@ -178,6 +190,15 @@ function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch,
   const { ref, focusKey } = useFocusable({
     focusKey: GRID_FOCUS_KEY, trackChildren: true, saveLastFocusedChild: true,
   });
+  // Tiles are memoised, so hand them callbacks whose identity never changes (they read the latest props).
+  const latest = useRef({ onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange });
+  useEffect(() => { latest.current = { onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }; });
+  const [stable] = useState(() => ({
+    onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => latest.current.onOpenRecipe(recipe, ctx),
+    onOpenGameDetails: (entry: GameLibraryEntry) => latest.current.onOpenGameDetails(entry),
+    onLaunch: (entry: LibraryGame) => latest.current.onLaunch(entry),
+    onLibraryChange: () => latest.current.onLibraryChange(),
+  }));
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="grid gap-[var(--gap)]"
@@ -187,9 +208,9 @@ function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch,
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} onOpenRecipe={onOpenRecipe}
-              onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
-              onLibraryChange={onLibraryChange} />
+            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} onOpenRecipe={stable.onOpenRecipe}
+              onOpenGameDetails={stable.onOpenGameDetails} onLaunch={stable.onLaunch}
+              onLibraryChange={stable.onLibraryChange} />
           </div>
         ))}
       </div>

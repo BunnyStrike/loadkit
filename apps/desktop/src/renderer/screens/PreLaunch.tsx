@@ -76,6 +76,18 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
   const busy = useRef(false);
   /** Set once the game has been started from this sheet: nothing here may launch it again. */
   const launched = useRef(false);
+  /** Set when this screen unmounts (Back, bumpers, top-bar nav): a still-running Apply and play must not launch afterwards. */
+  const abandoned = useRef(false);
+  useEffect(() => {
+    abandoned.current = false;
+    // Capture phase, so App's Back handler never sees Escape while fixes are being applied.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !busy.current) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', onEscape, true);
+    return () => { abandoned.current = true; window.removeEventListener('keydown', onEscape, true); };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -99,10 +111,11 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
     busy.current = true;
     setApplying(true);
     const result = await applyAllThenLaunch(
-      { apply: applyRecipe, launch: async () => { launched.current = true; onLaunch(); } },
+      { apply: applyRecipe, launch: async () => { if (abandoned.current) return; launched.current = true; onLaunch(); } },
       pending,
     );
     busy.current = false;
+    if (abandoned.current) return;
     setApplying(false);
     if (result.notice) setLaunchedNotice(result.notice);
     else { persistDismissal(); onDone(); }
@@ -142,13 +155,13 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
 
   return (
     <FocusProvider value={rootKey}>
-      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[48em] p-6 pt-6">
+      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[64em] p-6 pt-6">
         <div className="flex flex-col gap-[1.4em] rounded-[1.5em] border border-line-strong bg-s2 p-[2em] shadow-[0_30px_80px_rgba(0,0,0,0.6)]">
           <div className="flex items-center gap-[1.2em]">
             <CoverArt name={entry.installed.name} art={gameArt(entry)} kind="cover-2:3" className="h-[6em] w-[4em] shrink-0 rounded-[0.7em]" />
             <div className="min-w-0">
               <p className="font-mono text-[0.75em] uppercase tracking-[0.14em] text-accent">Before you play</p>
-              <h1 className="mt-1 truncate font-display text-[2em] font-extrabold leading-none text-fg">{entry.installed.name}</h1>
+              <h1 className="mt-1 line-clamp-2 break-words font-display text-[2em] font-extrabold leading-none text-fg">{entry.installed.name}</h1>
               <p className="mt-1.5 text-[0.95em] text-muted">
                 {launchedNotice ? 'The game has started.' : count === 1 ? "1 fix for this game isn't applied yet." : `${count} fixes for this game aren't applied yet.`}
               </p>

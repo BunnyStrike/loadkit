@@ -1261,9 +1261,10 @@ else {
     // (names for titles) and the owners whose managed installs are listed. Declared early: the install
     // onChanged callbacks below close over them.
     let statusLibrary: { key: string; name: string; recipeIds: string[] }[] = [];
+    let statusLibraryByKey = new Map<string, { key: string; name: string; recipeIds: string[] }>();
     let statusOwners: { gog?: string; epic?: string } = {};
     const scopedKeyBase = (key: string) => key.replace(/:installation:[0-9a-f-]{36}$/i, '');
-    const gameTitle = (key: string, fallback?: string) => statusLibrary.find(row => row.key === scopedKeyBase(key))?.name || fallback || key;
+    const gameTitle = (key: string, fallback?: string) => statusLibraryByKey.get(scopedKeyBase(key))?.name || fallback || key;
     // Device-local activity history (main/activity-log.ts) and the Downloads job list, both pushed to the renderer.
     const activityLog = createActivityLog(join(app.getPath('userData'), 'loadkit', 'activity.json'));
     const sendToLoadkitWindows = (channel: string, payload: unknown) => {
@@ -1466,7 +1467,7 @@ else {
       const service = createGameStatusService({
         listManagedJobs: () => [...managedGog.views(statusOwners.gog), ...managedEpic.views(statusOwners.epic)],
         journalRecords: () => readJournal(applyJournalDeps()).map(record => ({ gameKey: scopedKeyBase(record.gameKey), recipeId: record.recipeId, recoveryNeeded: !!record.recovery })),
-        applicableRecipeIds: key => statusLibrary.find(row => row.key === key)?.recipeIds ?? [],
+        applicableRecipeIds: key => statusLibraryByKey.get(key)?.recipeIds ?? [],
         gameKeys: () => statusLibrary.map(row => row.key),
       });
       service.onChange(statuses => {
@@ -1508,6 +1509,7 @@ else {
       // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
       statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry), name: libraryIdentity(entry).name,
         recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
+      statusLibraryByKey = new Map(statusLibrary.map(row => [row.key, row]));
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();
       scheduleJobsPush();

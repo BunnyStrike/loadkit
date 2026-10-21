@@ -23,7 +23,7 @@ const activityKey = (id: string) => `downloads::activity::${id}`;
 const STATE_LABEL: Partial<Record<JobSummary['state'], string>> = {
   queued: 'Waiting to start', preflight: 'Getting ready', downloading: 'Downloading', adopting: 'Taking over',
   verifying: 'Checking files', configuring: 'Finishing setup', interrupted: 'Stopped before finishing',
-  failed: 'Did not finish', 'recovery-needed': 'Needs attention',
+  failed: 'Did not finish', 'recovery-needed': 'Needs repair',
 };
 const STORE_LABEL = { gog: 'GOG', epic: 'Epic' } as const;
 
@@ -33,7 +33,7 @@ const KIND: Record<ActivityEntry['kind'], { tone: StatusTone; label: string; ver
   'install-finished': { tone: 'success', label: 'Installed', verb: 'Installed' },
   'install-failed': { tone: 'danger', label: 'Failed', verb: 'Install failed for' },
   benchmark: { tone: 'info', label: 'Benchmark', verb: 'Benchmarked' },
-  'repair-needed': { tone: 'danger', label: 'Repair', verb: 'Needs repair:' },
+  'repair-needed': { tone: 'danger', label: 'Needs repair', verb: 'Needs repair:' },
 };
 
 function when(at: string): string {
@@ -297,7 +297,7 @@ export function Downloads({ onBack, onOpenRecipe, onOpenGame, onInstallStart, in
                 <div className="font-display text-[1.6em] font-bold">
                   {storage.freeBytes === null ? 'Free space unavailable' : <>{formatBytes(storage.freeBytes)} <span className="text-[0.55em] font-normal text-muted">free</span></>}
                 </div>
-                <p className="break-all text-[0.82em] leading-relaxed text-muted">Games folder: {storage.path}<br />Change it in Settings.</p>
+                <p className="[overflow-wrap:anywhere] text-[0.82em] leading-relaxed text-muted">Games folder: {storage.path}<br />Change it in Settings.</p>
               </>
             ) : <p className="text-[0.85em] text-muted">Storage details are not available.</p>}
           </aside>

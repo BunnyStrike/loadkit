@@ -415,7 +415,7 @@ function PaneFocus({ children }: { children: ReactNode }) {
   const { ref, focusKey } = useFocusable({ focusKey: SETTINGS_PANE_KEY, trackChildren: true, saveLastFocusedChild: true });
   return (
     <FocusProvider value={focusKey}>
-      <main ref={ref} className="min-w-0 flex-[999_1_32em]">{children}</main>
+      <main ref={ref} data-settings-pane className="min-w-0 flex-[999_1_32em]">{children}</main>
     </FocusProvider>
   );
 }
