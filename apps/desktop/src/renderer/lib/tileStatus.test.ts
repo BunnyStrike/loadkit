@@ -4,7 +4,7 @@ import { tileStatus } from './tileStatus';
 
 const inst = { installed: { appId: 'a', name: 'A', installDir: '/g', store: 'steam' }, game: null, applicableRecipes: [] } as unknown as GameLibraryEntry;
 const notInst = { installed: null, owned: { appId: 'a', name: 'A', store: 'steam' }, game: null, applicableRecipes: [] } as unknown as GameLibraryEntry;
-const s = (o: Partial<GameStatus> = {}): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, ...o });
+const s = (o: Partial<GameStatus> = {}): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, unappliedFixIds: [], ...o });
 
 describe('tileStatus', () => {
   it('says Waiting to start for a queued install', () => {

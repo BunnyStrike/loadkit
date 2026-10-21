@@ -33,6 +33,7 @@ describe('game status service', () => {
   it('counts applicable recipes not yet applied', () => {
     const { service } = make({ applicableRecipeIds: () => ['a', 'b', 'c'], journalRecords: () => [{ gameKey: 'gog:1', recipeId: 'b', recoveryNeeded: false }] });
     expect(service.get()['gog:1'].unappliedFixes).toBe(2);
+    expect(service.get()['gog:1'].unappliedFixIds).toEqual(['a', 'c']);
   });
   it('caches until invalidated, then recomputes and notifies once', () => {
     vi.useFakeTimers();

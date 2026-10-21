@@ -12,7 +12,7 @@ const owned = (name: string, lastPlayedAt?: string, extra: Record<string, unknow
 }) as GameLibraryEntry;
 const f = (over: Partial<GamesFilter>): GamesFilter => ({ ...DEFAULT_GAMES_FILTER, sort: 'name', ...over });
 const names = (rows: GameLibraryEntry[]) => rows.map((r) => (r.installed ?? r.owned).name);
-const status = (over: Partial<GameStatus>): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, ...over });
+const status = (over: Partial<GameStatus>): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, unappliedFixIds: [], ...over });
 
 describe('applyGamesFilter', () => {
   const rows = [installed('B'), owned('A'), installed('C', 'epic')];

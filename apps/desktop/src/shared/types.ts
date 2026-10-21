@@ -108,7 +108,7 @@ export interface LibraryData {
 }
 
 /** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
-export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number };
+export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
 
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;

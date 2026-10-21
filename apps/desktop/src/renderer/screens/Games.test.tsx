@@ -6,6 +6,7 @@ import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
 import { DEFAULT_GAMES_FILTER, gamesFilterAtom } from '../lib/gamesFilter';
 import { nodelessFocusableKeys } from '../input/navTrace';
+import { seenFixes } from '../lib/seenFixes';
 
 // Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
 // Library.nav.test.tsx, ...) — Games builds its own focusable tiles rather than reusing
@@ -31,12 +32,49 @@ const libraryGame = (name: string, recipeCount: number, store: InstalledGame['st
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
   getDefaultStore().set(gamesFilterAtom, DEFAULT_GAMES_FILTER);
   (window as any).loadkit = {
     getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Unknown', 0)]),
     launchGame: vi.fn(async () => ({ ok: true })),
   };
   vi.mocked(setFocus).mockClear();
+});
+
+describe('Games playtime and New fix badge', () => {
+  const mount = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('shows synced Steam playtime and nothing for Epic or zero', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+      { ...libraryGame('Dead Space', 0, 'steam'), owned: { appId: 'Dead Space', name: 'Dead Space', playtimeMinutes: 2460 } },
+      { ...libraryGame('Alan Wake 2', 0, 'epic'), owned: { appId: 'Alan Wake 2', name: 'Alan Wake 2', store: 'epic' } },
+      { ...libraryGame('Portal', 0, 'steam'), owned: { appId: 'Portal', name: 'Portal', playtimeMinutes: 0 } },
+    ]);
+    mount();
+    await waitFor(() => expect(screen.getByText('Alan Wake 2')).toBeInTheDocument());
+    expect(screen.getByText('Steam · 41 h')).toBeInTheDocument();
+    const tileText = (name: string) => screen.getByText(name).closest('button')!.textContent ?? '';
+    expect(tileText('Alan Wake 2')).not.toMatch(/ h|min/);
+    expect(tileText('Portal')).not.toMatch(/ h|min/);
+    expect(screen.queryByText(/0 h/)).toBeNull();
+  });
+
+  it('badges a fix that arrived after the first run, and clears once seen', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    const st = (ids: string[]) => ({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: ids.length, unappliedFixIds: ids } });
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => { push = cb; cb(st(['r0'])); return () => undefined; };
+    mount();
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeInTheDocument());
+    expect(screen.queryByText('New fix')).toBeNull(); // first run seeds what exists
+    act(() => push(st(['r0', 'r1'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument();
+    seenFixes.markSeen('steam:Dead Space', ['r1']);
+    act(() => push(st(['r0', 'r1', 'r2'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument(); // r2 is new
+    seenFixes.markSeen('steam:Dead Space', ['r2']);
+    act(() => push({ 'steam:Dead Space': { ...st(['r0', 'r1', 'r2'])['steam:Dead Space'], updateReady: true } }));
+    expect(screen.queryByText('New fix')).toBeNull();
+  });
 });
 
 describe('Games', () => {

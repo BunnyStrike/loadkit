@@ -23,6 +23,8 @@ import { useLaunchHint } from '../lib/useLaunchHint';
 import { fixCount } from '../lib/gameHelp';
 import { StatusChip } from '@novalite/rig-ui';
 import { tileStatus } from '../lib/tileStatus';
+import { ownedPlaytime } from '../lib/playtime';
+import { seenFixes } from '../lib/seenFixes';
 import { usePinnedGames } from '../lib/usePinnedGames';
 
 const GRID_FOCUS_KEY = 'games-grid';
@@ -54,13 +56,14 @@ const compositeId = libraryGameKey;
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, pinned, onSetPinned }: {
-  entry: GameLibraryEntry; status: GameStatus | undefined; pinned: boolean; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, pinned, onSetPinned, newFixes }: {
+  entry: GameLibraryEntry; status: GameStatus | undefined; pinned: boolean; newFixes: number; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
   const chip = tileStatus(entry, status);
+  const playtime = ownedPlaytime(entry.owned);
   const recipes = entry.applicableRecipes;
   const count = fixCount(entry);
   const id = compositeId(entry);
@@ -157,8 +160,12 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
               ? <div className="mt-1 text-[0.65em] font-semibold text-accent">Apple Silicon · Loadkit verified</div>
               : worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'reported')
                 ? <div className="mt-1 text-[0.65em] text-muted">Apple Silicon · Reported working</div> : null}
-            <div className="mt-1"><StatusChip tone={chip.tone}>{chip.label}</StatusChip></div>
-            <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}</div>
+            <div className="mt-1 flex flex-wrap gap-1">
+              <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+              {newFixes > 0 && !status?.installing && !status?.needsRepair
+                ? <StatusChip tone="accent">{newFixes === 1 ? 'New fix' : `${newFixes} new fixes`}</StatusChip> : null}
+            </div>
+            <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}{playtime ? ` · ${playtime}` : ''}</div>
             {hasSavedOwnership(entry.owned) && entry.owned && <div className="mt-1 text-[0.65em] text-muted">
               Saved ownership · Last checked: {ownershipCheckedAt(entry.owned)}
               {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') && ` · ${STORE_LABEL[identity.store]} library unavailable`}
@@ -173,7 +180,7 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
   );
 }, (a, b) => a.entry === b.entry && sameStatus(a.status, b.status) && a.onOpenRecipe === b.onOpenRecipe
   && a.onOpenGameDetails === b.onOpenGameDetails && a.onLaunch === b.onLaunch && a.onLibraryChange === b.onLibraryChange
-  && a.pinned === b.pinned && a.onSetPinned === b.onSetPinned);
+  && a.pinned === b.pinned && a.newFixes === b.newFixes && a.onSetPinned === b.onSetPinned);
 
 /** Status pushes arrive as fresh objects every time; only a changed field should re-render a tile. */
 function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boolean {
@@ -182,6 +189,11 @@ function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boole
   return a.needsRepair === b.needsRepair && a.updateReady === b.updateReady && a.unappliedFixes === b.unappliedFixes
     && a.installing?.percent === b.installing?.percent && a.installing?.queued === b.installing?.queued
     && !a.installing === !b.installing;
+}
+
+function newFixesFor(entry: GameLibraryEntry, statuses: Record<string, GameStatus>): number {
+  const key = libraryGameKey(entry);
+  return seenFixes.newFixes(key, statuses[key]?.unappliedFixIds ?? [], []).length;
 }
 
 function GamesGrid({ games, statuses, pinned, onSetPinned, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
@@ -212,7 +224,7 @@ function GamesGrid({ games, statuses, pinned, onSetPinned, onOpenRecipe, onOpenG
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} pinned={pinned.has(compositeId(entry))} onSetPinned={stable.onSetPinned} onOpenRecipe={stable.onOpenRecipe}
+            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} pinned={pinned.has(compositeId(entry))} newFixes={newFixesFor(entry, statuses)} onSetPinned={stable.onSetPinned} onOpenRecipe={stable.onOpenRecipe}
               onOpenGameDetails={stable.onOpenGameDetails} onLaunch={stable.onLaunch}
               onLibraryChange={stable.onLibraryChange} />
           </div>
@@ -329,6 +341,11 @@ export function Games({
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
   useEffect(() => window.loadkit.onGameStatusesChanged?.(setStatuses), []);
+  // First run only (the store ignores later calls): everything applicable today counts as already seen.
+  useEffect(() => {
+    if (!Object.keys(statuses).length) return;
+    seenFixes.seed(Object.fromEntries(Object.entries(statuses).map(([key, s]) => [key, s.unappliedFixIds ?? []])));
+  }, [statuses]);
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => window.loadkit.getGameRecents?.()).then((rows) => {

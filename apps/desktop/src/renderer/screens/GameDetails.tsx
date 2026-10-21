@@ -24,6 +24,8 @@ import { TipPanel } from './TipPanel';
 import { FocusButton } from '../components/FocusButton';
 import { PinButton } from '../components/PinButton';
 import { StatusChip } from '@novalite/rig-ui';
+import { ownedPlaytime } from '../lib/playtime';
+import { seenFixes } from '../lib/seenFixes';
 import { GameStateChip, applyStatusTone } from '../components/GameStateChip';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
@@ -320,7 +322,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           top={(
             <FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>
           )}>
-          <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}</div>
+          <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}{ownedPlaytime(entry.owned) ? ` · ${ownedPlaytime(entry.owned)} played` : ''}</div>
           {/* The install path is shown because every fix on this screen applies THERE, and a
               user with two copies (or a game on an SD card) has no other way to tell which
               one they are about to change. */}
@@ -665,7 +667,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
           art={gameArt(entry)}
           top={<FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>}>
           <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
-          <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed</p>
+          <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed{ownedPlaytime(entry.owned) ? ` · ${ownedPlaytime(entry.owned)} played` : ''}</p>
           {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
             Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
             {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
@@ -737,6 +739,10 @@ export function GameDetails(props: {
     if (isSignedCatalogRow(props.entry)) read();
     return () => { active = false; revision++; stop?.(); };
   }, [props.entry]);
+  // Showing the game's details is showing its fixes: they stop counting as new on the Games tile.
+  const shownFixIds = entry.applicableRecipes.map((r) => r.id);
+  const shownKey = libraryGameKey(entry);
+  useEffect(() => { seenFixes.markSeen(shownKey, shownFixIds); }, [shownKey, shownFixIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   return isInstalledLibraryGame(entry)
     ? <InstalledGameDetails {...props} entry={entry} />
     : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;

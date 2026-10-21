@@ -4,6 +4,7 @@ import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigi
 import type { GlyphFamily, LibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { dismissAll } from '../lib/prelaunch';
+import { seenFixes } from '../lib/seenFixes';
 import { applyAllThenLaunch, canApplyAll } from '../lib/applyAndPlay';
 import { gameArt } from '../lib/gameDisplay';
 import { FACE_LABELS } from '../input/glyphs';
@@ -143,6 +144,8 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
   // The tile that held focus unmounts the instant this screen replaces it, so focus is explicitly
   // re-targeted or every D-pad press no-ops. Play without first; Apply and play takes over once it exists.
   useEffect(() => { setFocus(PLAY_FOCUS_KEY); }, []);
+  // Showing the sheet is showing these fixes: they stop counting as new.
+  useEffect(() => { seenFixes.markSeen(gameKey, pending.map((r) => r.id)); }, [gameKey, pending]);
   useEffect(() => {
     if (!canApply) return;
     const current = getCurrentFocusKey();
@@ -155,7 +158,7 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
 
   return (
     <FocusProvider value={rootKey}>
-      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[64em] p-6 pt-6">
+      <Screen ref={rootRef} width="sheet" align="center">
         <div className="flex flex-col gap-[1.4em] rounded-[1.5em] border border-line-strong bg-s2 p-[2em] shadow-[0_30px_80px_rgba(0,0,0,0.6)]">
           <div className="flex items-center gap-[1.2em]">
             <CoverArt name={entry.installed.name} art={gameArt(entry)} kind="cover-2:3" className="h-[6em] w-[4em] shrink-0 rounded-[0.7em]" />
@@ -184,7 +187,7 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
             <div><FocusButton focusKey={DONE_FOCUS_KEY} variant="primary" onPress={onDone}>Back to Games</FocusButton></div>
           ) : (
             <>
-              <div className="flex flex-wrap gap-[0.8em]">
+              <div data-testid="pre-launch-actions" className="flex flex-row flex-wrap gap-[0.8em]">
                 {canApply ? (
                   <FocusButton focusKey={APPLY_FOCUS_KEY} variant="primary" onPress={applyAndPlay} ariaDisabled={applying} className="gap-[0.7em]">
                     {gamepad ? <Glyph label={labels.confirm} /> : null}{applying ? 'Applying…' : 'Apply and play'}

@@ -46,6 +46,24 @@ const renderIt = (pending: RecipeEntry[], over: Partial<ReturnType<typeof basePr
 };
 
 describe('PreLaunch', () => {
+  it('is a wide sheet whose three actions sit in one row', () => {
+    const { container } = render(<PreLaunch {...baseProps()} pending={[recipe('a')]} />);
+    const root = container.firstElementChild!;
+    expect(root.className).not.toContain('max-w-sm');
+    expect(root.className).toContain('max-w-[60em]');
+    const row = screen.getByTestId('pre-launch-actions');
+    expect(row.className).toContain('flex');
+    expect(row.className).toContain('flex-row');
+    expect(row.className).not.toContain('flex-col');
+  });
+
+  it('marks the pending fixes as seen when shown', async () => {
+    const { seenFixes } = await import('../lib/seenFixes');
+    seenFixes.seed({});
+    renderIt([recipe('a')]);
+    expect(seenFixes.newFixes('steam:47780', ['a'], [])).toEqual([]);
+  });
+
   it('names the game and the count, singular', () => {
     renderIt([recipe('a')]);
     expect(screen.getByText("1 fix for this game isn't applied yet.")).toBeTruthy();

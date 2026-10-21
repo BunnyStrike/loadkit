@@ -46,12 +46,14 @@ export function createGameStatusService(deps: GameStatusDeps): GameStatusService
       const own = jobs.get(key) ?? [];
       const running = own.find(job => ACTIVE.has(job.state));
       const applied = appliedBy.get(key) ?? new Set<string>();
+      const unappliedFixIds = [...new Set(deps.applicableRecipeIds(key))].filter(id => !applied.has(id));
       result[key] = {
         ...(running ? { installing: { percent: Math.floor(running.progress?.percent ?? 0), ...(running.state === 'queued' ? { queued: true } : {}) } } : {}),
         needsRepair: recovery.has(key) || own.some(job => job.state === 'recovery-needed'),
         // Only Epic managed installs know about newer builds.
         updateReady: own.some(job => job.store === 'epic' && !!job.updateAvailable),
-        unappliedFixes: deps.applicableRecipeIds(key).filter(id => !applied.has(id)).length,
+        unappliedFixes: unappliedFixIds.length,
+        unappliedFixIds,
       };
     }
     return result;
