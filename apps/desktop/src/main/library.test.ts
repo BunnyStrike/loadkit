@@ -329,3 +329,45 @@ describe('latest pin write wins per game', () => {
   });
 });
 
+describe('pin sync residuals', () => {
+  const mk = (s: ReturnType<typeof stores>, fetchImpl: unknown, extra: Record<string, unknown> = {}) =>
+    createLibraryService({ ...s, ...extra, fetchImpl: fetchImpl as typeof fetch, base: 'https://x' });
+  const pin = (gameKey: string, on: boolean) => ({ kind: 'pin' as const, gameKey, on, owner: 'u1' });
+
+  it('a pin press during a slow flush pushes the optimistic list before the flush finishes', async () => {
+    const s = stores();
+    s.writeQueue([pin('steam:9', true)]);
+    let release!: (r: Response) => void;
+    const fetchImpl = vi.fn().mockImplementationOnce(() => new Promise<Response>(r => { release = r; }))
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    const onPinsChanged = vi.fn();
+    const svc = mk(s, fetchImpl, { onPinsChanged });
+    const flush = svc.flushQueue();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    const press = svc.togglePinnedGame('steam:1', true);
+    await vi.waitFor(() => expect(onPinsChanged).toHaveBeenCalledTimes(1));
+    expect(s.peekCache()?.pinnedGames?.map(p => p.gameKey)).toEqual(['steam:1']);
+    release(new Response(null, { status: 204 }));
+    await flush;
+    await press;
+  });
+
+  it('a stale "on" that times out after a newer "off" succeeded is not enqueued', async () => {
+    const s = stores();
+    let failOn!: () => void;
+    const fetchImpl = vi.fn().mockImplementation((_u: string, init: { body: string }) =>
+      JSON.parse(init.body).on
+        ? new Promise<Response>((_r, rej) => { failOn = () => rej(new Error('timeout')); })
+        : Promise.resolve(new Response(null, { status: 204 })));
+    const svc = mk(s, fetchImpl);
+    const on = svc.togglePinnedGame('steam:1', true);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    await svc.togglePinnedGame('steam:1', false);
+    failOn();
+    await on;
+    expect(s.peekQueue()).toEqual([]);
+    await svc.flushQueue();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});
+

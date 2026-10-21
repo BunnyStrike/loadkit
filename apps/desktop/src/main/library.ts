@@ -103,6 +103,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
   }
 
   let flushing: Promise<void> | null = null;
+  /** Latest direct pin press per owner+game; a failed send only queues if it is still the latest. */
+  const pinGeneration = new Map<string, number>();
 
   /** Send what is queued. Pins go out only under the user who made them (checked right before each send);
    *  other users' pins stay queued for when that user signs in again. Writes enqueued mid-flush are kept. */
@@ -206,16 +208,21 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       const owner = await deps.getOwner(token);
       // Cannot attribute the pin to a user, so it must not be queued - and the caller must hear about it.
       if (!owner) throw new PinUnavailableError();
-      // A flush that is mid-air may still hold an older write for this game; let it finish first.
-      if (flushing) await flushing.catch(() => undefined);
+      const id = `${owner}\0${gameKey}`;
+      const gen = (pinGeneration.get(id) ?? 0) + 1;
+      pinGeneration.set(id, gen);
+      // Optimistic first: the user sees the press immediately, even while a flush is in flight.
       deps.writeCache(withPin(deps.readCache() ?? EMPTY, owner, gameKey, on));
       deps.onPinsChanged?.();
       const w: PinWrite = { kind: 'pin', gameKey, on, owner };
+      // A flush that is mid-air may still hold an older write for this game; let it finish before touching the queue.
+      if (flushing) await flushing.catch(() => undefined);
       // Latest write wins: older queued writes for this game must never be sent after this one.
       deps.writeQueue(deps.readQueue().filter(q => !(q.kind === 'pin' && q.owner === owner && q.gameKey === gameKey)));
       // Sent under the token the owner was resolved for, never a later session's.
       const r = await send(token, w);
-      if (!r.done) enqueue(w);
+      // A newer press for this game superseded this one while it was in flight: do not queue a stale write.
+      if (!r.done && pinGeneration.get(id) === gen) enqueue(w);
       if (r.refusedPin) deps.onPinsChanged?.(); // rolled back: push the corrected list
       return !r.refusedPin;
     },

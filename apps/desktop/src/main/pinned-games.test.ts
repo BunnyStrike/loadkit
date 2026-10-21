@@ -49,6 +49,14 @@ describe('pinned games, signed in', () => {
     await vi.waitFor(() => expect(t.notify).toHaveBeenCalledWith(['steam:1']));
   });
 
+  it('background refresh does not push [] when the library has no pinnedGames (owner unknown)', async () => {
+    const t = setup('tok');
+    t.library.getLibrary.mockResolvedValue({ favorites: [], recent: [] });
+    expect(await t.svc.list()).toEqual(['steam:5']);
+    await new Promise(r => setTimeout(r, 10));
+    expect(t.notify).not.toHaveBeenCalled();
+  });
+
   it('list with an empty cache waits for the library', async () => {
     const t = setup('tok');
     t.library.cachedPinnedGames.mockResolvedValue([]);

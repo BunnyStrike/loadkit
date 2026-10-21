@@ -58,4 +58,20 @@ describe('seenFixes', () => {
     expect(s.newFixes('gog:3', ['c'], [])).toEqual([]);
     expect(s.newFixes('steam:1', ['a'], [])).toEqual([]);
   });
+  it('a known game with no ids at first badges its first fix', () => {
+    const s = createSeenFixes(memory());
+    s.seed({ 'steam:1': ['a'], 'steam:2': [] });
+    expect(s.newFixes('steam:2', ['f'], [])).toEqual(['f']);
+  });
+  it('storage loss (empty known set, ids everywhere) badges nothing', () => {
+    const s = createSeenFixes(memory());
+    s.seed({ 'steam:1': ['a'], 'steam:2': ['b'], 'gog:3': [] });
+    expect(s.newFixes('steam:1', ['a'], [])).toEqual([]);
+    expect(s.newFixes('steam:2', ['b'], [])).toEqual([]);
+  });
+  it('a fresh install with no ids anywhere stays unknown, so first fixes are baseline', () => {
+    const s = createSeenFixes(memory());
+    s.seed({ 'steam:1': [], 'steam:2': [] });
+    expect(s.newFixes('steam:1', ['x'], [])).toEqual([]);
+  });
 });

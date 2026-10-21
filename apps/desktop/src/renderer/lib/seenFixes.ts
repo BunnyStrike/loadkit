@@ -6,7 +6,7 @@ const PREFIX = 'loadkit:seen-fixes:';
 const KNOWN_KEY = 'loadkit:seen-fixes-known';
 
 export interface SeenFixes {
-  /** Per game: the first time a game appears with at least one id, its current ids are recorded as seen
+  /** Per game: the first time a game appears (once any game has ids), its current ids are recorded as seen
    *  (no badge). Games already known are left alone, so only ids that arrive for them later are new. */
   seed(byGame: Record<string, string[]>): void;
   markSeen(gameKey: string, ids: string[]): void;
@@ -31,8 +31,12 @@ export function createSeenFixes(storage: Pick<Storage, 'getItem' | 'setItem'>): 
     seed(byGame) {
       const known = readKnown();
       let changed = false;
+      // Empty games count as known too (so their first fix is new), but only once ids exist somewhere:
+      // either in this map or from an earlier seed. A fresh install with no ids at all stays open.
+      const anyIds = known.size > 0 || Object.values(byGame).some((ids) => ids.length > 0);
+      if (!anyIds) return;
       for (const [key, ids] of Object.entries(byGame)) {
-        if (known.has(key) || ids.length === 0) continue;
+        if (known.has(key)) continue;
         write(key, [...read(key), ...ids]);
         known.add(key);
         changed = true;
