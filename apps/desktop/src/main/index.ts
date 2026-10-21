@@ -199,19 +199,26 @@ async function fetchBuf(url: string): Promise<Buffer> {
   return readFileSync(rendererAssetPath(url));
 }
 
+/** The Steam folder chosen in the mod panel. Throws on a damaged file so the mod panel can ask for it again. */
 function selectedSteamRoot(): string | undefined {
   const file = join(app.getPath('userData'), 'loadkit', 'steam-root.json');
   if (!existsSync(file)) return undefined;
-  const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(file, 'utf8')); } catch { value = undefined; }
   if (!value || typeof value !== 'object' || !('root' in value) || typeof value.root !== 'string')
     throw new Error('The selected Steam folder could not be read. Choose it again.');
   return value.root;
 }
 
+/** Library, art and recipe paths: a damaged choice falls back to the default Steam root instead of failing. */
+function preferredSteamRoot(): string | undefined {
+  try { return selectedSteamRoot(); } catch { return undefined; }
+}
+
 function buildSteamService() {
   const platform = process.platform;
   const home = os.homedir();
-  const root = getSteamRoot(platform, process.env, home, existsSync, selectedSteamRoot());
+  const root = getSteamRoot(platform, process.env, home, existsSync, preferredSteamRoot());
   const users = root
     ? listSteamUsers(root, {
         readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
@@ -400,7 +407,7 @@ function runDoctor(binaryPath: string): boolean | undefined {
  *  manifest. */
 function getInstalledBuildId(steamAppId: string | undefined): string | null {
   if (!steamAppId) return null;
-  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
   if (!root) return null;
   const installed = scanInstalledGames(root, {
     readFile: (p) => readFileSync(p, 'utf-8'),
@@ -463,7 +470,7 @@ function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; route
  *  shortcuts.vdf reader). */
 function readGameResolutionGlobals(): string[] {
   try {
-    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
     if (!root) return [];
     const users = listSteamUsers(root, { readDirs: (p) => readdirSync(p), exists: existsSync });
     const found: string[] = [];
@@ -1169,7 +1176,7 @@ else {
     // written to by anything yet — the community source is off — but allowlisted now so
     // turning it on later is additive, not another wiring task). Registered once, before the
     // window loads, per art/protocol.ts's own contract (must run after app-ready).
-    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
     registerArtProtocol([
       ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
       artCacheDir(),
@@ -1394,7 +1401,7 @@ else {
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
     // Managed Epic games are listed for the same owner their launch resolves (live session, or offline the stored account).
     const scanRecipeInstalls = (managedUserId?: string, epicOwnerId?: string) => {
-      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
       const steamInstalled = root
         ? scanInstalledGames(root, {
             readFile: (p) => readFileSync(p, 'utf-8'),
@@ -1573,15 +1580,19 @@ else {
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity);
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
-      scan: () => discoverModInstallations(selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync)),
+      scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
       route: install => {
-        const root = selectedSteamRoot() ?? getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+        const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
         return process.platform === 'linux' && process.arch === 'x64' && root
           ? inspectSteamModRoute(install, THEY_HUNGER, { steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam' })
           : inspectModRoute(install, THEY_HUNGER);
       },
       activity: modLifetime.inspect,
-      launch: launchQualifiedMod,
+      launch: async (install, route) => {
+        const result = await launchQualifiedMod(install, route);
+        if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
+        return result;
+      },
       markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
       cancelLaunch: modLifetime.cancelLaunch,
       otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
