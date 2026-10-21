@@ -501,6 +501,8 @@ export function App() {
   // Y: expand the top-bar search and land focus in it. The key is preset before the field
   // mounts; Norigin re-focuses a preset key when the component registers (see Ctrl+F above).
   const onSearch = useCallback(() => {
+    // On the pre-launch sheet Y is "Details": hand it to the sheet as the same key its keyboard uses.
+    if (routeRef.current === 'pre-launch') { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true })); return; }
     if (!canSearch(routeRef.current)) return;
     setSearchOpen(true);
     setFocus(LIBRARY_SEARCH_FOCUS_KEY);
@@ -584,7 +586,16 @@ export function App() {
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
-              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice}
+              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice} family={family}
+                loadStatus={(recipe) => window.loadkit.recipeApplyStatus({ recipe, installDir: route.entry.installed.installDir, gameKey: `${route.entry.installed.store}:${route.entry.installed.appId}` })}
+                // User-initiated apply (NOT automatic:true): the person just pressed Apply and play.
+                applyRecipe={async (recipe) => {
+                  const result = await window.loadkit.applyRecipe({ recipe, installDir: route.entry.installed.installDir, gameKey: `${route.entry.installed.store}:${route.entry.installed.appId}` });
+                  return result.ok ? { ok: true } : { ok: false, message: result.reason };
+                }}
+                onDone={() => setRoute(originRoute(route.from))}
+                // Apply and play launches from inside the sheet, so this screen stays up to show any failure notice.
+                onLaunch={() => { void doLaunch(route.entry); }}
                 onPlay={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onDismissed={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from })} />

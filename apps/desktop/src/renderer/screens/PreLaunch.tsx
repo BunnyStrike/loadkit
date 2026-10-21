@@ -1,74 +1,189 @@
-import { useEffect } from 'react';
-import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, RecipeEntry } from '@shared/types';
+import { useEffect, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
+import type { GlyphFamily, LibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
-import { dismissAll, pendingSummary } from '../lib/prelaunch';
+import { dismissAll } from '../lib/prelaunch';
+import { applyAllThenLaunch, canApplyAll } from '../lib/applyAndPlay';
+import { gameArt } from '../lib/gameDisplay';
+import { FACE_LABELS } from '../input/glyphs';
+import { modalityAtom } from '../input/inputMode';
 import { Screen } from '../components/Screen';
 import { FocusButton } from '../components/FocusButton';
+import { CoverArt } from '../components/CoverArt';
 
 const PLAY_FOCUS_KEY = 'pre-launch::play';
+const APPLY_FOCUS_KEY = 'pre-launch::apply';
+const DETAILS_FOCUS_KEY = 'pre-launch::details';
+const DISMISS_FOCUS_KEY = 'pre-launch::dismiss';
+const DONE_FOCUS_KEY = 'pre-launch::done';
+
+function Glyph({ label }: { label: string }) {
+  return (
+    <span aria-hidden className="grid h-[1.6em] w-[1.6em] shrink-0 place-items-center rounded-full bg-black/25 text-[0.75em] font-bold">
+      {label}
+    </span>
+  );
+}
+
+function DismissCheckbox({ checked, onToggle }: { checked: boolean; onToggle: () => void }) {
+  const { ref, focused } = useFocusable({ focusKey: DISMISS_FOCUS_KEY, onEnterPress: onToggle });
+  return (
+    <button ref={ref} type="button" role="checkbox" aria-checked={checked} onClick={onToggle}
+      data-focusable="true" data-focus-key={DISMISS_FOCUS_KEY}
+      className={`focus-ring flex items-center gap-[0.7em] self-start rounded-sm2 px-[0.4em] py-[0.3em] text-[0.85em] text-muted ${focused ? 'is-focused' : ''}`}>
+      <span aria-hidden className={`grid h-[1.3em] w-[1.3em] place-items-center rounded-[0.3em] border border-line-strong text-[0.9em] font-bold
+        ${checked ? 'border-accent bg-accent text-black' : 'bg-surface'}`}>{checked ? '✓' : ''}</span>
+      Don&apos;t ask again for this game
+    </button>
+  );
+}
 
 /** Shown between pressing Play and the game actually starting, when Loadkit knows about fixes the
  *  user has neither applied nor dismissed.
  *
- *  THE DESIGN CONSTRAINT: this is a courtesy, never a gate. On a couch/TV device an interstitial
- *  that can wedge is worse than no interstitial at all, so **Play Anyway holds default focus** —
- *  the default action of a screen the user did not ask for must be "carry on with what I pressed".
- *  Any automatic apply failure is shown as a notice, while Play remains available (see App.tsx). */
-export function PreLaunch({ entry, pending, notice, onPlay, onViewFixes, onDismissed }: {
+ *  THE DESIGN CONSTRAINT: this is a courtesy, never a gate. "Apply and play" holds default focus
+ *  only once Loadkit has confirmed it can run every fix itself; until then (and whenever it cannot)
+ *  "Play without" does, so the default action stays "carry on with what I pressed". Fix failures
+ *  never stop the launch (see applyAllThenLaunch). X plays without, Y opens the details. */
+export function PreLaunch({ entry, pending, notice, family = 'generic', loadStatus, applyRecipe, onLaunch, onPlay, onViewFixes, onDismissed, onDone }: {
   entry: LibraryGame;
   pending: RecipeEntry[];
   notice?: string;
+  family?: GlyphFamily;
+  /** Read-only check of one pending recipe against this install. */
+  loadStatus: (recipe: RecipeEntry) => Promise<RecipeApplyStatus>;
+  /** User-initiated apply of one recipe. */
+  applyRecipe: (recipe: RecipeEntry) => Promise<{ ok: boolean; message?: string }>;
+  /** Launch the game and stay on this screen (Apply and play, which may still need to show a notice). */
+  onLaunch: () => void;
+  /** Launch the game and leave this screen. */
   onPlay: () => void;
   onViewFixes: () => void;
   /** Called after the dismissal is persisted, so the caller can proceed to launch. */
   onDismissed: () => void;
+  /** Leave this screen after Apply and play has already launched the game (only used to dismiss the failure notice). */
+  onDone: () => void;
 }) {
   const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
+  const gamepad = useAtomValue(modalityAtom) === 'gamepad';
+  const labels = FACE_LABELS[family];
+  const [dontAsk, setDontAsk] = useState(false);
+  const [canApply, setCanApply] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [launchedNotice, setLaunchedNotice] = useState<string | undefined>();
+  const busy = useRef(false);
 
-  const play = () => onPlay();
-  const dismissAndPlay = () => {
-    dismissAll(gameKey, pending.map((r) => r.id));
-    onDismissed();
+  useEffect(() => {
+    let alive = true;
+    Promise.all(pending.map((r) => loadStatus(r)))
+      .then((statuses) => { if (alive) setCanApply(canApplyAll(statuses)); })
+      .catch(() => { if (alive) setCanApply(false); });
+    return () => { alive = false; };
+    // The pending set is fixed for the life of this screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const persistDismissal = () => { if (dontAsk) dismissAll(gameKey, pending.map((r) => r.id)); };
+  const playWithout = () => {
+    if (busy.current) return;
+    if (dontAsk) { persistDismissal(); onDismissed(); } else onPlay();
+  };
+  const details = () => { if (!busy.current) onViewFixes(); };
+  const applyAndPlay = async () => {
+    if (busy.current) return;
+    busy.current = true;
+    setApplying(true);
+    persistDismissal();
+    const result = await applyAllThenLaunch(
+      { apply: applyRecipe, launch: async () => onLaunch() },
+      pending,
+    );
+    busy.current = false;
+    setApplying(false);
+    if (result.notice) setLaunchedNotice(result.notice);
+    else onDone();
   };
 
-  // A registered root with forceFocus, so the D-pad safety net's fallback has somewhere to land
-  // on this screen too (the FocusProvider used to name an unregistered key — see GameDetails).
-  // Play anyway still takes mount focus explicitly below; the root never steals it.
+  // X and Y reach this screen as synthetic 'x' keydowns from InputBridge and (for Y) App's onSearch;
+  // the same window-listener pattern the Games tiles use for X.
+  const handlers = useRef({ playWithout, details });
+  useEffect(() => { handlers.current = { playWithout, details }; });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === 'x') { e.preventDefault(); handlers.current.playWithout(); }
+      else if (e.key === 'y') { e.preventDefault(); handlers.current.details(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const { ref: rootRef, focusKey: rootKey } = useFocusable({
     focusKey: 'pre-launch-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
     preferredChildFocusKey: PLAY_FOCUS_KEY,
   });
 
-  // The tile that held focus unmounts the instant this screen replaces it, so focus has to be
-  // explicitly re-targeted or it falls off the focus tree and every D-pad press no-ops — the same
-  // trap the manual-add name field documents. Targeting Play specifically is what makes
-  // "press Enter again to just play" true.
+  // The tile that held focus unmounts the instant this screen replaces it, so focus is explicitly
+  // re-targeted or every D-pad press no-ops. Play without first; Apply and play takes over once it exists.
   useEffect(() => { setFocus(PLAY_FOCUS_KEY); }, []);
+  useEffect(() => {
+    if (!canApply) return;
+    const current = getCurrentFocusKey();
+    if (!current || current === PLAY_FOCUS_KEY || current === 'pre-launch-root') setFocus(APPLY_FOCUS_KEY);
+  }, [canApply]);
+  useEffect(() => { if (launchedNotice) setFocus(DONE_FOCUS_KEY); }, [launchedNotice]);
+
+  const shownNotice = launchedNotice ?? notice;
+  const count = pending.length;
 
   return (
     <FocusProvider value={rootKey}>
-      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[34rem] p-6 pt-6">
-        <h1 className="font-display text-[1.15em] font-semibold leading-tight text-fg">
-          {pendingSummary(entry.installed.name, pending.length)}
-        </h1>
-        {notice ? <p role="status" className="mt-2 text-[0.82em] text-muted">{notice}</p> : null}
-        <ul className="mt-3 space-y-1">
-          {pending.slice(0, 3).map((r) => (
-            <li key={r.id} className="truncate text-[0.85em] text-muted">• {r.title}</li>
-          ))}
-          {/* Never claim a count the list does not show. */}
-          {pending.length > 3 ? (
-            <li className="text-[0.85em] text-muted-2">and {pending.length - 3} more</li>
-          ) : null}
-        </ul>
-
-        <div className="mt-5 space-y-2">
-          <FocusButton focusKey={PLAY_FOCUS_KEY} variant="primary" onPress={play} className="w-full">Play anyway</FocusButton>
-          <FocusButton variant="secondary" onPress={onViewFixes} className="w-full">View fixes</FocusButton>
-          <FocusButton variant="secondary" onPress={dismissAndPlay} className="w-full">
-            Don&apos;t show this again for {entry.installed.name}
-          </FocusButton>
+      <Screen ref={rootRef} width="narrow" align="center" className="max-w-[48em] p-6 pt-6">
+        <div className="flex flex-col gap-[1.4em] rounded-[1.5em] border border-line-strong bg-s2 p-[2em] shadow-[0_30px_80px_rgba(0,0,0,0.6)]">
+          <div className="flex items-center gap-[1.2em]">
+            <CoverArt name={entry.installed.name} art={gameArt(entry)} kind="cover-2:3" className="h-[6em] w-[4em] shrink-0 rounded-[0.7em]" />
+            <div className="min-w-0">
+              <p className="font-mono text-[0.75em] uppercase tracking-[0.14em] text-accent">Before you play</p>
+              <h1 className="mt-1 truncate font-display text-[2em] font-extrabold leading-none text-fg">{entry.installed.name}</h1>
+              <p className="mt-1.5 text-[0.95em] text-muted">
+                {launchedNotice ? 'The game has started.' : count === 1 ? "1 fix for this game isn't applied yet." : `${count} fixes for this game aren't applied yet.`}
+              </p>
+            </div>
+          </div>
+          {shownNotice ? <p role="status" className="text-[0.85em] text-muted">{shownNotice}</p> : null}
+          {launchedNotice ? null : (
+            <ul className="flex flex-col gap-[0.6em]">
+              {pending.slice(0, 3).map((r) => (
+                <li key={r.id} className="flex items-center gap-[0.9em] rounded-[0.9em] bg-surface px-[1em] py-[0.8em]">
+                  <span aria-hidden className="grid h-[1.4em] w-[1.4em] shrink-0 place-items-center rounded-[0.35em] bg-accent text-[0.85em] font-extrabold text-black">✓</span>
+                  <span className="min-w-0 truncate text-[0.95em] font-semibold text-fg">{r.title}</span>
+                </li>
+              ))}
+              {/* Never claim a count the list does not show. */}
+              {count > 3 ? <li className="px-[1em] text-[0.85em] text-muted-2">and {count - 3} more</li> : null}
+            </ul>
+          )}
+          {launchedNotice ? (
+            <div><FocusButton focusKey={DONE_FOCUS_KEY} variant="primary" onPress={onDone}>Back to Games</FocusButton></div>
+          ) : (
+            <>
+              <div className="flex flex-wrap gap-[0.8em]">
+                {canApply ? (
+                  <FocusButton focusKey={APPLY_FOCUS_KEY} variant="primary" onPress={applyAndPlay} ariaDisabled={applying} className="gap-[0.7em]">
+                    {gamepad ? <Glyph label={labels.confirm} /> : null}{applying ? 'Applying…' : 'Apply and play'}
+                  </FocusButton>
+                ) : null}
+                <FocusButton focusKey={PLAY_FOCUS_KEY} variant="secondary" onPress={playWithout} ariaDisabled={applying} className="gap-[0.7em]">
+                  {gamepad ? <Glyph label={labels.altAction} /> : null}Play without
+                </FocusButton>
+                <FocusButton focusKey={DETAILS_FOCUS_KEY} variant="secondary" onPress={details} ariaDisabled={applying} className="gap-[0.7em]">
+                  {gamepad ? <Glyph label={labels.north} /> : null}Details
+                </FocusButton>
+              </div>
+              <DismissCheckbox checked={dontAsk} onToggle={() => setDontAsk((v) => !v)} />
+            </>
+          )}
         </div>
       </Screen>
     </FocusProvider>

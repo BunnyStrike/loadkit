@@ -17,4 +17,7 @@ describe('hintsFor', () => {
     expect(hintsFor('games').altAction).toBe('Game options');
     for (const route of ['library', 'apps', 'game-details']) expect(hintsFor(route).altAction).toBeUndefined();
   });
+  it('pre-launch: X Play without, Y Details', () => {
+    expect(hintsFor('pre-launch')).toMatchObject({ confirm: 'Select', back: 'Back', altAction: 'Play without', north: 'Details' });
+  });
 });
