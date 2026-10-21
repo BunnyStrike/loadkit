@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { AppInfo } from '@shared/types';
-import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, within, waitFor, act } from '@testing-library/react';
 import { createStore, Provider } from 'jotai';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
+import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { Settings } from './Settings';
 import { manualModeAtom, displayModeAtom, platformAtom } from '../input/inputMode';
 import { betaOptInAtom } from '../lib/flags';
@@ -11,6 +11,8 @@ import { presentationAtom } from '../lib/presentation';
 import type { LoadkitApi, PlatformInfo } from '@shared/types';
 
 init({ debug: false });
+
+const openSection = (id: string) => fireEvent.click(screen.getByTestId(`settings-nav-${id}`));
 
 describe('Settings', () => {
   it('reflects the resolved display mode and updates the manual override', () => {
@@ -84,6 +86,7 @@ describe('Settings beta section', () => {
       flags: { get: () => Promise.resolve({ flags: {}, betaOptIn }), setBeta },
     };
     render(<Provider store={store}><Settings /></Provider>);
+    openSection('beta');
     return { setBeta, store };
   }
 
@@ -182,6 +185,7 @@ describe('Settings usage report section', () => {
       telemetry: { get, setEnabled, resetInstallId },
     };
     render(<Provider store={store}><Settings /></Provider>);
+    openSection('privacy');
     return { setEnabled, resetInstallId, get, store };
   }
 
@@ -250,16 +254,14 @@ describe('Settings presentation section', () => {
       setPresentation,
     };
     render(<Provider store={store}><Settings /></Provider>);
-    const section = screen.getByText('Presentation').closest('section');
-    if (!section) throw new Error('Presentation section not found');
-    return { setPresentation, store, section: within(section) };
+    return { setPresentation, store, section: within(screen.getByRole('group', { name: 'Open as' })) };
   }
 
   it('is a distinct section from Display mode', () => {
     const { section } = setup();
-    expect(section.getByText(/Big Picture forces full-screen/i)).toBeTruthy();
-    // "Display mode" density copy must not have bled into this section.
-    expect(section.queryByText(/density preset/i)).toBeNull();
+    expect(section.getByText('Open as')).toBeTruthy();
+    expect(section.getByText(/Auto goes full screen in Game Mode/i)).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Layout' })).toBeTruthy();
   });
 
   it('calls setPresentation with "auto" from the Auto button', () => {
@@ -269,16 +271,16 @@ describe('Settings presentation section', () => {
     expect(store.get(presentationAtom)).toBe('auto');
   });
 
-  it('calls setPresentation with "desktop" from the Desktop window button', () => {
+  it('calls setPresentation with "desktop" from the Window button', () => {
     const { setPresentation, store, section } = setup();
-    fireEvent.click(section.getByRole('button', { name: 'Desktop window' }));
+    fireEvent.click(section.getByRole('button', { name: 'Window' }));
     expect(setPresentation).toHaveBeenCalledWith('desktop');
     expect(store.get(presentationAtom)).toBe('desktop');
   });
 
-  it('calls setPresentation with "big-picture" from the Big Picture button', () => {
+  it('calls setPresentation with "big-picture" from the Full screen button', () => {
     const { setPresentation, store, section } = setup();
-    fireEvent.click(section.getByRole('button', { name: 'Big Picture' }));
+    fireEvent.click(section.getByRole('button', { name: 'Full screen' }));
     expect(setPresentation).toHaveBeenCalledWith('big-picture');
     expect(store.get(presentationAtom)).toBe('big-picture');
   });
@@ -304,12 +306,14 @@ describe('Settings — About', () => {
   it('shows the running version', async () => {
     withInfo(info());
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText('0.1.8')).toBeTruthy();
   });
 
   it('says up to date when the check succeeded and nothing is pending', async () => {
     withInfo(info());
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText('Up to date')).toBeTruthy();
   });
 
@@ -317,24 +321,28 @@ describe('Settings — About', () => {
   it('surfaces a FAILED check, with the reason', async () => {
     withInfo(info({ lastCheck: { state: 'failed', detail: 'ENOTFOUND dl.getloadkit.com' } }));
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText(/Check failed — ENOTFOUND dl\.getloadkit\.com/)).toBeTruthy();
   });
 
   it('reassures that a failed check does not affect games or fixes', async () => {
     withInfo(info({ lastCheck: { state: 'failed' } }));
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText(/games and fixes are unaffected/)).toBeTruthy();
   });
 
   it('distinguishes never-checked from checked-and-fine', async () => {
     withInfo(info({ lastCheck: { state: 'never' } }));
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText('Not checked yet')).toBeTruthy();
   });
 
   it('reports a downloaded update as ready to apply', async () => {
     withInfo(info({ updateStatus: { kind: 'ready', version: '0.1.9' } }));
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText(/0\.1\.9 ready — restart to apply/)).toBeTruthy();
   });
 
@@ -343,6 +351,7 @@ describe('Settings — About', () => {
     withInfo(info({ updateStatus: { kind: 'ready', version: '0.1.9' } }));
     (window as any).loadkit.installUpdateNow = installUpdateNow;
     render(<Settings />);
+    openSection('updates');
     const btn = await screen.findByText('Restart to update');
     fireEvent.click(btn);
     expect(installUpdateNow).toHaveBeenCalledTimes(1);
@@ -352,6 +361,7 @@ describe('Settings — About', () => {
   it('has no Restart to update row when nothing is ready', async () => {
     withInfo(info());
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText('Up to date')).toBeTruthy();
     expect(screen.queryByText('Restart to update')).toBeNull();
   });
@@ -359,6 +369,7 @@ describe('Settings — About', () => {
   it('prefers a pending update over the check result', async () => {
     withInfo(info({ updateStatus: { kind: 'downloading', version: '0.1.9' }, lastCheck: { state: 'ok' } }));
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findByText(/Downloading 0\.1\.9/)).toBeTruthy();
   });
 
@@ -366,6 +377,113 @@ describe('Settings — About', () => {
   it('says unavailable when the IPC is missing entirely', async () => {
     withInfo(null);
     render(<Settings />);
+    openSection('updates');
     expect(await screen.findAllByText('unavailable')).toHaveLength(2);
+  });
+});
+
+describe('Settings — sections, This device, Copy diagnostics', () => {
+  const platform: PlatformInfo = {
+    os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: true,
+    deviceClass: 'steam-machine', screen: { width: 3840, height: 2160 },
+  };
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard);
+    else delete (navigator as { clipboard?: unknown }).clipboard;
+    vi.restoreAllMocks();
+  });
+
+  function setup(readDiagnostics = vi.fn().mockResolvedValue('{\n  "app": 1\n}')) {
+    const store = createStore();
+    store.set(platformAtom, platform);
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn: false }), setBeta: vi.fn() },
+      getAppInfo: vi.fn(async () => ({ version: '0.1.54', updateStatus: { kind: 'idle' }, lastCheck: { state: 'ok' } })),
+      readDiagnostics,
+    };
+    render(<Provider store={store}><Settings /></Provider>);
+    return { readDiagnostics };
+  }
+  const setClipboard = (writeText: unknown) =>
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+  it('lists all six sections and Quit in the nav', () => {
+    setup();
+    const nav = within(screen.getByRole('navigation', { name: 'Settings sections' }));
+    for (const n of ['Display & controls', 'Storage', 'Updates', 'Privacy', 'Beta features', 'This device', 'Quit Loadkit']) {
+      expect(nav.getByRole('button', { name: n })).toBeTruthy();
+    }
+  });
+
+  it('starts with focus on a real nav control, and D-pad Right moves into the pane', async () => {
+    setup();
+    await waitFor(() => expect(document.querySelector('.is-focused[data-focusable="true"]')).toBeTruthy());
+    const focused = () => document.querySelector('.is-focused[data-focusable="true"]') as HTMLElement;
+    expect(focused().closest('nav')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await waitFor(() => expect(focused().closest('main')).toBeTruthy());
+  });
+
+  it('D-pad Right does not leave the nav when the pane has nothing focusable', async () => {
+    setup();
+    await waitFor(() => expect(document.querySelector('.is-focused[data-focusable="true"]')).toBeTruthy());
+    openSection('updates');
+    await act(async () => { setFocus('settings-nav-updates'); });
+    expect(document.querySelector('main [data-focusable="true"]')).toBeNull();
+    fireEvent.keyDown(window, { key: 'ArrowRight' });
+    await act(async () => {});
+    expect((document.querySelector('.is-focused[data-focusable="true"]') as HTMLElement).closest('nav')).toBeTruthy();
+  });
+
+  it('shows plain-language device lines with no raw true/false', () => {
+    setup();
+    openSection('device');
+    const pane = screen.getByRole('main');
+    expect(pane.textContent).toContain('Steam Machine');
+    expect(pane.textContent).toContain('In Game Mode');
+    expect(pane.textContent).not.toMatch(/\b(true|false)\b/i);
+  });
+
+  it('Copy diagnostics reads the report, writes it to the clipboard and says Copied', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    setClipboard(writeText);
+    const { readDiagnostics } = setup();
+    openSection('device');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(await screen.findByText('Copied')).toBeTruthy();
+    expect(readDiagnostics).toHaveBeenCalledTimes(1);
+    expect(writeText).toHaveBeenCalledWith('{\n  "app": 1\n}');
+  });
+
+  it('shows the report in a sheet when the clipboard rejects, and Back closes it', async () => {
+    setClipboard(vi.fn().mockRejectedValue(new Error('denied')));
+    setup();
+    openSection('device');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    const text = await screen.findByTestId('diagnostics-text');
+    expect(text.textContent).toContain('"app": 1');
+    expect(screen.queryByText('Copied')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByTestId('diagnostics-text')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Copy diagnostics'));
+  });
+
+  it('shows the sheet when there is no clipboard API at all', async () => {
+    delete (navigator as { clipboard?: unknown }).clipboard;
+    setup();
+    openSection('device');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(await screen.findByTestId('diagnostics-text')).toBeTruthy();
+  });
+
+  it('says so when the report cannot be read', async () => {
+    setup(vi.fn().mockRejectedValue(new Error('boom')));
+    openSection('device');
+    fireEvent.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
+    expect(await screen.findByText('Could not read the report')).toBeTruthy();
   });
 });

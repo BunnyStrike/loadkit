@@ -63,13 +63,15 @@ function request(i: InstallIdentity, route: ManagedGogRoute) {
 
 export interface ManagedGogInstallService extends ManagedGameInstallApi {
   installed(loadkitUserId?: string): InstalledGame[];
+  /** Every non-canceled job of this owner as the renderer sees it, newest first. */
+  views(loadkitUserId?: string): ManagedGameInstall[];
   readyJob(gameId: string, loadkitUserId?: string): InstallJob | undefined;
 }
 
 export function createUnavailableManagedGogInstallService(): ManagedGogInstallService {
   const unavailable = async () => { throw new Error('Managed installation history could not be read. Your existing game files were left alone.'); };
   return {
-    installed: () => [], readyJob: () => undefined, get: async () => null,
+    installed: () => [], views: () => [], readyJob: () => undefined, get: async () => null,
     start: unavailable, retry: unavailable, cancel: unavailable,
   };
 }
@@ -292,6 +294,11 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     return existing ? replanIfStale(existing) : planNew(gameId);
   }
   const service: ManagedGogInstallService = {
+    views(loadkitUserId?: string): ManagedGameInstall[] {
+      if (!loadkitUserId) return [];
+      return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state !== 'canceled')
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(view);
+    },
     installed(loadkitUserId?: string): InstalledGame[] {
       if (!loadkitUserId) return [];
       return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state === 'ready' && job.launch && !recoveryMessage(job)).map(job => ({

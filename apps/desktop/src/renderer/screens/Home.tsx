@@ -11,6 +11,7 @@ import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
 import { HelpWithTile } from '../components/HelpWithTile';
 import { useHomeGames } from '../lib/useHomeGames';
+import { usePinnedGames } from '../lib/usePinnedGames';
 import { BROWSE_FOCUS_KEYS, FIRST_RUN_FOCUS_KEY, FirstRun, HomeSkeleton, LibraryCards } from '../components/HomeStates';
 import type { LaunchOutcome } from '../lib/useLaunchHint';
 
@@ -65,6 +66,13 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   onOpenAccount?: () => void;
 }) {
   const games = useHomeGames();
+  const pins = usePinnedGames();
+  // Newest pin first; a pinned game the scan doesn't know (removed, or not synced yet) has no tile to show.
+  const pinnedGames = useMemo(() => {
+    if (!onOpenGame) return [];
+    const byKey = new Map(games.library.map((e) => [libraryGameKey(e), e]));
+    return pins.keys.flatMap((k) => byKey.get(k) ?? []);
+  }, [onOpenGame, games.library, pins.keys]);
   const recentGames = onOpenGame ? games.recent : [];
   const installedHere = onOpenGame ? games.installedHere : [];
   // One action either way: Resume launches a game installed here; a game last played elsewhere
@@ -100,9 +108,33 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
   const browseFocus = gamesCard ? BROWSE_FOCUS_KEYS.games : appsCard ? BROWSE_FOCUS_KEYS.apps
     : onOpenGuides ? BROWSE_FOCUS_KEYS.guides : undefined;
   const firstNonEmpty = recentGames.length > 0 ? 'recent-games'
+    : pinnedGames.length > 0 ? 'pinned'
     : helpWith.length > 0 ? 'help-with'
       : installedHere.length > 0 ? 'installed-here'
         : appsPreview ? 'apps-preview' : undefined;
+  // Unpinning from a tile takes that tile with it, and with the last one the whole shelf. Main
+  // pushes the shrunk list at once (before its network send), so focus is handed off on the render
+  // that drops the tile, never after the request: to what remains of the shelf, else the next shelf
+  // down, the one above, the banner's Resume, the Browse cards, or the top bar.
+  const pendingUnpin = useRef<string | null>(null);
+  useEffect(() => {
+    const key = pendingUnpin.current;
+    if (key === null || pinnedGames.some((e) => libraryGameKey(e) === key)) return;
+    pendingUnpin.current = null;
+    setFocus(pinnedGames.length > 0 ? shelfFocusKey('pinned')
+      : helpWith.length > 0 ? shelfFocusKey('help-with')
+        : installedHere.length > 0 ? shelfFocusKey('installed-here')
+          : appsPreview ? shelfFocusKey('apps-preview')
+            : recentGames.length > 0 ? shelfFocusKey('recent-games')
+              : hero ? HOME_RESUME_FOCUS_KEY
+                : browseFocus ?? TOPBAR_SETTINGS_FOCUS_KEY);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedGames]);
+  const unpin = (gameKey: string) => {
+    pendingUnpin.current = gameKey;
+    // A refused unpin changes nothing, so there is no handoff to wait for.
+    void pins.setPinned(gameKey, false).then((ok) => { if (!ok) pendingUnpin.current = null; });
+  };
   // Initial focus waits for the game library (bounded by GAMES_FOCUS_WAIT_MS), so a player with
   // a game to continue lands on Resume rather than on an app tile the banner then appears above.
   const gamesSettled = games.loaded || waitedForGames;
@@ -150,6 +182,20 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
               ))}
             </ShelfRow>
           ) : null}
+          {pinnedGames.length > 0 && onOpenGame ? (
+            <ShelfRow title="Pinned" focusKey={shelfFocusKey('pinned')}>
+              {pinnedGames.map((e) => (
+                <div key={libraryGameKey(e)} className="shrink-0">
+                  <RecentGameTile game={{ entry: e }} onSelect={(x) => onOpenGame(x.entry)}
+                    menuItems={[
+                      { label: 'Game details', onSelect: () => onOpenGame(e) },
+                      { label: 'Unpin', onSelect: () => unpin(libraryGameKey(e)) },
+                    ]} />
+                </div>
+              ))}
+            </ShelfRow>
+          ) : null}
+          {pins.notice && <p role="status" className="px-shell pb-2 text-[0.8em] text-muted">{pins.notice}</p>}
           {helpWith.length > 0 && onOpenGame ? (
             <ShelfRow title="Loadkit can help with" focusKey={shelfFocusKey('help-with')}>
               {helpWith.map((e) => (

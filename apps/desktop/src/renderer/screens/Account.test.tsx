@@ -42,4 +42,37 @@ describe('Account', () => {
     await waitFor(() => expect(onSignedOut).toHaveBeenCalled());
     expect(lk.signOut).toHaveBeenCalled();
   });
+
+  describe('store rows', () => {
+    const gogLike = () => ({ getLibrary: vi.fn(async () => ({ available: true, source: 'cache', connection: null, games: [] })), cancel: vi.fn(async () => {}) });
+    const stores = (battlenet: boolean) => {
+      (window as unknown as { loadkit: unknown }).loadkit = {
+        signOut: vi.fn(),
+        steam: { getLibrary: vi.fn(async () => ({ configured: true, connection: null, games: [], source: 'live' })), cancelLink: vi.fn(async () => {}) },
+        gog: gogLike(), epic: gogLike(),
+        battleNetStatus: vi.fn(async () => ({ supported: battlenet, installed: battlenet })), openBattleNet: vi.fn(async () => ({ ok: true })),
+      };
+    };
+
+    it('lists Steam, Epic and GOG as rows, plus Battle.net only when it is detected', async () => {
+      stores(false);
+      const view = render(<Account session={{ userId: 'u1', email: 'a@b.com' }} onBack={() => {}} onSignedOut={() => {}} />);
+      await screen.findByRole('button', { name: 'Connect Steam' });
+      expect(['Steam', 'Epic', 'GOG'].every((n) => screen.getByRole('region', { name: `${n} connection` }))).toBe(true);
+      expect(screen.queryByRole('region', { name: 'Battle.net connection' })).toBeNull();
+      view.unmount();
+      stores(true);
+      render(<Account session={{ userId: 'u1', email: 'a@b.com' }} onBack={() => {}} onSignedOut={() => {}} />);
+      expect(await screen.findByRole('region', { name: 'Battle.net connection' })).toBeTruthy();
+      expect(screen.getByText('Detected')).toBeTruthy();
+      expect(screen.getByText('Found on this device. Opens the launcher.')).toBeTruthy();
+    });
+
+    it('with nothing connected, focus moves to the first row\'s primary', async () => {
+      stores(false);
+      render(<Account session={{ userId: 'u1', email: 'a@b.com' }} onBack={() => {}} onSignedOut={() => {}} />);
+      await screen.findByRole('button', { name: 'Connect Steam' });
+      await waitFor(() => expect(setFocus).toHaveBeenCalledWith('steam-primary'));
+    });
+  });
 });

@@ -119,6 +119,7 @@ import type { Tile } from '../shared/minecraft';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
+import { createPinnedGamesService } from './pinned-games';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
 import { createGogAccountService } from './gog/account';
@@ -160,6 +161,12 @@ import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
+import { libraryGameKey, libraryIdentity } from '../shared/types';
+import type { ManagedGameInstall } from '../shared/game-install';
+import { createGameStatusService, type GameStatusService } from './game-status';
+import { createActivityLog } from './activity-log';
+import { listJobs } from './jobs';
+import { createJobTransitionTracker, benchmarkActivityDetail } from './job-transitions';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -806,6 +813,9 @@ function buildBenchmarkService() {
   });
 }
 
+/** Set once the pinned-games service exists (it is built after the library service). */
+let pinsChanged: (() => void) | null = null;
+
 function buildAuthAndLibrary() {
   const dir = join(app.getPath('userData'), 'loadkit');
   mkdirSync(dir, { recursive: true });
@@ -816,10 +826,24 @@ function buildAuthAndLibrary() {
   const auth = createAuthService({
     readToken: tokenStore.readToken, writeToken: tokenStore.writeToken, clearToken: tokenStore.clearToken,
   });
+  // Who a session token belongs to, remembered by token fingerprint so it works offline after the first lookup.
+  const ownerStore = createJsonFileStore<{ fp: string; userId: string }>({ path: join(dir, 'pin-owner.json'), fs });
+  const pinOwner = async (token: string): Promise<string | null> => {
+    const fp = createHash('sha256').update(token).digest('hex');
+    const known = ownerStore.read();
+    if (known?.fp === fp) return known.userId;
+    const session = await auth.getSession();
+    // getSession answers for whatever token is current; only trust it if that is still this token.
+    if (!session || tokenStore.readToken() !== token) return null;
+    ownerStore.write({ fp, userId: session.userId });
+    return session.userId;
+  };
   const library = createLibraryService({
     getToken: tokenStore.readToken,
     readCache: cacheStore.read, writeCache: cacheStore.write,
     readQueue: () => queueStore.read() ?? [], writeQueue: queueStore.write,
+    getOwner: pinOwner,
+    onPinsChanged: () => pinsChanged?.(),
   });
   const accountSync = createAccountSyncService({ getToken: auth.getToken });
   const steamCachePath = join(dir, 'steam-owned-cache.json');
@@ -1247,6 +1271,62 @@ else {
       diagnostic: ({ event, code, exitCode, profileHash }) => diagnostics.log.info('runtime.process',
         { event, code, ...(exitCode !== undefined ? { exitCode } : {}), ...(profileHash ? { profileHash } : {}) }),
     });
+    // Per-game status cache (main/game-status.ts). Built after the managed services, so their
+    // onChanged callbacks reach it late-bound; invalidate() before then is a no-op.
+    const gameStatusHolder: { service?: GameStatusService } = {};
+    const invalidateGameStatuses = () => gameStatusHolder.service?.invalidate();
+    // Facts the status map and the job list read without touching disk per game: the last joined library
+    // (names for titles) and the owners whose managed installs are listed. Declared early: the install
+    // onChanged callbacks below close over them.
+    let statusLibrary: { key: string; name: string; recipeIds: string[] }[] = [];
+    let statusLibraryByKey = new Map<string, { key: string; name: string; recipeIds: string[] }>();
+    let statusOwners: { gog?: string; epic?: string } = {};
+    const scopedKeyBase = (key: string) => key.replace(/:installation:[0-9a-f-]{36}$/i, '');
+    const gameTitle = (key: string, fallback?: string) => statusLibraryByKey.get(scopedKeyBase(key))?.name || fallback || key;
+    // Device-local activity history (main/activity-log.ts) and the Downloads job list, both pushed to the renderer.
+    const activityLog = createActivityLog(join(app.getPath('userData'), 'loadkit', 'activity.json'));
+    const sendToLoadkitWindows = (channel: string, payload: unknown) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (loadkitWindows.has(window.webContents.id)) window.webContents.send(channel, payload);
+    };
+    const pinnedGames = createPinnedGamesService({
+      getToken: auth.getToken,
+      path: join(app.getPath('userData'), 'loadkit', 'pinned-games.json'),
+      library,
+      notify: keys => { try { sendToLoadkitWindows('loadkit:pinnedGames:changed', keys); } catch { /* a closing window must not break the action */ } },
+    });
+    pinsChanged = () => { void pinnedGames.publish(); };
+    const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
+      activityLog.record(entry);
+      try { sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100)); } catch { /* a closing window must not break the action */ }
+    };
+    const currentJobs = () => listJobs(
+      { list: () => managedGog.views(statusOwners.gog) }, { list: () => managedEpic.views(statusOwners.epic) },
+      key => gameTitle(key, ''));
+    // Same coalescing as game-status.ts: progress ticks must not flood the renderer, and unchanged lists are skipped.
+    let jobsTimer: ReturnType<typeof setTimeout> | undefined;
+    let jobsLastPushed: string | undefined;
+    const scheduleJobsPush = () => {
+      if (jobsTimer) return;
+      jobsTimer = setTimeout(() => {
+        jobsTimer = undefined;
+        const jobs = currentJobs();
+        const serialized = JSON.stringify(jobs);
+        if (serialized === jobsLastPushed) return;
+        jobsLastPushed = serialized;
+        sendToLoadkitWindows('loadkit:jobs:changed', jobs);
+      }, 250);
+    };
+    // Terminal install transitions become history lines once each (main/job-transitions.ts). Built after both
+    // managed services exist, seeded with the jobs already in their journals; earlier callbacks skip it.
+    const jobTransitions: { note?: ReturnType<typeof createJobTransitionTracker> } = {};
+    const noteJobTransition = (job: ManagedGameInstall) => {
+      const kind = jobTransitions.note?.(job);
+      if (!kind) return;
+      const gameKey = `${job.store}:${job.gameId}`;
+      recordActivity({ kind, gameKey, title: gameTitle(gameKey, job.name),
+        ...(kind !== 'install-finished' && job.message ? { detail: job.message } : {}) });
+    };
     let managedGog: ManagedGogInstallService;
     let gogJobJournal: InstallJournal | undefined;
     let epicJobJournal: InstallJournal | undefined;
@@ -1274,6 +1354,8 @@ else {
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
+          invalidateGameStatuses();
+          noteJobTransition(job); scheduleJobsPush();
         },
       });
     } catch (error) {
@@ -1316,12 +1398,15 @@ else {
         onChanged: job => {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:epicInstall:changed', job);
+          invalidateGameStatuses();
+          noteJobTransition(job); scheduleJobsPush();
         },
       });
     } catch (error) {
       console.error('[loadkit] managed Epic install history unavailable', error);
       managedEpic = createUnavailableManagedEpicInstallService();
     }
+    jobTransitions.note = createJobTransitionTracker([...(gogJobJournal?.list() ?? []), ...(epicJobJournal?.list() ?? [])]);
     const managedAccess = createManagedAccess({ auth, local: gogLocal, readyJob: managedGog.readyJob, runner,
       epic: { local: epicLocal, readyJob: managedEpic.readyJob, hasJob: managedEpic.hasJob },
       // Invoked by later recipe requests after applyJournalDeps has been initialized.
@@ -1403,6 +1488,20 @@ else {
       const userId = (await auth.getSession())?.userId;
       return scanRecipeInstalls(userId, await managedEpicOwner({ getSession: async () => userId ? { userId } : null, resolveOwner: () => epicLocal.resolveOwner() })).installed;
     };
+    const buildGameStatuses = () => {
+      const service = createGameStatusService({
+        listManagedJobs: () => [...managedGog.views(statusOwners.gog), ...managedEpic.views(statusOwners.epic)],
+        journalRecords: () => readJournal(applyJournalDeps()).map(record => ({ gameKey: scopedKeyBase(record.gameKey), recipeId: record.recipeId, recoveryNeeded: !!record.recovery })),
+        applicableRecipeIds: key => statusLibraryByKey.get(key)?.recipeIds ?? [],
+        gameKeys: () => statusLibrary.map(row => row.key),
+      });
+      service.onChange(statuses => {
+        for (const window of BrowserWindow.getAllWindows())
+          if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameStatuses:changed', statuses);
+      });
+      return service;
+    };
+    gameStatusHolder.service = buildGameStatuses();
     ipcMain.handle('loadkit:getGameLibrary', async () => {
       const accountToken = auth.getToken();
       const accountRevision = steamAccount.getEpoch();
@@ -1431,8 +1530,22 @@ else {
       // Scanning and artwork can finish after disconnect/account switching too.
       const finalRows = accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
-      return attachCatalogStatus(finalRows, catalogView.status);
+      const attached = attachCatalogStatus(finalRows, catalogView.status);
+      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
+      statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry), name: libraryIdentity(entry).name,
+        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
+      statusLibraryByKey = new Map(statusLibrary.map(row => [row.key, row]));
+      statusOwners = { gog: session?.userId, epic: epicOwnerId };
+      invalidateGameStatuses();
+      scheduleJobsPush();
+      return attached;
     });
+    ipcMain.handle('loadkit:listJobs', event => { guardGameRequest(event); return currentJobs(); });
+    ipcMain.handle('loadkit:listActivity', (event, limit?: unknown) => {
+      guardGameRequest(event);
+      return activityLog.list(typeof limit === 'number' && Number.isFinite(limit) ? limit : undefined);
+    });
+    ipcMain.handle('loadkit:getGameStatuses', event => { guardGameRequest(event); return gameStatusHolder.service!.get(); });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
     // free-text path entry from the renderer). BrowserWindow.getFocusedWindow() can be null if
     // called from a non-window context; getAllWindows()[0] covers that.
@@ -1580,7 +1693,10 @@ else {
             }
           },
         });
-        if (result.ok) rememberArchiveFootprints(recipe.id, gameKey);
+        if (result.ok) {
+          rememberArchiveFootprints(recipe.id, gameKey); invalidateGameStatuses();
+          recordActivity({ kind: 'fix-applied', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), detail: recipe.title, recipeId: recipe.id });
+        }
         return result;
       },
     });
@@ -1626,6 +1742,11 @@ else {
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
+        if (result.ok) {
+          invalidateGameStatuses();
+          const recipeTitle = await loadGames().then(games => games.flatMap(game => game.recipes).find(r => r.id === recipeId)?.title, () => undefined);
+          recordActivity({ kind: 'fix-reverted', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), recipeId, ...(recipeTitle ? { detail: recipeTitle } : {}) });
+        }
         return result;
       }); }
       catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE
@@ -1647,21 +1768,21 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
-    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password); });
-    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name); });
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { pinnedGames.sessionChanged().catch(() => {}); } return r; }); });
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) { pinnedGames.sessionChanged().catch(() => {}); } return r; }); });
     ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
     ipcMain.handle('loadkit:pollDeviceLogin', async () => {
       const res = await auth.pollDeviceLogin();
       // Same account reset a password sign-in does — a different user may now be signed in.
-      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); pinnedGames.sessionChanged().catch(() => {}); }
       return res;
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
-    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); } } });
+    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); pinnedGames.sessionChanged().catch(() => {}); } } });
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
-      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); pinnedGames.sessionChanged().catch(() => {}); }
       return session;
     });
     for (const method of ['get', 'set'] as const) {
@@ -1684,7 +1805,14 @@ else {
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
     // Best-effort: drain any queued writes from a previous offline session at startup.
-    void library.flushQueue();
+    void library.flushQueue().then(() => pinnedGames.sessionChanged()).catch(() => {});
+    // Retry offline writes during the session too (getLibrary also retries after each successful fetch).
+    setInterval(() => { void library.flushQueue(); }, 60_000).unref();
+    ipcMain.handle('loadkit:getPinnedGames', () => pinnedGames.list());
+    ipcMain.handle('loadkit:setGamePinned', (_e, gameKey: unknown, on: unknown) => {
+      if (typeof gameKey !== 'string' || gameKey.length === 0 || gameKey.length > 200 || typeof on !== 'boolean') throw new Error('Invalid pin request.');
+      return pinnedGames.set(gameKey, on);
+    });
     const benchmark = buildBenchmarkService();
     // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
     // put them back before anything else benchmark-related. See bench/limiter-restore.ts. It skips
@@ -1694,6 +1822,12 @@ else {
     // `run`), so a wedged restore reads as a failed one and check/start proceed regardless.
     const limiterRestoreDone = restoreLeftoverLimiters(limiterRestoreDeps());
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
+    const readBenchResults = (gameSlug: string) => readResultsForGame(gameSlug, {
+      loadTargets: () => loadBenchmarkTargetsStatus(),
+      knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
+      remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
+      bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
+    });
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
       await limiterRestoreDone;
       // Remember which recipe this game's bundles will be filed under, so its results stay
@@ -1703,7 +1837,14 @@ else {
       const run = benchmark.start(gameSlug);
       // A run destroys the window that asked, so its answer goes to the one recreated after it
       // (bench/reveal.ts). The name is display-only; a missing one falls back to the slug.
-      benchmarkReveal.track(gameSlug, typeof gameName === 'string' && gameName ? gameName : gameSlug, run);
+      const benchmarkTitle = typeof gameName === 'string' && gameName ? gameName : gameSlug;
+      benchmarkReveal.track(gameSlug, benchmarkTitle, run);
+      // The history line for a run that actually ran. Its key is the benchmark slug: a target is not always a library game.
+      void run.then(async r => {
+        if (r.status !== 'ran') return;
+        const results = r.outcome.kind === 'success' ? await readBenchResults(gameSlug).catch(() => null) : null;
+        recordActivity({ kind: 'benchmark', gameKey: gameSlug, title: benchmarkTitle, detail: benchmarkActivityDetail(r.outcome.kind, results) });
+      }).catch(() => { /* the start() caller sees a rejection; a failed history line costs nothing else */ });
       return run;
     });
     ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {
@@ -1723,12 +1864,7 @@ else {
     // the UI shows as "couldn't check", never as "no result" or "can't benchmark".
     ipcMain.handle('loadkit:benchmark:results', async (_e, gameSlug: string) => {
       try {
-        return await readResultsForGame(gameSlug, {
-          loadTargets: () => loadBenchmarkTargetsStatus(),
-          knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
-          remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
-          bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
-        });
+        return await readBenchResults(gameSlug);
       } catch (err) {
         console.warn('[loadkit] reading benchmark results failed:', err);
         return { status: 'unavailable' };
@@ -2080,6 +2216,14 @@ else {
         return null;
       }
     };
+
+    // The snapshot as text, for Settings -> "Copy diagnostics". Refreshes first so the copy is
+    // current, then reads the file back; rejects (renderer shows the error) if it cannot.
+    ipcMain.handle('loadkit:readDiagnostics', () => {
+      const written = writeSnapshot(lastRendererPayload);
+      if (!written) throw new Error('Could not write the diagnostics snapshot');
+      return JSON.stringify(JSON.parse(readFileSync(written.path, 'utf-8')), null, 2);
+    });
 
     // Re-write whenever the UPDATER's state changes. That state lives in main and changes long
     // after the renderer's last write — a check that resolves (or fails) 30s in must not leave

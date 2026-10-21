@@ -3,6 +3,7 @@ import type { ProfileLayer } from './launch-profile';
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
+import type { ManagedGameInstall } from './game-install';
 import type { TelemetryResult, TelemetryState } from './telemetry';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
@@ -100,7 +101,14 @@ export type DeviceLoginPoll =
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];
+  /** Newest first. Absent when the API predates pinned games. */
+  pinnedGames?: { gameKey: string; pinnedAt: string }[];
+  /** Main-process bookkeeping: the user id `pinnedGames` belongs to (the cache is never shown to another user). */
+  pinOwner?: string;
 }
+
+/** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
+export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
 
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
@@ -121,6 +129,18 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** Managed GOG + Epic installs for the Downloads page (non-canceled, newest first). */
+  listJobs(): Promise<JobSummary[]>;
+  /** Calls cb with the current list right after subscribing, then on every (coalesced) change. */
+  onJobsChanged(cb: (jobs: JobSummary[]) => void): () => void;
+  /** Device-local activity history, newest first. */
+  listActivity(limit?: number): Promise<ActivityEntry[]>;
+  /** Calls cb with the current history right after subscribing, then whenever an entry is added. */
+  onActivity(cb: (entries: ActivityEntry[]) => void): () => void;
+  /** Per-game status keyed by libraryGameKey. Cached in main; pushed on change. */
+  getGameStatuses(): Promise<Record<string, GameStatus>>;
+  /** Calls cb with the current map right after subscribing, then on every change. */
+  onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by
@@ -136,6 +156,8 @@ export interface LoadkitApi {
     input: DiagnosticsSnapshot['input'];
     nav?: DiagnosticsSnapshot['nav'];
   }): Promise<{ path: string } | null>;
+  /** The diagnostics snapshot (refreshed first), pretty-printed, for "Copy diagnostics". */
+  readDiagnostics(): Promise<string>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;
@@ -166,6 +188,11 @@ export interface LoadkitApi {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
+  /** Pinned games' keys (`libraryGameKey`), newest first. Local when signed out, the account's when signed in. */
+  getPinnedGames(): Promise<string[]>;
+  setGamePinned(gameKey: string, on: boolean): Promise<void>;
+  /** Delivers the current list immediately, then after every change. */
+  onPinnedGamesChanged(cb: (keys: string[]) => void): () => void;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
   /** "Restart to update": install the downloaded update now. See `InstallUpdateResult` for what
@@ -582,7 +609,8 @@ export type GogOwnership = import('./gog').OwnedGogGame & {
   status?: NonNullable<import('./gog').GogLibraryState['connection']>['status'];
 };
 export type EpicOwnership = Omit<GogOwnership, 'store'> & { store: 'epic' };
-export type StoreOwnership = SteamOwnership | GogOwnership | EpicOwnership;
+/** `lastPlayedAt` is real for Steam (OwnedSteamGame); GOG/Epic don't report it, so it is simply absent. */
+export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string; playtimeMinutes?: number };
 export interface StoreGameMetadata {
   loading?: boolean;
   platforms?: OSPlatform[];
@@ -857,4 +885,30 @@ export interface NavFocusState {
    *  Anything above 0 is a bug that will eat D-pad focus; `nodelessSample` names up to five. */
   nodeless: number;
   nodelessSample: string[];
+}
+
+export type ActivityKind = 'fix-applied' | 'fix-reverted' | 'install-finished' | 'install-failed' | 'benchmark' | 'repair-needed';
+/** One line of the device-local activity history (main/activity-log.ts). gameKey is `store:appId`, except
+ *  benchmark entries, which use the benchmark slug (a target is not always a library game). */
+export interface ActivityEntry {
+  id: string;
+  at: string;
+  kind: ActivityKind;
+  gameKey: string;
+  title: string;
+  detail?: string;
+  recipeId?: string;
+}
+/** A managed install as the Downloads page shows it (main/jobs.ts). */
+export interface JobSummary {
+  id: string;
+  store: 'gog' | 'epic';
+  gameKey: string;
+  title: string;
+  state: ManagedGameInstall['state'];
+  percent?: number;
+  writtenBytes?: number;
+  totalBytes?: number;
+  canCancel: boolean;
+  canRetry: boolean;
 }

@@ -30,13 +30,13 @@ const TONES: Record<StatusTone, { chip: string; dot: string }> = {
   },
 };
 
-const BASE = "inline-flex items-center gap-1.5 h-6 px-2.5 rounded-full text-[11.5px] font-semibold";
+const BASE = "inline-flex items-center gap-[0.5em] h-[1.75em] px-[0.75em] rounded-full text-[0.78em] font-semibold";
 
 export function StatusChip({ tone, children, className }: { tone: StatusTone; children: ReactNode; className?: string }) {
   const t = TONES[tone];
   return (
     <span className={`${BASE} ${t.chip}${className ? ` ${className}` : ""}`}>
-      <span aria-hidden="true" className={`size-1.5 rounded-full ${t.dot}`} />
+      <span aria-hidden="true" className={`size-[0.45em] rounded-full ${t.dot}`} />
       {children}
     </span>
   );

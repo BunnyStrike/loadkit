@@ -6,6 +6,7 @@ import { MotionArt } from './MotionArt';
 import { heroArtKind } from './GameHero';
 import { displayModeAtom } from '../input/inputMode';
 import { useRigResults } from '../lib/useRigResults';
+import { ownedPlaytime } from '../lib/playtime';
 import { formatLastPlayed } from '../lib/lastPlayed';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
 import { libraryIdentity } from '@shared/types';
@@ -57,9 +58,11 @@ export function HomeHero({ game, onResume, onView }: {
   const res = useRigResults(game.entry.game?.id);
   const measured = res?.status === 'ok' ? res.result : null;
   const when = formatLastPlayed(game.at);
+  const playtime = ownedPlaytime(game.entry.owned);
+  const played = playtime && `${playtime} played`;
   const eyebrow = (here
-    ? ['Continue playing', when && `Last played ${when}`, STORE_LABEL[identity.store]]
-    : [`Last played on ${STORE_LABEL[identity.store]}`, when, 'Not installed here'])
+    ? ['Continue playing', when && `Last played ${when}`, played, STORE_LABEL[identity.store]]
+    : [`Last played on ${STORE_LABEL[identity.store]}`, when, played, 'Not installed here'])
     .filter(Boolean).join(' · ');
   // The same one line the Games tile shows: "Couldn't launch", or that a fix could not be applied.
   const { hint, run } = useLaunchHint();
