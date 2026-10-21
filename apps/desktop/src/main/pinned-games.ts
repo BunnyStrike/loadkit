@@ -64,6 +64,15 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
 
   async function list(): Promise<string[]> {
     if (!deps.getToken()) return readLocalPins(deps.path, files);
+    const cached = await deps.library.cachedPinnedGames();
+    if (cached.length > 0) {
+      // Answer from the cache now; refresh in the background and push only if the account differs.
+      void deps.library.getLibrary().then((lib) => {
+        const fresh = (lib.pinnedGames ?? []).map(p => p.gameKey);
+        if (fresh.join('\n') !== cached.join('\n')) deps.notify(fresh);
+      }).catch(() => undefined);
+      return cached;
+    }
     const lib = await deps.library.getLibrary();
     return (lib.pinnedGames ?? []).map(p => p.gameKey);
   }
@@ -73,8 +82,11 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
     if (local.length === 0) return;
     const have = new Set(accountKeys);
     // Oldest first, so the newest local pin ends up newest on the account too.
-    for (const key of local.filter(k => !have.has(k)).reverse()) await deps.library.togglePinnedGame(key, true);
-    writeLocalPins(deps.path, [], files);
+    const handled = new Set<string>(have);
+    for (const key of local.filter(k => !have.has(k)).reverse()) {
+      try { if ((await deps.library.togglePinnedGame(key, true)) !== false) handled.add(key); } catch { /* not accepted or queued: keep it local */ }
+    }
+    writeLocalPins(deps.path, local.filter(k => !handled.has(k)), files);
   }
 
   return {

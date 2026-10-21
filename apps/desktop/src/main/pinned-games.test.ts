@@ -40,7 +40,26 @@ describe('pinned games, signed in', () => {
     const t = setup('tok');
     await t.svc.set('steam:5', true);
     expect(t.library.togglePinnedGame).toHaveBeenCalledWith('steam:5', true);
+    expect(await t.svc.list()).toEqual(['steam:5']); // cache first
+  });
+
+  it('list answers from the cache, refreshes in the background and pushes only a change', async () => {
+    const t = setup('tok');
+    expect(await t.svc.list()).toEqual(['steam:5']);
+    await vi.waitFor(() => expect(t.notify).toHaveBeenCalledWith(['steam:1']));
+  });
+
+  it('list with an empty cache waits for the library', async () => {
+    const t = setup('tok');
+    t.library.cachedPinnedGames.mockResolvedValue([]);
     expect(await t.svc.list()).toEqual(['steam:1']);
+  });
+
+  it('mergeOnSignIn keeps local pins that were neither accepted nor queued', async () => {
+    const t = setup('tok', JSON.stringify(['steam:7', 'steam:8']));
+    t.library.togglePinnedGame.mockImplementation(async (k: string) => k !== 'steam:8');
+    await t.svc.mergeOnSignIn([]);
+    expect(readLocalPins('p', { readFile: () => t.peek()!, writeFile: () => undefined })).toEqual(['steam:8']);
   });
 
   it('publish pushes the cached list without fetching the library', async () => {

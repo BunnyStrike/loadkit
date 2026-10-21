@@ -273,3 +273,59 @@ describe('pinned games: ownership', () => {
     expect(t.s.peekCache()).toBeNull();
   });
 });
+
+describe('latest pin write wins per game', () => {
+  const mk = (s: ReturnType<typeof stores>, fetchImpl: ReturnType<typeof vi.fn>) =>
+    createLibraryService({ ...s, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+  const pin = (gameKey: string, on: boolean) => ({ kind: 'pin' as const, gameKey, on, owner: 'u1' });
+  const bodies = (f: ReturnType<typeof vi.fn>) => f.mock.calls.map(c => JSON.parse((c[1] as { body: string }).body));
+
+  it('a queued "on" then a direct "off" that succeeds: a later flush never sends "on"', async () => {
+    const s = stores();
+    s.writeQueue([pin('steam:1', true)]);
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    const svc = mk(s, fetchImpl);
+    await svc.togglePinnedGame('steam:1', false);
+    expect(s.peekQueue()).toEqual([]);
+    await svc.flushQueue();
+    expect(bodies(fetchImpl)).toEqual([{ gameKey: 'steam:1', on: false }]);
+  });
+
+  it('an "on" that fails keeps a later "off" for the same game unsent, in order', async () => {
+    const s = stores();
+    s.writeQueue([pin('steam:1', true), pin('steam:1', false), pin('steam:2', true)]);
+    const fetchImpl = vi.fn().mockImplementation(async (_u: string, init: { body: string }) =>
+      new Response(null, { status: JSON.parse(init.body).gameKey === 'steam:1' ? 500 : 204 }));
+    await mk(s, fetchImpl).flushQueue();
+    expect(bodies(fetchImpl).map(b => b.gameKey)).toEqual(['steam:1', 'steam:2']);
+    expect(s.peekQueue()).toEqual([pin('steam:1', true), pin('steam:1', false)]);
+  });
+
+  it('repeated offline toggles leave one queue entry per game', async () => {
+    const s = stores();
+    const svc = mk(s, vi.fn().mockRejectedValue(new Error('offline')));
+    for (const on of [true, false, true]) await svc.togglePinnedGame('steam:1', on);
+    await svc.togglePinnedGame('steam:2', true);
+    expect(s.peekQueue()).toEqual([pin('steam:1', true), pin('steam:2', true)]);
+  });
+
+  it('an unknown owner on a successful fetch does not overwrite cached pins', async () => {
+    const cached = { ...LIB, pinOwner: 'u1', pinnedGames: [{ gameKey: 'steam:1', pinnedAt: 't' }] };
+    const s = stores(cached);
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [{ gameKey: 'steam:9', pinnedAt: 't' }] }), { status: 200 }));
+    const svc = createLibraryService({ ...s, getOwner: async () => null, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    await svc.getLibrary();
+    expect(s.peekCache()?.pinnedGames).toEqual(cached.pinnedGames);
+    expect(s.peekCache()?.pinOwner).toBe('u1');
+  });
+
+  it('resolves the owner once per flush', async () => {
+    const s = stores();
+    s.writeQueue([pin('steam:1', true), pin('steam:2', true), pin('steam:3', true)]);
+    const getOwner = vi.fn(async () => 'u1');
+    const svc = createLibraryService({ ...s, getOwner, fetchImpl: vi.fn().mockResolvedValue(new Response(null, { status: 204 })) as unknown as typeof fetch, base: 'https://x' });
+    await svc.flushQueue();
+    expect(getOwner).toHaveBeenCalledTimes(1);
+  });
+});
+

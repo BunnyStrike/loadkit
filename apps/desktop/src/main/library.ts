@@ -25,8 +25,9 @@ export interface LibraryService {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
-  /** Pin/unpin a game on the account: optimistic in the cache, queued offline like favourites. */
-  togglePinnedGame(gameKey: string, on: boolean): Promise<void>;
+  /** Pin/unpin a game on the account: optimistic in the cache, queued offline like favourites.
+   *  Resolves true when the write was accepted or queued, false when it was neither (no session, or refused). */
+  togglePinnedGame(gameKey: string, on: boolean): Promise<boolean>;
   flushQueue(): Promise<void>;
   /** Pinned keys from the cache for the current session's user (newest first); no network. */
   cachedPinnedGames(): Promise<string[]>;
@@ -112,17 +113,25 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       if (pending.length === 0) return;
       const keep: QueuedWrite[] = [];
       let refused = false;
+      // Once a write for a game is kept, every later write for that game stays unsent and in order,
+      // so a stale "on" can never overtake an "off" that is still waiting behind a failure.
+      const blocked = new Set<string>();
+      // The owner is resolved once per flush (per token); the token is still re-checked before each send.
+      let resolved: { token: string; owner: Promise<string | null> } | null = null;
       for (const w of pending) {
         const token = deps.getToken();
-        if (!token) { keep.push(w); continue; }
+        if (!token) { keep.push(w); if (w.kind === 'pin') blocked.add(`${w.owner}\0${w.gameKey}`); continue; }
         if (w.kind === 'pin') {
-          const owner = await deps.getOwner(token);
+          const id = `${w.owner}\0${w.gameKey}`;
+          if (blocked.has(id)) { keep.push(w); continue; }
+          if (!resolved || resolved.token !== token) resolved = { token, owner: deps.getOwner(token) };
+          const owner = await resolved.owner;
           // Re-check after the await: the session may have switched while we resolved the owner.
-          if (owner !== w.owner || deps.getToken() !== token) { keep.push(w); continue; }
+          if (owner !== w.owner || deps.getToken() !== token) { keep.push(w); blocked.add(id); continue; }
         }
         const r = await send(token, w);
         if (r.refusedPin) refused = true;
-        if (!r.done) keep.push(w);
+        if (!r.done) { keep.push(w); if (w.kind === 'pin') blocked.add(`${w.owner}\0${w.gameKey}`); }
       }
       // The queue is append-only, so anything beyond `pending.length` arrived mid-flush.
       deps.writeQueue([...keep, ...deps.readQueue().slice(pending.length)]);
@@ -156,7 +165,11 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         // The session may have changed while this was in flight: these would be the old user's pins.
         if (deps.getToken() !== token) return rest;
         let merged: LibraryData = rest;
-        if (owner) {
+        if (!owner) {
+          // Whose pins these are is unknown: keep whatever pins the cache already holds, write none.
+          const prev = deps.readCache();
+          if (prev?.pinnedGames && prev.pinOwner) merged = { ...rest, pinnedGames: prev.pinnedGames, pinOwner: prev.pinOwner };
+        } else {
           // Pins still waiting to be sent are newer than what the server just told us.
           const pending = deps.readQueue().filter((w): w is PinWrite => w.kind === 'pin' && w.owner === owner);
           if (serverPins || pending.length > 0) {
@@ -166,7 +179,7 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         deps.writeCache(merged);
         // Retry anything still queued now that we know the API is reachable.
         if (deps.readQueue().length > 0) void flushQueue();
-        return merged;
+        return owner ? merged : rest;
       } catch {
         const cached = deps.readCache();
         return cached ? forOwner(cached, owner) : EMPTY;
@@ -189,17 +202,22 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
 
     async togglePinnedGame(gameKey, on) {
       const token = deps.getToken();
-      if (!token) return;
+      if (!token) return false;
       const owner = await deps.getOwner(token);
       // Cannot attribute the pin to a user, so it must not be queued - and the caller must hear about it.
       if (!owner) throw new PinUnavailableError();
+      // A flush that is mid-air may still hold an older write for this game; let it finish first.
+      if (flushing) await flushing.catch(() => undefined);
       deps.writeCache(withPin(deps.readCache() ?? EMPTY, owner, gameKey, on));
       deps.onPinsChanged?.();
       const w: PinWrite = { kind: 'pin', gameKey, on, owner };
+      // Latest write wins: older queued writes for this game must never be sent after this one.
+      deps.writeQueue(deps.readQueue().filter(q => !(q.kind === 'pin' && q.owner === owner && q.gameKey === gameKey)));
       // Sent under the token the owner was resolved for, never a later session's.
       const r = await send(token, w);
       if (!r.done) enqueue(w);
       if (r.refusedPin) deps.onPinsChanged?.(); // rolled back: push the corrected list
+      return !r.refusedPin;
     },
 
     flushQueue,

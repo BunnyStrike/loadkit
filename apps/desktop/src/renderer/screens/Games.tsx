@@ -342,7 +342,6 @@ export function Games({
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
   useEffect(() => window.loadkit.onGameStatusesChanged?.(setStatuses), []);
-
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => window.loadkit.getGameRecents?.()).then((rows) => {
@@ -352,8 +351,8 @@ export function Games({
   }, []);
   const [games, setGames] = useState<GameLibraryEntry[] | null>(null);
   // Baseline what already exists so a fresh install shows no "New fix". Only once the library has
-  // loaded and the status map covers it; seen-fixes ignores a seed with no ids (catalog not loaded
-  // yet) and keeps baselining until one arrives, so late ids are never counted as new.
+  // loaded and the status map covers it. seen-fixes baselines per game: the first time a game shows
+  // up with fix ids (a store connected later, a partial first map) its ids are baseline, not new.
   useEffect(() => {
     if (!games || !games.some((g) => statuses[libraryGameKey(g)])) return;
     seenFixes.seed(Object.fromEntries(Object.entries(statuses).map(([key, s]) => [key, s.unappliedFixIds ?? []])));

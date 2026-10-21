@@ -3,44 +3,50 @@
  *  pre-launch dismissals (see prelaunch.ts for why that is acceptable): clearing storage just
  *  re-seeds, so nothing shows as new on a fresh start. */
 const PREFIX = 'loadkit:seen-fixes:';
-const SEEDED_KEY = 'loadkit:seen-fixes-seeded';
+const KNOWN_KEY = 'loadkit:seen-fixes-known';
 
 export interface SeenFixes {
-  /** Records every currently-applicable id so a fresh install shows no badges. Runs until a seed that
-   *  contained at least one id has been stored (flag key), then never again. */
+  /** Per game: the first time a game appears with at least one id, its current ids are recorded as seen
+   *  (no badge). Games already known are left alone, so only ids that arrive for them later are new. */
   seed(byGame: Record<string, string[]>): void;
   markSeen(gameKey: string, ids: string[]): void;
-  /** Ids that are applicable, not applied and not yet seen. */
+  /** Ids that are applicable, not applied and not yet seen. Nothing for a game with no baseline yet. */
   newFixes(gameKey: string, applicableIds: string[], appliedIds: string[]): string[];
 }
 
 export function createSeenFixes(storage: Pick<Storage, 'getItem' | 'setItem'>): SeenFixes {
-  const read = (gameKey: string): string[] => {
+  const readList = (key: string): string[] => {
     try {
-      const parsed: unknown = JSON.parse(storage.getItem(PREFIX + gameKey) ?? '[]');
+      const parsed: unknown = JSON.parse(storage.getItem(key) ?? '[]');
       return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
     } catch { return []; }
   };
-  const write = (gameKey: string, ids: string[]) => {
-    try { storage.setItem(PREFIX + gameKey, JSON.stringify([...new Set(ids)])); } catch { /* best effort */ }
+  const writeList = (key: string, ids: string[]) => {
+    try { storage.setItem(key, JSON.stringify([...new Set(ids)])); } catch { /* best effort */ }
   };
-  const seeded = (): boolean => { try { return storage.getItem(SEEDED_KEY) === '1'; } catch { return false; } };
+  const read = (gameKey: string) => readList(PREFIX + gameKey);
+  const write = (gameKey: string, ids: string[]) => writeList(PREFIX + gameKey, ids);
+  const readKnown = () => new Set(readList(KNOWN_KEY));
   return {
     seed(byGame) {
-      if (seeded()) return;
-      for (const [key, ids] of Object.entries(byGame)) if (ids.length) write(key, [...read(key), ...ids]);
-      // Only a seed that actually saw fixes closes the window: an all-empty map (catalog or library
-      // not loaded yet) records nothing and leaves the next push to seed, so late-arriving ids
-      // are baseline, never "new".
-      if (Object.values(byGame).some((ids) => ids.length)) {
-        try { storage.setItem(SEEDED_KEY, '1'); } catch { /* best effort */ }
+      const known = readKnown();
+      let changed = false;
+      for (const [key, ids] of Object.entries(byGame)) {
+        if (known.has(key) || ids.length === 0) continue;
+        write(key, [...read(key), ...ids]);
+        known.add(key);
+        changed = true;
       }
+      if (changed) writeList(KNOWN_KEY, [...known]);
     },
     markSeen(gameKey, ids) {
-      if (ids.length) write(gameKey, [...read(gameKey), ...ids]);
+      if (!ids.length) return;
+      write(gameKey, [...read(gameKey), ...ids]);
+      const known = readKnown();
+      if (!known.has(gameKey)) writeList(KNOWN_KEY, [...known, gameKey]);
     },
     newFixes(gameKey, applicableIds, appliedIds) {
-      if (!seeded()) return [];
+      if (!readKnown().has(gameKey)) return [];
       const seen = new Set(read(gameKey));
       const applied = new Set(appliedIds);
       return applicableIds.filter((id) => !applied.has(id) && !seen.has(id));

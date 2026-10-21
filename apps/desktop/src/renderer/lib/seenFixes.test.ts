@@ -21,7 +21,7 @@ describe('seenFixes', () => {
   });
   it('applied ids and ids not applicable are never new', () => {
     const s = createSeenFixes(memory());
-    s.seed({ 'steam:9': ['seed'] });
+    s.seed({ 'steam:1': ['seed'] });
     expect(s.newFixes('steam:1', ['x', 'y'], ['x'])).toEqual(['y']);
     s.markSeen('steam:1', ['zzz']);
     expect(s.newFixes('steam:1', ['y'], [])).toEqual(['y']);
@@ -42,5 +42,20 @@ describe('seenFixes', () => {
     s.seed({ 'steam:1': ['a'], 'steam:2': [] });
     expect(s.newFixes('steam:1', ['a'], [])).toEqual([]);
     expect(s.newFixes('steam:1', ['a', 'b'], [])).toEqual(['b']);
+  });
+  it('a game added after the first baseline is baselined itself, then badges only later ids', () => {
+    const s = createSeenFixes(memory());
+    s.seed({ 'steam:1': ['a'] });
+    s.seed({ 'steam:1': ['a'], 'epic:2': ['p', 'q'] });
+    expect(s.newFixes('epic:2', ['p', 'q'], [])).toEqual([]);
+    expect(s.newFixes('epic:2', ['p', 'q', 'r'], [])).toEqual(['r']);
+  });
+  it('a partial first map then the full map badges nothing', () => {
+    const s = createSeenFixes(memory());
+    s.seed({ 'steam:1': ['a'] });
+    s.seed({ 'steam:1': ['a'], 'steam:2': ['b'], 'gog:3': ['c'] });
+    expect(s.newFixes('steam:2', ['b'], [])).toEqual([]);
+    expect(s.newFixes('gog:3', ['c'], [])).toEqual([]);
+    expect(s.newFixes('steam:1', ['a'], [])).toEqual([]);
   });
 });
