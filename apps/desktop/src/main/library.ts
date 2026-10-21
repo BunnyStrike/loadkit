@@ -89,9 +89,11 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
    *  server (400 bad key, 409 over the pin cap), which no retry can fix. False means retry later. */
   async function send(token: string, w: QueuedWrite): Promise<{ done: boolean; refusedPin?: boolean }> {
     if (w.kind === 'pin') {
+      const genAtSend = pinGeneration.get(`${w.owner}\0${w.gameKey}`);
       const status = await post(token, 'pinned-games', { gameKey: w.gameKey, on: w.on });
       if (status === 400 || status === 409) {
-        if (w.on) rollBackPinInCache(w.owner, w.gameKey);
+        // A newer press for this game since the send began owns the cache now: do not undo it.
+        if (w.on && pinGeneration.get(`${w.owner}\0${w.gameKey}`) === genAtSend) rollBackPinInCache(w.owner, w.gameKey);
         return { done: true, refusedPin: true };
       }
       return { done: status >= 200 && status < 300 };
@@ -105,6 +107,10 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
   let flushing: Promise<void> | null = null;
   /** Latest direct pin press per owner+game; a failed send only queues if it is still the latest. */
   const pinGeneration = new Map<string, number>();
+  /** Tail of the direct-send chain per owner+game: sends for one game go out strictly in press order.
+   *  Residual: a send that the client timed out (aborted) may still reach the server late; that cannot
+   *  be ordered from here. */
+  const pinTail = new Map<string, Promise<unknown>>();
 
   /** Send what is queued. Pins go out only under the user who made them (checked right before each send);
    *  other users' pins stay queued for when that user signs in again. Writes enqueued mid-flush are kept. */
@@ -220,7 +226,15 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       // Latest write wins: older queued writes for this game must never be sent after this one.
       deps.writeQueue(deps.readQueue().filter(q => !(q.kind === 'pin' && q.owner === owner && q.gameKey === gameKey)));
       // Sent under the token the owner was resolved for, never a later session's.
-      const r = await send(token, w);
+      const prev = pinTail.get(id);
+      const run: Promise<{ done: boolean; refusedPin?: boolean; skipped?: boolean }> = (async () => {
+        await prev?.catch(() => undefined);
+        // Superseded before its turn: collapse to the newest press, send nothing.
+        if (pinGeneration.get(id) !== gen) return { done: true, skipped: true };
+        return send(token, w);
+      })();
+      pinTail.set(id, run);
+      const r = await run.finally(() => { if (pinTail.get(id) === run) pinTail.delete(id); });
       // A newer press for this game superseded this one while it was in flight: do not queue a stale write.
       if (!r.done && pinGeneration.get(id) === gen) enqueue(w);
       if (r.refusedPin) deps.onPinsChanged?.(); // rolled back: push the corrected list

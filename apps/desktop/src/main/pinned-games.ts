@@ -69,7 +69,7 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
       // Answer from the cache now; refresh in the background and push only if the account differs.
       void deps.library.getLibrary().then((lib) => {
         if (!lib.pinnedGames) return; // owner unknown / session changed: nothing to compare, keep what is shown
-        const fresh = (lib.pinnedGames ?? []).map(p => p.gameKey);
+        const fresh = lib.pinnedGames.map(p => p.gameKey);
         if (fresh.join('\n') !== cached.join('\n')) deps.notify(fresh);
       }).catch(() => undefined);
       return cached;

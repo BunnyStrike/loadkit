@@ -362,12 +362,73 @@ describe('pin sync residuals', () => {
     const svc = mk(s, fetchImpl);
     const on = svc.togglePinnedGame('steam:1', true);
     await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
-    await svc.togglePinnedGame('steam:1', false);
+    const off = svc.togglePinnedGame('steam:1', false);
     failOn();
-    await on;
+    await Promise.all([on, off]);
     expect(s.peekQueue()).toEqual([]);
     await svc.flushQueue();
     expect(fetchImpl).toHaveBeenCalledTimes(2);
   });
-});
 
+  it('a slow "on" that later succeeds then a fast "off": requests go out on-then-off, never concurrently', async () => {
+    const s = stores();
+    const order: string[] = [];
+    let inflight = 0, maxInflight = 0;
+    let releaseOn!: () => void;
+    const fetchImpl = vi.fn().mockImplementation(async (_u: string, init: { body: string }) => {
+      const { on } = JSON.parse(init.body);
+      inflight++; maxInflight = Math.max(maxInflight, inflight);
+      if (on) await new Promise<void>(r => { releaseOn = r; });
+      order.push(on ? 'on' : 'off');
+      inflight--;
+      return new Response(null, { status: 204 });
+    });
+    const svc = mk(s, fetchImpl);
+    const a = svc.togglePinnedGame('steam:1', true);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    const b = svc.togglePinnedGame('steam:1', false);
+    await new Promise(r => setTimeout(r, 10));
+    expect(fetchImpl).toHaveBeenCalledTimes(1); // off waits its turn
+    releaseOn();
+    await Promise.all([a, b]);
+    expect(order).toEqual(['on', 'off']);
+    expect(maxInflight).toBe(1);
+  });
+
+  it('three rapid toggles send at most the first and the last', async () => {
+    const s = stores();
+    let releaseFirst!: () => void;
+    const sent: boolean[] = [];
+    const fetchImpl = vi.fn().mockImplementation(async (_u: string, init: { body: string }) => {
+      const { on } = JSON.parse(init.body);
+      sent.push(on);
+      if (sent.length === 1) await new Promise<void>(r => { releaseFirst = r; });
+      return new Response(null, { status: 204 });
+    });
+    const svc = mk(s, fetchImpl);
+    const a = svc.togglePinnedGame('steam:1', true);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    const b = svc.togglePinnedGame('steam:1', false);
+    const c = svc.togglePinnedGame('steam:1', true);
+    await new Promise(r => setTimeout(r, 10));
+    releaseFirst();
+    await Promise.all([a, b, c]);
+    expect(sent).toEqual([true, true]);
+  });
+
+  it('a refused older pin does not roll back a newer optimistic write for the same game', async () => {
+    const s = stores();
+    let respond!: (r: Response) => void;
+    const fetchImpl = vi.fn().mockImplementation(() => new Promise<Response>(r => { respond = r; }));
+    const svc = mk(s, fetchImpl);
+    const a = svc.togglePinnedGame('steam:1', true);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    const b = svc.togglePinnedGame('steam:1', true); // newer press, optimistic cache write
+    respond(new Response(null, { status: 409 }));
+    await a;
+    expect(s.peekCache()?.pinnedGames?.map(p => p.gameKey)).toEqual(['steam:1']);
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    respond(new Response(null, { status: 204 }));
+    await b;
+  });
+});
