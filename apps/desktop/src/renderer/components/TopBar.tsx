@@ -2,7 +2,7 @@ import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation
 import type { ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
 import type { GlyphFamily, UpdateStatus } from '@shared/types';
-import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from '../lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY, TOPBAR_DOWNLOADS_FOCUS_KEY } from '../lib/focusKeys';
 import { displayModeAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
 import { SearchField } from './SearchField';
@@ -37,16 +37,20 @@ function NavButton({ label, active, pill, onPress }: {
 
 /** Icon-only button; the accessible name is the aria-label. Each instance owns its focus key and
  *  exists only while rendered, so no node-less Norigin registration can occur. */
-function IconButton({ label, focusKey, icon, active, onPress }: {
-  label: string; focusKey: string; icon: ReactNode; active?: boolean; onPress: () => void;
+function IconButton({ label, focusKey, icon, active, dot, onPress }: {
+  label: string; focusKey: string; icon: ReactNode; active?: boolean; dot?: boolean; onPress: () => void;
 }) {
   const { ref, focused } = useFocusable({ focusKey, onEnterPress: onPress });
   return (
     <button ref={ref} onClick={onPress} aria-label={label}
-      className={`focus-ring grid place-items-center rounded-sm2 p-2 transition-colors
+      className={`focus-ring relative grid place-items-center rounded-sm2 p-2 transition-colors
         ${active ? 'text-accent' : 'text-muted hover:text-fg'}
         ${focused ? 'is-focused' : ''}`}>
       {icon}
+      {dot && (
+        <span data-testid="active-dot" aria-hidden
+          className="absolute right-1 top-1 h-[0.5em] w-[0.5em] rounded-full bg-info shadow-[0_0_8px_var(--info)]" />
+      )}
     </button>
   );
 }
@@ -80,6 +84,11 @@ const GearIcon = (
     <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
   </svg>
 );
+const DownloadIcon = (
+  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
+    <path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14" />
+  </svg>
+);
 const UserIcon = (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden>
     <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a6 6 0 0 1 12 0v1" />
@@ -108,7 +117,7 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onApps, onGuides, onMinecraft, onSettings, onAccount, account, family }: {
+export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onApps, onGuides, onMinecraft, onSettings, onAccount, onDownloads, downloadsActive, account, family }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
@@ -118,6 +127,10 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
   onInstallStart?: (version: string) => void;
   onHome: () => void; onGames: () => void; onApps: () => void; onSettings: () => void; onAccount: () => void;
   onGuides: () => void;
+  /** Opens the Downloads & activity page; the button is omitted without it. */
+  onDownloads?: () => void;
+  /** Something is downloading or installing: the Downloads button wears a dot. */
+  downloadsActive?: boolean;
   account: { signedIn: boolean; initial: string | null };
   /** Glyph family for the handheld bumper hints. */
   family?: GlyphFamily;
@@ -174,6 +187,10 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
           )}
           {handheld && <kbd aria-hidden className="rounded-sm2 border border-line px-1.5 text-[0.7em] text-muted">{labels.bumperR}</kbd>}
         </nav>
+        {onDownloads && (
+          <IconButton label="Downloads" focusKey={TOPBAR_DOWNLOADS_FOCUS_KEY} icon={DownloadIcon}
+            active={tabForRoute(route) === 'downloads'} dot={downloadsActive} onPress={onDownloads} />
+        )}
         <IconButton label="Settings" focusKey={TOPBAR_SETTINGS_FOCUS_KEY} icon={GearIcon}
           active={tabForRoute(route) === 'settings'} onPress={onSettings} />
         <AccountButton account={account} compact={handheld} active={tabForRoute(route) === 'account'} onPress={onAccount} />

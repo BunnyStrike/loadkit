@@ -165,3 +165,19 @@ describe('TopBar — redesigned chrome', () => {
     expect(screen.queryByRole('button', { name: 'Search' })).toBeNull();
   });
 });
+
+describe('TopBar — Downloads', () => {
+  it('shows an active dot only while something is downloading', () => {
+    const { rerender } = render(<TopBar route="library" {...nav} onDownloads={noop} />);
+    expect(screen.getByRole('button', { name: 'Downloads' })).toBeTruthy();
+    expect(screen.queryByTestId('active-dot')).toBeNull();
+    rerender(<TopBar route="library" {...nav} onDownloads={noop} downloadsActive />);
+    expect(screen.getByTestId('active-dot')).toBeTruthy();
+  });
+  it('opens the page', () => {
+    const onDownloads = vi.fn();
+    render(<TopBar route="library" {...nav} onDownloads={onDownloads} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+    expect(onDownloads).toHaveBeenCalledOnce();
+  });
+});

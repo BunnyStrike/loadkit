@@ -25,3 +25,6 @@ export const TOPBAR_SETTINGS_FOCUS_KEY = 'topbar::settings';
 
 /** The Account screen's Back button: where focus falls when a store row has nothing to offer. */
 export const ACCOUNT_BACK_FOCUS_KEY = 'account-back';
+
+/** The top bar's Downloads button (omitted when the host passes no handler). */
+export const TOPBAR_DOWNLOADS_FOCUS_KEY = 'topbar::downloads';

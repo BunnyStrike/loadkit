@@ -3,7 +3,7 @@ import { hintsFor } from './hintBar';
 
 describe('hintsFor', () => {
   it('always offers Select, Back and Start for Settings', () => {
-    for (const route of ['library', 'games', 'apps', 'guides', 'settings', 'game-details', 'recipe']) {
+    for (const route of ['library', 'games', 'apps', 'guides', 'settings', 'downloads', 'game-details', 'recipe']) {
       expect(hintsFor(route)).toMatchObject({ confirm: 'Select', back: 'Back', start: 'Settings' });
     }
   });
@@ -11,7 +11,7 @@ describe('hintsFor', () => {
     expect(hintsFor('library').north).toBe('Search');
     expect(hintsFor('games').north).toBe('Search');
     expect(hintsFor('apps').north).toBe('Search');
-    for (const route of ['guides', 'settings', 'account', 'game-details', 'detail', 'recipe']) expect(hintsFor(route).north).toBeUndefined();
+    for (const route of ['guides', 'settings', 'downloads', 'account', 'game-details', 'detail', 'recipe']) expect(hintsFor(route).north).toBeUndefined();
   });
   it('shows X Game options only on Games', () => {
     expect(hintsFor('games').altAction).toBe('Game options');

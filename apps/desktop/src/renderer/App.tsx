@@ -43,6 +43,8 @@ import { hintsFor } from './lib/hintBar';
 import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
+import { Downloads } from './screens/Downloads';
+import { useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 
 initNavigation();
@@ -123,7 +125,9 @@ type Route =
   | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
-  | { name: 'minecraft' };
+  | { name: 'minecraft' }
+  // `from` is the route Back returns to (Downloads opens from a top-bar icon on any screen).
+  | { name: 'downloads'; from?: Route };
 
 export function App() {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -156,6 +160,7 @@ export function App() {
   // Set the instant the user presses Restart to update (header or Settings). Drives the
   // full-screen updating overlay that stays up until the process exits — see UpdatingOverlay.
   const [installingVersion, setInstallingVersion] = useState<string | null>(null);
+  const downloadsActive = useDownloadsActive(updateStatus);
   const [platform, setPlatform] = useAtom(platformAtom);
   const [presentation, setPresentation] = useAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
@@ -430,6 +435,7 @@ export function App() {
         if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
         if (r.name === 'game-details' || r.name === 'pre-launch') return originRoute(r.from);
         if (r.name === 'detail') return { name: 'apps' };
+        if (r.name === 'downloads') return r.from ?? { name: 'library' };
         if (
           r.name === 'settings' || r.name === 'login' ||
           r.name === 'account' || r.name === 'games' || r.name === 'apps' || r.name === 'minecraft'
@@ -536,6 +542,8 @@ export function App() {
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
+            onDownloads={() => setRoute((r) => (r.name === 'downloads' ? r : { name: 'downloads', from: r }))}
+            downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
           />
           <NoControllerHint />
@@ -606,6 +614,12 @@ export function App() {
               // as the app losing their place.
               <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
                 onBack={() => setRoute(backFromRecipe(route.fromGame, route.gameFrom))} />
+            )}
+            {route.name === 'downloads' && (
+              <Downloads onBack={() => setRoute(route.from ?? { name: 'library' })}
+                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
+                onOpenGame={(entry) => setRoute({ name: 'game-details', entry })}
+                onInstallStart={setInstallingVersion} />
             )}
             {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
