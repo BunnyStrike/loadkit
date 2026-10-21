@@ -165,6 +165,7 @@ import type { ManagedGameInstall } from '../shared/game-install';
 import { createGameStatusService, type GameStatusService } from './game-status';
 import { createActivityLog } from './activity-log';
 import { listJobs } from './jobs';
+import { createJobTransitionTracker, benchmarkActivityDetail } from './job-transitions';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -1271,7 +1272,7 @@ else {
     };
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
       activityLog.record(entry);
-      sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100));
+      try { sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100)); } catch { /* a closing window must not break the action */ }
     };
     const currentJobs = () => listJobs(
       { list: () => managedGog.views(statusOwners.gog) }, { list: () => managedEpic.views(statusOwners.epic) },
@@ -1290,15 +1291,11 @@ else {
         sendToLoadkitWindows('loadkit:jobs:changed', jobs);
       }, 250);
     };
-    // Record each terminal transition once: only a job first seen in another state counts, so a job that
-    // simply loads as ready/failed at startup is not announced again.
-    const seenJobStates = new Map<string, string>();
+    // Terminal install transitions become history lines once each (main/job-transitions.ts). Built after both
+    // managed services exist, seeded with the jobs already in their journals; earlier callbacks skip it.
+    const jobTransitions: { note?: ReturnType<typeof createJobTransitionTracker> } = {};
     const noteJobTransition = (job: ManagedGameInstall) => {
-      const previous = seenJobStates.get(job.id);
-      seenJobStates.set(job.id, job.state);
-      if (previous === undefined || previous === job.state) return;
-      const kind = job.state === 'ready' ? 'install-finished' : job.state === 'failed' ? 'install-failed'
-        : job.state === 'recovery-needed' ? 'repair-needed' : undefined;
+      const kind = jobTransitions.note?.(job);
       if (!kind) return;
       const gameKey = `${job.store}:${job.gameId}`;
       recordActivity({ kind, gameKey, title: gameTitle(gameKey, job.name),
@@ -1383,6 +1380,7 @@ else {
       console.error('[loadkit] managed Epic install history unavailable', error);
       managedEpic = createUnavailableManagedEpicInstallService();
     }
+    jobTransitions.note = createJobTransitionTracker([...(gogJobJournal?.list() ?? []), ...(epicJobJournal?.list() ?? [])]);
     const managedAccess = createManagedAccess({ auth, local: gogLocal, readyJob: managedGog.readyJob, runner,
       epic: { local: epicLocal, readyJob: managedEpic.readyJob, hasJob: managedEpic.hasJob },
       // Invoked by later recipe requests after applyJournalDeps has been initialized.
@@ -1719,7 +1717,8 @@ else {
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
         if (result.ok) {
           invalidateGameStatuses();
-          recordActivity({ kind: 'fix-reverted', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), recipeId });
+          const recipeTitle = await loadGames().then(games => games.flatMap(game => game.recipes).find(r => r.id === recipeId)?.title, () => undefined);
+          recordActivity({ kind: 'fix-reverted', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), recipeId, ...(recipeTitle ? { detail: recipeTitle } : {}) });
         }
         return result;
       }); }
@@ -1789,6 +1788,12 @@ else {
     // `run`), so a wedged restore reads as a failed one and check/start proceed regardless.
     const limiterRestoreDone = restoreLeftoverLimiters(limiterRestoreDeps());
     ipcMain.handle('loadkit:benchmark:getTarget', (_e, gameSlug: string) => benchmark.getTarget(gameSlug));
+    const readBenchResults = (gameSlug: string) => readResultsForGame(gameSlug, {
+      loadTargets: () => loadBenchmarkTargetsStatus(),
+      knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
+      remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
+      bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
+    });
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
       await limiterRestoreDone;
       // Remember which recipe this game's bundles will be filed under, so its results stay
@@ -1801,12 +1806,11 @@ else {
       const benchmarkTitle = typeof gameName === 'string' && gameName ? gameName : gameSlug;
       benchmarkReveal.track(gameSlug, benchmarkTitle, run);
       // The history line for a run that actually ran. Its key is the benchmark slug: a target is not always a library game.
-      void run.then(r => {
+      void run.then(async r => {
         if (r.status !== 'ran') return;
-        const o = r.outcome;
-        recordActivity({ kind: 'benchmark', gameKey: gameSlug, title: benchmarkTitle,
-          detail: o.kind === 'success' ? 'Benchmark finished' : o.kind === 'failed' ? 'Benchmark failed' : 'Benchmark did not finish' });
-      }, () => { /* the start() caller sees the rejection */ });
+        const results = r.outcome.kind === 'success' ? await readBenchResults(gameSlug).catch(() => null) : null;
+        recordActivity({ kind: 'benchmark', gameKey: gameSlug, title: benchmarkTitle, detail: benchmarkActivityDetail(r.outcome.kind, results) });
+      }).catch(() => { /* the start() caller sees a rejection; a failed history line costs nothing else */ });
       return run;
     });
     ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {
@@ -1826,12 +1830,7 @@ else {
     // the UI shows as "couldn't check", never as "no result" or "can't benchmark".
     ipcMain.handle('loadkit:benchmark:results', async (_e, gameSlug: string) => {
       try {
-        return await readResultsForGame(gameSlug, {
-          loadTargets: () => loadBenchmarkTargetsStatus(),
-          knownRecipe: (slug) => readRecipeIndex(recipeIndexPath())[slug],
-          remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
-          bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
-        });
+        return await readBenchResults(gameSlug);
       } catch (err) {
         console.warn('[loadkit] reading benchmark results failed:', err);
         return { status: 'unavailable' };

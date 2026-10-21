@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ActivityEntry } from '../shared/types';
@@ -37,8 +37,13 @@ export function createActivityLog(path: string, deps: ActivityLogDeps = { now: (
         const next = [{ ...entry, id: randomUUID(), at: deps.now() }, ...read()].slice(0, max);
         mkdirSync(dirname(path), { recursive: true });
         const temp = `${path}.${process.pid}.tmp`;
-        writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
-        renameSync(temp, path);
+        try {
+          writeFileSync(temp, JSON.stringify(next), { mode: 0o600 });
+          renameSync(temp, path);
+        } catch (error) {
+          try { unlinkSync(temp); } catch { /* nothing to clean up */ }
+          throw error;
+        }
       } catch { /* best effort */ }
     },
     list(limit) {

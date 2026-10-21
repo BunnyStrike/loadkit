@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -41,6 +41,16 @@ describe('activity log', () => {
     const d = dir();
     const log = createActivityLog(join(d, 'a.json'));
     log.record(e('x'));
+    expect(readdirSync(d)).toEqual(['a.json']);
+  });
+});
+
+describe('activity log failure cleanup', () => {
+  it('leaves no temp file when the rename fails', () => {
+    const d = dir();
+    const path = join(d, 'a.json');
+    mkdirSync(path); // renaming a file over a directory fails
+    createActivityLog(path).record(e('x'));
     expect(readdirSync(d)).toEqual(['a.json']);
   });
 });

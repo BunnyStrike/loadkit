@@ -879,7 +879,8 @@ export interface NavFocusState {
 }
 
 export type ActivityKind = 'fix-applied' | 'fix-reverted' | 'install-finished' | 'install-failed' | 'benchmark' | 'repair-needed';
-/** One line of the device-local activity history (main/activity-log.ts). gameKey is `store:appId`. */
+/** One line of the device-local activity history (main/activity-log.ts). gameKey is `store:appId`, except
+ *  benchmark entries, which use the benchmark slug (a target is not always a library game). */
 export interface ActivityEntry {
   id: string;
   at: string;
