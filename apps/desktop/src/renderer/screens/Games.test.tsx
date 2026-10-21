@@ -604,13 +604,14 @@ describe('Games filter bar', () => {
 });
 
 // A bridge whose pinned list only ever changes through its own pushes, like main's.
-function pinBridge(initial: string[], opts: { reject?: boolean } = {}) {
+function pinBridge(initial: string[], opts: { reject?: boolean; hold?: Promise<void> } = {}) {
   let keys = initial;
   const subs = new Set<(k: string[]) => void>();
   const setGamePinned = vi.fn(async (key: string, on: boolean) => {
     if (opts.reject) throw new Error('pin-unavailable');
     keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
     subs.forEach((cb) => cb(keys));
+    await opts.hold; // main pushes the shrunk list first, then spends up to seconds on the network send
   });
   Object.assign((window as any).loadkit, {
     getPinnedGames: vi.fn(async () => keys),
@@ -668,8 +669,9 @@ describe('Games pinning', () => {
     expect(screen.getByText('Unknown')).toBeInTheDocument();
   });
 
-  it('unpinning the only pinned game under the Pinned filter hands focus to the Pinned segment', async () => {
-    pinBridge(['steam:Unknown']);
+  it('unpinning the only pinned game under the Pinned filter hands focus to the Pinned segment before the request finishes', async () => {
+    let release!: () => void;
+    pinBridge(['steam:Unknown'], { hold: new Promise<void>((r) => { release = r; }) });
     renderGames();
     await waitFor(() => expect(screen.getByText('Unknown')).toBeInTheDocument());
     fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
@@ -678,5 +680,8 @@ describe('Games pinning', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
     await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-bar::status::pinned'));
     expect(screen.queryByText('Unknown')).toBeNull();
+    vi.mocked(setFocus).mockClear();
+    await act(async () => { release(); });
+    expect(setFocus).not.toHaveBeenCalled();
   });
 });

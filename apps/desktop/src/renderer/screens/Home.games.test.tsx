@@ -321,13 +321,14 @@ describe('Home, games first', () => {
   });
 });
 
-function pinBridge(initial: string[], opts: { reject?: boolean } = {}) {
+function pinBridge(initial: string[], opts: { reject?: boolean; hold?: Promise<void> } = {}) {
   let keys = initial;
   const subs = new Set<(k: string[]) => void>();
   const setGamePinned = vi.fn(async (key: string, on: boolean) => {
     if (opts.reject) throw new Error('pin-unavailable');
     keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
     subs.forEach((cb) => cb(keys));
+    await opts.hold; // main pushes the shrunk list first, then spends up to seconds on the network send
   });
   Object.assign(win.loadkit as object, {
     getPinnedGames: vi.fn(async () => keys),
@@ -360,9 +361,10 @@ describe('Home, Pinned shelf', () => {
     expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[2]);
   });
 
-  it('unpinning the last pinned game from its focused tile hides the shelf and lands focus on a real control', async () => {
+  it('unpinning the last pinned game hands focus off on the render that drops the shelf, not after the request', async () => {
     mockBridge();
-    const { setGamePinned } = pinBridge(['steam:3']);
+    let release!: () => void;
+    const { setGamePinned } = pinBridge(['steam:3'], { hold: new Promise<void>((r) => { release = r; }) });
     renderHome();
     const heading = await screen.findByRole('heading', { name: 'Pinned' });
     const tile = within(heading.closest('section')!).getByRole('button');
@@ -370,10 +372,17 @@ describe('Home, Pinned shelf', () => {
     fireEvent.contextMenu(tile, { clientX: 5, clientY: 5 });
     fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
     expect(setGamePinned).toHaveBeenCalledWith('steam:3', false);
+    // The request is still pending; the shelf is already gone and focus already on a real control.
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Pinned' })).toBeNull());
     await waitFor(() => expect(focused()).not.toBeNull());
-    expect(document.contains(focused())).toBe(true);
-    expect(focused()!.tagName).toBe('BUTTON');
+    const landed = focused();
+    expect(landed!.tagName).toBe('BUTTON');
+    // The user moves on; the request finishing later must not pull focus back.
+    const other = screen.getAllByRole('button').find((b) => b !== landed && b.getAttribute('data-focusable') === 'true')!;
+    act(() => { other.focus(); fireEvent.mouseEnter(other); });
+    const afterMove = focused();
+    await act(async () => { release(); });
+    expect(focused()).toBe(afterMove);
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 

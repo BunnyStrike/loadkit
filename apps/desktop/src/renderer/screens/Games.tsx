@@ -460,6 +460,17 @@ export function Games({
     }
   }, [games]);
 
+  // Unpinning the only pinned game under the Pinned filter empties the grid and takes the focused
+  // tile with it. Main pushes the shrunk list at once, so focus goes to the filter's own segment on
+  // that render, never after the request.
+  const pendingUnpin = useRef<string | null>(null);
+  useEffect(() => {
+    const key = pendingUnpin.current;
+    if (key === null || pins.keySet.has(key)) return;
+    pendingUnpin.current = null;
+    setFocus('games-bar::status::pinned');
+  }, [pins.keySet]);
+
   if (games === null) {
     return (
       <FocusProvider value={focusKey}>
@@ -468,11 +479,9 @@ export function Games({
     );
   }
 
-  // Unpinning the only pinned game under the Pinned filter empties the grid and takes the focused
-  // tile with it: hand focus to the filter's own segment, a real control, rather than to nothing.
   const setPinned = (gameKey: string, on: boolean) => {
-    const lastOnPinnedFilter = !on && filter.status === 'pinned' && pins.keys.length === 1 && pins.keys[0] === gameKey;
-    void pins.setPinned(gameKey, on).then((ok) => { if (ok && lastOnPinnedFilter) setFocus('games-bar::status::pinned'); });
+    if (!on && filter.status === 'pinned' && pins.keys.length === 1 && pins.keys[0] === gameKey) pendingUnpin.current = gameKey;
+    void pins.setPinned(gameKey, on).then((ok) => { if (!ok) pendingUnpin.current = null; });
   };
 
   const search = query.trim().toLocaleLowerCase();

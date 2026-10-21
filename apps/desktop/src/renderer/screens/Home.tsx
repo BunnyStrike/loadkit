@@ -112,19 +112,28 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     : helpWith.length > 0 ? 'help-with'
       : installedHere.length > 0 ? 'installed-here'
         : appsPreview ? 'apps-preview' : undefined;
-  // Unpinning from a tile takes that tile with it, and with the last one the whole shelf. Focus is
-  // handed to a real control first: what remains of the shelf, else the next shelf down, the one
-  // above, the banner's Resume, or the Browse cards.
-  const unpin = (gameKey: string) => {
-    const remaining = pinnedGames.filter((e) => libraryGameKey(e) !== gameKey).length;
-    const fallback = remaining > 0 ? shelfFocusKey('pinned')
+  // Unpinning from a tile takes that tile with it, and with the last one the whole shelf. Main
+  // pushes the shrunk list at once (before its network send), so focus is handed off on the render
+  // that drops the tile, never after the request: to what remains of the shelf, else the next shelf
+  // down, the one above, the banner's Resume, the Browse cards, or the top bar.
+  const pendingUnpin = useRef<string | null>(null);
+  useEffect(() => {
+    const key = pendingUnpin.current;
+    if (key === null || pinnedGames.some((e) => libraryGameKey(e) === key)) return;
+    pendingUnpin.current = null;
+    setFocus(pinnedGames.length > 0 ? shelfFocusKey('pinned')
       : helpWith.length > 0 ? shelfFocusKey('help-with')
         : installedHere.length > 0 ? shelfFocusKey('installed-here')
           : appsPreview ? shelfFocusKey('apps-preview')
             : recentGames.length > 0 ? shelfFocusKey('recent-games')
               : hero ? HOME_RESUME_FOCUS_KEY
-                : browseFocus ?? TOPBAR_SETTINGS_FOCUS_KEY;
-    void pins.setPinned(gameKey, false).then((ok) => { if (ok) setFocus(fallback); });
+                : browseFocus ?? TOPBAR_SETTINGS_FOCUS_KEY);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinnedGames]);
+  const unpin = (gameKey: string) => {
+    pendingUnpin.current = gameKey;
+    // A refused unpin changes nothing, so there is no handoff to wait for.
+    void pins.setPinned(gameKey, false).then((ok) => { if (!ok) pendingUnpin.current = null; });
   };
   // Initial focus waits for the game library (bounded by GAMES_FOCUS_WAIT_MS), so a player with
   // a game to continue lands on Resume rather than on an app tile the banner then appears above.
