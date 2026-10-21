@@ -21,7 +21,7 @@ const PLATFORM_OPTIONS: { value: PlatformFilter; label: string }[] = [
   { value: 'as-verified', label: 'Apple Silicon: verified' }, { value: 'as-reported', label: 'Apple Silicon: reported' },
 ];
 const SORT_OPTIONS: { value: SortKey; label: string }[] = [
-  { value: 'last-played', label: 'Last played' }, { value: 'name', label: 'Name' }, { value: 'recently-added', label: 'Recently added' },
+  { value: 'last-played', label: 'Last played' }, { value: 'name', label: 'Name' },
 ];
 
 const DISCLAIMER = 'Native versions listed by the store. Mac availability does not confirm Apple Silicon support; Linux does not include Proton. Platform details and artwork load gradually. Epic store platform support is currently unknown. Apple Silicon filters use curated results checked within 180 days; open details for the tested configuration.';

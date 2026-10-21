@@ -6,7 +6,7 @@ import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 export type StoreKey = InstalledGame['store'];
 export type StatusFilter = 'all' | 'installed' | 'not-installed' | 'has-fixes';
 export type PlatformFilter = 'all' | 'mac' | 'windows' | 'linux' | 'unknown' | 'as-verified' | 'as-reported';
-export type SortKey = 'last-played' | 'name' | 'recently-added';
+export type SortKey = 'last-played' | 'name';
 
 export interface GamesFilter {
   status: StatusFilter;
@@ -46,7 +46,7 @@ function matchesStatus(entry: GameLibraryEntry, status: StatusFilter, statuses: 
 function lastPlayedMs(entry: GameLibraryEntry, recents: Record<string, string>): number | null {
   const iso = recents[libraryGameKey(entry)]
     ?? entry.installed?.lastPlayedAt
-    ?? (entry.owned as { lastPlayedAt?: string } | undefined)?.lastPlayedAt;
+    ?? entry.owned?.lastPlayedAt;
   const ms = iso ? Date.parse(iso) : NaN;
   return Number.isNaN(ms) ? null : ms;
 }
@@ -62,7 +62,6 @@ export function applyGamesFilter(
     && (f.store === 'all' || libraryIdentity(e).store === f.store)
     && matchesPlatform(e, f.platform));
   if (f.sort === 'name') return kept.sort(byName);
-  if (f.sort === 'recently-added') return kept.reverse();
   return kept.sort((a, b) => {
     const am = lastPlayedMs(a, recents); const bm = lastPlayedMs(b, recents);
     if (am === null && bm === null) return byName(a, b);

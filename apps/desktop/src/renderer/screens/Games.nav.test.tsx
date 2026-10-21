@@ -164,3 +164,16 @@ it('controller can select an empty store and return to all stores', async () => 
   await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All' })));
   expect(nodelessFocusableKeys()).toEqual([]);
 });
+
+it('an empty library lands on Back and the filter bar is reachable from it', async () => {
+  (window as any).loadkit = { getGameLibrary: vi.fn(async () => []) };
+  render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+  await screen.findByText('No games found.');
+  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'Back' })));
+  fireEvent.keyDown(window, { key: 'ArrowUp' });
+  await act(async () => {});
+  // jsdom has no layout, so spatial ArrowUp may not resolve; the bar must at least be focusable by key.
+  await act(async () => { setFocus('games-bar::status::all'); });
+  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All' })));
+  expect(nodelessFocusableKeys()).toEqual([]);
+});

@@ -589,7 +589,8 @@ export type GogOwnership = import('./gog').OwnedGogGame & {
   status?: NonNullable<import('./gog').GogLibraryState['connection']>['status'];
 };
 export type EpicOwnership = Omit<GogOwnership, 'store'> & { store: 'epic' };
-export type StoreOwnership = SteamOwnership | GogOwnership | EpicOwnership;
+/** `lastPlayedAt` is real for Steam (OwnedSteamGame); GOG/Epic don't report it, so it is simply absent. */
+export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string };
 export interface StoreGameMetadata {
   loading?: boolean;
   platforms?: OSPlatform[];
