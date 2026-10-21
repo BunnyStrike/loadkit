@@ -5,6 +5,8 @@ import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { suppressAutoApply } from '../lib/prelaunch';
+import { StatusChip } from '@novalite/rig-ui';
+import { applyStatusTone } from '../components/GameStateChip';
 import { Screen } from '../components/Screen';
 
 // Manual-step tick state used to live in a plain `useState` here, so navigating away (Back, or
@@ -290,22 +292,17 @@ function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   if (!status) {
     return <p className="mt-3 text-[0.8em] text-muted-2" data-testid="recipe-apply-status">Checking whether this is already applied…</p>;
   }
-  if (status.applied && status.updatedUpstream) {
-    return (
-      <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">
-        This fix was updated — re-apply
-      </p>
-    );
-  }
-  if (status.applied) {
-    return <p className="mt-3 text-[0.8em] font-semibold text-accent" data-testid="recipe-apply-status">Installed</p>;
-  }
-  if (status.removedSinceApplied) return <p className={`mt-3 text-[0.8em] font-semibold text-danger`} data-testid="recipe-apply-status">Removed since applied</p>;
-  if (status.installState === 'partial') return <p className={`mt-3 text-[0.8em] font-semibold text-danger`} data-testid="recipe-apply-status">Partly installed</p>;
-  if (status.installState === 'finishing') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Finishing a fix you applied — the game created its settings.</p>;
-  if (status.installState === 'waiting-first-launch') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Launch the game once so it creates its settings, then this will finish.</p>;
-  if (status.installState === 'unknown') return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Install state unknown</p>;
-  return <p className="mt-3 text-[0.8em] text-muted" data-testid="recipe-apply-status">Not installed</p>;
+  const line = (tone: ReturnType<typeof applyStatusTone>, text: string) => (
+    <p className="mt-3" data-testid="recipe-apply-status"><StatusChip tone={tone}>{text}</StatusChip></p>
+  );
+  if (status.applied && status.updatedUpstream) return line('warn', 'This fix was updated — re-apply');
+  if (status.applied) return line(applyStatusTone('installed'), 'Installed');
+  if (status.removedSinceApplied) return line(applyStatusTone('removed-since-applied'), 'Removed since applied');
+  if (status.installState === 'partial') return line(applyStatusTone('partly-installed'), 'Partly installed');
+  if (status.installState === 'finishing') return line(applyStatusTone('finishing'), 'Finishing a fix you applied — the game created its settings.');
+  if (status.installState === 'waiting-first-launch') return line(applyStatusTone('waiting-first-launch'), 'Launch the game once so it creates its settings, then this will finish.');
+  if (status.installState === 'unknown') return line(applyStatusTone('unknown'), 'Install state unknown');
+  return line(applyStatusTone('not-installed'), 'Not installed');
 }
 
 function ApplyButton({ label, onPress }: { label: string; onPress: () => void }) {

@@ -22,6 +22,12 @@ describe("StatusChip", () => {
     expect(renderToStaticMarkup(<StatusChip tone="neutral">x</StatusChip>)).toContain("--rig-chip");
   });
 
+  it("sizes in em so it scales with density", () => {
+    const html = renderToStaticMarkup(<StatusChip tone="info">x</StatusChip>);
+    expect(html).not.toMatch(/h-6|text-\[11\.5px\]/);
+    expect(html).toContain("h-[1.75em]");
+  });
+
   it("hides the dot from assistive tech and shows the label", () => {
     const html = renderToStaticMarkup(<StatusChip tone="success">Running</StatusChip>);
     expect(html).toContain('aria-hidden="true"');

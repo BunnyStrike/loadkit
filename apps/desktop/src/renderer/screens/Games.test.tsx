@@ -466,6 +466,8 @@ describe('combined library controls', () => {
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Epic' })).toHaveClass('is-selected');
+    expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('data-selected', 'true');
+    expect(screen.getByRole('button', { name: 'Epic' }).className).toContain('data-[selected=true]:!border-accent');
   });
 
   it('offers retry after an initial failure and prevents repeat refresh while busy', async () => {

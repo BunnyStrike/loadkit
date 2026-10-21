@@ -22,7 +22,8 @@ import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { FocusButton } from '../components/FocusButton';
-import { GameStateChip } from '../components/GameStateChip';
+import { StatusChip } from '@novalite/rig-ui';
+import { GameStateChip, applyStatusTone } from '../components/GameStateChip';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
@@ -44,11 +45,9 @@ function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
   return 'unknown';
 }
 
-function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' | 'ok' }) {
+function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' }) {
   const cls =
-    tone === 'warn' ? `text-danger border-danger`
-      : tone === 'ok' ? 'text-info border-info'
-        : 'text-muted border-line';
+    tone === 'warn' ? 'text-warn border-warn' : 'text-muted border-line';
   return (
     <span className={`rounded-sm2 border px-1.5 py-0.5 text-[0.7em] uppercase tracking-wide ${cls}`}>
       {children}
@@ -110,7 +109,7 @@ function RecipeRow({
           {applied?.installState === 'finishing' ? <GameStateChip state="finishing-fix">Finishing a fix you applied</GameStateChip> : null}
           {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <GameStateChip state="partly-installed">Partly installed</GameStateChip> : null}
           {applied?.installState === 'waiting-first-launch' ? <GameStateChip state="waiting-first-launch">Waiting for first launch</GameStateChip> : null}
-          {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <Badge>Not installed</Badge> : null}
+          {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <StatusChip tone={applyStatusTone('not-installed')}>Not installed</StatusChip> : null}
         </div>
         {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
         {recipe.problem ? (
