@@ -2115,6 +2115,14 @@ else {
       }
     };
 
+    // The snapshot as text, for Settings -> "Copy diagnostics". Refreshes first so the copy is
+    // current, then reads the file back; rejects (renderer shows the error) if it cannot.
+    ipcMain.handle('loadkit:readDiagnostics', () => {
+      const written = writeSnapshot(lastRendererPayload);
+      if (!written) throw new Error('Could not write the diagnostics snapshot');
+      return JSON.stringify(JSON.parse(readFileSync(written.path, 'utf-8')), null, 2);
+    });
+
     // Re-write whenever the UPDATER's state changes. That state lives in main and changes long
     // after the renderer's last write — a check that resolves (or fails) 30s in must not leave
     // the file claiming "checking".

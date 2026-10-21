@@ -16,6 +16,11 @@ import { manualModeAtom, displayModeAtom, modalityAtom, platformAtom } from '../
 import { motionEnabledAtom } from '../theme';
 import { presentationAtom } from '../lib/presentation';
 import { useInstallNow } from '../components/UpdateStatusLine';
+import { StatusChip } from '@novalite/rig-ui';
+import { SettingsSectionNav, SETTINGS_PANE_KEY } from '../components/SettingsSectionNav';
+import type { SettingsSectionId } from '../components/SettingsSectionNav';
+import { DiagnosticsSheet } from '../components/DiagnosticsSheet';
+import { deviceSentences, layoutReason } from '../lib/deviceSentences';
 import type { Presentation } from '@shared/types';
 import { Screen } from '../components/Screen';
 
@@ -25,19 +30,36 @@ const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
 ];
 
 const PRESENTATION_OPTIONS: Array<{ label: string; value: Presentation }> = [
-  { label: 'Auto', value: 'auto' }, { label: 'Desktop window', value: 'desktop' },
-  { label: 'Big Picture', value: 'big-picture' },
+  { label: 'Auto', value: 'auto' }, { label: 'Window', value: 'desktop' },
+  { label: 'Full screen', value: 'big-picture' },
 ];
 
-function ModeButton({ label, active, onPress }: { label: string; active: boolean; onPress: () => void }) {
-  const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
+const MOTION_OPTIONS: Array<{ label: string; value: boolean }> = [
+  { label: 'On', value: true }, { label: 'Off', value: false },
+];
+
+const SELECTED = 'data-[selected=true]:!border-accent data-[selected=true]:text-accent';
+
+/** One setting: the name and a plain-language line on the left, its segmented choice on the right. */
+function Segmented<T extends string | boolean>({ label, description, options, value, onChange, keyPrefix, children }: {
+  label: string; description: ReactNode; options: Array<{ label: string; value: T }>; value: T;
+  onChange: (v: T) => void; keyPrefix: string; children?: ReactNode;
+}) {
   return (
-    <button ref={ref} onClick={onPress}
-      className={`focus-ring rounded-sm2 px-4 py-2 font-display text-[0.8em] font-medium uppercase tracking-wide transition-colors
-        ${active ? 'bg-accent text-accent-ink' : 'border border-line bg-surface text-muted hover:text-fg'} ${focused ? 'is-focused' : ''}`}>
-      {label}
-    </button>
+    <div role="group" aria-label={label} className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line px-5 py-4 last:border-b-0">
+      <div className="min-w-0 flex-1 basis-[14em]">
+        <div className="font-display text-[0.95em] font-semibold text-fg">{label}</div>
+        <p className="mt-0.5 text-[0.82em] text-muted">{description}</p>
+        {children}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {options.map((o) => (
+          <FocusButton key={String(o.value)} focusKey={`${keyPrefix}-${String(o.value)}`} scrollOnFocus
+            selected={value === o.value} pressed={value === o.value} className={SELECTED}
+            onPress={() => onChange(o.value)}>{o.label}</FocusButton>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -92,17 +114,15 @@ function Row({ label, value }: { label: string; value: ReactNode }) {
  *  The TopBar stays silent about failures on purpose — `UpdateStatus` has no error variant because
  *  an offline device must look completely normal. Settings is the opposite case: someone came here
  *  to ask, so it answers honestly. */
-function About({ onInstallStart }: { onInstallStart?: (version: string) => void }) {
+type Install = ReturnType<typeof useInstallNow>;
+
+/** App version + update health, loaded once by Settings so About and "This device" agree. */
+function useAppInfo() {
   const [info, setInfo] = useState<AppInfo | null>(null);
   // An older main process has no such IPC. Say so rather than spinning forever. Decided in the
   // initialiser, not in the effect below: whether the IPC exists is a fact about the preload
-  // bridge that is already settled at first render, so setting it from an effect only bought a
-  // throwaway "loading" frame and a cascading re-render (react-hooks/set-state-in-effect).
+  // bridge that is already settled at first render (react-hooks/set-state-in-effect).
   const [unavailable, setUnavailable] = useState(() => !window.loadkit?.getAppInfo);
-  // "Restart to update", reachable here as well as in the header — the header line is easy to
-  // miss on a TV and this is where someone comes to ask about updates.
-  const install = useInstallNow();
-
   useEffect(() => {
     let live = true;
     const api = window.loadkit?.getAppInfo;
@@ -112,7 +132,12 @@ function About({ onInstallStart }: { onInstallStart?: (version: string) => void 
       .catch(() => { if (live) setUnavailable(true); });
     return () => { live = false; };
   }, []);
+  return { info, unavailable };
+}
 
+function About({ info, unavailable, install, onInstallStart }: {
+  info: AppInfo | null; unavailable: boolean; install: Install; onInstallStart?: (version: string) => void;
+}) {
   const updateLine = (): string => {
     if (!info) return '—';
     switch (info.updateStatus.kind) {
@@ -134,7 +159,7 @@ function About({ onInstallStart }: { onInstallStart?: (version: string) => void 
   };
 
   return (
-    <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
+    <section aria-label="Updates" className="rounded-tile border border-line bg-surface/80 p-5">
       <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">About</h2>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[0.9em]">
         <Row label="Version" value={unavailable ? 'unavailable' : (info?.version ?? '—')} />
@@ -233,116 +258,164 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
     window.loadkit.setPresentation(v).catch(() => {});
   };
 
+  const { info, unavailable } = useAppInfo();
+  const install = useInstallNow();
+  const [section, setSection] = useState<SettingsSectionId>('display');
+
+  // Copy diagnostics: read the snapshot from main, put it on the clipboard, and when that is not
+  // possible (no clipboard API, or it rejects) show the text in a sheet instead - Game Mode has
+  // no keyboard to select it with.
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'failed'>('idle');
+  const [sheetText, setSheetText] = useState<string | null>(null);
+  const onCopyDiagnostics = async () => {
+    setCopyState('copying');
+    let text: string;
+    try {
+      text = await window.loadkit.readDiagnostics();
+    } catch {
+      setCopyState('failed');
+      return;
+    }
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(text);
+      setCopyState('copied');
+    } catch {
+      setCopyState('idle');
+      setSheetText(text);
+    }
+  };
+  const closeSheet = () => { setSheetText(null); setFocus(COPY_FOCUS_KEY); };
+
+  const sentences = deviceSentences(platform, { modality, mode, app: info ?? { version: '', updateStatus: { kind: 'idle' }, lastCheck: { state: 'never' } } });
+  // Without app info there is no honest update sentence; drop it rather than guess.
+  const deviceLines = info ? sentences : sentences.slice(0, -1);
+  const layoutLine = manual === 'auto'
+    ? layoutReason(platform, platform.screen)
+    : `You chose ${OPTIONS.find((o) => o.value === manual)?.label ?? manual}.`;
+
+  const startInstall = () => {
+    if (info?.updateStatus.kind === 'ready') onInstallStart?.(info.updateStatus.version);
+    install.press();
+  };
+
+  const panel = 'rounded-tile border border-line bg-surface/80';
+  const sectionTitle = (id: SettingsSectionId) => ({
+    display: 'Display & controls', storage: 'Storage', updates: 'Updates', privacy: 'Privacy', beta: 'Beta features', device: 'This device',
+  })[id];
+
   return (
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="bleed" className="mx-auto w-full max-w-[90em] px-shell pb-8">
-        <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
-        <p className="mb-8 mt-2 text-[0.85em] text-muted">Tune how Loadkit looks and behaves on this device.</p>
-
-        <div className="grid items-start gap-6" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 28em), 1fr))' }}>
-        <div role="group" aria-label="Appearance and controls">
-        <h2 className="mb-4 font-display text-[1.2em] font-semibold">Appearance and controls</h2>
-
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Display mode</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-            Choose text and control sizes. <span className="text-fg">Auto</span> adapts to your device.
-          </p>
-          <div className="flex flex-wrap gap-2.5">
-            {OPTIONS.map((o) => (
-              <ModeButton key={o.value} label={o.label} active={manual === o.value} onPress={() => setManual(o.value)} />
-            ))}
+        <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
+          <div className="min-w-0 flex-1 basis-[14em] max-w-[20em]">
+            <h1 className="mb-4 font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
+            <SettingsSectionNav current={section} onSelect={setSection}
+              onQuit={() => { void window.loadkit?.quit?.(); }}
+              quitHint={platform.isGameMode ? <span className="text-[0.78em] text-muted">Or press the Steam button and choose Exit Game.</span> : null} />
           </div>
-          <p className="mt-4 text-[0.8em] text-muted-2">
-            Currently showing:{' '}
-            <span data-testid="detected-mode" className="font-display font-semibold text-accent">{mode}</span>
-          </p>
-        </section>
+          <PaneFocus>
+            <p className="mb-3 font-display text-[0.8em] font-semibold uppercase tracking-wider text-muted">{sectionTitle(section)}</p>
 
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Presentation</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-            Windowed on desktop, full-screen in Game Mode. Big Picture forces full-screen.
-          </p>
-          <div className="flex flex-wrap gap-2.5">
-            {PRESENTATION_OPTIONS.map((o) => (
-              <ModeButton key={o.value} label={o.label} active={presentation === o.value} onPress={() => onSetPresentation(o.value)} />
-            ))}
-          </div>
-        </section>
+            {section === 'display' && (
+              <div className={panel}>
+                <Segmented label="Layout" keyPrefix="settings-layout" options={OPTIONS} value={manual} onChange={setManual}
+                  description={layoutLine}>
+                  <p className="mt-1 text-[0.78em] text-muted-2">
+                    Currently showing: <span data-testid="detected-mode" className="font-display font-semibold text-accent">{mode}</span>
+                  </p>
+                </Segmented>
+                <Segmented label="Open as" keyPrefix="settings-open-as" options={PRESENTATION_OPTIONS} value={presentation}
+                  onChange={onSetPresentation}
+                  description="How Loadkit's window starts. Auto goes full screen in Game Mode." />
+                <Segmented label="Animated artwork" keyPrefix="settings-motion" options={MOTION_OPTIONS} value={motionEnabled}
+                  onChange={setMotionEnabled}
+                  description="Moving backgrounds behind games. Off saves battery. Reduced-motion and low-battery settings are always respected." />
+              </div>
+            )}
 
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Motion</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-            Play animated game artwork. Turn it off to save battery. Reduced-motion and low-battery settings are always respected.
-          </p>
-          <ToggleRow label="Animated artwork" on={motionEnabled} onPress={() => setMotionEnabled((v) => !v)} />
-        </section>
+            {section === 'storage' && <GameStorage />}
 
+            {section === 'updates' && <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart} />}
+
+            {section === 'privacy' && (
+              <section aria-label="Usage report" className={`${panel} p-5`}>
+                <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Usage report</h2>
+                <p className="mb-4 mt-1.5 text-[0.82em] text-muted">One small anonymous report a day so installs can be counted. It sends {HEARTBEAT_FIELDS.join(', ')}. When you apply or undo a fix it also sends the result: {OUTCOME_FIELDS.join(', ')}. It never sends {NEVER_SENT.join(', ')}.</p>
+                <ToggleRow label="Send usage report" on={telemetry.enabled} onPress={() => void onToggleTelemetry()} />
+                {telemetryError && <p className="mt-2 text-[0.8em] text-danger">{telemetryError}</p>}
+                <div className="mt-4 flex flex-wrap items-center gap-4">
+                  <FocusButton scrollOnFocus variant="danger" onPress={() => void onResetInstallId()}>Reset install id</FocusButton>
+                  {resetNote && <span className="text-[0.8em] text-muted">{resetNote}</span>}
+                </div>
+              </section>
+            )}
+
+            {section === 'beta' && (
+              <section aria-label="Beta features" className={`${panel} p-5`}>
+                <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Beta features</h2>
+                <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
+                  Try features before they&rsquo;re finished. They may be rough, and they can change or disappear.
+                </p>
+                <ToggleRow label="Beta features" description="Opt in to unfinished features on this device."
+                  on={beta} onPress={() => { void onToggleBeta(); }} />
+                {restartNeeded && (
+                  <p className="mt-3 text-[0.8em] text-accent">Restart Loadkit to apply.</p>
+                )}
+                {betaError && (
+                  <p className="mt-3 text-[0.8em] text-fg">Could not save: {betaError}</p>
+                )}
+                {betaFeatures.length > 0 ? (
+                  <ul className="mt-4 space-y-2">
+                    {betaFeatures.map((f) => (
+                      <li key={f.name} className="text-[0.8em] text-muted">{f.summary}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-4 text-[0.8em] text-muted-2">Nothing is in beta right now.</p>
+                )}
+              </section>
+            )}
+
+            {section === 'device' && (
+              <div className={panel}>
+                {deviceLines.map((l) => (
+                  <div key={l.text} className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3.5">
+                    <StatusChip tone={l.tone}>{l.text}</StatusChip>
+                    {info?.updateStatus.kind === 'ready' && l.text.includes(info.updateStatus.version) && install.state !== 'installing' ? (
+                      <FocusButton scrollOnFocus variant="primary" onPress={startInstall}>Restart</FocusButton>
+                    ) : null}
+                  </div>
+                ))}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+                  <span className="text-[0.85em] text-muted">Something wrong? Copy a diagnostics report for support.</span>
+                  <div className="flex items-center gap-3">
+                    <span role="status" className="text-[0.8em] text-muted">
+                      {copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Could not read the report' : ''}
+                    </span>
+                    <FocusButton focusKey={COPY_FOCUS_KEY} testId="copy-diagnostics" scrollOnFocus
+                      onPress={() => { void onCopyDiagnostics(); }}>Copy diagnostics</FocusButton>
+                  </div>
+                </div>
+              </div>
+            )}
+          </PaneFocus>
         </div>
-        <div role="group" aria-label="Storage and app">
-        <h2 className="mb-4 font-display text-[1.2em] font-semibold">Storage and app</h2>
-        <GameStorage />
-        <About onInstallStart={onInstallStart} />
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Beta features</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-            Try features before they&rsquo;re finished. They may be rough, and they can change or disappear.
-          </p>
-          <ToggleRow label="Beta features" description="Opt in to unfinished features on this device."
-            on={beta} onPress={() => { void onToggleBeta(); }} />
-          {restartNeeded && (
-            <p className="mt-3 text-[0.8em] text-accent">Restart Loadkit to apply.</p>
-          )}
-          {betaError && (
-            <p className="mt-3 text-[0.8em] text-fg">Could not save: {betaError}</p>
-          )}
-          {betaFeatures.length > 0 ? (
-            <ul className="mt-4 space-y-2">
-              {betaFeatures.map((f) => (
-                <li key={f.name} className="text-[0.8em] text-muted">{f.summary}</li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-4 text-[0.8em] text-muted-2">Nothing is in beta right now.</p>
-          )}
-        </section>
-
-        <section className="mb-5 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Usage report</h2>
-          <p className="mb-4 mt-1.5 text-[0.82em] text-muted">One small anonymous report a day so installs can be counted. It sends {HEARTBEAT_FIELDS.join(', ')}. When you apply or undo a fix it also sends the result: {OUTCOME_FIELDS.join(', ')}. It never sends {NEVER_SENT.join(', ')}.</p>
-          <ToggleRow label="Send usage report" on={telemetry.enabled} onPress={() => void onToggleTelemetry()} />
-          {telemetryError && <p className="mt-2 text-[0.8em] text-danger">{telemetryError}</p>}
-          <div className="mt-4 flex flex-wrap items-center gap-4">
-            <FocusButton scrollOnFocus variant="danger" onPress={() => void onResetInstallId()}>Reset install id</FocusButton>
-            {resetNote && <span className="text-[0.8em] text-muted">{resetNote}</span>}
-          </div>
-        </section>
-
-        <section className="mb-6 rounded-tile border border-line bg-surface/80 p-5">
-          <h2 className="mb-4 font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">System</h2>
-          <dl className="grid grid-cols-[9rem_auto] gap-y-3 text-[0.88em]">
-            <Row label="OS" value={platform.os} />
-            <Row label="Steam Deck" value={String(platform.isSteamDeck)} />
-            <Row label="Game Mode" value={String(platform.isGameMode)} />
-            <Row label="Input" value={modality} />
-            <Row label="Resolved mode" value={mode} />
-          </dl>
-          {/* The one way out in Game Mode that is not Steam's overlay: no chrome, no native menu,
-              no keyboard there, and the operator could not find a way to quit (2026-09-07). Goes
-              through main's app.quit() so a pending update still applies on the way out. */}
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <FocusButton scrollOnFocus onPress={() => { void window.loadkit?.quit?.(); }}>Quit Loadkit</FocusButton>
-            {platform.isGameMode ? (
-              <span className="text-[0.78em] text-muted">Or press the Steam button and choose Exit Game.</span>
-            ) : null}
-          </div>
-        </section>
-
-        </div>
-        </div>
-        {onBack && <div className="mt-2"><BackButton onPress={onBack} /></div>}
+        {onBack && <div className="mt-6"><BackButton onPress={onBack} /></div>}
+        {sheetText !== null && <DiagnosticsSheet text={sheetText} onClose={closeSheet} />}
       </Screen>
+    </FocusProvider>
+  );
+}
+
+const COPY_FOCUS_KEY = 'settings-copy-diagnostics';
+
+/** The content pane as one Norigin group, so the nav can hand focus to "whatever is first". */
+function PaneFocus({ children }: { children: ReactNode }) {
+  const { ref, focusKey } = useFocusable({ focusKey: SETTINGS_PANE_KEY, trackChildren: true, saveLastFocusedChild: true });
+  return (
+    <FocusProvider value={focusKey}>
+      <main ref={ref} className="min-w-0 flex-[999_1_32em]">{children}</main>
     </FocusProvider>
   );
 }

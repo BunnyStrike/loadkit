@@ -8,7 +8,7 @@ import { useHoverFocus } from '../lib/useHoverFocus';
 /** The shared rig-ui Button with Norigin spatial-nav focus: D-pad reachable, Enter/A presses,
  *  and the `focus-ring` + `is-focused` glow. */
 export function FocusButton({
-  onPress, children, variant, size, testId, focusKey, disabled, type = 'button', scrollOnFocus, className, ariaLabel, pressed, selected, expanded, ariaDisabled, hoverFocus,
+  onPress, children, variant, size, testId, focusKey, disabled, type = 'button', scrollOnFocus, className, ariaLabel, pressed, selected, expanded, ariaDisabled, hoverFocus, onArrowPress,
 }: {
   onPress: () => void; children: ReactNode; variant?: ButtonVariant; size?: ButtonSize;
   testId?: string; focusKey?: string; disabled?: boolean; type?: 'button' | 'submit';
@@ -19,10 +19,12 @@ export function FocusButton({
   ariaDisabled?: boolean;
   /** Mouse hover moves the controller's return target under the pointer (see useHoverFocus). */
   hoverFocus?: boolean;
+  /** Per-direction override of spatial navigation: return false to keep the default move from happening. */
+  onArrowPress?: (direction: string) => boolean;
 }) {
   const centerOnFocus = useFocusScroll();
   const { ref, focused, focusKey: resolvedKey } = useFocusable({
-    focusKey, onEnterPress: onPress, focusable: !disabled,
+    focusKey, onEnterPress: onPress, focusable: !disabled, onArrowPress,
     onFocus: scrollOnFocus ? centerOnFocus : undefined,
   });
   const onHover = useHoverFocus(resolvedKey);

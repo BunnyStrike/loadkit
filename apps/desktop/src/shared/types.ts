@@ -143,6 +143,8 @@ export interface LoadkitApi {
     input: DiagnosticsSnapshot['input'];
     nav?: DiagnosticsSnapshot['nav'];
   }): Promise<{ path: string } | null>;
+  /** The diagnostics snapshot (refreshed first), pretty-printed, for "Copy diagnostics". */
+  readDiagnostics(): Promise<string>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;

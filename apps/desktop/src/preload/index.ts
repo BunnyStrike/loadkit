@@ -116,6 +116,7 @@ const baseApi: LoadkitApi = {
   },
   getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
+  readDiagnostics: () => ipcRenderer.invoke('loadkit:readDiagnostics'),
   writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),
   pickGameExecutable: () => ipcRenderer.invoke('loadkit:pickGameExecutable'),
