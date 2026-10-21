@@ -76,6 +76,17 @@ describe('createAuthService.getSession', () => {
     }));
   });
 
+  it('carries emailVerified only when the server sends a boolean, and points accountUrl at the API origin', async () => {
+    const store = tokenStore(); store.writeToken('tok123');
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com', emailVerified: false } }))
+      .mockResolvedValueOnce(jsonRes({ user: { id: 'u1', email: 'a@b.com', emailVerified: 'yes' } }));
+    const svc = createAuthService({ ...store, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    expect(await svc.getSession()).toEqual({ userId: 'u1', email: 'a@b.com', emailVerified: false });
+    expect(await svc.getSession()).toEqual({ userId: 'u1', email: 'a@b.com' });
+    expect(svc.accountUrl()).toBe('https://x/account');
+  });
+
   it('clears the token and returns null when the session is rejected', async () => {
     const store = tokenStore(); store.writeToken('stale');
     const fetchImpl = vi.fn().mockResolvedValue(jsonRes(null, { status: 401 }));

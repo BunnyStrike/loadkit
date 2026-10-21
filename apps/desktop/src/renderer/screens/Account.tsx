@@ -34,6 +34,26 @@ export function Account({ session, onBack, onSignedOut, mode = 'desktop' }: {
   });
   useEffect(() => { setFocus(BACK_FOCUS_KEY); }, []);
 
+  // Verification finishes in the browser; re-read the session when the member comes back.
+  const [emailVerified, setEmailVerified] = useState(session.emailVerified);
+  const [verifyOpened, setVerifyOpened] = useState(false);
+  useEffect(() => { setEmailVerified(session.emailVerified); }, [session.emailVerified]);
+  useEffect(() => {
+    if (emailVerified !== false || !window.loadkit?.getSession) return;
+    const refresh = () => {
+      window.loadkit.getSession().then((s) => {
+        if (s?.userId === session.userId && typeof s.emailVerified === 'boolean') setEmailVerified(s.emailVerified);
+      }).catch(() => {});
+    };
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [emailVerified, session.userId]);
+  async function openVerify() {
+    if (!window.loadkit?.openAccountPage) return;
+    await window.loadkit.openAccountPage().catch(() => {});
+    setVerifyOpened(true);
+  }
+
   async function signOut() {
     if (!window.loadkit || busy) return;
     setBusy(true);
@@ -59,7 +79,14 @@ export function Account({ session, onBack, onSignedOut, mode = 'desktop' }: {
           <div className="flex min-w-0 flex-1 flex-col break-words">
             {session.name && <span className="font-display text-[1.05em] font-semibold text-fg">{session.name}</span>}
             <span className="text-[0.9em] text-muted">{session.email}</span>
+            {emailVerified === true && <span data-testid="account-email-verified" className="text-[0.8em] text-muted">Verified</span>}
+            {emailVerified === false && (
+              <span data-testid="account-email-unverified" className="text-[0.8em] text-muted">
+                Not verified. Price alerts can't email you yet.{verifyOpened ? ' Finish in your browser.' : ''}
+              </span>
+            )}
           </div>
+          {emailVerified === false && <FocusButton testId="account-verify-email" focusKey="account-verify-email" onPress={openVerify}>Verify email</FocusButton>}
           <FocusButton testId="account-signout" focusKey={SIGNOUT_FOCUS_KEY} variant="danger" onPress={signOut}>Sign out</FocusButton>
         </div>
         <div>

@@ -1779,6 +1779,7 @@ else {
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
     ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); pinnedGames.sessionChanged().catch(() => {}); } } });
+    ipcMain.handle('loadkit:openAccountPage', () => shell.openExternal(auth.accountUrl()));
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();

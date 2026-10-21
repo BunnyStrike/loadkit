@@ -68,6 +68,8 @@ export interface Session {
   userId: string;
   email: string;
   name?: string;
+  /** Present when the server reports it: false means price-alert email can't reach this address yet. */
+  emailVerified?: boolean;
 }
 
 export interface AuthResult {
@@ -180,6 +182,8 @@ export interface LoadkitApi {
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
+  /** Open the hosted account page (email verification) in the system browser. */
+  openAccountPage(): Promise<void>;
   /** "Sign in with your phone": begin an RFC 8628 device-code sign-in. null = unavailable. */
   startDeviceLogin(): Promise<DeviceLoginStart | null>;
   /** One poll of the pending phone sign-in. On `approved` the session is already stored. */

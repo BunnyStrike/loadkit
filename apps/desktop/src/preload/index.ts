@@ -165,6 +165,7 @@ const baseApi: LoadkitApi = {
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
   signOut: () => ipcRenderer.invoke('loadkit:signOut'),
   getSession: () => ipcRenderer.invoke('loadkit:getSession'),
+  openAccountPage: () => ipcRenderer.invoke('loadkit:openAccountPage'),
   startDeviceLogin: () => ipcRenderer.invoke('loadkit:startDeviceLogin'),
   pollDeviceLogin: () => ipcRenderer.invoke('loadkit:pollDeviceLogin'),
   cancelDeviceLogin: () => ipcRenderer.invoke('loadkit:cancelDeviceLogin'),
