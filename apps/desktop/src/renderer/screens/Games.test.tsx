@@ -61,14 +61,25 @@ describe('Games', () => {
     expect(screen.getByText('Unknown')).toBeTruthy();
   });
 
-  it('shows a fix count for a game with applicable recipes', async () => {
+  it('shows a fix-count chip from the status map and updates it live', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => {
+      push = cb;
+      cb({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: 1 } });
+      return () => undefined;
+    };
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/1 fix/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeTruthy());
+    act(() => push({ 'steam:Dead Space': { needsRepair: true, updateReady: false, unappliedFixes: 1 } }));
+    expect(screen.getByText('Needs repair')).toBeTruthy();
+    expect(screen.queryByText('1 fix')).toBeNull();
   });
 
-  it('shows an honest empty state for a game with nothing known', async () => {
+  it('shows an Installed chip for an installed game with no status', async () => {
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/nothing known/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeTruthy());
+    // The filter bar also has an "Installed" button; the two tile chips are the non-buttons.
+    expect(screen.getAllByText('Installed').filter((el) => el.closest('button[aria-pressed]') === null).length).toBe(2);
   });
 
   it('shows an empty state when no games are installed, mentioning both Steam and Epic', async () => {

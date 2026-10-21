@@ -21,6 +21,8 @@ import { Screen } from '../components/Screen';
 import { FocusButton } from '../components/FocusButton';
 import { useLaunchHint } from '../lib/useLaunchHint';
 import { fixCount } from '../lib/gameHelp';
+import { StatusChip } from '@novalite/rig-ui';
+import { tileStatus } from '../lib/tileStatus';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -51,12 +53,13 @@ const compositeId = libraryGameKey;
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
+  entry: GameLibraryEntry; status: GameStatus | undefined; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
+  const chip = tileStatus(entry, status);
   const recipes = entry.applicableRecipes;
   const count = fixCount(entry);
   const id = compositeId(entry);
@@ -150,12 +153,8 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
               ? <div className="mt-1 text-[0.65em] font-semibold text-accent">Apple Silicon · Loadkit verified</div>
               : worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'reported')
                 ? <div className="mt-1 text-[0.65em] text-muted">Apple Silicon · Reported working</div> : null}
-            {/* A game with zero applicable recipes stays in the list — never hide a game the
-                user can see in their own library — but says honestly that Loadkit has
-                nothing for it yet, at the same visual weight as a fix count. */}
-            <div className="truncate text-[0.72em] text-muted">
-              {entry.installed ? 'Installed' : hasSavedOwnership(entry.owned) ? 'Saved ownership · Not installed' : 'Owned · Not installed'} · {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
-            </div>
+            <div className="mt-1"><StatusChip tone={chip.tone}>{chip.label}</StatusChip></div>
+            <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}</div>
             {hasSavedOwnership(entry.owned) && entry.owned && <div className="mt-1 text-[0.65em] text-muted">
               Saved ownership · Last checked: {ownershipCheckedAt(entry.owned)}
               {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') && ` · ${STORE_LABEL[identity.store]} library unavailable`}
@@ -170,8 +169,8 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   );
 }
 
-function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  games: GameLibraryEntry[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
+  games: GameLibraryEntry[]; statuses: Record<string, GameStatus>; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
@@ -188,7 +187,7 @@ function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibrary
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} onOpenRecipe={onOpenRecipe}
+            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
               onLibraryChange={onLibraryChange} />
           </div>
@@ -484,7 +483,7 @@ export function Games({
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={visibleGames} onOpenRecipe={onOpenRecipe}
+            <GamesGrid games={visibleGames} statuses={statuses} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
               onLibraryChange={loadLibrary} />
           </div>
