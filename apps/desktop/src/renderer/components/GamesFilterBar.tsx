@@ -11,7 +11,7 @@ const key = (name: string) => `games-bar::${name}`;
 
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'installed', label: 'Installed' },
-  { value: 'not-installed', label: 'Not installed' }, { value: 'has-fixes', label: 'Has fixes' },
+  { value: 'not-installed', label: 'Not installed' }, { value: 'has-fixes', label: 'Has fixes' }, { value: 'pinned', label: 'Pinned' },
 ];
 const STORE_OPTIONS = [{ value: 'all' as const, label: 'All' },
   ...(Object.entries(STORE_LABEL) as [keyof typeof STORE_LABEL, string][]).map(([value, label]) => ({ value, label }))];

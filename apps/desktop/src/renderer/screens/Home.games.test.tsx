@@ -320,3 +320,71 @@ describe('Home, games first', () => {
     });
   });
 });
+
+function pinBridge(initial: string[], opts: { reject?: boolean } = {}) {
+  let keys = initial;
+  const subs = new Set<(k: string[]) => void>();
+  const setGamePinned = vi.fn(async (key: string, on: boolean) => {
+    if (opts.reject) throw new Error('pin-unavailable');
+    keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
+    subs.forEach((cb) => cb(keys));
+  });
+  Object.assign(win.loadkit as object, {
+    getPinnedGames: vi.fn(async () => keys),
+    setGamePinned,
+    onPinnedGamesChanged: vi.fn((cb: (k: string[]) => void) => { subs.add(cb); cb(keys); return () => subs.delete(cb); }),
+  });
+  return { setGamePinned };
+}
+
+describe('Home, Pinned shelf', () => {
+  it('has no Pinned shelf when nothing is pinned', async () => {
+    mockBridge();
+    pinBridge([]);
+    renderHome();
+    await screen.findByRole('heading', { name: 'Recently played' });
+    expect(screen.queryByRole('heading', { name: 'Pinned' })).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('lists pinned games newest first, after Recently played; a tile opens the game', async () => {
+    mockBridge();
+    pinBridge(['steam:3', 'steam:2', 'steam:99']); // 99 is not in the library: no tile
+    const { onOpenGame } = renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    const tiles = within(heading.closest('section')!).getAllByRole('button');
+    expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Celeste'), expect.stringContaining('Balatro')]);
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf('Pinned')).toBe(headings.indexOf('Recently played') + 1);
+    fireEvent.click(tiles[0]);
+    expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[2]);
+  });
+
+  it('unpinning the last pinned game from its focused tile hides the shelf and lands focus on a real control', async () => {
+    mockBridge();
+    const { setGamePinned } = pinBridge(['steam:3']);
+    renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    const tile = within(heading.closest('section')!).getByRole('button');
+    act(() => { tile.focus(); });
+    fireEvent.contextMenu(tile, { clientX: 5, clientY: 5 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(setGamePinned).toHaveBeenCalledWith('steam:3', false);
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Pinned' })).toBeNull());
+    await waitFor(() => expect(focused()).not.toBeNull());
+    expect(document.contains(focused())).toBe(true);
+    expect(focused()!.tagName).toBe('BUTTON');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('shows a notice and keeps the shelf when an unpin is refused', async () => {
+    mockBridge();
+    pinBridge(['steam:3'], { reject: true });
+    renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    fireEvent.contextMenu(within(heading.closest('section')!).getByRole('button'), { clientX: 5, clientY: 5 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(await screen.findByText("Couldn't unpin right now")).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Pinned' })).toBeInTheDocument();
+  });
+});

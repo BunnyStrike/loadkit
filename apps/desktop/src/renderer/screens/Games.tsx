@@ -23,6 +23,7 @@ import { useLaunchHint } from '../lib/useLaunchHint';
 import { fixCount } from '../lib/gameHelp';
 import { StatusChip } from '@novalite/rig-ui';
 import { tileStatus } from '../lib/tileStatus';
+import { usePinnedGames } from '../lib/usePinnedGames';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -53,8 +54,8 @@ const compositeId = libraryGameKey;
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  entry: GameLibraryEntry; status: GameStatus | undefined; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, pinned, onSetPinned }: {
+  entry: GameLibraryEntry; status: GameStatus | undefined; pinned: boolean; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
@@ -126,6 +127,7 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
   ];
   // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
   if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  menuItems.push({ label: pinned ? 'Unpin' : 'Pin', onSelect: () => onSetPinned(id, !pinned) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
 
   return (
@@ -170,7 +172,8 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
     </div>
   );
 }, (a, b) => a.entry === b.entry && sameStatus(a.status, b.status) && a.onOpenRecipe === b.onOpenRecipe
-  && a.onOpenGameDetails === b.onOpenGameDetails && a.onLaunch === b.onLaunch && a.onLibraryChange === b.onLibraryChange);
+  && a.onOpenGameDetails === b.onOpenGameDetails && a.onLaunch === b.onLaunch && a.onLibraryChange === b.onLibraryChange
+  && a.pinned === b.pinned && a.onSetPinned === b.onSetPinned);
 
 /** Status pushes arrive as fresh objects every time; only a changed field should re-render a tile. */
 function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boolean {
@@ -181,8 +184,8 @@ function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boole
     && !a.installing === !b.installing;
 }
 
-function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  games: GameLibraryEntry[]; statuses: Record<string, GameStatus>; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+function GamesGrid({ games, statuses, pinned, onSetPinned, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
+  games: GameLibraryEntry[]; statuses: Record<string, GameStatus>; pinned: Set<string>; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
@@ -191,13 +194,14 @@ function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch,
     focusKey: GRID_FOCUS_KEY, trackChildren: true, saveLastFocusedChild: true,
   });
   // Tiles are memoised, so hand them callbacks whose identity never changes (they read the latest props).
-  const latest = useRef({ onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange });
-  useEffect(() => { latest.current = { onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }; });
+  const latest = useRef({ onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, onSetPinned });
+  useEffect(() => { latest.current = { onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, onSetPinned }; });
   const [stable] = useState(() => ({
     onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => latest.current.onOpenRecipe(recipe, ctx),
     onOpenGameDetails: (entry: GameLibraryEntry) => latest.current.onOpenGameDetails(entry),
     onLaunch: (entry: LibraryGame) => latest.current.onLaunch(entry),
     onLibraryChange: () => latest.current.onLibraryChange(),
+    onSetPinned: (gameKey: string, on: boolean) => latest.current.onSetPinned(gameKey, on),
   }));
   return (
     <FocusProvider value={focusKey}>
@@ -208,7 +212,7 @@ function GamesGrid({ games, statuses, onOpenRecipe, onOpenGameDetails, onLaunch,
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} onOpenRecipe={stable.onOpenRecipe}
+            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} pinned={pinned.has(compositeId(entry))} onSetPinned={stable.onSetPinned} onOpenRecipe={stable.onOpenRecipe}
               onOpenGameDetails={stable.onOpenGameDetails} onLaunch={stable.onLaunch}
               onLibraryChange={stable.onLibraryChange} />
           </div>
@@ -320,6 +324,7 @@ export function Games({
   const [filter, setFilter] = useAtom(gamesFilterAtom);
   const [statuses, setStatuses] = useState<Record<string, GameStatus>>({});
   const [recents, setRecents] = useState<Record<string, string>>({});
+  const pins = usePinnedGames();
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
@@ -463,8 +468,15 @@ export function Games({
     );
   }
 
+  // Unpinning the only pinned game under the Pinned filter empties the grid and takes the focused
+  // tile with it: hand focus to the filter's own segment, a real control, rather than to nothing.
+  const setPinned = (gameKey: string, on: boolean) => {
+    const lastOnPinnedFilter = !on && filter.status === 'pinned' && pins.keys.length === 1 && pins.keys[0] === gameKey;
+    void pins.setPinned(gameKey, on).then((ok) => { if (ok && lastOnPinnedFilter) setFocus('games-bar::status::pinned'); });
+  };
+
   const search = query.trim().toLocaleLowerCase();
-  const visibleGames = applyGamesFilter(games, filter, statuses, recents)
+  const visibleGames = applyGamesFilter(games, filter, statuses, recents, pins.keySet)
     .filter((entry) => libraryIdentity(entry).name.toLocaleLowerCase().includes(search));
   return (
     <FocusProvider value={focusKey}>
@@ -486,6 +498,7 @@ export function Games({
           </p>
         )}
 
+        {pins.notice && <p role="status" className="mt-2 text-[0.8em] text-muted">{pins.notice}</p>}
         <GamesFilterBar filter={filter} onChange={setFilter} />
         <p role="status" className="mt-3 text-[0.8em] text-muted">{visibleGames.length} of {games.length} games shown</p>
         {loadError && <p role="alert" className="mt-2 text-[0.8em] text-muted">Couldn't refresh your library. Try Refresh again. Any games already shown have been kept.</p>}
@@ -504,7 +517,7 @@ export function Games({
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={visibleGames} statuses={statuses} onOpenRecipe={onOpenRecipe}
+            <GamesGrid games={visibleGames} statuses={statuses} pinned={pins.keySet} onSetPinned={setPinned} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
               onLibraryChange={loadLibrary} />
           </div>

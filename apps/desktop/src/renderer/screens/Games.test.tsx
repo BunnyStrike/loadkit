@@ -359,7 +359,7 @@ describe('Games', () => {
       const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
       fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
       const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
-      expect(labels).toEqual(['Launch', 'Details', 'Remove']);
+      expect(labels).toEqual(['Launch', 'Details', 'Pin', 'Remove']);
     });
 
     it('a non-manual (Steam) tile\'s menu has NO Remove item', async () => {
@@ -600,5 +600,83 @@ describe('Games filter bar', () => {
     await waitFor(() => expect(screen.getByText('No games found.')).toBeInTheDocument());
     expect(setFocus).toHaveBeenLastCalledWith('games-back');
     expect(nodelessFocusableKeys()).toEqual([]);
+  });
+});
+
+// A bridge whose pinned list only ever changes through its own pushes, like main's.
+function pinBridge(initial: string[], opts: { reject?: boolean } = {}) {
+  let keys = initial;
+  const subs = new Set<(k: string[]) => void>();
+  const setGamePinned = vi.fn(async (key: string, on: boolean) => {
+    if (opts.reject) throw new Error('pin-unavailable');
+    keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
+    subs.forEach((cb) => cb(keys));
+  });
+  Object.assign((window as any).loadkit, {
+    getPinnedGames: vi.fn(async () => keys),
+    setGamePinned,
+    onPinnedGamesChanged: vi.fn((cb: (k: string[]) => void) => { subs.add(cb); cb(keys); return () => subs.delete(cb); }),
+  });
+  return { setGamePinned };
+}
+
+describe('Games pinning', () => {
+  const renderGames = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('the tile menu says Pin and calls setGamePinned, then says Unpin once main reports it pinned', async () => {
+    const { setGamePinned } = pinBridge([]);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    const tile = () => screen.getByText('Dead Space').closest('button')!;
+    fireEvent.contextMenu(tile(), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+    expect(setGamePinned).toHaveBeenCalledWith('steam:Dead Space', true);
+    await waitFor(() => {
+      fireEvent.contextMenu(tile(), { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menuitem', { name: 'Unpin' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(setGamePinned).toHaveBeenLastCalledWith('steam:Dead Space', false);
+  });
+
+  it('a pinned tile starts out offering Unpin (memoised tile follows the pinned prop)', async () => {
+    pinBridge(['steam:Unknown']);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Unknown')).toBeInTheDocument());
+    fireEvent.contextMenu(screen.getByText('Unknown').closest('button')!, { clientX: 10, clientY: 10 });
+    expect(screen.getByRole('menuitem', { name: 'Unpin' })).toBeInTheDocument();
+  });
+
+  it('shows a short notice, and keeps the menu state, when main refuses the pin', async () => {
+    pinBridge([], { reject: true });
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    const tile = screen.getByText('Dead Space').closest('button')!;
+    fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+    expect(await screen.findByText("Couldn't pin right now")).toBeInTheDocument();
+    fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+    expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeInTheDocument();
+  });
+
+  it('the Pinned segment shows only pinned games', async () => {
+    pinBridge(['steam:Unknown']);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
+    expect(screen.queryByText('Dead Space')).toBeNull();
+    expect(screen.getByText('Unknown')).toBeInTheDocument();
+  });
+
+  it('unpinning the only pinned game under the Pinned filter hands focus to the Pinned segment', async () => {
+    pinBridge(['steam:Unknown']);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Unknown')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
+    vi.mocked(setFocus).mockClear();
+    fireEvent.contextMenu(screen.getByText('Unknown').closest('button')!, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-bar::status::pinned'));
+    expect(screen.queryByText('Unknown')).toBeNull();
   });
 });

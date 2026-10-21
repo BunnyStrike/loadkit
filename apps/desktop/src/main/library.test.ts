@@ -106,6 +106,16 @@ describe('pinned games', () => {
     expect(s.peekQueue()).toEqual([]);
   });
 
+  it('rejects with pin-unavailable, caching and queuing nothing, when the owner cannot be resolved', async () => {
+    const s = stores(LIB);
+    const fetchImpl = vi.fn();
+    const svc = createLibraryService({ ...s, getOwner: async () => null, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    await expect(svc.togglePinnedGame('steam:620', true)).rejects.toMatchObject({ code: 'pin-unavailable' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(s.peekQueue()).toEqual([]);
+    expect(s.peekCache()?.pinnedGames).toBeUndefined();
+  });
+
   it('queues a failed pin and flushQueue replays it', async () => {
     const s = stores();
     let online = false;

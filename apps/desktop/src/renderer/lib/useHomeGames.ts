@@ -17,6 +17,8 @@ type Recents = { key: string; at: string }[];
 export interface LibrarySummary { total: number; byStore: [InstalledGame['store'], number][] }
 
 interface HomeGames {
+  /** The whole scanned library, for shelves keyed by game (Pinned). */
+  library: GameLibraryEntry[];
   recent: RecentGame[];
   helpWith: GameLibraryEntry[];
   /** Installed games with no play history anywhere, so not already on "Recently played". */
@@ -29,7 +31,7 @@ interface HomeGames {
 }
 
 const EMPTY_SUMMARY: LibrarySummary = { total: 0, byStore: [] };
-const NONE: HomeGames = { recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: true, available: false };
+const NONE: HomeGames = { library: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: true, available: false };
 /** Enough for a full shelf at every density; the rest of the library is on the Games tab. */
 const MAX_RECENT = 12;
 /** How old the cached library may get before a return to Home rescans it. The scan is heavy
@@ -89,7 +91,7 @@ function snapshot(c: { library: GameLibraryEntry[]; recents: Recents }): HomeGam
   const shown = new Set(recent.map((r) => libraryGameKey(r.entry)));
   const installedHere = c.library.filter((e): e is LibraryGame => isInstalledLibraryGame(e) && !shown.has(libraryGameKey(e)))
     .slice(0, MAX_RECENT);
-  return { recent, helpWith: helpWithGames(c.library), installedHere, summary: summarize(c.library), loaded: true, available: true };
+  return { library: c.library, recent, helpWith: helpWithGames(c.library), installedHere, summary: summarize(c.library), loaded: true, available: true };
 }
 
 /**
@@ -114,7 +116,7 @@ export function useHomeGames(): HomeGames {
   // test's partial mock may lack either.
   const hasApi = typeof window.loadkit?.getGameLibrary === 'function' && typeof window.loadkit?.getGameRecents === 'function';
   const [state, setState] = useState<HomeGames>(() =>
-    cache ? snapshot(cache) : { recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: false, available: true });
+    cache ? snapshot(cache) : { library: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: false, available: true });
 
   useEffect(() => {
     if (!hasApi) return;

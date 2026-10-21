@@ -4,7 +4,7 @@ import { libraryGameKey, libraryIdentity } from '@shared/types';
 import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 
 export type StoreKey = InstalledGame['store'];
-export type StatusFilter = 'all' | 'installed' | 'not-installed' | 'has-fixes';
+export type StatusFilter = 'all' | 'installed' | 'not-installed' | 'has-fixes' | 'pinned';
 export type PlatformFilter = 'all' | 'mac' | 'windows' | 'linux' | 'unknown' | 'as-verified' | 'as-reported';
 export type SortKey = 'last-played' | 'name';
 
@@ -34,12 +34,13 @@ function matchesPlatform(entry: GameLibraryEntry, platform: PlatformFilter): boo
   return entry.storeMetadata?.platforms?.includes(platform === 'mac' ? 'macos' : platform) ?? false;
 }
 
-function matchesStatus(entry: GameLibraryEntry, status: StatusFilter, statuses: Record<string, GameStatus>): boolean {
+function matchesStatus(entry: GameLibraryEntry, status: StatusFilter, statuses: Record<string, GameStatus>, pinned: Set<string>): boolean {
   switch (status) {
     case 'all': return true;
     case 'installed': return entry.installed !== null;
     case 'not-installed': return entry.installed === null;
     case 'has-fixes': return (statuses[libraryGameKey(entry)]?.unappliedFixes ?? 0) > 0;
+    case 'pinned': return pinned.has(libraryGameKey(entry));
   }
 }
 
@@ -55,10 +56,10 @@ const byName = (a: GameLibraryEntry, b: GameLibraryEntry) =>
   libraryIdentity(a).name.localeCompare(libraryIdentity(b).name);
 
 export function applyGamesFilter(
-  entries: GameLibraryEntry[], f: GamesFilter, statuses: Record<string, GameStatus>, recents: Record<string, string>,
+  entries: GameLibraryEntry[], f: GamesFilter, statuses: Record<string, GameStatus>, recents: Record<string, string>, pinned: Set<string>,
 ): GameLibraryEntry[] {
   const kept = entries.filter((e) =>
-    matchesStatus(e, f.status, statuses)
+    matchesStatus(e, f.status, statuses, pinned)
     && (f.store === 'all' || libraryIdentity(e).store === f.store)
     && matchesPlatform(e, f.platform));
   if (f.sort === 'name') return kept.sort(byName);

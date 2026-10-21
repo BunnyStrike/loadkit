@@ -36,6 +36,12 @@ const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com
 const TIMEOUT_MS = 6000;
 const EMPTY: LibraryData = { favorites: [], recent: [] };
 
+/** The pin could not be recorded (the account owner could not be resolved). Nothing was cached or queued. */
+export class PinUnavailableError extends Error {
+  readonly code = 'pin-unavailable';
+  constructor() { super('pin-unavailable'); this.name = 'PinUnavailableError'; }
+}
+
 type PinWrite = Extract<QueuedWrite, { kind: 'pin' }>;
 
 export function createLibraryService(deps: LibraryDeps): LibraryService {
@@ -185,7 +191,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       const token = deps.getToken();
       if (!token) return;
       const owner = await deps.getOwner(token);
-      if (!owner) return; // cannot attribute the pin to a user, so it must not be queued
+      // Cannot attribute the pin to a user, so it must not be queued - and the caller must hear about it.
+      if (!owner) throw new PinUnavailableError();
       deps.writeCache(withPin(deps.readCache() ?? EMPTY, owner, gameKey, on));
       deps.onPinsChanged?.();
       const w: PinWrite = { kind: 'pin', gameKey, on, owner };

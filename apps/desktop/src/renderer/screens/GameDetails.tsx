@@ -6,7 +6,7 @@ import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus, getCurrentFocusKey, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
-import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame } from '@shared/types';
+import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useAtomValue, useSetAtom } from 'jotai';
@@ -22,6 +22,7 @@ import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { FocusButton } from '../components/FocusButton';
+import { PinButton } from '../components/PinButton';
 import { StatusChip } from '@novalite/rig-ui';
 import { GameStateChip, applyStatusTone } from '../components/GameStateChip';
 import { Guides } from './Guides';
@@ -340,6 +341,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             <FocusButton focusKey="game-details::tip" variant="secondary" testId="game-details-tip" onPress={() => setTipOpen(true)}>
               {TIP_PANEL_TITLE}
             </FocusButton>
+            <PinButton gameKey={libraryGameKey(entry)} />
           </div>
           {launchHint && <p role="status" className="mt-2 truncate text-[0.8em] text-muted">{launchHint}</p>}
           {/* A Heroic-only Epic copy can be taken over; an already-managed one needs its cloud
@@ -677,6 +679,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
                   : platform.os === 'linux' ? 'This GOG copy has no Windows build listed, so Loadkit cannot install it with the managed Proton runner.'
                     : 'Managed GOG installation currently supports Apple Silicon Mac and x64 Linux.'} Compatibility for this copy has not been checked on your machine.</p>}
           {hint && <p role="status" className="mt-2 text-muted">{hint}</p>}
+          <div className="mt-3 flex items-center gap-2"><PinButton gameKey={libraryGameKey(entry)} /></div>
         </GameHero>
 
         <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
