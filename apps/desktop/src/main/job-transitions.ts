@@ -25,6 +25,8 @@ export function benchmarkActivityDetail(outcomeKind: 'success' | 'failed' | 'unk
   if (outcomeKind !== 'success') return 'Benchmark did not finish';
   if (results?.status === 'ok') {
     const fps = results.result.fpsAvg;
+    // A frame-capped result measures the cap, not the rig: rig-ui shows neutral "Capped" and "at least N fps", never a verdict.
+    if (results.result.frameCapHz != null) return `Capped · at least ${Math.round(fps)} fps`;
     return `${fps >= 60 ? 'Great' : fps >= 30 ? 'Playable' : 'Rough'} · ${Math.round(fps)} fps`;
   }
   return 'Benchmark finished';
