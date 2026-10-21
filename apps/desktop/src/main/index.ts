@@ -119,6 +119,7 @@ import type { Tile } from '../shared/minecraft';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
+import { createPinnedGamesService } from './pinned-games';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
 import { createGogAccountService } from './gog/account';
@@ -1271,6 +1272,12 @@ else {
       for (const window of BrowserWindow.getAllWindows())
         if (loadkitWindows.has(window.webContents.id)) window.webContents.send(channel, payload);
     };
+    const pinnedGames = createPinnedGamesService({
+      getToken: auth.getToken,
+      path: join(app.getPath('userData'), 'loadkit', 'pinned-games.json'),
+      library,
+      notify: keys => { try { sendToLoadkitWindows('loadkit:pinnedGames:changed', keys); } catch { /* a closing window must not break the action */ } },
+    });
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
       activityLog.record(entry);
       try { sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100)); } catch { /* a closing window must not break the action */ }
@@ -1743,21 +1750,21 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
-    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password); });
-    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name); });
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) void pinnedGames.sessionChanged(); return r; }); });
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) void pinnedGames.sessionChanged(); return r; }); });
     ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
     ipcMain.handle('loadkit:pollDeviceLogin', async () => {
       const res = await auth.pollDeviceLogin();
       // Same account reset a password sign-in does — a different user may now be signed in.
-      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); void pinnedGames.sessionChanged(); }
       return res;
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
-    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); } } });
+    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); void pinnedGames.sessionChanged(); } } });
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
-      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); }
+      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); void pinnedGames.sessionChanged(); }
       return session;
     });
     for (const method of ['get', 'set'] as const) {
@@ -1780,7 +1787,12 @@ else {
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
     // Best-effort: drain any queued writes from a previous offline session at startup.
-    void library.flushQueue();
+    void library.flushQueue().then(() => pinnedGames.sessionChanged());
+    ipcMain.handle('loadkit:getPinnedGames', () => pinnedGames.list());
+    ipcMain.handle('loadkit:setGamePinned', (_e, gameKey: unknown, on: unknown) => {
+      if (typeof gameKey !== 'string' || gameKey.length === 0 || gameKey.length > 200 || typeof on !== 'boolean') throw new Error('Invalid pin request.');
+      return pinnedGames.set(gameKey, on);
+    });
     const benchmark = buildBenchmarkService();
     // A hard-killed benchmark can leave limiter overrides (e.g. dxvk.conf) in a game's folder;
     // put them back before anything else benchmark-related. See bench/limiter-restore.ts. It skips

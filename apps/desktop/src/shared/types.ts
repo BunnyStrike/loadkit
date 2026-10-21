@@ -101,6 +101,8 @@ export type DeviceLoginPoll =
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];
+  /** Newest first. Absent when the API predates pinned games. */
+  pinnedGames?: { gameKey: string; pinnedAt: string }[];
 }
 
 /** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
@@ -184,6 +186,11 @@ export interface LoadkitApi {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
+  /** Pinned games' keys (`libraryGameKey`), newest first. Local when signed out, the account's when signed in. */
+  getPinnedGames(): Promise<string[]>;
+  setGamePinned(gameKey: string, on: boolean): Promise<void>;
+  /** Delivers the current list immediately, then after every change. */
+  onPinnedGamesChanged(cb: (keys: string[]) => void): () => void;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
   /** "Restart to update": install the downloaded update now. See `InstallUpdateResult` for what

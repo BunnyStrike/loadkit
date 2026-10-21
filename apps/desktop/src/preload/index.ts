@@ -205,6 +205,17 @@ const baseApi: LoadkitApi = {
   getLibrary: () => ipcRenderer.invoke('loadkit:getLibrary'),
   toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
+  getPinnedGames: () => ipcRenderer.invoke('loadkit:getPinnedGames'),
+  setGamePinned: (gameKey, on) => ipcRenderer.invoke('loadkit:setGamePinned', gameKey, on),
+  onPinnedGamesChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:getPinnedGames'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, keys: string[]) => listener(keys);
+      ipcRenderer.on('loadkit:pinnedGames:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:pinnedGames:changed', handler);
+    },
+    cb,
+  ),
   getUpdateStatus: () => ipcRenderer.invoke('loadkit:getUpdateStatus'),
   installUpdateNow: () => ipcRenderer.invoke('loadkit:installUpdateNow'),
   quit: () => ipcRenderer.invoke('loadkit:quit'),

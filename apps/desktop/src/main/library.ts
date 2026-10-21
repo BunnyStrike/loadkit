@@ -2,7 +2,8 @@ import type { LibraryData } from '../shared/types';
 
 export type QueuedWrite =
   | { kind: 'favorite'; slug: string; on: boolean }
-  | { kind: 'launch'; slug: string };
+  | { kind: 'launch'; slug: string }
+  | { kind: 'pin'; gameKey: string; on: boolean };
 
 export interface LibraryDeps {
   getToken(): string | null;
@@ -18,6 +19,8 @@ export interface LibraryService {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
+  /** Pin/unpin a game on the account: optimistic in the cache, queued offline like favourites. */
+  togglePinnedGame(gameKey: string, on: boolean): Promise<void>;
   flushQueue(): Promise<void>;
 }
 
@@ -33,8 +36,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
     return { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
   }
 
-  /** POST a write; true on 2xx, false on any failure (caller queues on false). */
-  async function post(token: string, path: string, body: unknown): Promise<boolean> {
+  /** POST a write; the HTTP status, or 0 on a network failure/timeout. */
+  async function post(token: string, path: string, body: unknown): Promise<number> {
     try {
       const res = await doFetch(`${base}/api/me/${path}`, {
         method: 'POST',
@@ -42,20 +45,42 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       });
-      return res.ok;
+      return res.status;
     } catch {
-      return false;
+      return 0;
     }
+  }
+
+  /** The cache with a pin applied (newest first, no duplicates); null when there is no cache to edit. */
+  function withPin(data: LibraryData, gameKey: string, on: boolean): LibraryData {
+    const rest = (data.pinnedGames ?? []).filter(p => p.gameKey !== gameKey);
+    return { ...data, pinnedGames: on ? [{ gameKey, pinnedAt: new Date().toISOString() }, ...rest] : rest };
+  }
+
+  function applyPinToCache(gameKey: string, on: boolean): void {
+    deps.writeCache(withPin(deps.readCache() ?? EMPTY, gameKey, on));
   }
 
   function enqueue(w: QueuedWrite): void {
     deps.writeQueue([...deps.readQueue(), w]);
   }
 
+  /** True when the write is finished with: delivered, or (pins only) permanently refused by the
+   *  server (400 bad key, 409 over the pin cap), which no retry can fix. False means retry later. */
   async function send(token: string, w: QueuedWrite): Promise<boolean> {
-    return w.kind === 'favorite'
-      ? post(token, 'favorites', { slug: w.slug, on: w.on })
-      : post(token, 'launched', { slug: w.slug });
+    if (w.kind === 'pin') {
+      const status = await post(token, 'pinned-games', { gameKey: w.gameKey, on: w.on });
+      if (status === 400 || status === 409) {
+        // The server refused: undo the optimistic pin so the cache matches it.
+        if (w.on) applyPinToCache(w.gameKey, false);
+        return true;
+      }
+      return status >= 200 && status < 300;
+    }
+    const status = w.kind === 'favorite'
+      ? await post(token, 'favorites', { slug: w.slug, on: w.on })
+      : await post(token, 'launched', { slug: w.slug });
+    return status >= 200 && status < 300;
   }
 
   return {
@@ -70,8 +95,11 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         if (!res.ok) throw new Error(`library ${res.status}`);
         const data = (await res.json()) as LibraryData;
         if (!Array.isArray(data?.favorites) || !Array.isArray(data?.recent)) throw new Error('malformed');
-        deps.writeCache(data);
-        return data;
+        // Pins still waiting to be sent are newer than what the server just told us.
+        const pending = deps.readQueue().filter((w): w is Extract<QueuedWrite, { kind: 'pin' }> => w.kind === 'pin');
+        const merged = pending.reduce((d, w) => withPin(d, w.gameKey, w.on), data);
+        deps.writeCache(merged);
+        return merged;
       } catch {
         return deps.readCache() ?? EMPTY;
       }
@@ -88,6 +116,14 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       const token = deps.getToken();
       if (!token) return;
       const w: QueuedWrite = { kind: 'launch', slug };
+      if (!(await send(token, w))) enqueue(w);
+    },
+
+    async togglePinnedGame(gameKey, on) {
+      const token = deps.getToken();
+      if (!token) return;
+      applyPinToCache(gameKey, on);
+      const w: QueuedWrite = { kind: 'pin', gameKey, on };
       if (!(await send(token, w))) enqueue(w);
     },
 

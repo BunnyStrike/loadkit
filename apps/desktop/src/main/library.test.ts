@@ -89,3 +89,69 @@ describe('recordLaunch', () => {
     expect(s.peekQueue()).toEqual([]);
   });
 });
+
+describe('pinned games', () => {
+  const mk = (s: ReturnType<typeof stores>, fetchImpl: unknown) =>
+    createLibraryService({ ...s, fetchImpl: fetchImpl as typeof fetch, base: 'https://x' });
+
+  it('POSTs {gameKey,on} to /api/me/pinned-games, updates the cache optimistically, no queue on 204', async () => {
+    const s = stores(LIB);
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await mk(s, fetchImpl).togglePinnedGame('steam:620', true);
+    expect(fetchImpl).toHaveBeenCalledWith('https://x/api/me/pinned-games', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ gameKey: 'steam:620', on: true }),
+    }));
+    expect(s.peekCache()?.pinnedGames?.map(p => p.gameKey)).toEqual(['steam:620']);
+    expect(s.peekQueue()).toEqual([]);
+  });
+
+  it('queues a failed pin and flushQueue replays it', async () => {
+    const s = stores();
+    let online = false;
+    const fetchImpl = vi.fn().mockImplementation(async () => {
+      if (!online) throw new Error('offline');
+      return new Response(null, { status: 204 });
+    });
+    const svc = mk(s, fetchImpl);
+    await svc.togglePinnedGame('steam:620', true);
+    expect(s.peekQueue()).toEqual([{ kind: 'pin', gameKey: 'steam:620', on: true }]);
+    online = true;
+    await svc.flushQueue();
+    expect(s.peekQueue()).toEqual([]);
+    expect(fetchImpl).toHaveBeenLastCalledWith('https://x/api/me/pinned-games', expect.objectContaining({
+      body: JSON.stringify({ gameKey: 'steam:620', on: true }),
+    }));
+  });
+
+  it.each([409, 400])('a %i is dropped from the queue (not retried) and the optimistic pin is undone', async (status) => {
+    const s = stores();
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:620', on: true }]);
+    s.writeCache({ ...EMPTY, pinnedGames: [{ gameKey: 'steam:620', pinnedAt: 't' }] });
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status }));
+    await mk(s, fetchImpl).flushQueue();
+    expect(s.peekQueue()).toEqual([]);
+    expect(s.peekCache()?.pinnedGames).toEqual([]);
+  });
+
+  it('a 500 stays queued', async () => {
+    const s = stores();
+    const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status: 500 }));
+    await mk(s, fetchImpl).togglePinnedGame('steam:620', true);
+    expect(s.peekQueue()).toHaveLength(1);
+  });
+
+  it('getLibrary parses pinnedGames and tolerates an old API without it', async () => {
+    const pins = [{ gameKey: 'steam:1', pinnedAt: 't' }];
+    const withPins = mk(stores(), vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: pins }), { status: 200 })));
+    expect((await withPins.getLibrary()).pinnedGames).toEqual(pins);
+    const old = mk(stores(), vi.fn().mockResolvedValue(new Response(JSON.stringify(LIB), { status: 200 })));
+    expect((await old.getLibrary()).pinnedGames).toBeUndefined();
+  });
+
+  it('getLibrary keeps a still-queued pin over a stale server answer', async () => {
+    const s = stores();
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:9', on: true }]);
+    const svc = mk(s, vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [] }), { status: 200 })));
+    expect((await svc.getLibrary()).pinnedGames?.map(p => p.gameKey)).toEqual(['steam:9']);
+  });
+});
