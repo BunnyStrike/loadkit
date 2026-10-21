@@ -116,7 +116,7 @@ function RecipeRow({
           <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
         ) : null}
         {applied?.updatedUpstream ? (
-          <div className={`mt-1 text-[0.78em] text-danger`}>Updated since you applied it.</div>
+          <div className={`mt-1 text-[0.78em] text-warn`}>Updated since you applied it.</div>
         ) : null}
       </button>
     </li>

@@ -266,6 +266,17 @@ describe('RecipeView', () => {
       await waitFor(() => expect(screen.getByTestId('recipe-apply-status').textContent).toMatch(/^Installed$/));
     });
 
+    it('shows a short chip label for waiting-first-launch with the sentence in a separate element', async () => {
+      (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({ applied: false, updatedUpstream: false, installState: 'waiting-first-launch' }));
+      render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);
+      const note = await screen.findByTestId('recipe-apply-note');
+      expect(note.textContent).toMatch(/Launch the game once/);
+      const chip = screen.getByText('Waiting for first launch');
+      expect(chip).not.toBe(note);
+      expect(chip.contains(note)).toBe(false);
+      expect(chip.textContent).not.toMatch(/Launch the game once/);
+    });
+
     it('shows the re-apply header when the recipe has drifted from what was applied', async () => {
       (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({ applied: true, updatedUpstream: true }));
       render(<RecipeView recipe={recipe} installDir={installDir} gameKey={gameKey} onBack={vi.fn()} />);

@@ -292,15 +292,18 @@ function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   if (!status) {
     return <p className="mt-3 text-[0.8em] text-muted-2" data-testid="recipe-apply-status">Checking whether this is already applied…</p>;
   }
-  const line = (tone: ReturnType<typeof applyStatusTone>, text: string) => (
-    <p className="mt-3" data-testid="recipe-apply-status"><StatusChip tone={tone}>{text}</StatusChip></p>
+  const line = (tone: ReturnType<typeof applyStatusTone>, label: string, note?: string) => (
+    <div className="mt-3" data-testid="recipe-apply-status">
+      <StatusChip tone={tone}>{label}</StatusChip>
+      {note ? <p className="mt-1.5 text-[0.8em] text-muted" data-testid="recipe-apply-note">{note}</p> : null}
+    </div>
   );
-  if (status.applied && status.updatedUpstream) return line('warn', 'This fix was updated — re-apply');
+  if (status.applied && status.updatedUpstream) return line('warn', 'Update available', 'This fix was updated — re-apply');
   if (status.applied) return line(applyStatusTone('installed'), 'Installed');
   if (status.removedSinceApplied) return line(applyStatusTone('removed-since-applied'), 'Removed since applied');
   if (status.installState === 'partial') return line(applyStatusTone('partly-installed'), 'Partly installed');
-  if (status.installState === 'finishing') return line(applyStatusTone('finishing'), 'Finishing a fix you applied — the game created its settings.');
-  if (status.installState === 'waiting-first-launch') return line(applyStatusTone('waiting-first-launch'), 'Launch the game once so it creates its settings, then this will finish.');
+  if (status.installState === 'finishing') return line(applyStatusTone('finishing'), 'Finishing', 'Finishing a fix you applied — the game created its settings.');
+  if (status.installState === 'waiting-first-launch') return line(applyStatusTone('waiting-first-launch'), 'Waiting for first launch', 'Launch the game once so it creates its settings, then this will finish.');
   if (status.installState === 'unknown') return line(applyStatusTone('unknown'), 'Install state unknown');
   return line(applyStatusTone('not-installed'), 'Not installed');
 }
