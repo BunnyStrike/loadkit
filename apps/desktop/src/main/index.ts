@@ -160,8 +160,11 @@ import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
-import { libraryGameKey } from '../shared/types';
+import { libraryGameKey, libraryIdentity } from '../shared/types';
+import type { ManagedGameInstall } from '../shared/game-install';
 import { createGameStatusService, type GameStatusService } from './game-status';
+import { createActivityLog } from './activity-log';
+import { listJobs } from './jobs';
 import type { QueuedWrite } from './library';
 import type { BenchmarkOutcome, BenchmarkTarget, RunnerRelease } from '../shared/bench-types';
 
@@ -1253,6 +1256,54 @@ else {
     // onChanged callbacks reach it late-bound; invalidate() before then is a no-op.
     const gameStatusHolder: { service?: GameStatusService } = {};
     const invalidateGameStatuses = () => gameStatusHolder.service?.invalidate();
+    // Facts the status map and the job list read without touching disk per game: the last joined library
+    // (names for titles) and the owners whose managed installs are listed. Declared early: the install
+    // onChanged callbacks below close over them.
+    let statusLibrary: { key: string; name: string; recipeIds: string[] }[] = [];
+    let statusOwners: { gog?: string; epic?: string } = {};
+    const scopedKeyBase = (key: string) => key.replace(/:installation:[0-9a-f-]{36}$/i, '');
+    const gameTitle = (key: string, fallback?: string) => statusLibrary.find(row => row.key === scopedKeyBase(key))?.name || fallback || key;
+    // Device-local activity history (main/activity-log.ts) and the Downloads job list, both pushed to the renderer.
+    const activityLog = createActivityLog(join(app.getPath('userData'), 'loadkit', 'activity.json'));
+    const sendToLoadkitWindows = (channel: string, payload: unknown) => {
+      for (const window of BrowserWindow.getAllWindows())
+        if (loadkitWindows.has(window.webContents.id)) window.webContents.send(channel, payload);
+    };
+    const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
+      activityLog.record(entry);
+      sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100));
+    };
+    const currentJobs = () => listJobs(
+      { list: () => managedGog.views(statusOwners.gog) }, { list: () => managedEpic.views(statusOwners.epic) },
+      key => gameTitle(key, ''));
+    // Same coalescing as game-status.ts: progress ticks must not flood the renderer, and unchanged lists are skipped.
+    let jobsTimer: ReturnType<typeof setTimeout> | undefined;
+    let jobsLastPushed: string | undefined;
+    const scheduleJobsPush = () => {
+      if (jobsTimer) return;
+      jobsTimer = setTimeout(() => {
+        jobsTimer = undefined;
+        const jobs = currentJobs();
+        const serialized = JSON.stringify(jobs);
+        if (serialized === jobsLastPushed) return;
+        jobsLastPushed = serialized;
+        sendToLoadkitWindows('loadkit:jobs:changed', jobs);
+      }, 250);
+    };
+    // Record each terminal transition once: only a job first seen in another state counts, so a job that
+    // simply loads as ready/failed at startup is not announced again.
+    const seenJobStates = new Map<string, string>();
+    const noteJobTransition = (job: ManagedGameInstall) => {
+      const previous = seenJobStates.get(job.id);
+      seenJobStates.set(job.id, job.state);
+      if (previous === undefined || previous === job.state) return;
+      const kind = job.state === 'ready' ? 'install-finished' : job.state === 'failed' ? 'install-failed'
+        : job.state === 'recovery-needed' ? 'repair-needed' : undefined;
+      if (!kind) return;
+      const gameKey = `${job.store}:${job.gameId}`;
+      recordActivity({ kind, gameKey, title: gameTitle(gameKey, job.name),
+        ...(kind !== 'install-finished' && job.message ? { detail: job.message } : {}) });
+    };
     let managedGog: ManagedGogInstallService;
     let gogJobJournal: InstallJournal | undefined;
     let epicJobJournal: InstallJournal | undefined;
@@ -1281,6 +1332,7 @@ else {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
           invalidateGameStatuses();
+          noteJobTransition(job); scheduleJobsPush();
         },
       });
     } catch (error) {
@@ -1324,6 +1376,7 @@ else {
           for (const window of BrowserWindow.getAllWindows())
             if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:epicInstall:changed', job);
           invalidateGameStatuses();
+          noteJobTransition(job); scheduleJobsPush();
         },
       });
     } catch (error) {
@@ -1411,10 +1464,6 @@ else {
       const userId = (await auth.getSession())?.userId;
       return scanRecipeInstalls(userId, await managedEpicOwner({ getSession: async () => userId ? { userId } : null, resolveOwner: () => epicLocal.resolveOwner() })).installed;
     };
-    // Facts the status map reads without touching disk per game: the last joined library and its owners.
-    let statusLibrary: { key: string; recipeIds: string[] }[] = [];
-    let statusOwners: { gog?: string; epic?: string } = {};
-    const scopedKeyBase = (key: string) => key.replace(/:installation:[0-9a-f-]{36}$/i, '');
     const buildGameStatuses = () => {
       const service = createGameStatusService({
         listManagedJobs: () => [...managedGog.views(statusOwners.gog), ...managedEpic.views(statusOwners.epic)],
@@ -1459,11 +1508,17 @@ else {
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
       const attached = attachCatalogStatus(finalRows, catalogView.status);
       // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
-      statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry),
+      statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry), name: libraryIdentity(entry).name,
         recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();
+      scheduleJobsPush();
       return attached;
+    });
+    ipcMain.handle('loadkit:listJobs', event => { guardGameRequest(event); return currentJobs(); });
+    ipcMain.handle('loadkit:listActivity', (event, limit?: unknown) => {
+      guardGameRequest(event);
+      return activityLog.list(typeof limit === 'number' && Number.isFinite(limit) ? limit : undefined);
     });
     ipcMain.handle('loadkit:getGameStatuses', event => { guardGameRequest(event); return gameStatusHolder.service!.get(); });
     // Native file picker: the ONLY source of a manual game's exec path (security: no shell, no
@@ -1613,7 +1668,10 @@ else {
             }
           },
         });
-        if (result.ok) { rememberArchiveFootprints(recipe.id, gameKey); invalidateGameStatuses(); }
+        if (result.ok) {
+          rememberArchiveFootprints(recipe.id, gameKey); invalidateGameStatuses();
+          recordActivity({ kind: 'fix-applied', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), detail: recipe.title, recipeId: recipe.id });
+        }
         return result;
       },
     });
@@ -1659,7 +1717,10 @@ else {
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
-        if (result.ok) invalidateGameStatuses();
+        if (result.ok) {
+          invalidateGameStatuses();
+          recordActivity({ kind: 'fix-reverted', gameKey: scopedKeyBase(gameKey), title: gameTitle(gameKey), recipeId });
+        }
         return result;
       }); }
       catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE
@@ -1737,7 +1798,15 @@ else {
       const run = benchmark.start(gameSlug);
       // A run destroys the window that asked, so its answer goes to the one recreated after it
       // (bench/reveal.ts). The name is display-only; a missing one falls back to the slug.
-      benchmarkReveal.track(gameSlug, typeof gameName === 'string' && gameName ? gameName : gameSlug, run);
+      const benchmarkTitle = typeof gameName === 'string' && gameName ? gameName : gameSlug;
+      benchmarkReveal.track(gameSlug, benchmarkTitle, run);
+      // The history line for a run that actually ran. Its key is the benchmark slug: a target is not always a library game.
+      void run.then(r => {
+        if (r.status !== 'ran') return;
+        const o = r.outcome;
+        recordActivity({ kind: 'benchmark', gameKey: gameSlug, title: benchmarkTitle,
+          detail: o.kind === 'success' ? 'Benchmark finished' : o.kind === 'failed' ? 'Benchmark failed' : 'Benchmark did not finish' });
+      }, () => { /* the start() caller sees the rejection */ });
       return run;
     });
     ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {

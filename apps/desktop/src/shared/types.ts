@@ -3,6 +3,7 @@ import type { ProfileLayer } from './launch-profile';
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
+import type { ManagedGameInstall } from './game-install';
 import type { TelemetryResult, TelemetryState } from './telemetry';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
@@ -124,6 +125,14 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** Managed GOG + Epic installs for the Downloads page (non-canceled, newest first). */
+  listJobs(): Promise<JobSummary[]>;
+  /** Calls cb with the current list right after subscribing, then on every (coalesced) change. */
+  onJobsChanged(cb: (jobs: JobSummary[]) => void): () => void;
+  /** Device-local activity history, newest first. */
+  listActivity(limit?: number): Promise<ActivityEntry[]>;
+  /** Calls cb with the current history right after subscribing, then whenever an entry is added. */
+  onActivity(cb: (entries: ActivityEntry[]) => void): () => void;
   /** Per-game status keyed by libraryGameKey. Cached in main; pushed on change. */
   getGameStatuses(): Promise<Record<string, GameStatus>>;
   /** Calls cb with the current map right after subscribing, then on every change. */
@@ -867,4 +876,29 @@ export interface NavFocusState {
    *  Anything above 0 is a bug that will eat D-pad focus; `nodelessSample` names up to five. */
   nodeless: number;
   nodelessSample: string[];
+}
+
+export type ActivityKind = 'fix-applied' | 'fix-reverted' | 'install-finished' | 'install-failed' | 'benchmark' | 'repair-needed';
+/** One line of the device-local activity history (main/activity-log.ts). gameKey is `store:appId`. */
+export interface ActivityEntry {
+  id: string;
+  at: string;
+  kind: ActivityKind;
+  gameKey: string;
+  title: string;
+  detail?: string;
+  recipeId?: string;
+}
+/** A managed install as the Downloads page shows it (main/jobs.ts). */
+export interface JobSummary {
+  id: string;
+  store: 'gog' | 'epic';
+  gameKey: string;
+  title: string;
+  state: ManagedGameInstall['state'];
+  percent?: number;
+  writtenBytes?: number;
+  totalBytes?: number;
+  canCancel: boolean;
+  canRetry: boolean;
 }

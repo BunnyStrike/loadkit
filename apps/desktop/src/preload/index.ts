@@ -100,6 +100,24 @@ const baseApi: LoadkitApi = {
       return () => ipcRenderer.removeListener('loadkit:gameStatuses:changed', handler);
     },
     cb),
+  listJobs: () => ipcRenderer.invoke('loadkit:listJobs'),
+  onJobsChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:listJobs'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, jobs: Parameters<typeof cb>[0]) => listener(jobs);
+      ipcRenderer.on('loadkit:jobs:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:jobs:changed', handler);
+    },
+    cb),
+  listActivity: (limit) => ipcRenderer.invoke('loadkit:listActivity', limit),
+  onActivity: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:listActivity', 100),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, entries: Parameters<typeof cb>[0]) => listener(entries);
+      ipcRenderer.on('loadkit:activity:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:activity:changed', handler);
+    },
+    cb),
   listRecipeRecovery: (gameKey) => ipcRenderer.invoke('loadkit:listRecipeRecovery', gameKey),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
   recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),
