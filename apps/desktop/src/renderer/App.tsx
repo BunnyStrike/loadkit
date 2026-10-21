@@ -44,7 +44,7 @@ import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
 import { Downloads } from './screens/Downloads';
-import { useDownloadsActive } from './lib/downloads';
+import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 
 initNavigation();
@@ -119,10 +119,10 @@ type Route =
   // and send Back to a stale screen.
   // `gameFrom` is that game-details screen's own origin, so backing out twice still ends where
   // the player started.
-  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin }
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
-  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin }
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' }
@@ -160,7 +160,8 @@ export function App() {
   // Set the instant the user presses Restart to update (header or Settings). Drives the
   // full-screen updating overlay that stays up until the process exits — see UpdatingOverlay.
   const [installingVersion, setInstallingVersion] = useState<string | null>(null);
-  const downloadsActive = useDownloadsActive(updateStatus);
+  const appInstalls = useAppInstalls();
+  const downloadsActive = useDownloadsActive(updateStatus, appInstalls);
   const [platform, setPlatform] = useAtom(platformAtom);
   const [presentation, setPresentation] = useAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
@@ -432,8 +433,9 @@ export function App() {
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
-        if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
-        if (r.name === 'game-details' || r.name === 'pre-launch') return originRoute(r.from);
+        if (r.name === 'recipe') return r.returnTo ?? backFromRecipe(r.fromGame, r.gameFrom);
+        if (r.name === 'game-details') return r.returnTo ?? originRoute(r.from);
+        if (r.name === 'pre-launch') return originRoute(r.from);
         if (r.name === 'detail') return { name: 'apps' };
         if (r.name === 'downloads') return r.from ?? { name: 'library' };
         if (
@@ -590,7 +592,7 @@ export function App() {
                 // lists them. Prompting here would be nagging, not helping (its "View fixes" would
                 // just return to this page). Apply failures still come back as the one-line notice.
                 onLaunch={(entry) => requestLaunch(entry, route.from, { prompt: false })}
-                onBack={() => setRoute(originRoute(route.from))} />
+                onBack={() => setRoute(route.returnTo ?? originRoute(route.from))} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
@@ -613,12 +615,13 @@ export function App() {
               // silently discard the game-details screen they opened this recipe from, which reads
               // as the app losing their place.
               <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-                onBack={() => setRoute(backFromRecipe(route.fromGame, route.gameFrom))} />
+                onBack={() => setRoute(route.returnTo ?? backFromRecipe(route.fromGame, route.gameFrom))} />
             )}
             {route.name === 'downloads' && (
               <Downloads onBack={() => setRoute(route.from ?? { name: 'library' })}
-                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx })}
-                onOpenGame={(entry) => setRoute({ name: 'game-details', entry })}
+                installs={appInstalls}
+                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, returnTo: route })}
+                onOpenGame={(entry) => setRoute({ name: 'game-details', entry, returnTo: route })}
                 onInstallStart={setInstallingVersion} />
             )}
             {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}

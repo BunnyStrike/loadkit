@@ -10,7 +10,7 @@ import { FocusProvider } from '../lib/FocusProvider';
 import { Screen } from '../components/Screen';
 import { FocusButton } from '../components/FocusButton';
 import { useInstallNow } from '../components/UpdateStatusLine';
-import { formatBytes, isRunningJob, useAppInstalls } from '../lib/downloads';
+import { formatBytes, isRunningJob } from '../lib/downloads';
 import type { RecipeCtx } from './GameDetails';
 
 const ROOT_KEY = 'downloads-root';
@@ -166,8 +166,10 @@ function ActivityRow({ entry, action, onLost }: {
 type StorageView = { path: string; freeBytes: number | null };
 
 /** The Downloads & activity page: what Loadkit is installing, what is waiting, what it changed. */
-export function Downloads({ onBack, onOpenRecipe, onOpenGame, onInstallStart }: {
+export function Downloads({ onBack, onOpenRecipe, onOpenGame, onInstallStart, installs }: {
   onBack: () => void;
+  /** App installs in flight, owned by App so the top-bar dot and this page read one state. */
+  installs: Map<string, InstallProgress>;
   /** Open a fix the activity log names (Revert). */
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onOpenGame: (entry: GameLibraryEntry) => void;
@@ -178,7 +180,6 @@ export function Downloads({ onBack, onOpenRecipe, onOpenGame, onInstallStart }: 
   const [library, setLibrary] = useState<GameLibraryEntry[]>([]);
   const [update, setUpdate] = useState<UpdateStatus>({ kind: 'idle' });
   const [storage, setStorage] = useState<StorageView | null>(null);
-  const installs = useAppInstalls();
   const [error, setError] = useState<string | null>(null);
 
   const { ref, focusKey } = useFocusable({ focusKey: ROOT_KEY, trackChildren: true, saveLastFocusedChild: true, forceFocus: true });

@@ -28,9 +28,8 @@ export function useAppInstalls(): Map<string, InstallProgress> {
 
 /** True while anything is downloading or installing: a managed game job, an app install, or a
  *  Loadkit update download. Drives the active dot on the top bar's Downloads button. */
-export function useDownloadsActive(updateStatus: UpdateStatus | undefined): boolean {
+export function useDownloadsActive(updateStatus: UpdateStatus | undefined, installs: Map<string, InstallProgress>): boolean {
   const [running, setRunning] = useState(false);
-  const installs = useAppInstalls();
   useEffect(() => {
     const subscribe = window.loadkit?.onJobsChanged;
     if (!subscribe) return;

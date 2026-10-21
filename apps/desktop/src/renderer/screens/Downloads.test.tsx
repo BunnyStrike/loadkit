@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { init } from '@noriginmedia/norigin-spatial-navigation';
-import type { ActivityEntry, JobSummary, UpdateStatus } from '@shared/types';
+import { init, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
+import type { ActivityEntry, InstallProgress, JobSummary, UpdateStatus } from '@shared/types';
 import { Downloads } from './Downloads';
 import { nodelessFocusableKeys } from '../input/navTrace';
 
@@ -43,7 +43,7 @@ function setup(opts: { jobs?: JobSummary[]; activity?: ActivityEntry[]; library?
   };
   return { ...h, pushJobs: (j) => act(() => jobsCb(j)), pushUpdate: (s) => act(() => updateCb(s)) } as Harness;
 }
-const props = () => ({ onBack: vi.fn(), onOpenRecipe: vi.fn(), onOpenGame: vi.fn() });
+const props = () => ({ installs: new Map<string, InstallProgress>(), onBack: vi.fn(), onOpenRecipe: vi.fn(), onOpenGame: vi.fn() });
 beforeEach(() => { (window as never as { loadkit?: unknown }).loadkit = undefined; });
 
 describe('Downloads', () => {
@@ -92,6 +92,14 @@ describe('Downloads', () => {
     expect(screen.getAllByRole('button', { name: /Details|Revert/ })).toHaveLength(1);
   });
 
+  it('lists an app install already in flight', async () => {
+    setup();
+    const installs = new Map([['retroarch', { id: 'retroarch', phase: 'download' as const, percent: 30 }]]);
+    render(<Downloads {...props()} installs={installs} />);
+    expect(await screen.findByText('retroarch')).toBeInTheDocument();
+    expect(screen.queryByText('Nothing downloading')).toBeNull();
+  });
+
   it('shows the storage path and free space, and nothing invented', async () => {
     setup();
     render(<Downloads {...props()} />);
@@ -124,12 +132,17 @@ describe('Downloads', () => {
     expect(screen.queryByText('Hades II')).toBeNull();
   });
 
-  it('when the last row disappears, focus falls to Back', async () => {
-    const h = setup({ jobs: [job()] });
+  it('removing the middle focused row focuses the row after it, not the first', async () => {
+    const mk = (id: string) => job({ id, title: `Game ${id}`, gameKey: `epic:${id}` });
+    const h = setup({ jobs: [mk('a'), mk('b'), mk('c')] });
     render(<Downloads {...props()} />);
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('is-focused'));
-    await h.pushJobs([]);
-    await waitFor(() => expect(screen.getByTestId('downloads-back')).toHaveClass('is-focused'));
+    await screen.findByText('Game c');
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Cancel' })[0]).toHaveClass('is-focused'));
+    setFocus('downloads::cancel::b');
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('downloads::cancel::b'));
+    await h.pushJobs([mk('a'), mk('c')]);
+    await waitFor(() => expect(screen.queryByText('Game b')).toBeNull());
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('downloads::cancel::c'));
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 });
