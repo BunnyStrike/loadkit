@@ -1418,9 +1418,8 @@ else {
     const buildGameStatuses = () => {
       const service = createGameStatusService({
         listManagedJobs: () => [...managedGog.views(statusOwners.gog), ...managedEpic.views(statusOwners.epic)],
-        listRecovery: () => readJournal(applyJournalDeps()).map(record => ({ gameKey: scopedKeyBase(record.gameKey), recoveryNeeded: !!record.recovery })),
+        journalRecords: () => readJournal(applyJournalDeps()).map(record => ({ gameKey: scopedKeyBase(record.gameKey), recipeId: record.recipeId, recoveryNeeded: !!record.recovery })),
         applicableRecipeIds: key => statusLibrary.find(row => row.key === key)?.recipeIds ?? [],
-        appliedRecipeIds: key => readJournal(applyJournalDeps()).filter(record => scopedKeyBase(record.gameKey) === key).map(record => record.recipeId),
         gameKeys: () => statusLibrary.map(row => row.key),
       });
       service.onChange(statuses => {
@@ -1638,7 +1637,6 @@ else {
     ipcMain.handle('loadkit:applyRecipe', async (event, input) => {
       guardGameRequest(event);
       const result = await qualifiedRecipes.apply(input);
-      invalidateGameStatuses();
       void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
       return result;
     });
@@ -1661,7 +1659,7 @@ else {
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
         void recordRecipeOutcome('revert', recipeId, gameKey, result);
-        invalidateGameStatuses();
+        if (result.ok) invalidateGameStatuses();
         return result;
       }); }
       catch (error) { return { ok: false, reason: error instanceof Error && error.message === LEGACY_RECIPE_RECOVERY_MESSAGE

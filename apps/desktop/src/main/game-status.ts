@@ -7,10 +7,12 @@ import type { GameStatus } from '../shared/types';
 
 export interface GameStatusDeps {
   listManagedJobs(): ManagedGameInstall[];
-  listRecovery(): { gameKey: string; recoveryNeeded: boolean }[];
+  /** Every apply-journal record, read ONCE per compute (not per game). gameKey is already `store:appId`. */
+  journalRecords(): { gameKey: string; recipeId: string; recoveryNeeded: boolean }[];
   applicableRecipeIds(gameKey: string): string[];
-  appliedRecipeIds(gameKey: string): string[];
   gameKeys(): string[];
+  /** Coalescing window for pushes (default 250 ms), so install progress ticks don't flood the renderer. */
+  pushDelayMs?: number;
 }
 
 export interface GameStatusService {
@@ -31,13 +33,19 @@ export function createGameStatusService(deps: GameStatusDeps): GameStatusService
       const key = `${job.store}:${job.gameId}`;
       jobs.set(key, [...(jobs.get(key) ?? []), job]);
     }
-    const recovery = new Set(deps.listRecovery().filter(r => r.recoveryNeeded).map(r => r.gameKey));
+    const recovery = new Set<string>();
+    const appliedBy = new Map<string, Set<string>>();
+    for (const record of deps.journalRecords()) {
+      if (record.recoveryNeeded) recovery.add(record.gameKey);
+      const set = appliedBy.get(record.gameKey) ?? new Set<string>();
+      set.add(record.recipeId); appliedBy.set(record.gameKey, set);
+    }
     const keys = new Set([...deps.gameKeys(), ...jobs.keys()]);
     const result: Record<string, GameStatus> = {};
     for (const key of keys) {
       const own = jobs.get(key) ?? [];
       const running = own.find(job => ACTIVE.has(job.state));
-      const applied = new Set(deps.appliedRecipeIds(key));
+      const applied = appliedBy.get(key) ?? new Set<string>();
       result[key] = {
         ...(running ? { installing: { percent: running.progress?.percent ?? 0 } } : {}),
         needsRepair: recovery.has(key) || own.some(job => job.state === 'recovery-needed'),
@@ -49,14 +57,25 @@ export function createGameStatusService(deps: GameStatusDeps): GameStatusService
     return result;
   }
 
-  return {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastPushed: string | undefined;
+  function push() {
+    timer = undefined;
+    const next = service.get();
+    const serialized = JSON.stringify(next);
+    if (serialized === lastPushed) return;
+    lastPushed = serialized;
+    for (const cb of [...listeners]) { try { cb(next); } catch { /* observer only */ } }
+  }
+  const service: GameStatusService = {
     get() { return cache ??= compute(); },
+    // The cache drops at once (get() is never stale); the push is coalesced and skipped when nothing changed.
     invalidate() {
       cache = undefined;
-      if (!listeners.size) return;
-      const next = this.get();
-      for (const cb of [...listeners]) { try { cb(next); } catch { /* observer only */ } }
+      if (!listeners.size || timer) return;
+      timer = setTimeout(push, deps.pushDelayMs ?? 250);
     },
     onChange(cb) { listeners.add(cb); return () => { listeners.delete(cb); }; },
   };
+  return service;
 }

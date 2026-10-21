@@ -1,4 +1,5 @@
 import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
+import { subscribeWithCurrent } from './subscribe-current';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
@@ -90,11 +91,15 @@ const baseApi: LoadkitApi = {
   planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
   applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
   getGameStatuses: () => ipcRenderer.invoke('loadkit:getGameStatuses'),
-  onGameStatusesChanged: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, statuses: Parameters<typeof cb>[0]) => cb(statuses);
-    ipcRenderer.on('loadkit:gameStatuses:changed', listener);
-    return () => ipcRenderer.removeListener('loadkit:gameStatuses:changed', listener);
-  },
+  // Delivers the current map immediately on subscribe (a push sent before subscribing is lost), then every change.
+  onGameStatusesChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:getGameStatuses'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, statuses: Parameters<typeof cb>[0]) => listener(statuses);
+      ipcRenderer.on('loadkit:gameStatuses:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:gameStatuses:changed', handler);
+    },
+    cb),
   listRecipeRecovery: (gameKey) => ipcRenderer.invoke('loadkit:listRecipeRecovery', gameKey),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
   recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),

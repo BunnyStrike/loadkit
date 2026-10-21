@@ -126,6 +126,7 @@ export interface LoadkitApi {
   getGameLibrary(): Promise<GameLibraryEntry[]>;
   /** Per-game status keyed by libraryGameKey. Cached in main; pushed on change. */
   getGameStatuses(): Promise<Record<string, GameStatus>>;
+  /** Calls cb with the current map right after subscribing, then on every change. */
   onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
