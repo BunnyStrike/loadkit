@@ -814,7 +814,7 @@ function buildBenchmarkService() {
 }
 
 /** Set once the pinned-games service exists (it is built after the library service). */
-let pinRolledBack: (() => void) | null = null;
+let pinsChanged: (() => void) | null = null;
 
 function buildAuthAndLibrary() {
   const dir = join(app.getPath('userData'), 'loadkit');
@@ -826,11 +826,24 @@ function buildAuthAndLibrary() {
   const auth = createAuthService({
     readToken: tokenStore.readToken, writeToken: tokenStore.writeToken, clearToken: tokenStore.clearToken,
   });
+  // Who a session token belongs to, remembered by token fingerprint so it works offline after the first lookup.
+  const ownerStore = createJsonFileStore<{ fp: string; userId: string }>({ path: join(dir, 'pin-owner.json'), fs });
+  const pinOwner = async (token: string): Promise<string | null> => {
+    const fp = createHash('sha256').update(token).digest('hex');
+    const known = ownerStore.read();
+    if (known?.fp === fp) return known.userId;
+    const session = await auth.getSession();
+    // getSession answers for whatever token is current; only trust it if that is still this token.
+    if (!session || tokenStore.readToken() !== token) return null;
+    ownerStore.write({ fp, userId: session.userId });
+    return session.userId;
+  };
   const library = createLibraryService({
     getToken: tokenStore.readToken,
     readCache: cacheStore.read, writeCache: cacheStore.write,
     readQueue: () => queueStore.read() ?? [], writeQueue: queueStore.write,
-    onPinRolledBack: () => pinRolledBack?.(),
+    getOwner: pinOwner,
+    onPinsChanged: () => pinsChanged?.(),
   });
   const accountSync = createAccountSyncService({ getToken: auth.getToken });
   const steamCachePath = join(dir, 'steam-owned-cache.json');
@@ -1282,7 +1295,7 @@ else {
       library,
       notify: keys => { try { sendToLoadkitWindows('loadkit:pinnedGames:changed', keys); } catch { /* a closing window must not break the action */ } },
     });
-    pinRolledBack = () => { void pinnedGames.sessionChanged(); };
+    pinsChanged = () => { void pinnedGames.publish(); };
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
       activityLog.record(entry);
       try { sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100)); } catch { /* a closing window must not break the action */ }
@@ -1755,21 +1768,21 @@ else {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
-    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { library.discardPins(); void pinnedGames.sessionChanged(); } return r; }); });
-    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) { library.discardPins(); void pinnedGames.sessionChanged(); } return r; }); });
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { void pinnedGames.sessionChanged(); } return r; }); });
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) { void pinnedGames.sessionChanged(); } return r; }); });
     ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
     ipcMain.handle('loadkit:pollDeviceLogin', async () => {
       const res = await auth.pollDeviceLogin();
       // Same account reset a password sign-in does — a different user may now be signed in.
-      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); library.discardPins(); void pinnedGames.sessionChanged(); }
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); void pinnedGames.sessionChanged(); }
       return res;
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
-    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); library.discardPins(); void pinnedGames.sessionChanged(); } } });
+    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); void pinnedGames.sessionChanged(); } } });
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
-      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); library.discardPins(); void pinnedGames.sessionChanged(); }
+      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); void pinnedGames.sessionChanged(); }
       return session;
     });
     for (const method of ['get', 'set'] as const) {

@@ -10,7 +10,7 @@ function setup(token: string | null = null, initial?: string) {
   const library = {
     getLibrary: vi.fn().mockResolvedValue({ favorites: [], recent: [], pinnedGames: [{ gameKey: 'steam:1', pinnedAt: 't' }] }),
     togglePinnedGame: vi.fn().mockResolvedValue(undefined),
-    cachedPinnedGames: vi.fn().mockReturnValue(['steam:5']),
+    cachedPinnedGames: vi.fn().mockResolvedValue(['steam:5']),
   };
   const notify = vi.fn();
   const svc = createPinnedGamesService({ getToken: () => token, path: 'p', library, notify, files });
@@ -43,9 +43,9 @@ describe('pinned games, signed in', () => {
     expect(await t.svc.list()).toEqual(['steam:1']);
   });
 
-  it('set notifies the optimistic list without fetching the library', async () => {
+  it('publish pushes the cached list without fetching the library', async () => {
     const t = setup('tok');
-    await t.svc.set('steam:5', true);
+    await t.svc.publish();
     expect(t.notify).toHaveBeenCalledWith(['steam:5']);
     expect(t.library.getLibrary).not.toHaveBeenCalled();
   });

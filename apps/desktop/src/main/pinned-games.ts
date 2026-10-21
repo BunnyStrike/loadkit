@@ -53,6 +53,8 @@ export interface PinnedGamesService {
   set(gameKey: string, on: boolean): Promise<void>;
   /** Union the signed-out pins into the account (POST only the missing ones), then clear the local file. */
   mergeOnSignIn(accountKeys: string[]): Promise<void>;
+  /** Push the cached/local list to the renderer (no network). */
+  publish(): Promise<void>;
   /** Session changed (sign-in/up, startup, sign-out): merge any local pins if signed in, then push the list. */
   sessionChanged(): Promise<void>;
 }
@@ -79,11 +81,9 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
     list,
     async set(gameKey, on) {
       if (deps.getToken()) {
-        // togglePinnedGame updates the cache before its first await, so the optimistic list can go out at once.
-        const sent = deps.library.togglePinnedGame(gameKey, on);
-        deps.notify(deps.library.cachedPinnedGames());
-        await sent;
-        deps.notify(deps.library.cachedPinnedGames()); // reconcile (a refused pin has been rolled back)
+        // The library service signals (onPinsChanged -> publish) as soon as the optimistic pin is cached,
+        // and again if the server refuses it, so no full library fetch is needed here.
+        await deps.library.togglePinnedGame(gameKey, on);
         return;
       }
       const rest = readLocalPins(deps.path, files).filter(k => k !== gameKey);
@@ -91,6 +91,9 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
       deps.notify(await list());
     },
     mergeOnSignIn,
+    async publish() {
+      deps.notify(deps.getToken() ? await deps.library.cachedPinnedGames() : readLocalPins(deps.path, files));
+    },
     async sessionChanged() {
       if (deps.getToken() && readLocalPins(deps.path, files).length > 0) {
         const lib = await deps.library.getLibrary();

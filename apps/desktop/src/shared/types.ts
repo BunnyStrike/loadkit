@@ -103,6 +103,8 @@ export interface LibraryData {
   recent: { slug: string; at: string }[];
   /** Newest first. Absent when the API predates pinned games. */
   pinnedGames?: { gameKey: string; pinnedAt: string }[];
+  /** Main-process bookkeeping: the user id `pinnedGames` belongs to (the cache is never shown to another user). */
+  pinOwner?: string;
 }
 
 /** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */

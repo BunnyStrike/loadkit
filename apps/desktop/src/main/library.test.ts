@@ -10,6 +10,7 @@ function stores(initialCache: LibraryData | null = null) {
   let queue: import('./library').QueuedWrite[] = [];
   return {
     getToken: () => 'tok',
+    getOwner: async () => 'u1',
     readCache: () => cache,
     writeCache: (d: LibraryData) => void (cache = d),
     readQueue: () => queue,
@@ -114,7 +115,7 @@ describe('pinned games', () => {
     });
     const svc = mk(s, fetchImpl);
     await svc.togglePinnedGame('steam:620', true);
-    expect(s.peekQueue()).toEqual([{ kind: 'pin', gameKey: 'steam:620', on: true }]);
+    expect(s.peekQueue()).toEqual([{ kind: 'pin', gameKey: 'steam:620', on: true, owner: 'u1' }]);
     online = true;
     await svc.flushQueue();
     expect(s.peekQueue()).toEqual([]);
@@ -125,8 +126,8 @@ describe('pinned games', () => {
 
   it.each([409, 400])('a %i is dropped from the queue (not retried) and the optimistic pin is undone', async (status) => {
     const s = stores();
-    s.writeQueue([{ kind: 'pin', gameKey: 'steam:620', on: true }]);
-    s.writeCache({ ...EMPTY, pinnedGames: [{ gameKey: 'steam:620', pinnedAt: 't' }] });
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:620', on: true, owner: 'u1' }]);
+    s.writeCache({ ...EMPTY, pinOwner: 'u1', pinnedGames: [{ gameKey: 'steam:620', pinnedAt: 't' }] });
     const fetchImpl = vi.fn().mockResolvedValue(new Response('{}', { status }));
     await mk(s, fetchImpl).flushQueue();
     expect(s.peekQueue()).toEqual([]);
@@ -150,7 +151,7 @@ describe('pinned games', () => {
 
   it('getLibrary keeps a still-queued pin over a stale server answer', async () => {
     const s = stores();
-    s.writeQueue([{ kind: 'pin', gameKey: 'steam:9', on: true }]);
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:9', on: true, owner: 'u1' }]);
     const svc = mk(s, vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [] }), { status: 200 })));
     expect((await svc.getLibrary()).pinnedGames?.map(p => p.gameKey)).toEqual(['steam:9']);
   });
@@ -160,27 +161,9 @@ describe('pinned games: accounts and retries', () => {
   const mk = (s: ReturnType<typeof stores>, fetchImpl: unknown, extra = {}) =>
     createLibraryService({ ...s, fetchImpl: fetchImpl as typeof fetch, base: 'https://x', ...extra });
 
-  it("A's queued pins never reach B: discardPins on account change, no POST, no overlay, no cached pins", async () => {
-    const s = stores();
-    const offline = vi.fn().mockRejectedValue(new Error('offline'));
-    await mk(s, offline).togglePinnedGame('steam:620', true);
-    expect(s.peekQueue()).toHaveLength(1);
-    // A signs out, B signs in.
-    const svc = mk({ ...s, getToken: () => 'tokB' }, offline);
-    svc.discardPins();
-    expect(s.peekQueue()).toEqual([]);
-    expect(s.peekCache()?.pinnedGames).toBeUndefined();
-    const online = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [] }), { status: 200 }));
-    const lib = await mk({ ...s, getToken: () => 'tokB' }, online).getLibrary();
-    expect(lib.pinnedGames).toEqual([]);
-    expect(online.mock.calls.filter(c => String(c[0]).endsWith('pinned-games'))).toEqual([]);
-    // Offline fallback shows B's last answer, never A's pin.
-    expect((await mk({ ...s, getToken: () => 'tokB' }, offline).getLibrary()).pinnedGames).toEqual([]);
-  });
-
   it('retries the queue in-session after a successful getLibrary', async () => {
     const s = stores();
-    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true }]);
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true, owner: 'u1' }]);
     const fetchImpl = vi.fn().mockImplementation(async (url: string) =>
       url.endsWith('/library') ? new Response(JSON.stringify(LIB), { status: 200 }) : new Response(null, { status: 204 }));
     await mk(s, fetchImpl).getLibrary();
@@ -188,12 +171,14 @@ describe('pinned games: accounts and retries', () => {
     expect(fetchImpl).toHaveBeenCalledWith('https://x/api/me/pinned-games', expect.anything());
   });
 
-  it('signals when a flush rolls back a refused pin', async () => {
+  it('a refused pin is out of the queue and the cache BEFORE the change is signalled', async () => {
     const s = stores();
-    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true }]);
-    const onPinRolledBack = vi.fn();
-    await mk(s, vi.fn().mockResolvedValue(new Response('{}', { status: 409 })), { onPinRolledBack }).flushQueue();
-    expect(onPinRolledBack).toHaveBeenCalledTimes(1);
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true, owner: 'u1' }]);
+    s.writeCache({ ...EMPTY, pinOwner: 'u1', pinnedGames: [{ gameKey: 'steam:7', pinnedAt: 't' }] });
+    const seen: { queue: unknown[]; pins: unknown } [] = [];
+    const onPinsChanged = vi.fn(() => seen.push({ queue: s.peekQueue(), pins: s.peekCache()?.pinnedGames }));
+    await mk(s, vi.fn().mockResolvedValue(new Response('{}', { status: 409 })), { onPinsChanged }).flushQueue();
+    expect(seen).toEqual([{ queue: [], pins: [] }]);
   });
 
   it('keeps writes enqueued while a flush is in flight', async () => {
@@ -208,5 +193,73 @@ describe('pinned games: accounts and retries', () => {
     release();
     await flushing;
     expect(s.peekQueue()).toEqual([{ kind: 'favorite', slug: 'a', on: true }, { kind: 'launch', slug: 'b' }]);
+  });
+});
+
+describe('pinned games: ownership', () => {
+  const tokens: Record<string, string> = { tokA: 'A', tokB: 'B' };
+  function twoUsers() {
+    let token: string | null = 'tokA';
+    const s = stores();
+    const svc = (fetchImpl: unknown, extra = {}) => createLibraryService({
+      ...s, getToken: () => token, getOwner: async t => tokens[t] ?? null,
+      fetchImpl: fetchImpl as typeof fetch, base: 'https://x', ...extra,
+    });
+    return { s, svc, switchTo: (t: string | null) => { token = t; } };
+  }
+  const offline = () => vi.fn().mockRejectedValue(new Error('offline'));
+
+  it("A queues offline, B signs in (token written first): no POST of A's pin with B's token, B's list lacks it", async () => {
+    const t = twoUsers();
+    await t.svc(offline()).togglePinnedGame('steam:620', true);
+    expect(t.s.peekQueue()).toEqual([{ kind: 'pin', gameKey: 'steam:620', on: true, owner: 'A' }]);
+    t.switchTo('tokB');
+    const online = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [] }), { status: 200 }));
+    const lib = await t.svc(online).getLibrary();
+    await t.svc(online).flushQueue();
+    expect(lib.pinnedGames).toEqual([]);
+    expect(online.mock.calls.filter(c => String(c[0]).endsWith('pinned-games'))).toEqual([]);
+    expect(t.s.peekQueue()).toHaveLength(1); // kept for A
+    // B offline: A's cached pin is not shown either.
+    expect((await t.svc(offline()).getLibrary()).pinnedGames).toEqual([]);
+    expect(await t.svc(offline()).cachedPinnedGames()).toEqual([]);
+  });
+
+  it('a flush in flight for A when the session switches to B does not resurrect or send A\'s pin for B', async () => {
+    const t = twoUsers();
+    t.s.writeQueue([{ kind: 'pin', gameKey: 'steam:1', on: true, owner: 'A' }, { kind: 'pin', gameKey: 'steam:2', on: true, owner: 'A' }]);
+    let first = true;
+    const fetchImpl = vi.fn().mockImplementation(async () => {
+      if (first) { first = false; t.switchTo('tokB'); }
+      return new Response(null, { status: 204 });
+    });
+    await t.svc(fetchImpl).flushQueue();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0]?.[1]).toMatchObject({ headers: expect.objectContaining({ authorization: 'Bearer tokA' }) });
+    expect(t.s.peekQueue()).toEqual([{ kind: 'pin', gameKey: 'steam:2', on: true, owner: 'A' }]);
+  });
+
+  it('the same user signing back in after expiry gets the queued pin sent', async () => {
+    const t = twoUsers();
+    await t.svc(offline()).togglePinnedGame('steam:620', true);
+    t.switchTo(null);
+    await t.svc(offline()).flushQueue();
+    expect(t.s.peekQueue()).toHaveLength(1);
+    t.switchTo('tokA');
+    const online = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    await t.svc(online).flushQueue();
+    expect(online).toHaveBeenCalledWith('https://x/api/me/pinned-games', expect.objectContaining({ body: JSON.stringify({ gameKey: 'steam:620', on: true }) }));
+    expect(t.s.peekQueue()).toEqual([]);
+  });
+
+  it('a library response that lands after the session switched is not cached as the new user\'s', async () => {
+    const t = twoUsers();
+    const fetchImpl = vi.fn().mockImplementation(async () => {
+      t.switchTo('tokB');
+      return new Response(JSON.stringify({ ...LIB, pinnedGames: [{ gameKey: 'steam:A', pinnedAt: 't' }] }), { status: 200 });
+    });
+    const lib = await t.svc(fetchImpl).getLibrary();
+    expect(lib.pinnedGames).toBeUndefined();
+    expect(t.s.peekCache()).toBeNull();
   });
 });
