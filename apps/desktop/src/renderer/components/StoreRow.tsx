@@ -51,6 +51,14 @@ export function StoreRow({ store, label, statusLine, chip, primary, alt, actions
   const [open, setOpen] = useState(false);
   const keys = storeKeys(focusKey);
   const logo = LOGO[store];
+  // Adjust state during render: a background change can empty the actions while the sheet is open.
+  if (open && actions.length === 0) setOpen(false);
+  const sheetShown = useRef(false);
+  const fallbackFocus = storeFocusTarget(focusKey, !!primary, actions.length > 0);
+  useEffect(() => {
+    if (sheetShown.current && actions.length === 0) setFocus(fallbackFocus);
+    sheetShown.current = open && actions.length > 0;
+  });
   const close = () => { setOpen(false); setFocus(keys.more); };
   const autoFocused = useRef(false);
   const hasPrimary = !!primary;

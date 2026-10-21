@@ -56,3 +56,16 @@ describe('StoreRow', () => {
     expect(screen.queryByRole('button', { name: 'GOG options' })).toBeNull();
   });
 });
+
+describe('StoreRow when actions vanish', () => {
+  it('closes the sheet and focuses a real control', async () => {
+    const props = { store: 'gog' as const, label: 'GOG', focusKey: 'gog', statusLine: 's', chip: { tone: 'success' as const, label: 'Connected' },
+      primary: { label: 'Refresh GOG library', onPress: vi.fn() } };
+    const { rerender } = render(<StoreRow {...props} actions={[{ id: 'a', label: 'Change', onPress: vi.fn() }]} />);
+    fireEvent.click(screen.getByRole('button', { name: 'GOG options' }));
+    await screen.findByRole('dialog');
+    rerender(<StoreRow {...props} actions={[]} />);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh GOG library' }).className).toContain('is-focused'));
+  });
+});

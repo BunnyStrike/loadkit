@@ -134,7 +134,7 @@ export function useStoreLink(api: GogLikeApi | undefined, opts: {
     : library!.authorizedOnDevice === false ? `Authorize ${label} on this device`
     : conn.status === 'expired' ? `Sign in to ${label} again` : null;
 
-  /* The handlers below touch refs only when pressed, never during render. */
+  // Handlers read refs only when pressed, never during render.
   /* eslint-disable react-hooks/refs */
   let primary: StoreButton | undefined;
   let alt: StoreButton | undefined;
@@ -163,6 +163,8 @@ export function useStoreLink(api: GogLikeApi | undefined, opts: {
   } else if (error || (library && !library.available)) {
     primary = { label: `Retry ${label} connection check`, variant: 'secondary', onPress: () => void reload() };
   }
+
+  /* eslint-enable react-hooks/refs */
 
   // Short line on the row; anything longer goes to `note` (shown under it) or `notes` (the sheet).
   let statusLine: string;
@@ -199,8 +201,8 @@ export function useStoreLink(api: GogLikeApi | undefined, opts: {
   if (removing) note = `Remove ${label} and its saved library from your Loadkit account? Other devices will lose Loadkit access to this connection when they next sync. Installed games stay on your devices.`;
 
   const chip = linkChip(library, !!error, !!candidate || busy === 'connect', busy === 'import');
+  // eslint-disable-next-line react-hooks/refs
   const target = storeFocusTarget(focusKey, !!primary, actions.length > 0);
-  /* eslint-enable react-hooks/refs */
   useEffect(() => {
     if (!changed.current) return;
     const timer = setTimeout(() => setFocus(target), 0);

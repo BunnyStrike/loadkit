@@ -20,8 +20,6 @@ export function SteamAccountRow({ mode, syncEnabled, resumeTick, autoFocusPrimar
   const activeAttempt = useRef<string | null>(null);
   const changed = useRef(false);
   const api = window.loadkit?.steam;
-  const connectionUnavailable = !api || library?.source === 'unavailable' || (!library && !!error);
-  const notConfigured = library?.source === 'live' && library.configured === false;
   useEffect(() => {
     mounted.current = true;
     api?.getLibrary().then((state) => { if (mounted.current) setLibrary(state); })
