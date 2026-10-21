@@ -66,6 +66,12 @@ function setup(connected = false, extra: Partial<EpicLibraryState> = {}) {
   );
   return { epic, ...view };
 }
+
+/** Press an action that lives in a store's "⋯" sheet. */
+async function inSheet(store: string, action: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `${store} options` }));
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+}
 it('requires account confirmation and returns focus to refresh after connection', async () => {
   const { epic } = setup();
   fireEvent.click(await screen.findByRole('button', { name: 'Connect Epic' }));
@@ -86,9 +92,7 @@ it('requires account confirmation and returns focus to refresh after connection'
 });
 it('explicitly replaces an existing connection and preserves saved games after a refresh failure', async () => {
   const { epic } = setup(true);
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Change Epic account' }),
-  );
+  await inSheet('Epic', 'Change Epic account');
   fireEvent.click(
     await screen.findByRole('button', { name: 'Replace Epic account' }),
   );
@@ -105,6 +109,7 @@ it('explicitly replaces an existing connection and preserves saved games after a
 });
 it('removing device access retains the account library', async () => {
   const { epic } = setup(true);
+  fireEvent.click(await screen.findByRole('button', { name: 'Epic options' }));
   await screen.findByRole('button', { name: 'Remove access on this device' });
   epic.getLibrary.mockResolvedValue({
     ...state(true),
@@ -156,17 +161,13 @@ it('leaving Account cancels an unfinished connection', async () => {
 
 it('requires a separate confirmation before disconnecting every device', async () => {
   const { epic } = setup(true);
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Disconnect Epic everywhere…' }),
-  );
+  await inSheet('Epic', 'Disconnect Epic everywhere…');
   expect(epic.disconnectEverywhere).not.toHaveBeenCalled();
   fireEvent.click(
     await screen.findByRole('button', { name: 'Keep Epic connected' }),
   );
   expect(epic.disconnectEverywhere).not.toHaveBeenCalled();
-  fireEvent.click(
-    screen.getByRole('button', { name: 'Disconnect Epic everywhere…' }),
-  );
+  await inSheet('Epic', 'Disconnect Epic everywhere…');
   epic.getLibrary.mockResolvedValue(state(false));
   fireEvent.click(
     await screen.findByRole('button', { name: 'Disconnect Epic everywhere' }),
@@ -177,9 +178,7 @@ it('requires a separate confirmation before disconnecting every device', async (
 it('keeps the connection visible when global removal fails', async () => {
   const { epic } = setup(true);
   epic.disconnectEverywhere.mockRejectedValue(new Error('offline'));
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Disconnect Epic everywhere…' }),
-  );
+  await inSheet('Epic', 'Disconnect Epic everywhere…');
   fireEvent.click(
     await screen.findByRole('button', { name: 'Disconnect Epic everywhere' }),
   );
@@ -193,9 +192,7 @@ it('explicitly saves an existing local connection without opening Epic sign-in',
     authorizedOnDevice: true,
     canSaveToAccount: true,
   });
-  fireEvent.click(
-    await screen.findByRole('button', { name: 'Save to Loadkit account' }),
-  );
+  await inSheet('Epic', 'Save to Loadkit account');
   await waitFor(() => expect(epic.save).toHaveBeenCalledOnce());
   expect(epic.connect).not.toHaveBeenCalled();
   await screen.findByText(/Saved to your Loadkit account/);
@@ -211,6 +208,8 @@ it('allows account library refresh without a usable device keychain', async () =
     await screen.findByRole('button', { name: 'Refresh Epic library' }),
   );
   await waitFor(() => expect(epic.refresh).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'Epic options' }));
+  await screen.findByRole('button', { name: 'Close' });
   expect(
     screen.queryByRole('button', { name: 'Remove access on this device' }),
   ).not.toBeInTheDocument();
