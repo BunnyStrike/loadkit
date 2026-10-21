@@ -59,6 +59,19 @@ describe('Games playtime and New fix badge', () => {
     expect(screen.queryByText(/0 h/)).toBeNull();
   });
 
+  it('ids that first arrive on a later push are baseline, not new (fresh install, catalog loading)', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    const st = (ids: string[]) => ({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: ids.length, unappliedFixIds: ids } });
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => { push = cb; cb(st([])); return () => undefined; };
+    mount();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    act(() => push(st(['r0'])));
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeInTheDocument());
+    expect(screen.queryByText('New fix')).toBeNull();
+    act(() => push(st(['r0', 'r1'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument();
+  });
+
   it('badges a fix that arrived after the first run, and clears once seen', async () => {
     let push: (m: unknown) => void = () => undefined;
     const st = (ids: string[]) => ({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: ids.length, unappliedFixIds: ids } });

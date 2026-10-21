@@ -191,6 +191,7 @@ function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boole
     && !a.installing === !b.installing;
 }
 
+// appliedIds is [] on purpose: unappliedFixIds already excludes applied fixes.
 function newFixesFor(entry: GameLibraryEntry, statuses: Record<string, GameStatus>): number {
   const key = libraryGameKey(entry);
   return seenFixes.newFixes(key, statuses[key]?.unappliedFixIds ?? [], []).length;
@@ -341,11 +342,7 @@ export function Games({
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
   useEffect(() => window.loadkit.onGameStatusesChanged?.(setStatuses), []);
-  // First run only (the store ignores later calls): everything applicable today counts as already seen.
-  useEffect(() => {
-    if (!Object.keys(statuses).length) return;
-    seenFixes.seed(Object.fromEntries(Object.entries(statuses).map(([key, s]) => [key, s.unappliedFixIds ?? []])));
-  }, [statuses]);
+
   useEffect(() => {
     let live = true;
     void Promise.resolve().then(() => window.loadkit.getGameRecents?.()).then((rows) => {
@@ -354,6 +351,13 @@ export function Games({
     return () => { live = false; };
   }, []);
   const [games, setGames] = useState<GameLibraryEntry[] | null>(null);
+  // Baseline what already exists so a fresh install shows no "New fix". Only once the library has
+  // loaded and the status map covers it; seen-fixes ignores a seed with no ids (catalog not loaded
+  // yet) and keeps baselining until one arrives, so late ids are never counted as new.
+  useEffect(() => {
+    if (!games || !games.some((g) => statuses[libraryGameKey(g)])) return;
+    seenFixes.seed(Object.fromEntries(Object.entries(statuses).map(([key, s]) => [key, s.unappliedFixIds ?? []])));
+  }, [games, statuses]);
 
   // Lifted out of the mount-only effect it used to be (Task 4) so add/remove can re-run it —
   // without this, a freshly added or removed manual game only shows up after a restart. The

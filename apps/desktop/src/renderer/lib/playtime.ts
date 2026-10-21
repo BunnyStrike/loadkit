@@ -11,5 +11,5 @@ export function formatPlaytime(minutes?: number): string | undefined {
 /** Steam is the only store that reports playtime; GOG/Epic rows have none, so they show nothing. */
 export function ownedPlaytime(owned?: StoreOwnership): string | undefined {
   if (!owned || (owned.store ?? 'steam') !== 'steam') return undefined;
-  return formatPlaytime((owned as { playtimeMinutes?: number }).playtimeMinutes);
+  return formatPlaytime(owned.playtimeMinutes);
 }

@@ -59,7 +59,7 @@ describe('PreLaunch', () => {
 
   it('marks the pending fixes as seen when shown', async () => {
     const { seenFixes } = await import('../lib/seenFixes');
-    seenFixes.seed({});
+    seenFixes.seed({ 'steam:other': ['seed'] });
     renderIt([recipe('a')]);
     expect(seenFixes.newFixes('steam:47780', ['a'], [])).toEqual([]);
   });

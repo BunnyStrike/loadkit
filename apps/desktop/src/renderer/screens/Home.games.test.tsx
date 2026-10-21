@@ -66,6 +66,24 @@ describe('Home, games first', () => {
     expect(hero).toHaveTextContent(/Last played 1 h ago/);
   });
 
+  it('shows synced Steam playtime on the hero, and nothing when unknown or zero', async () => {
+    const withTime = (minutes?: number): GameLibraryEntry => ({
+      ...game('7', 'Celeste'), owned: { appId: '7', name: 'Celeste', ...(minutes === undefined ? {} : { playtimeMinutes: minutes }) },
+    });
+    for (const [minutes, expected] of [[2460, /41 h played/], [0, null], [undefined, null]] as const) {
+      win.loadkit = {
+        getGameLibrary: vi.fn(async () => [withTime(minutes)]),
+        getGameRecents: vi.fn(async () => [{ key: 'steam:7', at: MINUTES_AGO(5) }]),
+        benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
+      };
+      __resetHomeGamesCache();
+      const { unmount } = render(<Provider store={createStore()}><Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={vi.fn()} onLaunchGame={vi.fn()} /></Provider>);
+      const hero = await screen.findByTestId('home-hero');
+      if (expected) expect(hero).toHaveTextContent(expected); else expect(hero).not.toHaveTextContent(/played$|\d+ (h|min) played/);
+      unmount();
+    }
+  });
+
   it('takes the newer of Loadkit’s launch log and Steam’s LastPlayed for each game', async () => {
     // Hades II: logged 2 h ago, but Steam saw it 10 min ago. Balatro: logged 1 h ago only.
     const hades = { ...LIBRARY[0], installed: { ...LIBRARY[0].installed, lastPlayedAt: MINUTES_AGO(10) } } as GameLibraryEntry;

@@ -6,7 +6,8 @@ const PREFIX = 'loadkit:seen-fixes:';
 const SEEDED_KEY = 'loadkit:seen-fixes-seeded';
 
 export interface SeenFixes {
-  /** Runs once (flag key): records every currently-applicable id so a fresh install shows no badges. */
+  /** Records every currently-applicable id so a fresh install shows no badges. Runs until a seed that
+   *  contained at least one id has been stored (flag key), then never again. */
   seed(byGame: Record<string, string[]>): void;
   markSeen(gameKey: string, ids: string[]): void;
   /** Ids that are applicable, not applied and not yet seen. */
@@ -27,8 +28,13 @@ export function createSeenFixes(storage: Pick<Storage, 'getItem' | 'setItem'>): 
   return {
     seed(byGame) {
       if (seeded()) return;
-      for (const [key, ids] of Object.entries(byGame)) write(key, [...read(key), ...ids]);
-      try { storage.setItem(SEEDED_KEY, '1'); } catch { /* best effort */ }
+      for (const [key, ids] of Object.entries(byGame)) if (ids.length) write(key, [...read(key), ...ids]);
+      // Only a seed that actually saw fixes closes the window: an all-empty map (catalog or library
+      // not loaded yet) records nothing and leaves the next push to seed, so late-arriving ids
+      // are baseline, never "new".
+      if (Object.values(byGame).some((ids) => ids.length)) {
+        try { storage.setItem(SEEDED_KEY, '1'); } catch { /* best effort */ }
+      }
     },
     markSeen(gameKey, ids) {
       if (ids.length) write(gameKey, [...read(gameKey), ...ids]);

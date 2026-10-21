@@ -610,7 +610,7 @@ export type GogOwnership = import('./gog').OwnedGogGame & {
 };
 export type EpicOwnership = Omit<GogOwnership, 'store'> & { store: 'epic' };
 /** `lastPlayedAt` is real for Steam (OwnedSteamGame); GOG/Epic don't report it, so it is simply absent. */
-export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string };
+export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string; playtimeMinutes?: number };
 export interface StoreGameMetadata {
   loading?: boolean;
   platforms?: OSPlatform[];

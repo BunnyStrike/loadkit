@@ -3,7 +3,7 @@ import { RecipeRecovery } from '../components/RecipeRecovery';
 import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useFocusable, setFocus, getCurrentFocusKey, doesFocusableExist } from '@noriginmedia/norigin-spatial-navigation';
 import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus, RecipeEntry } from '@shared/types';
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame, libraryGameKey } from '@shared/types';
@@ -214,6 +214,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const openPressPlay = useSetAtom(pressPlayAtom);
   const hasLaunch = installed.store === 'gog' || installed.store === 'epic';
   const recipeCount = entry.applicableRecipes.length;
+  const playtime = ownedPlaytime(entry.owned);
   const fixesLabel = recipeCount > 0 ? `Fixes & mods · ${recipeCount}` : 'Fixes & mods';
   // Guides and benchmarks need a catalog match. Without one, only Fixes & mods (and Launch)
   // remain and TabStrip hides a single tab.
@@ -322,7 +323,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           top={(
             <FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>
           )}>
-          <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}{ownedPlaytime(entry.owned) ? ` · ${ownedPlaytime(entry.owned)} played` : ''}</div>
+          <div className="mt-1 text-[0.8em] text-muted">{installed.store === 'battlenet' ? 'Battle.net · Choose Play in the launcher; sign-in or updates may be required.' : installed.store}{playtime ? ` · ${playtime} played` : ''}</div>
           {/* The install path is shown because every fix on this screen applies THERE, and a
               user with two copies (or a game on an SD card) has no other way to tell which
               one they are about to change. */}
@@ -653,6 +654,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   };
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const uninstalledRecipeCount = entry.applicableRecipes.length;
+  const playtime = ownedPlaytime(entry.owned);
   const uninstalledFixesLabel = uninstalledRecipeCount > 0 ? `Fixes & mods · ${uninstalledRecipeCount}` : 'Fixes & mods';
   const platforms = entry.storeMetadata?.platforms ?? [];
   const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
@@ -667,7 +669,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
           art={gameArt(entry)}
           top={<FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>}>
           <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
-          <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed{ownedPlaytime(entry.owned) ? ` · ${ownedPlaytime(entry.owned)} played` : ''}</p>
+          <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed{playtime ? ` · ${playtime} played` : ''}</p>
           {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
             Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
             {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
@@ -740,9 +742,9 @@ export function GameDetails(props: {
     return () => { active = false; revision++; stop?.(); };
   }, [props.entry]);
   // Showing the game's details is showing its fixes: they stop counting as new on the Games tile.
-  const shownFixIds = entry.applicableRecipes.map((r) => r.id);
+  const shownFixIds = useMemo(() => entry.applicableRecipes.map((r) => r.id), [entry.applicableRecipes]);
   const shownKey = libraryGameKey(entry);
-  useEffect(() => { seenFixes.markSeen(shownKey, shownFixIds); }, [shownKey, shownFixIds.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { seenFixes.markSeen(shownKey, shownFixIds); }, [shownKey, shownFixIds]);
   return isInstalledLibraryGame(entry)
     ? <InstalledGameDetails {...props} entry={entry} />
     : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
