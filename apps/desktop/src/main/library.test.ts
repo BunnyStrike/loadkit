@@ -155,3 +155,58 @@ describe('pinned games', () => {
     expect((await svc.getLibrary()).pinnedGames?.map(p => p.gameKey)).toEqual(['steam:9']);
   });
 });
+
+describe('pinned games: accounts and retries', () => {
+  const mk = (s: ReturnType<typeof stores>, fetchImpl: unknown, extra = {}) =>
+    createLibraryService({ ...s, fetchImpl: fetchImpl as typeof fetch, base: 'https://x', ...extra });
+
+  it("A's queued pins never reach B: discardPins on account change, no POST, no overlay, no cached pins", async () => {
+    const s = stores();
+    const offline = vi.fn().mockRejectedValue(new Error('offline'));
+    await mk(s, offline).togglePinnedGame('steam:620', true);
+    expect(s.peekQueue()).toHaveLength(1);
+    // A signs out, B signs in.
+    const svc = mk({ ...s, getToken: () => 'tokB' }, offline);
+    svc.discardPins();
+    expect(s.peekQueue()).toEqual([]);
+    expect(s.peekCache()?.pinnedGames).toBeUndefined();
+    const online = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...LIB, pinnedGames: [] }), { status: 200 }));
+    const lib = await mk({ ...s, getToken: () => 'tokB' }, online).getLibrary();
+    expect(lib.pinnedGames).toEqual([]);
+    expect(online.mock.calls.filter(c => String(c[0]).endsWith('pinned-games'))).toEqual([]);
+    // Offline fallback shows B's last answer, never A's pin.
+    expect((await mk({ ...s, getToken: () => 'tokB' }, offline).getLibrary()).pinnedGames).toEqual([]);
+  });
+
+  it('retries the queue in-session after a successful getLibrary', async () => {
+    const s = stores();
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true }]);
+    const fetchImpl = vi.fn().mockImplementation(async (url: string) =>
+      url.endsWith('/library') ? new Response(JSON.stringify(LIB), { status: 200 }) : new Response(null, { status: 204 }));
+    await mk(s, fetchImpl).getLibrary();
+    await vi.waitFor(() => expect(s.peekQueue()).toEqual([]));
+    expect(fetchImpl).toHaveBeenCalledWith('https://x/api/me/pinned-games', expect.anything());
+  });
+
+  it('signals when a flush rolls back a refused pin', async () => {
+    const s = stores();
+    s.writeQueue([{ kind: 'pin', gameKey: 'steam:7', on: true }]);
+    const onPinRolledBack = vi.fn();
+    await mk(s, vi.fn().mockResolvedValue(new Response('{}', { status: 409 })), { onPinRolledBack }).flushQueue();
+    expect(onPinRolledBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps writes enqueued while a flush is in flight', async () => {
+    const s = stores();
+    s.writeQueue([{ kind: 'favorite', slug: 'a', on: true }]);
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    const fetchImpl = vi.fn().mockImplementation(async () => { await gate; return new Response('{}', { status: 500 }); });
+    const svc = mk(s, fetchImpl);
+    const flushing = svc.flushQueue();
+    s.writeQueue([...s.peekQueue(), { kind: 'launch', slug: 'b' }]);
+    release();
+    await flushing;
+    expect(s.peekQueue()).toEqual([{ kind: 'favorite', slug: 'a', on: true }, { kind: 'launch', slug: 'b' }]);
+  });
+});

@@ -42,7 +42,7 @@ export function writeLocalPins(path: string, keys: string[], deps: PinnedGamesFi
 export interface PinnedGamesDeps {
   getToken(): string | null;
   path: string;
-  library: Pick<LibraryService, 'getLibrary' | 'togglePinnedGame'>;
+  library: Pick<LibraryService, 'getLibrary' | 'togglePinnedGame' | 'cachedPinnedGames'>;
   /** Called with the current list after every change (push to the renderer). */
   notify(keys: string[]): void;
   files?: PinnedGamesFileDeps;
@@ -79,11 +79,15 @@ export function createPinnedGamesService(deps: PinnedGamesDeps): PinnedGamesServ
     list,
     async set(gameKey, on) {
       if (deps.getToken()) {
-        await deps.library.togglePinnedGame(gameKey, on);
-      } else {
-        const rest = readLocalPins(deps.path, files).filter(k => k !== gameKey);
-        writeLocalPins(deps.path, (on ? [gameKey, ...rest] : rest).slice(0, MAX_LOCAL_PINS), files);
+        // togglePinnedGame updates the cache before its first await, so the optimistic list can go out at once.
+        const sent = deps.library.togglePinnedGame(gameKey, on);
+        deps.notify(deps.library.cachedPinnedGames());
+        await sent;
+        deps.notify(deps.library.cachedPinnedGames()); // reconcile (a refused pin has been rolled back)
+        return;
       }
+      const rest = readLocalPins(deps.path, files).filter(k => k !== gameKey);
+      writeLocalPins(deps.path, (on ? [gameKey, ...rest] : rest).slice(0, MAX_LOCAL_PINS), files);
       deps.notify(await list());
     },
     mergeOnSignIn,

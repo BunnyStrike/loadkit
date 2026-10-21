@@ -13,6 +13,8 @@ export interface LibraryDeps {
   writeQueue(q: QueuedWrite[]): void;
   fetchImpl?: typeof fetch;
   base?: string;
+  /** A queued pin was refused by the server and rolled back out of the cache; the list changed. */
+  onPinRolledBack?(): void;
 }
 
 export interface LibraryService {
@@ -22,6 +24,10 @@ export interface LibraryService {
   /** Pin/unpin a game on the account: optimistic in the cache, queued offline like favourites. */
   togglePinnedGame(gameKey: string, on: boolean): Promise<void>;
   flushQueue(): Promise<void>;
+  /** Pinned keys from the local cache (newest first); no network. */
+  cachedPinnedGames(): string[];
+  /** The account changed: forget queued pins and cached pins so they can never reach or show on another account. */
+  discardPins(): void;
 }
 
 const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com';
@@ -73,6 +79,7 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       if (status === 400 || status === 409) {
         // The server refused: undo the optimistic pin so the cache matches it.
         if (w.on) applyPinToCache(w.gameKey, false);
+        deps.onPinRolledBack?.();
         return true;
       }
       return status >= 200 && status < 300;
@@ -81,6 +88,26 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       ? await post(token, 'favorites', { slug: w.slug, on: w.on })
       : await post(token, 'launched', { slug: w.slug });
     return status >= 200 && status < 300;
+  }
+
+  let flushing: Promise<void> | null = null;
+
+  /** Send what is queued. Writes enqueued while this runs are kept: only what was sent is removed. */
+  function flushQueue(): Promise<void> {
+    if (flushing) return flushing;
+    flushing = (async () => {
+      const token = deps.getToken();
+      if (!token) return;
+      const pending = deps.readQueue();
+      if (pending.length === 0) return;
+      const stillFailing: QueuedWrite[] = [];
+      for (const w of pending) {
+        if (!(await send(token, w))) stillFailing.push(w);
+      }
+      // The queue is append-only, so anything beyond `pending.length` arrived mid-flush.
+      deps.writeQueue([...stillFailing, ...deps.readQueue().slice(pending.length)]);
+    })().finally(() => { flushing = null; });
+    return flushing;
   }
 
   return {
@@ -99,6 +126,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         const pending = deps.readQueue().filter((w): w is Extract<QueuedWrite, { kind: 'pin' }> => w.kind === 'pin');
         const merged = pending.reduce((d, w) => withPin(d, w.gameKey, w.on), data);
         deps.writeCache(merged);
+        // Retry anything still queued now that we know the API is reachable.
+        if (deps.readQueue().length > 0) void flushQueue();
         return merged;
       } catch {
         return deps.readCache() ?? EMPTY;
@@ -127,15 +156,17 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
       if (!(await send(token, w))) enqueue(w);
     },
 
-    async flushQueue() {
-      const token = deps.getToken();
-      if (!token) return;
-      const pending = deps.readQueue();
-      const stillFailing: QueuedWrite[] = [];
-      for (const w of pending) {
-        if (!(await send(token, w))) stillFailing.push(w);
+    flushQueue,
+
+    cachedPinnedGames: () => (deps.readCache()?.pinnedGames ?? []).map(p => p.gameKey),
+
+    discardPins() {
+      deps.writeQueue(deps.readQueue().filter(w => w.kind !== 'pin'));
+      const cache = deps.readCache();
+      if (cache?.pinnedGames) {
+        const { pinnedGames: _dropped, ...rest } = cache;
+        deps.writeCache(rest);
       }
-      deps.writeQueue(stillFailing);
     },
   };
 }
