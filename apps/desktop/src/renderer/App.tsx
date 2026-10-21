@@ -428,7 +428,7 @@ export function App() {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
         if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
-        if (r.name === 'game-details') return originRoute(r.from);
+        if (r.name === 'game-details' || r.name === 'pre-launch') return originRoute(r.from);
         if (r.name === 'detail') return { name: 'apps' };
         if (
           r.name === 'settings' || r.name === 'login' ||

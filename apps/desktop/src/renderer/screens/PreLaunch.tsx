@@ -9,6 +9,7 @@ import { gameArt } from '../lib/gameDisplay';
 import { FACE_LABELS } from '../input/glyphs';
 import { modalityAtom } from '../input/inputMode';
 import { Screen } from '../components/Screen';
+import { isEditing } from '../input/navigation';
 import { FocusButton } from '../components/FocusButton';
 import { CoverArt } from '../components/CoverArt';
 
@@ -73,6 +74,8 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
   const [applying, setApplying] = useState(false);
   const [launchedNotice, setLaunchedNotice] = useState<string | undefined>();
   const busy = useRef(false);
+  /** Set once the game has been started from this sheet: nothing here may launch it again. */
+  const launched = useRef(false);
 
   useEffect(() => {
     let alive = true;
@@ -86,23 +89,23 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
 
   const persistDismissal = () => { if (dontAsk) dismissAll(gameKey, pending.map((r) => r.id)); };
   const playWithout = () => {
-    if (busy.current) return;
+    if (busy.current || launched.current) return;
+    launched.current = true;
     if (dontAsk) { persistDismissal(); onDismissed(); } else onPlay();
   };
-  const details = () => { if (!busy.current) onViewFixes(); };
+  const details = () => { if (!busy.current && !launched.current) onViewFixes(); };
   const applyAndPlay = async () => {
-    if (busy.current) return;
+    if (busy.current || launched.current) return;
     busy.current = true;
     setApplying(true);
-    persistDismissal();
     const result = await applyAllThenLaunch(
-      { apply: applyRecipe, launch: async () => onLaunch() },
+      { apply: applyRecipe, launch: async () => { launched.current = true; onLaunch(); } },
       pending,
     );
     busy.current = false;
     setApplying(false);
     if (result.notice) setLaunchedNotice(result.notice);
-    else onDone();
+    else { persistDismissal(); onDone(); }
   };
 
   // X and Y reach this screen as synthetic 'x' keydowns from InputBridge and (for Y) App's onSearch;
@@ -111,7 +114,7 @@ export function PreLaunch({ entry, pending, notice, family = 'generic', loadStat
   useEffect(() => { handlers.current = { playWithout, details }; });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.repeat || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.repeat || e.isComposing || isEditing(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'x') { e.preventDefault(); handlers.current.playWithout(); }
       else if (e.key === 'y') { e.preventDefault(); handlers.current.details(); }
     };

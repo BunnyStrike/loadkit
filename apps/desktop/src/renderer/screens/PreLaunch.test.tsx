@@ -185,6 +185,45 @@ describe('PreLaunch', () => {
     });
   });
 
+  describe('after Apply and play', () => {
+    const failing = () => renderIt([recipe('a', 'Skip intros')], {
+      loadStatus: vi.fn(async () => status(true)),
+      applyRecipe: vi.fn(async () => ({ ok: false })),
+    });
+    it('X and Y do nothing once the game has started', async () => {
+      const props = failing();
+      fireEvent.click(await screen.findByText('Apply and play'));
+      await screen.findByRole('status');
+      fireEvent.keyDown(window, { key: 'x' });
+      fireEvent.keyDown(window, { key: 'y' });
+      expect(props.onPlay).not.toHaveBeenCalled();
+      expect(props.onViewFixes).not.toHaveBeenCalled();
+      expect(props.onLaunch).toHaveBeenCalledOnce();
+    });
+    it('a double press applies and launches once', async () => {
+      const props = renderIt([recipe('a')], { loadStatus: vi.fn(async () => status(true)) });
+      const button = await screen.findByText('Apply and play');
+      fireEvent.click(button); fireEvent.click(button);
+      await waitFor(() => expect(props.onDone).toHaveBeenCalled());
+      expect(props.applyRecipe).toHaveBeenCalledTimes(1);
+      expect(props.onLaunch).toHaveBeenCalledTimes(1);
+    });
+    it('persists the dismissal only after the fixes applied', async () => {
+      const ok = renderIt([recipe('a')], { loadStatus: vi.fn(async () => status(true)) });
+      fireEvent.click(await screen.findByRole('checkbox'));
+      fireEvent.click(await screen.findByText('Apply and play'));
+      await waitFor(() => expect(ok.onDone).toHaveBeenCalled());
+      expect(readDismissed('steam:47780')).toEqual(['a']);
+    });
+    it('does not hide a recipe that failed to apply', async () => {
+      failing();
+      fireEvent.click(await screen.findByRole('checkbox'));
+      fireEvent.click(await screen.findByText('Apply and play'));
+      await screen.findByRole('status');
+      expect(readDismissed('steam:47780')).toEqual([]);
+    });
+  });
+
   describe('controller intents', () => {
     it('X plays without', () => {
       const props = renderIt([recipe('a')]);
