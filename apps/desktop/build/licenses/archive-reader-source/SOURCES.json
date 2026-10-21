@@ -1,0 +1,18 @@
+{
+  "wrapperTag": "https://github.com/use-strict/7z-wasm/tree/v1.2.0",
+  "wrapperArchiveSha256": "be5744c41abf941969ac3b153e0c9ed9cdda8512a0af3ed617a99975b998b220",
+  "sources": [
+    {
+      "file": "7z2409-src.tar.xz",
+      "url": "https://downloads.sourceforge.net/project/sevenzip/7-Zip/24.09/7z2409-src.tar.xz",
+      "bytes": 1511288,
+      "sha256": "49c05169f49572c1128453579af1632a952409ced028259381dac30726b6133a"
+    },
+    {
+      "file": "LGPL-2.1.txt",
+      "url": "https://www.gnu.org/licenses/old-licenses/lgpl-2.1.txt",
+      "bytes": 26419,
+      "sha256": "20e50fe7aae3e56378ebf0417d9de904f55a0e61e4df315333e632a4d3555d95"
+    }
+  ]
+}

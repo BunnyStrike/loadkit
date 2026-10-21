@@ -8,6 +8,12 @@ executableName: Loadkit
 directories: { output: release, buildResources: build }
 files: ["out/**/*", "package.json"]
 extraResources:
+  - { from: "src/main/mods/sevenzip-worker.mjs", to: "archive-reader/sevenzip-worker.mjs" }
+  - from: "../../node_modules/7z-wasm"
+    to: "archive-reader"
+    filter: ["7zz.umd.js", "7zz.wasm", "License.txt", "unRarLicense.txt"]
+  - { from: "build/licenses/archive-reader-source", to: "archive-reader/source" }
+  - { from: "build/licenses/archive-reader.md", to: "archive-reader/SOURCE.md" }
   - { from: "src/renderer/catalog/seed.json", to: "seed.json" }
   - { from: "src/renderer/catalog/games-seed.json", to: "games-seed.json" }
   # Production trust for the operator-signed game catalog (public keys + minima only). `to` MUST

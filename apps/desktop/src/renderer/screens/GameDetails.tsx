@@ -1,6 +1,7 @@
 import { isSignedCatalogRow, withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { RecipeRecovery } from '../components/RecipeRecovery';
 import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
+import { ManagedModPanel } from '../components/ManagedModPanel';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -232,7 +233,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
 
   const recipes = entry.applicableRecipes;
   const fixes = recipes.filter((r) => sectionFor(r.category) === 'fixes');
-  const mods = recipes.filter((r) => sectionFor(r.category) === 'mods');
+  const hasManagedMods = ctx.gameKey === 'steam:70';
+  const mods = recipes.filter((r) => sectionFor(r.category) === 'mods' && (!hasManagedMods || r.id !== 'loadkit:they-hunger'));
   const unknown = recipes.filter((r) => sectionFor(r.category) === 'unknown');
 
   // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
@@ -393,7 +395,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
             <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
-            <Section title="Mods" recipes={mods} ctx={ctx}
+            {hasManagedMods && <ManagedModPanel gameKey={ctx.gameKey} />}
+            <Section title={hasManagedMods ? "More mods" : "Mods"} recipes={mods} ctx={ctx}
               onOpenRecipe={onOpenRecipe} status={status} />
 
             {unknown.length > 0 ? (
@@ -408,7 +411,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
                 makes it read as an answer to the question the user asked, rather than as a
                 failure to load something. */}
-            {recipes.length === 0 && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus) ? (
+            {recipes.length === 0 && !hasManagedMods && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus) ? (
               <p className="mt-6 text-[0.88em] text-muted">
                 Loadkit has no fixes, patches or mods for {installed.name} yet.
               </p>

@@ -6,7 +6,9 @@ export function getSteamRoot(
   env: NodeJS.ProcessEnv,
   home: string,
   exists: (p: string) => boolean,
+  selectedRoot?: string,
 ): string | null {
+  if (selectedRoot && exists(selectedRoot)) return selectedRoot;
   if (platform === 'win32') {
     // Use win32.join explicitly: node:path's default join follows the HOST
     // OS's separator, not the `platform` argument, so on a non-Windows dev
@@ -21,7 +23,9 @@ export function getSteamRoot(
   const flatpak = posix.join(home, '.var/app/com.valvesoftware.Steam/.steam/steam');
   if (exists(flatpak)) return flatpak;
   const native = posix.join(home, '.steam/steam');
-  return exists(native) ? native : null;
+  if (exists(native)) return native;
+  const xdg = posix.join(home, '.local/share/Steam');
+  return exists(xdg) ? xdg : null;
 }
 
 const IGNORE_USERS = new Set(['0', 'ac']);

@@ -38,3 +38,8 @@ describe('listSteamUsers', () => {
     expect(listSteamUsers('/root', { readDirs: () => { throw new Error('ENOENT'); }, exists: () => false })).toEqual([]);
   });
 });
+
+ it('discovers the XDG Steam root and respects a validated selected root', () => {
+ expect(getSteamRoot('linux', {}, '/home/deck', p => p === '/home/deck/.local/share/Steam')).toBe('/home/deck/.local/share/Steam');
+ expect(getSteamRoot('win32', {}, 'C:\\Users\\deck', p => p === 'D:\\Steam', 'D:\\Steam')).toBe('D:\\Steam');
+ });

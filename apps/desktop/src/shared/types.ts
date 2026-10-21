@@ -103,6 +103,7 @@ export interface LibraryData {
 }
 
 export interface LoadkitApi {
+  mods: import('./mods').ModsApi;
   gameStorage: import('./game-storage').GameStorageApi;
   gameInstall: import('./game-install').ManagedGameInstallApi & {
     onChanged(cb: (job: import('./game-install').ManagedGameInstall) => void): () => void;

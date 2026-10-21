@@ -1,0 +1,19 @@
+# Loadkit adaptation: bundled source and pinned toolchain; upstream Dockerfile retained.
+# Heroku uses Ubuntu, so building in Alpine will not work
+FROM ubuntu:20.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update
+RUN apt-get install -y wget cmake make build-essential python3 git p7zip
+
+WORKDIR /
+RUN git clone https://github.com/emscripten-core/emsdk.git
+WORKDIR /emsdk
+RUN git checkout 4.0.10
+RUN ./emsdk install 4.0.10
+RUN ./emsdk activate 4.0.10
+
+WORKDIR /7z-src
+COPY 7z2409-src.tar.xz /7z-src/
+RUN tar -xJf 7z2409-src.tar.xz
+
+WORKDIR /app
