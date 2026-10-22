@@ -487,3 +487,86 @@ describe('Settings — sections, This device, Copy diagnostics', () => {
     expect(await screen.findByText('Could not read the report')).toBeTruthy();
   });
 });
+
+describe('Settings developer unlock', () => {
+  const mkPlatform = (os: 'linux' | 'macos'): PlatformInfo => ({
+    os, nodePlatform: os === 'linux' ? 'linux' : 'darwin', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
+  });
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    vi.restoreAllMocks();
+  });
+
+  function setup(os: 'linux' | 'macos') {
+    let unlocked = false;
+    const listeners = new Set<(s: unknown) => void>();
+    const status = () => ({
+      available: os === 'linux', unlocked, access: { on: false, user: 'deck', port: 2222 },
+      keys: [], devtools: { enabled: false, live: false }, history: [],
+    });
+    const push = () => listeners.forEach((l) => l(status()));
+    const developer = {
+      getStatus: vi.fn(() => Promise.resolve(status())),
+      unlock: vi.fn(() => { if (os === 'linux') unlocked = true; push(); return Promise.resolve(); }),
+      hide: vi.fn(() => { unlocked = false; push(); return Promise.resolve(); }),
+      onChanged: vi.fn((cb: (s: unknown) => void) => { listeners.add(cb); cb(status()); return () => listeners.delete(cb); }),
+    };
+    const info: AppInfo = { version: '0.1.56', updateStatus: { kind: 'idle' }, lastCheck: { state: 'ok' } };
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      developer, getAppInfo: () => Promise.resolve(info),
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn: false }), setBeta: vi.fn() },
+    };
+    const store = createStore();
+    store.set(platformAtom, mkPlatform(os));
+    render(<Provider store={store}><Settings /></Provider>);
+    openSection('updates');
+    return { developer };
+  }
+
+  const pressVersion = async (n: number) => {
+    const row = await screen.findByTestId('settings-version-row');
+    for (let i = 0; i < n; i++) fireEvent.click(row);
+  };
+
+  it('7 presses on the Version row unlock, toast, and add a Developer nav entry', async () => {
+    const { developer } = setup('linux');
+    expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
+    await pressVersion(7);
+    expect(developer.unlock).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText('Developer settings unlocked')).toBeTruthy();
+    expect(await screen.findByTestId('settings-nav-developer')).toBeTruthy();
+  });
+
+  it('fewer than 7 presses do nothing', async () => {
+    const { developer } = setup('linux');
+    await pressVersion(6);
+    expect(developer.unlock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
+  });
+
+  it('does nothing on macOS', async () => {
+    const { developer } = setup('macos');
+    await screen.findByText('0.1.56');
+    const row = screen.queryByTestId('settings-version-row');
+    if (row) for (let i = 0; i < 7; i++) fireEvent.click(row);
+    expect(developer.unlock).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
+  });
+
+  it('the Developer section says access is off and Hide removes the entry, focusing a real control', async () => {
+    setup('linux');
+    await pressVersion(7);
+    fireEvent.click(await screen.findByTestId('settings-nav-developer'));
+    expect(screen.getByText('Developer access is off')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide developer settings' }));
+    await waitFor(() => expect(screen.queryByTestId('settings-nav-developer')).toBeNull());
+    await waitFor(() => {
+      const focused = document.querySelector('.is-focused');
+      expect(focused).toBeTruthy();
+      expect(document.body.contains(focused)).toBe(true);
+    });
+  });
+});

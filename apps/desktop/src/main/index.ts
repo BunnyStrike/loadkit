@@ -102,6 +102,9 @@ import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
+import { registerDeveloperIpc } from './developer/ipc';
+import { createDeveloperService } from './developer/service';
+import { createDeveloperStore } from './developer/store';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
 import { buildOutcome } from './telemetry/outcomes';
@@ -1289,6 +1292,16 @@ else {
       for (const window of BrowserWindow.getAllWindows())
         if (loadkitWindows.has(window.webContents.id)) window.webContents.send(channel, payload);
     };
+    // Hidden Linux-only developer mode. Nothing here turns access on; the section only appears
+    // after the person unlocks it from Settings. Inert (unavailable) on other platforms.
+    const developerPlatform = await getPlatformInfo();
+    const developerService = createDeveloperService({
+      platform: developerPlatform,
+      store: createDeveloperStore(app.getPath('userData')),
+      user: os.userInfo().username,
+    });
+    registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
+    developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
     const pinnedGames = createPinnedGamesService({
       getToken: auth.getToken,
       path: join(app.getPath('userData'), 'loadkit', 'pinned-games.json'),

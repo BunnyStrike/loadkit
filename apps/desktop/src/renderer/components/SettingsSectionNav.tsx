@@ -3,7 +3,7 @@ import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation
 import { FocusProvider } from '../lib/FocusProvider';
 import { FocusButton } from './FocusButton';
 
-export type SettingsSectionId = 'display' | 'storage' | 'updates' | 'privacy' | 'beta' | 'device';
+export type SettingsSectionId = 'display' | 'storage' | 'updates' | 'privacy' | 'beta' | 'device' | 'developer';
 
 export const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> = [
   { id: 'display', label: 'Display & controls' },
@@ -12,6 +12,7 @@ export const SETTINGS_SECTIONS: Array<{ id: SettingsSectionId; label: string }> 
   { id: 'privacy', label: 'Privacy' },
   { id: 'beta', label: 'Beta features' },
   { id: 'device', label: 'This device' },
+  { id: 'developer', label: 'Developer' },
 ];
 
 export const SETTINGS_NAV_KEY = 'settings-nav';
@@ -22,8 +23,10 @@ const SELECTED = 'data-[selected=true]:!border-accent data-[selected=true]:text-
 
 /** The Settings section list. D-pad Right always hands focus to the pane, whatever the
  *  geometry says, so a tall nav next to a short pane can never strand the cursor. */
-export function SettingsSectionNav({ current, onSelect, onQuit, quitHint }: {
+export function SettingsSectionNav({ current, onSelect, onQuit, quitHint, showDeveloper = false }: {
   current: SettingsSectionId; onSelect: (id: SettingsSectionId) => void; onQuit: () => void; quitHint?: ReactNode;
+  /** The Developer entry exists only after the hidden unlock (and only on Linux). */
+  showDeveloper?: boolean;
 }) {
   const { ref, focusKey } = useFocusable({ focusKey: SETTINGS_NAV_KEY, trackChildren: true, saveLastFocusedChild: true });
   // Norigin only asks the FOCUSED node about an arrow press, so every item carries the rule.
@@ -37,7 +40,7 @@ export function SettingsSectionNav({ current, onSelect, onQuit, quitHint }: {
   return (
     <FocusProvider value={focusKey}>
       <nav ref={ref} aria-label="Settings sections" className="flex flex-col gap-1">
-        {SETTINGS_SECTIONS.map((s) => (
+        {SETTINGS_SECTIONS.filter((s) => s.id !== 'developer' || showDeveloper).map((s) => (
           <FocusButton key={s.id} focusKey={settingsNavItemKey(s.id)} testId={`settings-nav-${s.id}`} variant="ghost"
             selected={current === s.id} pressed={current === s.id} scrollOnFocus
             onArrowPress={toPane} className={`!w-full !justify-start text-left ${SELECTED}`} onPress={() => onSelect(s.id)}>

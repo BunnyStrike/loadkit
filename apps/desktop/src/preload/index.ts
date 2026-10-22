@@ -1,7 +1,7 @@
 import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
 import { subscribeWithCurrent } from './subscribe-current';
 import { contextBridge, ipcRenderer } from 'electron';
-import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
+import type { DeveloperStatus, InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
 import type { SubmissionApi } from '../shared/submission';
 
@@ -224,6 +224,20 @@ const baseApi: LoadkitApi = {
     const listener = (_e: unknown, s: UpdateStatus) => cb(s);
     ipcRenderer.on('loadkit:updateStatus', listener);
     return () => ipcRenderer.removeListener('loadkit:updateStatus', listener);
+  },
+  developer: {
+    getStatus: () => ipcRenderer.invoke('loadkit:developer:getStatus'),
+    unlock: () => ipcRenderer.invoke('loadkit:developer:unlock'),
+    hide: () => ipcRenderer.invoke('loadkit:developer:hide'),
+    onChanged: (cb) => subscribeWithCurrent(
+      () => ipcRenderer.invoke('loadkit:developer:getStatus'),
+      listener => {
+        const handler = (_event: Electron.IpcRendererEvent, status: DeveloperStatus) => listener(status);
+        ipcRenderer.on('loadkit:developer:changed', handler);
+        return () => ipcRenderer.removeListener('loadkit:developer:changed', handler);
+      },
+      cb,
+    ),
   },
   flags: {
     get: () => ipcRenderer.invoke('loadkit:flags:get'),

@@ -5,7 +5,7 @@ import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { FocusButton } from '../components/FocusButton';
-import type { AppInfo, DisplayMode } from '@shared/types';
+import type { AppInfo, DeveloperStatus, DisplayMode } from '@shared/types';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
 import { HEARTBEAT_FIELDS, NEVER_SENT, OUTCOME_FIELDS } from '@shared/telemetry';
@@ -17,12 +17,14 @@ import { motionEnabledAtom } from '../theme';
 import { presentationAtom } from '../lib/presentation';
 import { useInstallNow } from '../components/UpdateStatusLine';
 import { StatusChip } from '@novalite/rig-ui';
-import { SettingsSectionNav, SETTINGS_PANE_KEY } from '../components/SettingsSectionNav';
+import { SettingsSectionNav, SETTINGS_PANE_KEY, settingsNavItemKey } from '../components/SettingsSectionNav';
 import type { SettingsSectionId } from '../components/SettingsSectionNav';
 import { DiagnosticsSheet } from '../components/DiagnosticsSheet';
 import { deviceSentences, layoutReason } from '../lib/deviceSentences';
 import type { Presentation } from '@shared/types';
 import { Screen } from '../components/Screen';
+import { DeveloperSection } from '../components/settings/DeveloperSection';
+import { useDeveloperUnlock } from '../lib/useDeveloperUnlock';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
@@ -135,8 +137,23 @@ function useAppInfo() {
   return { info, unavailable };
 }
 
-function About({ info, unavailable, install, onInstallStart }: {
+/** The Version value as a hidden developer-unlock target. It looks exactly like the plain value
+ *  but is a focus stop, so a controller (or a mouse) can press it seven times. */
+function VersionPress({ children, onPress }: { children: ReactNode; onPress: () => void }) {
+  const centerOnFocus = useFocusScroll();
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
+  return (
+    <button ref={ref} type="button" onClick={onPress} data-testid="settings-version-row" data-focusable="true"
+      className={`focus-ring m-0 cursor-default border-0 bg-transparent p-0 text-left font-medium text-fg ${focused ? 'is-focused' : ''}`}>
+      {children}
+    </button>
+  );
+}
+
+function About({ info, unavailable, install, onInstallStart, onVersionPress }: {
   info: AppInfo | null; unavailable: boolean; install: Install; onInstallStart?: (version: string) => void;
+  /** Present only where developer mode can exist (Linux with the bridge). */
+  onVersionPress?: () => void;
 }) {
   const updateLine = (): string => {
     if (!info) return '—';
@@ -162,7 +179,9 @@ function About({ info, unavailable, install, onInstallStart }: {
     <section aria-label="Updates" className="rounded-tile border border-line bg-surface/80 p-5">
       <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">About</h2>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[0.9em]">
-        <Row label="Version" value={unavailable ? 'unavailable' : (info?.version ?? '—')} />
+        <Row label="Version" value={onVersionPress
+          ? <VersionPress onPress={onVersionPress}>{unavailable ? 'unavailable' : (info?.version ?? '—')}</VersionPress>
+          : (unavailable ? 'unavailable' : (info?.version ?? '—'))} />
         <Row label="Updates" value={unavailable ? 'unavailable' : updateLine()} />
       </dl>
       {info?.updateStatus.kind === 'ready' && install.state !== 'installing' ? (
@@ -287,6 +306,35 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
   };
   const closeSheet = () => { setSheetText(null); setFocus(COPY_FOCUS_KEY); };
 
+  // Developer mode: Linux only. The status arrives by push (current value delivered on subscribe).
+  const developerApi = platform.os === 'linux' ? window.loadkit?.developer : undefined;
+  const [developer, setDeveloper] = useState<DeveloperStatus | null>(null);
+  useEffect(() => {
+    if (!developerApi) return;
+    return developerApi.onChanged(setDeveloper);
+  }, [developerApi]);
+  const [toast, setToast] = useState<string | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4000);
+    return () => clearTimeout(t);
+  }, [toast]);
+  const developerShown = !!developerApi && !!developer?.available && developer.unlocked;
+  const unlockPress = useDeveloperUnlock(() => {
+    if (!developerApi) return;
+    void developerApi.unlock().then(() => developerApi.getStatus()).then((s) => {
+      setDeveloper(s);
+      if (s.unlocked) setToast('Developer settings unlocked');
+    }).catch(() => {});
+  });
+  const onHideDeveloper = () => {
+    if (!developerApi) return;
+    // The Hide button unmounts with the section, so hand focus to a nav entry that stays.
+    setSection('display');
+    setFocus(settingsNavItemKey('display'));
+    void developerApi.hide().then(() => developerApi.getStatus()).then(setDeveloper).catch(() => {});
+  };
+
   const sentences = deviceSentences(platform, { modality, mode, app: info ?? { version: '', updateStatus: { kind: 'idle' }, lastCheck: { state: 'never' } } });
   // Without app info there is no honest update sentence; drop it rather than guess.
   const deviceLines = info ? sentences : sentences.slice(0, -1);
@@ -301,7 +349,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
 
   const panel = 'rounded-tile border border-line bg-surface/80';
   const sectionTitle = (id: SettingsSectionId) => ({
-    display: 'Display & controls', storage: 'Storage', updates: 'Updates', privacy: 'Privacy', beta: 'Beta features', device: 'This device',
+    display: 'Display & controls', storage: 'Storage', updates: 'Updates', privacy: 'Privacy', beta: 'Beta features', device: 'This device', developer: 'Developer',
   })[id];
 
   return (
@@ -310,7 +358,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
         <div className="flex flex-wrap items-start gap-x-8 gap-y-6">
           <div className="min-w-0 flex-1 basis-[14em] max-w-[20em]">
             <h1 className="mb-4 font-display text-[2.1em] font-bold leading-none tracking-tight">Settings</h1>
-            <SettingsSectionNav current={section} onSelect={setSection}
+            <SettingsSectionNav current={section} onSelect={setSection} showDeveloper={developerShown}
               onQuit={() => { void window.loadkit?.quit?.(); }}
               quitHint={platform.isGameMode ? <span className="text-[0.78em] text-muted">Or press the Steam button and choose Exit Game.</span> : null} />
           </div>
@@ -336,7 +384,10 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
 
             {section === 'storage' && <GameStorage />}
 
-            {section === 'updates' && <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart} />}
+            {section === 'updates' && <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart}
+              onVersionPress={developerApi ? unlockPress.press : undefined} />}
+
+            {section === 'developer' && developerShown && <DeveloperSection status={developer} onHide={onHideDeveloper} />}
 
             {section === 'privacy' && (
               <section aria-label="Usage report" className={`${panel} p-5`}>
@@ -401,6 +452,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
             )}
           </PaneFocus>
         </div>
+        <div role="status" aria-live="polite" className={toast ? 'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-sm2 border border-line-strong bg-surface px-5 py-3 text-[0.9em] text-fg shadow-lg' : 'sr-only'}>{toast}</div>
         {onBack && <div className="mt-6"><BackButton onPress={onBack} /></div>}
         {sheetText !== null && <DiagnosticsSheet text={sheetText} onClose={closeSheet} />}
       </Screen>

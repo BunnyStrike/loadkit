@@ -112,6 +112,19 @@ export interface LibraryData {
 /** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
 export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
 
+export type DeveloperKey = { fingerprint: string; type: string; comment: string };
+export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed'; detail?: string };
+export type DeveloperStatus = {
+  available: boolean;            // Linux + (later tasks) sshd + systemd-run present
+  unavailableReason?: string;
+  unlocked: boolean;
+  access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
+  keys: DeveloperKey[];
+  pairing?: { url: string; code: string; pendingKey?: DeveloperKey };
+  devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };
+  history: DeveloperHistoryEntry[];   // newest first, max 50
+};
+
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
   gameInstall: import('./game-install').ManagedGameInstallApi & {
@@ -206,6 +219,14 @@ export interface LoadkitApi {
    *  keyboard: without an in-app control the only way out was Steam's own Exit Game. Resolves
    *  true when the quit was requested (the benchmark quit guard may still hold it). */
   quit(): Promise<boolean>;
+  /** Hidden Linux-only developer mode (see main/developer). */
+  developer: {
+    getStatus(): Promise<DeveloperStatus>;
+    unlock(): Promise<void>;
+    hide(): Promise<void>;
+    /** Delivers the current status immediately, then after every change. */
+    onChanged(cb: (status: DeveloperStatus) => void): () => void;
+  };
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
