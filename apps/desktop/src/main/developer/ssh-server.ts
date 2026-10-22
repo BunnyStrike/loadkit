@@ -41,17 +41,23 @@ export interface SshServerDeps {
   uid: number;
   home: string;
   networkInterfaces: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
+  /** Reads /proc/net/route text for the default-route interface; optional, failures are ignored. */
+  readRoute?: () => string;
   /** Appends to the persisted history (on / off / timeout / extended). */
   record?: (entry: DeveloperHistoryEntry) => void;
   /** Waits before the "did it come up" check. Injected so tests do not sleep. */
   pause?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
+  /** Electron's powerMonitor: timers can lag across suspend, so 'resume' re-checks the deadline. */
+  powerMonitor?: { on(event: 'resume', listener: () => void): unknown };
 }
 
 export type SshServer = ReturnType<typeof createSshServer>;
 export type AccessState = DeveloperStatus['access'];
 
 export const MAX_MINUTES = 60;
+/** Remaining time is never allowed past this, however often "Add an hour" is pressed. */
+export const MAX_REMAINING_MS = 4 * 3_600_000;
 const EXEC_TIMEOUT_MS = 10_000;
 const COME_UP_WAIT_MS = 600;
 const RETRY_MS = 10_000;
@@ -76,7 +82,6 @@ export function createSshServer(deps: SshServerDeps) {
   const configPath = join(sshDir, 'sshd_config');
   const hostKeyPath = join(sshDir, 'ssh_host_ed25519_key');
   const authorizedKeysPath = join(sshDir, 'authorized_keys');
-  const logPath = join(sshDir, 'sshd.log');
   const pause = deps.pause ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
   const log = (m: string): void => { try { deps.log?.(`[developer] ${m}`); } catch { /* logging must not break the action */ } };
 
@@ -135,7 +140,7 @@ export function createSshServer(deps: SshServerDeps) {
 
   /** Everything `start` and `extend` need before touching the unit. Spawns nothing. */
   const preflight = (): { ok: true; sshdPath: string; address: string } | { ok: false; error: string } => {
-    const address = privateIPv4(deps.networkInterfaces());
+    const address = privateIPv4(deps.networkInterfaces(), deps.readRoute);
     if (!address) return { ok: false, error: 'Not on a home network' };
     const sshdPath = findSshd(fs.existsSync);
     if (!sshdPath) return { ok: false, error: "The OpenSSH server (sshd) isn't installed on this device" };
@@ -152,13 +157,14 @@ export function createSshServer(deps: SshServerDeps) {
       if (!fs.existsSync(hostKeyPath)) throw new Error('host key was not created');
     }
     fs.writeFileSync(configPath, buildSshdConfig({
-      user: deps.user, uid: deps.uid, dir: sshDir, authorizedKeysPath, hostKeyPath, logPath, binDir,
+      user: deps.user, uid: deps.uid, dir: sshDir, authorizedKeysPath, hostKeyPath, binDir,
     }), { mode: 0o600 });
   };
 
-  /** Launches the unit for `secondsLeft` and checks it is really running. Leaves no unit behind on
-   *  failure. Returns an error string, or null. */
-  const launch = async (sshdPath: string, secondsLeft: number): Promise<string | null> => {
+  /** Launches the unit for `secondsLeft` and checks it is really running. On failure it tries to
+   *  tear the unit down; `stuck` means that teardown itself failed, so a unit may still be
+   *  running and the caller must NOT report off. */
+  const launch = async (sshdPath: string, secondsLeft: number): Promise<{ error: string; stuck: boolean } | null> => {
     const run = buildRunCommand({
       sshdPath, configPath, secondsLeft, home: deps.home, user: deps.user, path: SESSION_PATH_TAIL,
     });
@@ -166,8 +172,7 @@ export function createSshServer(deps: SshServerDeps) {
       await exec(run.cmd, run.args);
     } catch (e) {
       log(`systemd-run failed: ${errText(e)}`);
-      await stopUnit();
-      return "Couldn't start the SSH server";
+      return { error: "Couldn't start the SSH server", stuck: !(await stopUnit()) };
     }
     await pause(COME_UP_WAIT_MS);
     let active = false;
@@ -176,8 +181,7 @@ export function createSshServer(deps: SshServerDeps) {
     } catch { /* inactive/failed exits non-zero */ }
     if (!active) {
       log('unit is not active after launch');
-      await stopUnit();
-      return "The SSH server didn't stay running. Port 2222 may already be in use";
+      return { error: "The SSH server didn't stay running. Port 2222 may already be in use", stuck: !(await stopUnit()) };
     }
     return null;
   };
@@ -192,6 +196,24 @@ export function createSshServer(deps: SshServerDeps) {
   const setOff = (error?: string): void => {
     clearTimers();
     access = { on: false, user: deps.user, port: SSH_PORT, ...(error ? { error } : {}) };
+  };
+  /** A stop failed, so a unit might still be running: report ON (expiring now) with the reason and
+   *  keep retrying the stop. Never claim off while we cannot prove the unit is gone. */
+  const stuckOn = (error: string, address?: string): void => {
+    access = {
+      on: true, endsAt: deps.now(), user: deps.user, port: SSH_PORT,
+      ...(address ? { address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}` } : {}), error,
+    };
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+    scheduleRetry('off', 0, true);
+    emit();
+  };
+  const scheduleRetry = (reason: 'off' | 'timeout', attempt: number, quiet: boolean): void => {
+    if (attempt >= MAX_STOP_RETRIES) return;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { retryTimer = undefined; void serial(() => doStop(reason, attempt + 1, quiet)); }, RETRY_MS);
+    retryTimer.unref?.();
   };
   const fail = (error: string): DeveloperAccessResult => {
     access = { ...access, error };
@@ -223,7 +245,11 @@ export function createSshServer(deps: SshServerDeps) {
         // A leftover unit of the same name would make systemd-run fail, or keep an old deadline.
         if (!(await stopUnit())) { setOff("Couldn't clear the previous SSH server"); emit(); return { ok: false, error: "Couldn't clear the previous SSH server" }; }
         const err = await launch(pre.sshdPath, minutes * 60);
-        if (err) { setOff(err); emit(); return { ok: false, error: err }; }
+        if (err) {
+          if (err.stuck) stuckOn(`${err.error}, and couldn't stop it. Retrying`, pre.address);
+          else { setOff(err.error); emit(); }
+          return { ok: false, error: err.error };
+        }
         let firewall: FirewallStatus = { blocked: false };
         try { firewall = await detectFirewall((f, a) => exec(f, a)); } catch { /* informational only */ }
         const endsAt = deps.now() + minutes * 60_000;
@@ -243,14 +269,19 @@ export function createSshServer(deps: SshServerDeps) {
         if (!access.on || access.endsAt === undefined) return { ok: false, error: 'Developer access is off' };
         const pre = preflight();
         if (!pre.ok) return fail(pre.error);
-        const endsAt = Math.max(access.endsAt, deps.now()) + minutes * 60_000;
+        const cap = deps.now() + MAX_REMAINING_MS;
+        if (access.endsAt >= cap) return fail('Already at the 4-hour limit');
+        const endsAt = Math.min(Math.max(access.endsAt, deps.now()) + minutes * 60_000, cap);
         if (!(await stopUnit())) return fail("Couldn't restart the SSH server");
         const err = await launch(pre.sshdPath, Math.ceil((endsAt - deps.now()) / 1000));
         if (err) {
-          setOff(err);
-          record({ at: deps.now(), event: 'off', detail: 'restart failed' });
-          emit();
-          return { ok: false, error: err };
+          if (err.stuck) stuckOn(`${err.error}, and couldn't stop it. Retrying`, pre.address);
+          else {
+            setOff(err.error);
+            record({ at: deps.now(), event: 'off', detail: 'restart failed' });
+            emit();
+          }
+          return { ok: false, error: err.error };
         }
         setOn(endsAt, pre.address, { blocked: access.firewallBlocked === true, command: access.firewallCommand });
         record({ at: deps.now(), event: 'extended' });
@@ -269,14 +300,13 @@ export function createSshServer(deps: SshServerDeps) {
     adoptOrCleanup(file: DeveloperFile): Promise<void> {
       void file;
       return serial(async () => {
-        await stopUnit(); // failure is logged; there is nothing more we can do and access still reports off
-        setOff();
-        emit();
+        if (await stopUnit()) { setOff(); emit(); return; }
+        stuckOn("Couldn't stop a leftover SSH server. Retrying", privateIPv4(deps.networkInterfaces(), deps.readRoute) ?? undefined);
       });
     },
   };
 
-  async function doStop(reason: 'off' | 'timeout' | 'quit', attempt: number): Promise<void> {
+  async function doStop(reason: 'off' | 'timeout' | 'quit', attempt: number, quiet = false): Promise<void> {
     if (reason === 'timeout' && access.on && access.endsAt !== undefined && access.endsAt > deps.now()) {
       arm(access.endsAt); // an extend landed first: this timeout is stale
       return;
@@ -286,16 +316,19 @@ export function createSshServer(deps: SshServerDeps) {
       if (reason === 'quit') return;
       access = { ...access, error: "Couldn't turn the SSH server off. Try again" };
       emit();
-      if (reason === 'timeout' && attempt < MAX_STOP_RETRIES) {
-        retryTimer = setTimeout(() => { retryTimer = undefined; void serial(() => doStop('timeout', attempt + 1)); }, RETRY_MS);
-        retryTimer.unref?.();
-      }
+      scheduleRetry(reason, attempt, quiet);
       return;
     }
     setOff();
-    if (wasOn && reason !== 'quit') record({ at: deps.now(), event: reason });
+    if (wasOn && reason !== 'quit' && !quiet) record({ at: deps.now(), event: reason });
     emit();
   }
+
+  deps.powerMonitor?.on('resume', () => {
+    if (!access.on || access.endsAt === undefined) return;
+    if (access.endsAt <= deps.now()) void api.stop('timeout');
+    else arm(access.endsAt);
+  });
 
   return api;
 }

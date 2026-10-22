@@ -21,14 +21,39 @@ export function isPrivateIPv4(ip: string): boolean {
 
 type Interfaces = NodeJS.Dict<NetworkInterfaceInfo[]>;
 
-/** First non-internal IPv4 in a private range, in interface order, else null. */
-export function privateIPv4(interfaces: Interfaces = networkInterfaces()): string | null {
-  for (const infos of Object.values(interfaces)) {
+/** Container, VM, VPN and overlay interfaces are not "the home network". Node reports many of
+ *  them (docker0, virbr0, veth*) as `internal: false`, so they are excluded by name. */
+const VIRTUAL_IFACE = /^(docker|br-|virbr|veth|tun|tap|wg|tailscale|zt)/i;
+
+/** The interface carrying the default route, from /proc/net/route text (`Iface Destination ...
+ *  Mask`), or null. First default entry wins. */
+function defaultRouteInterface(routeText: string): string | null {
+  for (const line of routeText.split('\n').slice(1)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length >= 8 && cols[1] === '00000000' && cols[7] === '00000000') return cols[0]!;
+  }
+  return null;
+}
+
+/** First non-internal, non-virtual IPv4 in a private range, else null. The default-route
+ *  interface wins when `readRoute` can read it cheaply (injected; any failure falls back to
+ *  interface order). */
+export function privateIPv4(interfaces: Interfaces = networkInterfaces(), readRoute?: () => string): string | null {
+  const candidates: Array<{ name: string; address: string }> = [];
+  for (const [name, infos] of Object.entries(interfaces)) {
+    if (VIRTUAL_IFACE.test(name)) continue;
     for (const i of infos ?? []) {
       // Node 18.0-18.3 reported the family as the number 4.
       const v4 = i.family === 'IPv4' || (i.family as unknown) === 4;
-      if (v4 && !i.internal && isPrivateIPv4(i.address)) return i.address;
+      if (v4 && !i.internal && isPrivateIPv4(i.address)) candidates.push({ name, address: i.address });
     }
   }
-  return null;
+  if (readRoute) {
+    try {
+      const via = defaultRouteInterface(readRoute());
+      const preferred = via ? candidates.find(c => c.name === via) : undefined;
+      if (preferred) return preferred.address;
+    } catch { /* fall back to interface order */ }
+  }
+  return candidates[0]?.address ?? null;
 }

@@ -16,6 +16,7 @@ function harness(over: { files?: Record<string, string>; ifaces?: ReturnType<Ssh
   const calls: Call[] = [];
   let t = 1_000_000;
   const history: DeveloperHistoryEntry[] = [];
+  const resumeCbs: Array<() => void> = [];
   const exec: SshServerDeps['execFile'] = async (file, args) => {
     calls.push([file, args]);
     const custom = over.exec?.(file, args);
@@ -38,10 +39,10 @@ function harness(over: { files?: Record<string, string>; ifaces?: ReturnType<Ssh
   const server = createSshServer({
     execFile: exec, fs, now: () => t, userDataDir: '/ud', user: 'deck', uid: 1000, home: '/home/deck',
     networkInterfaces: () => over.ifaces ?? ({ wlan0: [v4('192.168.1.20')] }),
-    record: e => history.push(e), pause: async () => undefined,
+    record: e => history.push(e), pause: async () => undefined, powerMonitor: { on: (_e: 'resume', cb: () => void) => { resumeCbs.push(cb); } },
   });
   const spawned = () => calls.filter(([f]) => f === 'systemd-run');
-  return { server, calls, files, modes, history, spawned, advance: (ms: number) => { t += ms; }, setNow: (n: number) => { t = n; } };
+  return { server, resume: () => resumeCbs.forEach(c => c()), calls, files, modes, history, spawned, advance: (ms: number) => { t += ms; }, setNow: (n: number) => { t = n; } };
 }
 
 describe('start refusals spawn nothing', () => {
@@ -257,6 +258,25 @@ describe('extend', () => {
     await Promise.all([ext, stale]);
     expect(h.server.state().on).toBe(true);
   });
+  it('never lets the remaining time exceed 4 hours', async () => {
+    const h = harness();
+    await h.server.start(60);
+    for (let i = 0; i < 3; i++) expect(await h.server.extend(60)).toEqual({ ok: true });
+    expect(h.server.state().endsAt).toBe(1_000_000 + 4 * HOUR);
+    h.calls.length = 0;
+    expect(await h.server.extend(60)).toEqual({ ok: false, error: 'Already at the 4-hour limit' });
+    expect(h.calls).toEqual([]);
+    expect(h.server.state().on).toBe(true);
+  });
+  it('clamps a partial extend to the cap', async () => {
+    const h = harness();
+    await h.server.start(60);
+    await h.server.extend(60); await h.server.extend(60); await h.server.extend(60);
+    h.advance(30 * 60_000); // 3.5h left
+    expect(await h.server.extend(60)).toEqual({ ok: true });
+    expect(h.server.state().endsAt).toBe(1_000_000 + 30 * 60_000 + 4 * HOUR);
+    expect(h.spawned().at(-1)![1]).toContain('--property=RuntimeMaxSec=14400');
+  });
   it('re-checks keys before touching the running unit', async () => {
     const h = harness();
     await h.server.start(60);
@@ -277,6 +297,82 @@ describe('extend', () => {
   });
 });
 
+describe('teardown that fails never reports off', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const busFail = { error: { code: 1, stderr: 'Failed to connect to bus' } };
+
+  it('launch failure whose cleanup stop also fails keeps on + error and retries until it works', async () => {
+    let broken = true;
+    const h = harness({ exec: (f, a) => {
+      if (f === 'systemd-run') return { error: { code: 1 } };
+      if (broken && f === 'systemctl' && a[1] === 'stop' && h.calls.filter(([x]) => x === 'systemd-run').length > 0) return busFail;
+      return undefined;
+    } });
+    const r = await h.server.start(60);
+    expect(r.ok).toBe(false);
+    expect(h.server.state().on).toBe(true);
+    expect(h.server.state().error).toBeTruthy();
+    broken = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.server.state().on).toBe(false);
+  });
+  it('unit not active and cleanup stop fails: also stays on', async () => {
+    let calls = 0;
+    const h = harness({ exec: (f, a) => {
+      if (f === 'systemctl' && a[1] === 'is-active') return { error: { code: 3 } };
+      if (f === 'systemctl' && a[1] === 'stop') { calls++; return calls > 1 ? busFail : undefined; }
+      return undefined;
+    } });
+    expect((await h.server.start(60)).ok).toBe(false);
+    expect(h.server.state().on).toBe(true);
+  });
+  it('adoptOrCleanup whose stop fails keeps on + error and retries, then reports off without history', async () => {
+    let broken = true;
+    const h = harness({ exec: (f, a) => (broken && f === 'systemctl' && a[1] === 'stop' ? busFail : undefined) });
+    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [] });
+    expect(h.server.state().on).toBe(true);
+    expect(h.server.state().error).toBeTruthy();
+    broken = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.server.state().on).toBe(false);
+    expect(h.history).toEqual([]);
+  });
+  it('an unloaded unit during cleanup is success', async () => {
+    const h = harness({ exec: (f, a) => (f === 'systemctl' && a[1] === 'stop' ? { error: { code: 5, stderr: 'Unit loadkit-dev-ssh.service not loaded.' } } : undefined) });
+    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [] });
+    expect(h.server.state().on).toBe(false);
+  });
+});
+
+describe('suspend / resume', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  it('on resume past endsAt it stops with timeout', async () => {
+    const h = harness();
+    await h.server.start(60);
+    h.advance(2 * HOUR); // clock jumped while suspended; the timer never fired
+    h.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.server.state().on).toBe(false);
+    expect(h.history.map(e => e.event)).toEqual(['on', 'timeout']);
+  });
+  it('on resume before endsAt it stays on', async () => {
+    const h = harness();
+    await h.server.start(60);
+    h.advance(10 * 60_000);
+    h.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.server.state().on).toBe(true);
+  });
+  it('resume while off does nothing', async () => {
+    const h = harness();
+    h.resume();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.calls).toEqual([]);
+  });
+});
+
 describe('adoptOrCleanup', () => {
   const file: DeveloperFile = { unlocked: true, devtools: false, history: [] };
   it('with no keepUntil stops any leftover unit and reports off', async () => {
@@ -286,10 +382,12 @@ describe('adoptOrCleanup', () => {
     expect(h.server.state().on).toBe(false);
     expect(h.history).toEqual([]);
   });
-  it('still reports off if the cleanup itself fails', async () => {
+  it('does not throw if the cleanup itself fails (and does not claim off; see the teardown tests)', async () => {
+    vi.useFakeTimers();
     const h = harness({ exec: () => ({ error: { code: 1, stderr: 'Failed to connect to bus' } }) });
     await expect(h.server.adoptOrCleanup(file)).resolves.toBeUndefined();
-    expect(h.server.state().on).toBe(false);
+    expect(h.server.state().on).toBe(true);
+    vi.useRealTimers();
   });
   it('even with a keepUntil in the file, Task 2 always stops the leftover (adoption arrives in Task 6)', async () => {
     const h = harness();

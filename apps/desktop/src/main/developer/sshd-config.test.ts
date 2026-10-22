@@ -5,7 +5,6 @@ const base = {
   user: 'deck', uid: 1000, dir: '/home/deck/.config/loadkit/developer/ssh',
   authorizedKeysPath: '/home/deck/.config/loadkit/developer/ssh/authorized_keys',
   hostKeyPath: '/home/deck/.config/loadkit/developer/ssh/ssh_host_ed25519_key',
-  logPath: '/home/deck/.config/loadkit/developer/ssh/sshd.log',
   binDir: '/home/deck/.config/loadkit/developer/bin',
 };
 
@@ -17,7 +16,7 @@ describe('buildSshdConfig', () => {
       'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PubkeyAuthentication yes',
       'AuthenticationMethods publickey', 'PermitRootLogin no', 'UsePAM no', 'PidFile none', 'LogLevel VERBOSE',
       `HostKey ${base.hostKeyPath}`, `AuthorizedKeysFile ${base.authorizedKeysPath}`,
-      'AllowUsers deck@10.0.0.0/8,deck@172.16.0.0/12,deck@192.168.0.0/16',
+      'AllowUsers deck@10.0.0.0/8 deck@172.16.0.0/12 deck@192.168.0.0/16',
       'SetEnv XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus PATH=/home/deck/.config/loadkit/developer/bin:/usr/local/bin:/usr/bin:/bin',
     ]) expect(lines).toContain(l);
   });
@@ -33,6 +32,7 @@ describe('buildSshdConfig', () => {
     expect(() => buildSshdConfig({ ...base, hostKeyPath: '/x\nPermitRootLogin yes' })).toThrow();
     expect(() => buildSshdConfig({ ...base, authorizedKeysPath: '/x/%h/keys' })).toThrow();
     expect(() => buildSshdConfig({ ...base, binDir: '/x"y' })).toThrow();
+    expect(() => buildSshdConfig({ ...base, binDir: '/x\\y' })).toThrow();
     expect(() => buildSshdConfig({ ...base, user: 'deck\nAllowUsers *' })).toThrow();
     expect(() => buildSshdConfig({ ...base, user: 'a b' })).toThrow();
     expect(() => buildSshdConfig({ ...base, uid: -1 })).toThrow();

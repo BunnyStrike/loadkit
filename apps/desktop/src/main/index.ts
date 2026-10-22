@@ -44,7 +44,7 @@ import { listProcfsProcesses } from './epic/processes';
 import { createEpicCloudClient } from './epic/cloud';
 import { openEpicLogin } from './epic/login-window';
 import { createAccountSyncService } from './account-sync';
-import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, powerMonitor, safeStorage, screen, shell } from 'electron';
 import { join, dirname, parse, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -1308,6 +1308,8 @@ else {
       uid: developerUser.uid,
       home: developerUser.homedir,
       networkInterfaces: () => os.networkInterfaces(),
+      readRoute: () => readFileSync('/proc/net/route', 'utf8'),
+      powerMonitor,
       record: entry => developerStore.appendHistory(entry),
       log: m => console.log(m),
     });
