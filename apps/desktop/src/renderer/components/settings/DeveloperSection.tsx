@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { DeveloperHistoryEntry, DeveloperKey, DeveloperStatus, LoadkitApi } from '@shared/types';
 import { FocusButton } from '../FocusButton';
@@ -11,11 +11,59 @@ export const DEVELOPER_HIDE_FOCUS_KEY = 'settings-developer-hide';
 export const DEVELOPER_SWITCH_FOCUS_KEY = 'settings-developer-switch';
 export const DEVELOPER_ADD_KEY_FOCUS_KEY = 'settings-developer-add-key';
 export const DEVELOPER_DEVTOOLS_FOCUS_KEY = 'settings-developer-devtools';
+export const DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY = 'settings-developer-devtools-cancel';
+export const DEVELOPER_DEVTOOLS_RESTART_FOCUS_KEY = 'settings-developer-devtools-restart';
+const RESTART_STALL_MS = 30_000;
 export const DEVELOPER_REUSE_FOCUS_KEY = 'settings-developer-reuse';
 const removeKey = (fp: string) => `settings-developer-remove-${fp}`;
 const reuseKeyFocus = (fp: string) => `settings-developer-use-${fp}`;
 
 type Api = LoadkitApi['developer'];
+
+/** The DevTools restart button. Pressing it asks first: the restart quits Loadkit and Steam reopens it
+ *  a few seconds later, which on the TV looks like a crash. */
+function DevtoolsRestart({ on, label, onRestart }: { on: boolean; label: string; onRestart: () => Promise<boolean> }) {
+  const [phase, setPhase] = useState<'idle' | 'confirm' | 'restarting'>('idle');
+  const first = useRef(true);
+  // Whenever a panel unmounts, hand focus to a real control (the switch stays mounted during the restart).
+  useEffect(() => {
+    if (first.current) { first.current = false; return; }
+    setFocus(phase === 'confirm' ? DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY : phase === 'idle' ? DEVELOPER_DEVTOOLS_FOCUS_KEY : DEVELOPER_SWITCH_FOCUS_KEY);
+  }, [phase]);
+
+  const [stalled, setStalled] = useState(false);
+  // If the app is somehow still here well after the restart was accepted, give the button back.
+  useEffect(() => {
+    if (phase !== 'restarting') return;
+    const t = setTimeout(() => { setStalled(true); setPhase('idle'); }, RESTART_STALL_MS);
+    return () => clearTimeout(t);
+  }, [phase]);
+
+  const restart = () => {
+    setStalled(false);
+    setPhase('restarting');
+    void onRestart().then((ok) => { if (!ok) setPhase('idle'); });
+  };
+
+  if (phase === 'restarting') return <p role="status" className="text-muted">Restarting Loadkit…</p>;
+  if (phase === 'idle') {
+    return (
+      <div>
+        {stalled && <p role="status" className="text-muted">Loadkit didn't restart. Try again, or quit and reopen it.</p>}
+        <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setPhase('confirm')}>{label}</FocusButton>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <p className="text-muted">Loadkit will close and reopen through Steam in a few seconds to turn {on ? 'on' : 'off'} DevTools.</p>
+      <div className="mt-2 flex flex-wrap gap-3">
+        <FocusButton focusKey={DEVELOPER_DEVTOOLS_RESTART_FOCUS_KEY} scrollOnFocus onPress={restart}>Restart</FocusButton>
+        <FocusButton focusKey={DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setPhase('idle')}>Cancel</FocusButton>
+      </div>
+    </div>
+  );
+}
 
 const EVENT_TEXT: Record<DeveloperHistoryEntry['event'], string> = {
   on: 'Access turned on', off: 'Access turned off', timeout: 'Access timed out', extended: 'Added an hour',
@@ -55,7 +103,13 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
       run(api.setAccess(true));
     }
   };
-  const setDevtools = (on: boolean) => run(api.setDevtools(on));
+  // Resolves true once main accepted the restart (the app is about to go away), false if it refused.
+  const setDevtools = (on: boolean): Promise<boolean> => {
+    setError(null);
+    return api.setDevtools(on)
+      .then((r) => { if (!r.ok) setError(r.error); return r.ok; })
+      .catch(() => { setError('Could not reach Loadkit.'); return false; });
+  };
   const turnOff = () => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); run(api.setAccess(false)); };
 
   const addKey = () => {
@@ -110,7 +164,7 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
           <div className="mt-3 text-[0.85em]">
             <p data-testid="developer-devtools-lingering" className="text-muted">DevTools is still allowed until Loadkit restarts.</p>
             <div className="mt-2">
-              <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setDevtools(false)}>Restart to turn off</FocusButton>
+              <DevtoolsRestart on={false} label="Restart to turn off" onRestart={() => setDevtools(false)} />
             </div>
           </div>
         )}
@@ -138,7 +192,7 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
               <div className="mt-3 flex flex-wrap gap-3">
                 <FocusButton scrollOnFocus onPress={() => run(api.extend())}>Add an hour</FocusButton>
                 {!status.devtools.live && (
-                  <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setDevtools(true)}>Allow DevTools</FocusButton>
+                  <DevtoolsRestart on label="Allow DevTools" onRestart={() => setDevtools(true)} />
                 )}
                 <FocusButton scrollOnFocus variant="danger" onPress={turnOff}>Turn off</FocusButton>
               </div>

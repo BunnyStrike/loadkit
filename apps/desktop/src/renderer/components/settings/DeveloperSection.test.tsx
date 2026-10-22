@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { init, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
-import { DeveloperSection, DEVELOPER_SWITCH_FOCUS_KEY, DEVELOPER_ADD_KEY_FOCUS_KEY } from './DeveloperSection';
+import { DeveloperSection, DEVELOPER_SWITCH_FOCUS_KEY, DEVELOPER_ADD_KEY_FOCUS_KEY, DEVELOPER_DEVTOOLS_FOCUS_KEY, DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY } from './DeveloperSection';
 import { ADDKEY_DONE_FOCUS_KEY } from './DeveloperAddKey';
 import { mkApi, mkStatus } from './developer.test-utils';
 
@@ -212,11 +212,6 @@ describe('DeveloperSection', () => {
     renderIt(onStatus());
     expect(screen.getByRole('button', { name: 'Allow DevTools' })).toBeTruthy();
   });
-  it('Allow DevTools asks main to relaunch with DevTools', () => {
-    const { api } = renderIt(onStatus());
-    fireEvent.click(screen.getByRole('button', { name: 'Allow DevTools' }));
-    expect(api.setDevtools).toHaveBeenCalledWith(true);
-  });
   it('live DevTools with access on shows the tunnel command and chrome://inspect', () => {
     renderIt(onStatus({ devtools: { enabled: true, live: true, tunnelCommand: 'ssh -p 2222 -L 9222:127.0.0.1:9222 deck@192.168.1.5' } }));
     expect(screen.getByTestId('developer-devtools-command').textContent).toBe('ssh -p 2222 -L 9222:127.0.0.1:9222 deck@192.168.1.5');
@@ -224,10 +219,80 @@ describe('DeveloperSection', () => {
     expect(screen.queryByRole('button', { name: 'Allow DevTools' })).toBeNull();
   });
   it('live DevTools with access off offers Restart to turn off', () => {
-    const { api } = renderIt(mkStatus({ devtools: { enabled: false, live: true } }));
-    fireEvent.click(screen.getByRole('button', { name: 'Restart to turn off' }));
-    expect(api.setDevtools).toHaveBeenCalledWith(false);
+    renderIt(mkStatus({ devtools: { enabled: false, live: true } }));
+    expect(screen.getByRole('button', { name: 'Restart to turn off' })).toBeTruthy();
   });
+});
+
+describe('DeveloperSection DevTools restart confirm', () => {
+  const cases = [
+    { name: 'Allow DevTools', on: true, text: 'Loadkit will close and reopen through Steam in a few seconds to turn on DevTools.', status: () => onStatus() },
+    { name: 'Restart to turn off', on: false, text: 'Loadkit will close and reopen through Steam in a few seconds to turn off DevTools.', status: () => mkStatus({ devtools: { enabled: false, live: true } }) },
+  ];
+  for (const c of cases) {
+    describe(c.name, () => {
+      it('shows a confirm panel instead of restarting at once, focused on Cancel', async () => {
+        const { api } = renderIt(c.status());
+        fireEvent.click(screen.getByRole('button', { name: c.name }));
+        expect(screen.getByText(c.text)).toBeTruthy();
+        expect(screen.queryByRole('button', { name: c.name })).toBeNull();
+        expect(screen.getByRole('button', { name: 'Restart' })).toBeTruthy();
+        await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY));
+        expect(api.setDevtools).not.toHaveBeenCalled();
+      });
+      it('Cancel restores the button and focuses it', async () => {
+        const { api } = renderIt(c.status());
+        fireEvent.click(screen.getByRole('button', { name: c.name }));
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        expect(screen.queryByText(c.text)).toBeNull();
+        expect(screen.getByRole('button', { name: c.name })).toBeTruthy();
+        await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_DEVTOOLS_FOCUS_KEY));
+        expect(api.setDevtools).not.toHaveBeenCalled();
+      });
+      it('Restart calls setDevtools and shows Restarting Loadkit with no buttons', async () => {
+        const api = mkApi();
+        (api.setDevtools as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(() => {}));
+        renderIt(c.status(), api);
+        fireEvent.click(screen.getByRole('button', { name: c.name }));
+        fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+        expect(api.setDevtools).toHaveBeenCalledWith(c.on);
+        expect(screen.getByRole('status').textContent).toBe('Restarting Loadkit…');
+        expect(screen.queryByRole('button', { name: 'Restart' })).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+        expect(screen.queryByRole('button', { name: c.name })).toBeNull();
+        await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_SWITCH_FOCUS_KEY));
+      });
+      it('a refusal shows the error and restores the button with focus', async () => {
+        const api = mkApi();
+        (api.setDevtools as ReturnType<typeof vi.fn>).mockResolvedValue({ ok: false, error: 'Not enough time left — add an hour first' });
+        renderIt(c.status(), api);
+        fireEvent.click(screen.getByRole('button', { name: c.name }));
+        fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+        expect((await screen.findByTestId('developer-error')).textContent).toBe('Not enough time left — add an hour first');
+        expect(screen.queryByText('Restarting Loadkit…')).toBeNull();
+        expect(screen.getByRole('button', { name: c.name })).toBeTruthy();
+        await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_DEVTOOLS_FOCUS_KEY));
+      });
+      it('gives the button back if the app is still here 30 s after an accepted restart', () => {
+        vi.useFakeTimers();
+        try {
+          const api = mkApi();
+          (api.setDevtools as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(() => {}));
+          renderIt(c.status(), api);
+          fireEvent.click(screen.getByRole('button', { name: c.name }));
+          fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+          act(() => { vi.advanceTimersByTime(29_999); });
+          expect(screen.getByText('Restarting Loadkit…')).toBeTruthy();
+          act(() => { vi.advanceTimersByTime(1); });
+          expect(screen.queryByText('Restarting Loadkit…')).toBeNull();
+          expect(screen.getByText("Loadkit didn't restart. Try again, or quit and reopen it.")).toBeTruthy();
+          expect(screen.getByRole('button', { name: c.name })).toBeTruthy();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+    });
+  }
 });
 
 describe('DeveloperSection hide and logs note', () => {
