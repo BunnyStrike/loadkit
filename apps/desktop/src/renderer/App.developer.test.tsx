@@ -42,11 +42,9 @@ describe('App developer badge', () => {
     expect(screen.getByTestId('section').textContent).toBe('developer');
   });
 
-  it('never shows while the section is hidden (it would route nowhere)', async () => {
+  it('still shows while the section is hidden if access is live (stuck unit), so it can be reached', async () => {
     setup('linux', false);
-    await screen.findByText('library screen');
-    await act(async () => {});
-    expect(screen.queryByTestId('developer-badge')).toBeNull();
+    expect(await screen.findByTestId('developer-badge')).toBeTruthy();
   });
 
   it('never shows on non-Linux', async () => {

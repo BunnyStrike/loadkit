@@ -553,7 +553,7 @@ export function App() {
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
-            developerBadge={developerApi && developerStatus?.available && developerStatus.unlocked ? { status: developerStatus, onPress: () => setRoute((r) => ({ name: 'settings', section: 'developer', nonce: r.name === 'settings' ? (r.nonce ?? 0) + 1 : 1 })) } : undefined}
+            developerBadge={developerApi && developerStatus?.available ? { status: developerStatus, onPress: () => setRoute((r) => ({ name: 'settings', section: 'developer', nonce: r.name === 'settings' ? (r.nonce ?? 0) + 1 : 1 })) } : undefined}
             onDownloads={() => setRoute((r) => (r.name === 'downloads' ? r : { name: 'downloads', from: r }))}
             downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}

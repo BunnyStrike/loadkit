@@ -586,4 +586,24 @@ describe('Settings developer unlock', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Hide developer settings' })).toBeNull());
     expect(screen.getByTestId('detected-mode')).toBeTruthy();
   });
+
+  it('hidden but access stuck on: Developer opens with the error and a working Turn off', async () => {
+    const stuck = {
+      available: true, unlocked: false, keys: [], devtools: { enabled: false, live: false }, history: [],
+      access: { on: true, user: 'deck', port: 2222, endsAt: 1, error: "Couldn't stop a leftover SSH server. Retrying" },
+    };
+    const setAccess = vi.fn(() => Promise.resolve({ ok: true as const }));
+    const info: AppInfo = { version: '0.1.56', updateStatus: { kind: 'idle' }, lastCheck: { state: 'ok' } };
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      developer: { getStatus: vi.fn(() => Promise.resolve(stuck)), onChanged: vi.fn((cb: (s: unknown) => void) => { cb(stuck); return () => {}; }), setAccess },
+      getAppInfo: () => Promise.resolve(info),
+      flags: { get: () => Promise.resolve({ flags: {}, betaOptIn: false }), setBeta: vi.fn() },
+    };
+    const store = createStore();
+    store.set(platformAtom, mkPlatform('linux'));
+    render(<Provider store={store}><Settings initialSection="developer" /></Provider>);
+    expect((await screen.findByTestId('developer-error')).textContent).toBe("Couldn't stop a leftover SSH server. Retrying");
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+    expect(setAccess).toHaveBeenCalledWith(false);
+  });
 });

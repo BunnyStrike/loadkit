@@ -316,7 +316,7 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
     return developerApi.onChanged((s) => {
       setDeveloper(s);
       // Developer settings went away (hidden, or no longer available) while open: land on a section that exists.
-      if ((!s.available || !s.unlocked) && sectionRef.current === 'developer') {
+      if ((!s.available || !(s.unlocked || s.access.on || s.devtools.live)) && sectionRef.current === 'developer') {
         setSection('display');
         setFocus(settingsNavItemKey('display'));
       }
@@ -328,7 +328,8 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
     const t = setTimeout(() => setToast(null), 4000);
     return () => clearTimeout(t);
   }, [toast]);
-  const developerShown = !!developerApi && !!developer?.available && developer.unlocked;
+  // Also shown while hidden if access or DevTools is somehow live (e.g. a stuck unit), so it can be turned off.
+  const developerShown = !!developerApi && !!developer?.available && (developer.unlocked || developer.access.on || developer.devtools.live);
   const unlockPress = useDeveloperUnlock(() => {
     if (!developerApi) return;
     if (developer?.unlocked) { setToast('Developer settings are already unlocked'); return; }
