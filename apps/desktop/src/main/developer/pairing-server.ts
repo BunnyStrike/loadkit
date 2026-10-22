@@ -36,7 +36,7 @@ export interface PairingServerDeps {
   /** A valid key arrived with the right code. Pending only: nothing has been saved. */
   onKey: (key: DeveloperKey, line: string) => void;
   /** The page stopped listening, and why. Not called for a close superseded by a new `open`. */
-  onClosed?: (reason: PairingClosedReason) => void;
+  onClosed?: (reason: PairingClosedReason, detail?: string) => void;
   /** Tests only; the real port is fixed. */
   port?: number;
 }
@@ -85,6 +85,7 @@ ${note}
 <form method="post" action="/" enctype="application/x-www-form-urlencoded">
 <label for="code">Code from the TV</label><input id="code" name="code" inputmode="numeric" autocomplete="off" maxlength="6" required>
 <label for="key">Public key</label><textarea id="key" name="key" spellcheck="false" required>${escapeHtml(key)}</textarea>
+<p><small>Check it matches the fingerprint on your TV. On your Mac: ssh-keygen -lf ~/.ssh/id_ed25519.pub</small></p>
 <button type="submit">Send key</button></form>
 <p><small>You will confirm the key's fingerprint on the TV before it is saved.</small></p>
 </body></html>`;
@@ -93,12 +94,12 @@ ${note}
 const textPage = (title: string, body: string): string =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escapeHtml(title)}</title></head><body><p>${escapeHtml(body)}</p></body></html>`;
 
-type Session = { server: ReturnType<typeof createServer>; timer: ReturnType<typeof setTimeout>; code: string; expiresAt: number; wrong: number; done: boolean };
+type Session = { host: string; origin: string; server: ReturnType<typeof createServer>; timer: ReturnType<typeof setTimeout>; code: string; expiresAt: number; wrong: number; done: boolean };
 
 export function createPairingServer(deps: PairingServerDeps) {
   let current: Session | undefined;
 
-  function end(s: Session, reason: PairingClosedReason, opts: { silent?: boolean; immediate?: boolean } = {}): void {
+  function end(s: Session, reason: PairingClosedReason, opts: { silent?: boolean; immediate?: boolean; detail?: string } = {}): void {
     if (s.done) return;
     s.done = true;
     clearTimeout(s.timer);
@@ -108,7 +109,7 @@ export function createPairingServer(deps: PairingServerDeps) {
     const dropAll = (): void => { try { s.server.closeAllConnections?.(); } catch { /* optional API */ } };
     if (opts.immediate) dropAll();
     else setTimeout(dropAll, LINGER_MS).unref?.(); // let the last response flush
-    if (!opts.silent) { try { deps.onClosed?.(reason); } catch { /* a listener must not break the close */ } }
+    if (!opts.silent) { try { deps.onClosed?.(reason, opts.detail); } catch { /* a listener must not break the close */ } }
   }
 
   function send(res: ServerResponse, status: number, type: 'html' | 'text', body: string): void {
@@ -116,22 +117,34 @@ export function createPairingServer(deps: PairingServerDeps) {
     res.end(body);
   }
 
+  /** A refusal that never reads the body: answer, then drop the connection once it is flushed. */
+  function refuse(req: IncomingMessage, res: ServerResponse, status: number, type: 'html' | 'text', body: string): void {
+    const drop = (): void => { try { req.destroy(); } catch { /* socket gone */ } };
+    if (typeof res.once === 'function') res.once('finish', drop); else drop();
+    send(res, status, type, body);
+  }
+
   function handle(s: Session, req: IncomingMessage, res: ServerResponse): void {
     // 1. Network gate, before anything else: no form, no state change, no counting.
-    if (!deps.isPrivate(normalizeRemote(req.socket?.remoteAddress))) return send(res, 403, 'text', 'Forbidden');
+    if (!deps.isPrivate(normalizeRemote(req.socket?.remoteAddress))) return refuse(req, res, 403, 'text', 'Forbidden');
+    // 1b. The request must be for the address on the TV (not a DNS-rebinding name) and, for a POST,
+    //     come from our own page. Not counted as a wrong code.
+    if (String(req.headers['host'] ?? '').toLowerCase() !== s.host) return refuse(req, res, 403, 'text', 'Forbidden');
+    const origin = req.headers['origin'];
+    if (req.method === 'POST' && origin !== undefined && String(origin).toLowerCase() !== s.origin) return refuse(req, res, 403, 'text', 'Forbidden');
     // 2. Closed or past its deadline (a suspended machine can lag the timer).
     if (!s.done && deps.now() >= s.expiresAt) end(s, 'timeout');
-    if (s.done) return send(res, 410, 'html', textPage('Closed', 'Pairing is closed. Start again from the TV.'));
+    if (s.done) return refuse(req, res, 410, 'html', textPage('Closed', 'Pairing is closed. Start again from the TV.'));
 
     const path = (req.url ?? '/').split('?')[0];
-    if (path !== '/') return send(res, 404, 'text', 'Not found');
+    if (path !== '/') return refuse(req, res, 404, 'text', 'Not found');
     if (req.method === 'GET') return send(res, 200, 'html', page());
-    if (req.method !== 'POST') return send(res, 405, 'text', 'Method not allowed');
+    if (req.method !== 'POST') return refuse(req, res, 405, 'text', 'Method not allowed');
 
     const type = String(req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
-    if (type !== 'application/x-www-form-urlencoded') return send(res, 415, 'text', 'Unsupported media type');
+    if (type !== 'application/x-www-form-urlencoded') return refuse(req, res, 415, 'text', 'Unsupported media type');
     const declared = Number(req.headers['content-length']);
-    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return send(res, 413, 'text', 'Too large');
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) return refuse(req, res, 413, 'text', 'Too large');
 
     const chunks: Buffer[] = [];
     let size = 0;
@@ -139,10 +152,16 @@ export function createPairingServer(deps: PairingServerDeps) {
     req.on('data', (c: Buffer) => {
       if (rejected) return;
       size += c.length;
-      if (size > MAX_BODY_BYTES) { rejected = true; chunks.length = 0; send(res, 413, 'text', 'Too large'); return; }
+      if (size > MAX_BODY_BYTES) { rejected = true; chunks.length = 0; refuse(req, res, 413, 'text', 'Too large'); return; }
       chunks.push(c);
     });
-    req.on('end', () => { if (!rejected) submit(s, res, Buffer.concat(chunks).toString('utf8')); });
+    req.on('end', () => {
+      if (rejected) return;
+      try { submit(s, res, Buffer.concat(chunks).toString('utf8')); } catch {
+        // Never let a throw (e.g. from onKey) reach the event loop and take main down.
+        try { send(res, 500, 'text', 'Error'); } catch { /* socket gone */ }
+      }
+    });
     req.on('error', () => { rejected = true; });
   }
 
@@ -181,18 +200,21 @@ export function createPairingServer(deps: PairingServerDeps) {
     open(address: string): { url: string; code: string } {
       if (current) end(current, 'closed', { silent: true, immediate: true });
       const port = deps.port ?? PAIRING_PORT;
+      const host = `${address}:${port}`.toLowerCase();
       const code = deps.randomCode();
       const expiresAt = deps.now() + PAIRING_MINUTES * 60_000;
-      const s = {} as Session;
+      const s = { host, origin: `http://${host}` } as Session;
       s.server = deps.listen((req, res) => { try { handle(s, req, res); } catch { try { send(res, 500, 'text', 'Error'); } catch { /* socket gone */ } } });
       s.code = code; s.expiresAt = expiresAt; s.wrong = 0; s.done = false;
       s.timer = setTimeout(() => end(s, 'timeout'), PAIRING_MINUTES * 60_000);
       s.timer.unref?.();
       current = s;
       (s.server as { maxConnections?: number }).maxConnections = 8;
-      s.server.on('error', () => end(s, 'error', { immediate: true }));
+      // Slow or stalled clients must not hold a socket open.
+      Object.assign(s.server, { requestTimeout: 15_000, headersTimeout: 15_000 });
+      s.server.on('error', (e: NodeJS.ErrnoException) => end(s, 'error', { immediate: true, detail: e?.code ?? e?.message }));
       s.server.listen(port, '0.0.0.0');
-      return { url: `http://${address}:${PAIRING_PORT}/`, code };
+      return { url: `http://${host}/`, code };
     },
     /** Stops listening now. Safe to call at any time. */
     close(): void { if (current) end(current, 'closed', { immediate: true }); },

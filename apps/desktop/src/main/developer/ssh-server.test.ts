@@ -221,6 +221,31 @@ describe('timeout and stop', () => {
   });
 });
 
+describe('restart', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('does nothing while off', async () => {
+    const h = harness();
+    expect(await h.server.restart()).toEqual({ ok: true });
+    expect(h.calls).toEqual([]);
+  });
+  it('relaunches the unit keeping the original end time and records nothing', async () => {
+    const h = harness();
+    await h.server.start(60);
+    h.advance(20 * 60_000);
+    h.calls.length = 0;
+    const endsAt = h.server.state().endsAt;
+    expect(await h.server.restart()).toEqual({ ok: true });
+    expect(h.server.state().endsAt).toBe(endsAt);
+    expect(h.server.state().on).toBe(true);
+    expect(h.calls.some(([f, a]) => f === 'systemctl' && a.includes('stop'))).toBe(true);
+    expect(h.spawned()).toHaveLength(1);
+    expect(h.spawned()[0]![1]).toContain('--property=RuntimeMaxSec=2400');
+    expect(h.history.map(e => e.event)).toEqual(['on']);
+  });
+});
+
 describe('extend', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });

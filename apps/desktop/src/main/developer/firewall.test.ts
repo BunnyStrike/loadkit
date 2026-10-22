@@ -54,4 +54,15 @@ describe('detectFirewall', () => {
       expect(args.join(' ')).toMatch(/^(--state|--query-port=2222\/tcp|status)$/);
     }
   });
+  it('takes the port to check, defaulting to 2222', async () => {
+    const f = fakeExec((_file, args) => {
+      if (args[0] === '--state') return { stdout: 'running\n' };
+      return { error: { code: 1, stdout: 'no\n' } };
+    });
+    expect(await detectFirewall(f.exec, 2223)).toEqual({ blocked: true, command: 'sudo firewall-cmd --add-port=2223/tcp' });
+    expect(f.calls[1]).toEqual(['firewall-cmd', ['--query-port=2223/tcp']]);
+    const u = fakeExec((file) => (file === 'ufw' ? { stdout: 'Status: active\n\n2222/tcp ALLOW Anywhere\n' } : { error: { code: 'ENOENT' } }));
+    expect(await detectFirewall(u.exec, 2223)).toEqual({ blocked: true, command: 'sudo ufw allow 2223/tcp' });
+    expect(await detectFirewall(u.exec)).toEqual({ blocked: false });
+  });
 });

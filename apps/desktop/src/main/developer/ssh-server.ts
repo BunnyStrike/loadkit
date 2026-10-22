@@ -290,6 +290,29 @@ export function createSshServer(deps: SshServerDeps) {
       });
     },
 
+    /** Relaunches the unit with the SAME end time, so every open session ends (used when a key is
+     *  removed: sshd only reads authorized_keys at login). Does nothing while off. */
+    restart(): Promise<DeveloperAccessResult> {
+      return serial(async () => {
+        if (!access.on || access.endsAt === undefined) return { ok: true };
+        const left = access.endsAt - deps.now();
+        if (left <= 0) return { ok: true }; // the timeout is about to stop it anyway
+        const pre = preflight();
+        if (!pre.ok) return fail(pre.error);
+        const endsAt = access.endsAt;
+        if (!(await stopUnit())) return fail("Couldn't restart the SSH server");
+        const err = await launch(pre.sshdPath, Math.ceil(left / 1000));
+        if (err) {
+          if (err.stuck) stuckOn(`${err.error}, and couldn't stop it. Retrying`, pre.address);
+          else { setOff(err.error); record({ at: deps.now(), event: 'off', detail: 'restart failed' }); emit(); }
+          return { ok: false, error: err.error };
+        }
+        setOn(endsAt, pre.address, { blocked: access.firewallBlocked === true, command: access.firewallCommand });
+        emit();
+        return { ok: true };
+      });
+    },
+
     stop(reason: 'off' | 'timeout' | 'quit'): Promise<void> {
       return serial(() => doStop(reason, 0));
     },

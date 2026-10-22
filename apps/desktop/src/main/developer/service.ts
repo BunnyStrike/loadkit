@@ -1,6 +1,7 @@
 import type { DeveloperAccessResult, DeveloperKey, DeveloperStatus, PlatformInfo } from '../../shared/types';
 import { FINGERPRINT_RE, MAX_KEYS, fixPermissionsCommand, type KeyStore } from './keys';
-import type { PairingClosedReason, PairingServer } from './pairing-server';
+import { PAIRING_PORT, type PairingClosedReason, type PairingServer } from './pairing-server';
+import type { FirewallStatus } from './firewall';
 import type { SshServer } from './ssh-server';
 import type { DeveloperStore } from './store';
 
@@ -48,9 +49,11 @@ export interface DeveloperServiceDeps {
   /** Valid keys from ~/.ssh/authorized_keys, with the line to copy. */
   existingKeys: () => Array<{ key: DeveloperKey; line: string }>;
   /** Builds the pairing server around the service's callbacks. */
-  createPairing: (hooks: { onKey: (key: DeveloperKey, line: string) => void; onClosed: (reason: PairingClosedReason) => void }) => PairingServer;
+  createPairing: (hooks: { onKey: (key: DeveloperKey, line: string) => void; onClosed: (reason: PairingClosedReason, detail?: string) => void }) => PairingServer;
   /** The private IPv4 address to put in the pairing URL, or null when not on a home network. */
   address: () => string | null;
+  /** Read-only firewall verdict for a TCP port (see firewall.ts). */
+  firewall: (port: number) => Promise<FirewallStatus>;
   now?: () => number;
 }
 
@@ -64,7 +67,8 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
   const record = (event: 'key-added' | 'key-removed', detail: string): void => {
     try { deps.store.appendHistory({ at: now(), event, detail }); } catch { /* history is best effort */ }
   };
-  let pairing: { url: string; code: string; pendingKey?: DeveloperKey; pendingLine?: string } | undefined;
+  let pairing: { url: string; code: string; pendingKey?: DeveloperKey; pendingLine?: string; firewallBlocked?: boolean; firewallCommand?: string } | undefined;
+  let pairingClosed: DeveloperStatus['pairingClosed'];
 
   const keyFolderProblems = (): Pick<DeveloperStatus, 'keyFolderProblems'> => {
     let dirs: string[] = [];
@@ -81,7 +85,12 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       available: true, unlocked: file.unlocked,
       access: deps.ssh.state(),
       keys: deps.keys.list(), devtools: { enabled: file.devtools, live: false }, history: file.history,
-      ...(pairing ? { pairing: { url: pairing.url, code: pairing.code, ...(pairing.pendingKey ? { pendingKey: pairing.pendingKey } : {}) } } : {}),
+      ...(pairing ? { pairing: {
+        url: pairing.url, code: pairing.code,
+        ...(pairing.pendingKey ? { pendingKey: pairing.pendingKey } : {}),
+        ...(pairing.firewallBlocked ? { firewallBlocked: true, firewallCommand: pairing.firewallCommand } : {}),
+      } } : {}),
+      ...(pairingClosed ? { pairingClosed } : {}),
       ...keyFolderProblems(),
     };
   };
@@ -96,15 +105,21 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       pairing = { ...pairing, pendingKey: key, pendingLine: line };
       emit();
     },
-    onClosed() {
+    onClosed(reason, detail) {
       // Closed without a key (wrong codes, timeout, error): the code is dead, clear it. With a
-      // pending key the entry stays so the TV can ask for the confirmation.
-      if (pairing && !pairing.pendingKey) { pairing = undefined; emit(); }
+      // pending key the entry stays so the TV can ask for the confirmation. Nothing here ever
+      // reopens the page: only an explicit startPairing() from the renderer does.
+      if (reason === 'closed') return; // our own stopPairing/confirm, which set their own state
+      pairingClosed = reason === 'wrong-codes' ? { reason: 'too-many-codes' }
+        : reason === 'error' ? { reason: 'error', error: detail === 'EADDRINUSE' ? `Port ${PAIRING_PORT} is already in use` : `Couldn't listen on port ${PAIRING_PORT}` }
+        : { reason };
+      if (pairing && !pairing.pendingKey) pairing = undefined;
+      emit();
     },
   });
   const stopPairing = (): void => {
     pairingServer.close();
-    if (pairing) { pairing = undefined; emit(); }
+    if (pairing) { pairing = undefined; pairingClosed = { reason: 'cancelled' }; emit(); }
   };
   const addKeyLine = (line: string): { ok: true } | { ok: false; error: string } => {
     try {
@@ -151,9 +166,18 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       const address = deps.address();
       if (!address) return { ok: false, error: 'Not on a home network' };
       if (deps.keys.list().length >= MAX_KEYS) return { ok: false, error: `At most ${MAX_KEYS} keys. Remove one first` };
+      pairingClosed = undefined;
       const opened = pairingServer.open(address);
-      pairing = { url: opened.url, code: opened.code };
+      const mine = { url: opened.url, code: opened.code } as NonNullable<typeof pairing>;
+      pairing = mine;
       emit();
+      // The firewall verdict can take a moment; it only decorates the status.
+      void deps.firewall(PAIRING_PORT).then(f => {
+        if (pairing !== mine || !f.blocked) return;
+        mine.firewallBlocked = true;
+        mine.firewallCommand = f.command;
+        emit();
+      }).catch(() => undefined);
       return { ok: true };
     },
     stopPairing,
@@ -173,10 +197,21 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       if (!deps.keys.list().some(k => k.fingerprint === fingerprint)) return { ok: false, error: 'Unknown key' };
       try { deps.keys.remove(fingerprint); } catch { return { ok: false, error: "Couldn't remove the key" }; }
       record('key-removed', fingerprint);
-      // With no key left nobody can log in, so access must not stay on.
-      if (deps.keys.list().length === 0 && deps.ssh.state().on) await deps.ssh.stop('off');
+      // sshd reads authorized_keys only at login, so a session opened with the removed key would
+      // live on. While access is on: no key left -> turn it off; otherwise restart the unit.
+      let result: DeveloperAccessResult = { ok: true };
+      if (deps.ssh.state().on) {
+        if (deps.keys.list().length === 0) await deps.ssh.stop('off');
+        else {
+          const r = await deps.ssh.restart();
+          if (!r.ok) {
+            await deps.ssh.stop('off'); // fail closed
+            result = { ok: false, error: 'Key removed, but the SSH server could not be restarted, so access was turned off' };
+          }
+        }
+      }
       emit();
-      return { ok: true };
+      return result;
     },
     listExistingKeys() {
       if (platformReason()) return [];

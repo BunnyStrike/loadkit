@@ -19,7 +19,8 @@ const keyLine = (comment: string): string => {
 };
 const linux: PlatformInfo = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 } };
 
-function setup(over: { address?: string | null; os?: PlatformInfo['os']; unsafe?: string[] } = {}) {
+function setup(over: { address?: string | null; os?: PlatformInfo['os']; unsafe?: string[]; firewall?: { blocked: boolean; command?: string } } = {}) {
+  const firewall = vi.fn(async (port: number) => (port > 0 ? over.firewall : undefined) ?? { blocked: false });
   const root = mkdtempSync(join(tmpdir(), 'loadkit-svc-keys-'));
   const home = join(root, 'home');
   mkdirSync(join(home, '.ssh'), { recursive: true });
@@ -31,9 +32,10 @@ function setup(over: { address?: string | null; os?: PlatformInfo['os']; unsafe?
     unavailableReason: () => null, state: () => ({ on, user: 'deck', port: 2222 as const }),
     onChanged: () => () => undefined,
     start: vi.fn(), extend: vi.fn(), adoptOrCleanup: vi.fn(),
+    restart: vi.fn(async () => ({ ok: true as const })),
     stop: vi.fn(async () => { on = false; }),
-  } as unknown as SshServer & { stop: ReturnType<typeof vi.fn> };
-  const hooks: { onKey?: (k: never, l: string) => void; onClosed?: (r: PairingClosedReason) => void } = {};
+  } as unknown as SshServer & { stop: ReturnType<typeof vi.fn>; restart: ReturnType<typeof vi.fn> };
+  const hooks: { onKey?: (k: never, l: string) => void; onClosed?: (r: PairingClosedReason, detail?: string) => void } = {};
   const pairingServer = { open: vi.fn(() => ({ url: 'http://192.168.1.9:2223/', code: '654321' })), close: vi.fn(), isOpen: () => true };
   const store = createDeveloperStore(root);
   const platform = over.os ? { ...linux, os: over.os } : linux;
@@ -42,11 +44,12 @@ function setup(over: { address?: string | null; os?: PlatformInfo['os']; unsafe?
     existingKeys: () => existingKeyLines(home, fs),
     createPairing: h => { Object.assign(hooks, h); return pairingServer; },
     address: () => (over.address === undefined ? '192.168.1.9' : over.address),
+    firewall,
   });
   const handlers = new Map<string, (...a: never[]) => unknown>();
   registerDeveloperIpc({ handle: (c, h) => { handlers.set(c, h as never); } } as Pick<IpcMain, 'handle'>, { service, platform });
   const call = (c: string, ...a: unknown[]) => (handlers.get(c) as (...x: unknown[]) => unknown)({}, ...a);
-  return { service, keys, ssh, hooks, pairingServer, store, home, call, setOn: (v: boolean) => { on = v; }, root };
+  return { service, firewall, keys, ssh, hooks, pairingServer, store, home, call, setOn: (v: boolean) => { on = v; }, root };
 }
 const send = (h: ReturnType<typeof setup>, line: string) => { const p = parsePublicKey(line); if (!p.ok) throw new Error(p.reason); h.hooks.onKey!(p.key as never, p.line); return p; };
 
@@ -111,16 +114,71 @@ describe('developer keys service', () => {
     expect(h.pairingServer.close).toHaveBeenCalled();
     expect((h.service.getStatus() as DeveloperStatus).pairing).toBeUndefined();
   });
-  it('removing the last key while access is on turns access off; removing one of two does not', async () => {
+  it('removing ANY key while access is on restarts the unit (ends that key\'s sessions); the last key turns access off', async () => {
     const h = setup();
     const a = h.keys.add(keyLine('a'));
     const b = h.keys.add(keyLine('b'));
     h.setOn(true);
     expect(await h.service.removeKey(a.fingerprint)).toEqual({ ok: true });
+    expect(h.ssh.restart).toHaveBeenCalledTimes(1);
     expect(h.ssh.stop).not.toHaveBeenCalled();
     expect(await h.service.removeKey(b.fingerprint)).toEqual({ ok: true });
     expect(h.ssh.stop).toHaveBeenCalledWith('off');
+    expect(h.ssh.restart).toHaveBeenCalledTimes(1);
     expect(h.store.read().history.map(e => e.event)).toContain('key-removed');
+  });
+  it('removing a key while access is off touches nothing; a failed restart fails closed (access off)', async () => {
+    const h = setup();
+    const a = h.keys.add(keyLine('a'));
+    h.keys.add(keyLine('b'));
+    expect(await h.service.removeKey(a.fingerprint)).toEqual({ ok: true });
+    expect(h.ssh.restart).not.toHaveBeenCalled();
+    expect(h.ssh.stop).not.toHaveBeenCalled();
+    const g = setup();
+    const k = g.keys.add(keyLine('a'));
+    g.keys.add(keyLine('b'));
+    g.setOn(true);
+    g.ssh.restart.mockResolvedValueOnce({ ok: false, error: 'nope' });
+    expect(await g.service.removeKey(k.fingerprint)).toMatchObject({ ok: false });
+    expect(g.ssh.stop).toHaveBeenCalledWith('off');
+  });
+  it('pairing status carries the firewall verdict for port 2223', async () => {
+    const h = setup({ firewall: { blocked: true, command: 'sudo ufw allow 2223/tcp' } });
+    await h.service.startPairing();
+    expect(h.firewall).toHaveBeenCalledWith(2223);
+    await new Promise(r => setTimeout(r, 0));
+    expect((h.service.getStatus() as DeveloperStatus).pairing).toMatchObject({ firewallBlocked: true, firewallCommand: 'sudo ufw allow 2223/tcp' });
+    const ok = setup();
+    await ok.service.startPairing();
+    await new Promise(r => setTimeout(r, 0));
+    expect((ok.service.getStatus() as DeveloperStatus).pairing?.firewallBlocked).toBeUndefined();
+  });
+  it('the close reason reaches the status, a listen failure shows as an error, and nothing reopens on its own', async () => {
+    vi.useFakeTimers();
+    try {
+      const status = (h: ReturnType<typeof setup>) => h.service.getStatus() as DeveloperStatus;
+      for (const [reason, expected] of [['wrong-codes', 'too-many-codes'], ['timeout', 'timeout'], ['confirmed', 'confirmed']] as const) {
+        const h = setup();
+        await h.service.startPairing();
+        h.hooks.onClosed!(reason);
+        if (reason !== 'confirmed') expect(status(h).pairing).toBeUndefined();
+        expect(status(h).pairingClosed).toMatchObject({ reason: expected });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(h.pairingServer.open).toHaveBeenCalledTimes(1);
+      }
+      const e = setup();
+      await e.service.startPairing();
+      e.hooks.onClosed!('error', 'EADDRINUSE');
+      expect(status(e).pairing).toBeUndefined();
+      expect(status(e).pairingClosed).toEqual({ reason: 'error', error: 'Port 2223 is already in use' });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(e.pairingServer.open).toHaveBeenCalledTimes(1);
+      await e.service.startPairing(); // only an explicit start reopens, and clears the old reason
+      expect(status(e).pairingClosed).toBeUndefined();
+      expect(e.pairingServer.open).toHaveBeenCalledTimes(2);
+      e.service.stopPairing();
+      expect(status(e).pairingClosed).toMatchObject({ reason: 'cancelled' });
+    } finally { vi.useRealTimers(); }
   });
   it('removeKey rejects malformed or unknown fingerprints', async () => {
     const h = setup();

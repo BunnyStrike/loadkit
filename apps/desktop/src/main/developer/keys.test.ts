@@ -114,6 +114,38 @@ function memFs(): { fs: KeyFs; files: Map<string, string>; modes: Map<string, nu
   return { fs, files, modes };
 }
 
+describe('parsePublicKey: key material', () => {
+  const rsaBlob = (e: Buffer, n: Buffer) => `ssh-rsa ${Buffer.concat([str('ssh-rsa'), str(e), str(n)]).toString('base64')}`;
+  const bigN = (): Buffer => Buffer.concat([Buffer.from([0, 0xc5]), Buffer.alloc(383, 0x55)]); // 3072-bit, positive mpint
+  it('accepts a sane RSA blob and rejects an even or tiny exponent', () => {
+    expect(parsePublicKey(rsaBlob(Buffer.from([1, 0, 1]), bigN())).ok).toBe(true);
+    expect(parsePublicKey(rsaBlob(Buffer.from([4]), bigN())).ok).toBe(false);
+    expect(parsePublicKey(rsaBlob(Buffer.from([1]), bigN())).ok).toBe(false);
+    expect(parsePublicKey(rsaBlob(Buffer.from([]), bigN())).ok).toBe(false);
+  });
+  it('rejects a negative modulus (sign bit set without a leading zero) and an even modulus', () => {
+    const neg = Buffer.alloc(384, 0xff);
+    expect(parsePublicKey(rsaBlob(Buffer.from([1, 0, 1]), neg)).ok).toBe(false);
+    const even = bigN(); even[384] = 0x54;
+    expect(parsePublicKey(rsaBlob(Buffer.from([1, 0, 1]), even)).ok).toBe(false);
+  });
+  it('rejects an ECDSA point that is not on the curve', () => {
+    const point = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 7)]);
+    const line = `ecdsa-sha2-nistp256 ${Buffer.concat([str('ecdsa-sha2-nistp256'), str('nistp256'), str(point)]).toString('base64')}`;
+    expect(parsePublicKey(line).ok).toBe(false);
+  });
+  it('cuts the comment by code point, never splitting a surrogate pair', () => {
+    const { blob } = ed25519Line();
+    const p = parsePublicKey(`ssh-ed25519 ${blob.toString('base64')} ${'😀'.repeat(150)}`);
+    expect(p.ok).toBe(true);
+    if (!p.ok) return;
+    expect(Array.from(p.key.comment)).toHaveLength(100);
+    const lone = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+    expect(lone.test(p.key.comment)).toBe(false);
+    expect(lone.test(p.line)).toBe(false);
+  });
+});
+
 describe('key store', () => {
   it('writes 0600 in a 0700 dir (real fs), dedupes, and removes', () => {
     const root = mkdtempSync(join(tmpdir(), 'loadkit-keys-'));

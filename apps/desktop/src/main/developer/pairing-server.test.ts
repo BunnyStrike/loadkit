@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
+import { createServer as createNetServer } from 'node:net';
 import { generateKeyPairSync } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { isPrivateIPv4 } from './network';
@@ -24,6 +25,7 @@ function harness(over: { code?: string; isPrivate?: (ip: string) => boolean } = 
   let clock = 1_000_000;
   const onKey = vi.fn();
   const onClosed = vi.fn();
+  const destroyed = vi.fn();
   const pairing = createPairingServer({
     listen: ((h: typeof handler) => { handler = h; return server; }) as never,
     isPrivate: over.isPrivate ?? isPrivateIPv4,
@@ -32,7 +34,7 @@ function harness(over: { code?: string; isPrivate?: (ip: string) => boolean } = 
     onKey, onClosed,
   });
 
-  function request(opts: { from?: string; method?: string; url?: string; type?: string; body?: string; length?: number }): Promise<Res> {
+  function request(opts: { from?: string; method?: string; url?: string; type?: string; body?: string; length?: number; host?: string; origin?: string }): Promise<Res> {
     return new Promise(resolve => {
       const req = new EventEmitter() as EventEmitter & { socket: unknown; method: string; url: string; headers: Record<string, string>; destroy: () => void };
       req.socket = { remoteAddress: opts.from ?? '192.168.1.5' };
@@ -40,22 +42,24 @@ function harness(over: { code?: string; isPrivate?: (ip: string) => boolean } = 
       req.url = opts.url ?? '/';
       const body = opts.body ?? '';
       req.headers = {
+        host: opts.host ?? '192.168.1.20:2223',
+        ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
         ...(opts.method === 'POST' ? { 'content-type': opts.type ?? 'application/x-www-form-urlencoded', 'content-length': String(opts.length ?? Buffer.byteLength(body)) } : {}),
       };
-      req.destroy = () => undefined;
+      req.destroy = destroyed;
       let status = 0;
       let headers: Record<string, string> = {};
-      const res = {
+      const res = Object.assign(new EventEmitter(), {
         writeHead(s: number, h: Record<string, string>) { status = s; headers = Object.fromEntries(Object.entries(h).map(([k, v]) => [k.toLowerCase(), String(v)])); return res; },
         setHeader() { return res; },
-        end(b?: string) { resolve({ status, headers, body: b ?? '' }); },
-      };
+        end(b?: string) { resolve({ status, headers, body: b ?? '' }); res.emit('finish'); },
+      });
       handler(req as unknown as IncomingMessage, res as unknown as ServerResponse);
       if (opts.method === 'POST') { if (body) req.emit('data', Buffer.from(body)); req.emit('end'); }
     });
   }
   const post = (code: string, key: string, from?: string) => request({ method: 'POST', from, body: new URLSearchParams({ code, key }).toString() });
-  return { pairing, server, request, post, onKey, onClosed, advance: (ms: number) => { clock += ms; } };
+  return { pairing, server, request, post, destroyed, onKey, onClosed, advance: (ms: number) => { clock += ms; } };
 }
 
 describe('pairing server', () => {
@@ -65,6 +69,44 @@ describe('pairing server', () => {
     expect(r).toEqual({ url: 'http://192.168.1.20:2223/', code: '123456' });
     expect(PAIRING_PORT).toBe(2223);
     expect(h.server.listen).toHaveBeenCalledWith(2223, '0.0.0.0');
+    expect(h.server.requestTimeout).toBe(15000);
+    expect(h.server.headersTimeout).toBe(15000);
+  });
+  it('rejects a wrong Host or a foreign Origin with 403, uncounted', async () => {
+    const h = harness();
+    h.pairing.open('192.168.1.20');
+    for (const host of ['evil.example:2223', '192.168.1.20', '192.168.1.20:80', '192.168.1.21:2223', '']) {
+      expect((await h.request({ host })).status).toBe(403);
+    }
+    for (const origin of ['http://evil.example', 'null', 'http://192.168.1.20', 'https://192.168.1.20:2223']) {
+      expect((await h.request({ method: 'POST', origin, body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(403);
+    }
+    expect(h.onKey).not.toHaveBeenCalled();
+    expect(h.server.close).not.toHaveBeenCalled(); // none counted as wrong codes
+    expect((await h.request({ method: 'POST', origin: 'http://192.168.1.20:2223', body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(200);
+    const h2 = harness();
+    h2.pairing.open('192.168.1.20');
+    expect((await h2.request({ host: '192.168.1.20:2223' })).status).toBe(200);
+    expect((await h2.request({ host: '192.168.1.20:2223', method: 'POST', origin: undefined, body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(200);
+  });
+  it('tells the person to compare the fingerprint with ssh-keygen -lf', async () => {
+    const h = harness();
+    h.pairing.open('192.168.1.20');
+    const body = (await h.request({})).body;
+    expect(body).toContain('Check it matches the fingerprint on your TV. On your Mac: ssh-keygen -lf ~/.ssh/id_ed25519.pub');
+  });
+  it('destroys the connection after refusing a request it will not read', async () => {
+    const h = harness();
+    h.pairing.open('192.168.1.20');
+    await h.request({ method: 'POST', body: 'x', length: 9000 });
+    expect(h.destroyed).toHaveBeenCalled();
+  });
+  it('a throwing onKey cannot escape the request handler', async () => {
+    const h = harness();
+    h.onKey.mockImplementation(() => { throw new Error('boom'); });
+    h.pairing.open('192.168.1.20');
+    const res = await h.post('123456', keyLine());
+    expect(res.status).toBe(500);
   });
   it('refuses a non-private client with a bare 403, no form, and does not count it', async () => {
     const h = harness();
@@ -131,7 +173,7 @@ describe('pairing server', () => {
     const fifth = await h.post('111111', keyLine());
     expect(fifth.status).toBe(403);
     expect(h.server.close).toHaveBeenCalled();
-    expect(h.onClosed).toHaveBeenCalledWith('wrong-codes');
+    expect(h.onClosed).toHaveBeenCalledWith('wrong-codes', undefined);
     const sixth = await h.post('123456', keyLine());
     expect(sixth.status).toBe(410);
     expect(h.onKey).not.toHaveBeenCalled();
@@ -186,14 +228,14 @@ describe('pairing server', () => {
     expect(h.server.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2);
     expect(h.server.close).toHaveBeenCalled();
-    expect(h.onClosed).toHaveBeenCalledWith('timeout');
+    expect(h.onClosed).toHaveBeenCalledWith('timeout', undefined);
 
     const lag = harness();
     lag.pairing.open('192.168.1.20');
     lag.advance(5 * 60_000 + 1); // suspended laptop: the timer has not fired but the deadline passed
     expect((await lag.post('123456', keyLine())).status).toBe(410);
     expect(lag.onKey).not.toHaveBeenCalled();
-    expect(lag.onClosed).toHaveBeenCalledWith('timeout');
+    expect(lag.onClosed).toHaveBeenCalledWith('timeout', undefined);
   });
   it('close() stops listening, is idempotent, and reopening gives a fresh server', () => {
     const h = harness();
@@ -214,8 +256,8 @@ describe('pairing server', () => {
     const h = harness();
     h.pairing.open('192.168.1.20');
     const onError = h.server.on.mock.calls.find(c => c[0] === 'error')![1] as (e: Error) => void;
-    onError(new Error('EADDRINUSE'));
-    expect(h.onClosed).toHaveBeenCalledWith('error');
+    onError(Object.assign(new Error('listen EADDRINUSE'), { code: 'EADDRINUSE' }));
+    expect(h.onClosed).toHaveBeenCalledWith('error', 'EADDRINUSE');
     expect(h.pairing.isOpen()).toBe(false);
   });
 });
@@ -224,13 +266,17 @@ describe('pairing server over a real socket', () => {
   it('serves the form, takes a key by POST and stops listening', async () => {
     let server!: Server;
     const onKey = vi.fn();
+    const probe = createNetServer();
+    await new Promise<void>(r => probe.listen(0, '127.0.0.1', () => r()));
+    const port = (probe.address() as { port: number }).port;
+    await new Promise<void>(r => probe.close(() => r()));
     const pairing = createPairingServer({
       listen: ((h: never) => { server = createServer(h); return server; }) as never,
-      isPrivate: () => true, randomCode: () => '424242', now: Date.now, onKey, port: 0,
+      isPrivate: () => true, randomCode: () => '424242', now: Date.now, onKey, port,
     });
     pairing.open('127.0.0.1');
     await new Promise<void>(r => server.once('listening', () => r()));
-    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
+    const base = `http://127.0.0.1:${port}/`;
     const get = await fetch(base);
     expect(get.status).toBe(200);
     expect(get.headers.get('content-security-policy')).toContain("default-src 'none'");

@@ -37,7 +37,7 @@ function setup(os: PlatformInfo['os'], ssh = fakeSsh()) {
   const p = platform(os);
   const service = createDeveloperService({
     platform: p, store, ssh, user: 'deck', now: () => 1000,
-    keys: noKeys as never, existingKeys: () => [], address: () => null,
+    keys: noKeys as never, existingKeys: () => [], address: () => null, firewall: async () => ({ blocked: false }),
     createPairing: () => ({ open: vi.fn(), close: vi.fn(), isOpen: () => false }),
   });
   registerDeveloperIpc(ipc, { service, platform: p });

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createPublicKey } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import type { DeveloperKey } from '../../shared/types';
 
@@ -53,18 +53,34 @@ function mpintBits(n: Buffer): number {
   return (n.length - i - 1) * 8 + (32 - Math.clz32(n[i]!));
 }
 
+const b64u = (b: Buffer): string => b.toString('base64url');
+
+/** Lets OpenSSL decide whether the key material is a real public key (RSA parameters, EC point on
+ *  the curve, ed25519 length). Throws on anything it rejects. */
+function importable(jwk: Record<string, string>): boolean {
+  try { createPublicKey({ key: jwk as never, format: 'jwk' }); return true; } catch { return false; }
+}
+
 /** Validates the type-specific body after the type string. Returns an error text or null. */
 function checkBody(type: string, r: ReturnType<typeof reader>): string | null {
   if (type === 'ssh-ed25519') {
     const k = r.string();
-    return k && k.length === 32 && r.done() ? null : 'That ed25519 key is malformed';
+    return k && k.length === 32 && r.done() && importable({ kty: 'OKP', crv: 'Ed25519', x: b64u(k) }) ? null : 'That ed25519 key is malformed';
   }
   if (type === 'ssh-rsa') {
     const e = r.string();
     const n = r.string();
-    if (!e || !n || !r.done()) return 'That RSA key is malformed';
+    if (!e || !n || !r.done() || n.length === 0 || (n[0]! & 0x80) !== 0) return 'That RSA key is malformed';
+    const strip = (b: Buffer): Buffer => { let i = 0; while (i < b.length - 1 && b[i] === 0) i++; return b.subarray(i); };
+    const eVal = strip(e);
+    const nVal = strip(n);
+    // The public exponent must be odd and >= 3; the modulus must be odd.
+    const eOk = e.length > 0 && (eVal[eVal.length - 1]! & 1) === 1 && (eVal.length > 1 || eVal[0]! >= 3);
+    const nOdd = (nVal[nVal.length - 1]! & 1) === 1;
+    if ((e[0]! & 0x80) !== 0 || !eOk || !nOdd) return 'That RSA key is malformed';
     const bits = mpintBits(n);
-    return bits >= MIN_RSA_BITS ? null : `RSA keys must be at least ${MIN_RSA_BITS} bits (this one is ${bits}). Use ed25519 instead`;
+    if (bits < MIN_RSA_BITS) return `RSA keys must be at least ${MIN_RSA_BITS} bits (this one is ${bits}). Use ed25519 instead`;
+    return importable({ kty: 'RSA', n: b64u(nVal), e: b64u(eVal) }) ? null : 'That RSA key is malformed';
   }
   const spec = ECDSA_CURVES[type];
   if (!spec) return 'Unsupported key type';
@@ -72,7 +88,9 @@ function checkBody(type: string, r: ReturnType<typeof reader>): string | null {
   const point = r.string();
   if (!curve || !point || !r.done() || curve.toString('latin1') !== spec.curve
     || point.length !== spec.pointLength || point[0] !== 0x04) return 'That ECDSA key is malformed';
-  return null;
+  const half = (point.length - 1) / 2;
+  const crv = { nistp256: 'P-256', nistp384: 'P-384', nistp521: 'P-521' }[spec.curve]!;
+  return importable({ kty: 'EC', crv, x: b64u(point.subarray(1, 1 + half)), y: b64u(point.subarray(1 + half)) }) ? null : 'That ECDSA key is malformed';
 }
 
 export function parsePublicKey(text: string): ParsedKey {
@@ -95,7 +113,7 @@ export function parsePublicKey(text: string): ParsedKey {
   if (!embedded || embedded.toString('latin1') !== type) return bad('The key type does not match its data');
   const problem = checkBody(type, r);
   if (problem) return bad(problem);
-  const comment = tokens.slice(2).join(' ').replace(CONTROL, '').trim().slice(0, MAX_COMMENT).trim();
+  const comment = Array.from(tokens.slice(2).join(' ').replace(CONTROL, '').trim()).slice(0, MAX_COMMENT).join('').trim();
   const fingerprint = `SHA256:${createHash('sha256').update(blob).digest('base64').replace(/=+$/, '')}`;
   const canonical = Buffer.from(blob).toString('base64'); // padded, canonical
   return { ok: true, key: { fingerprint, type, comment }, line: `${type} ${canonical}${comment ? ` ${comment}` : ''}` };

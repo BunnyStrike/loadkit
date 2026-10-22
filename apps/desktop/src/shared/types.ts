@@ -122,7 +122,9 @@ export type DeveloperStatus = {
   unlocked: boolean;
   access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
   keys: DeveloperKey[];
-  pairing?: { url: string; code: string; pendingKey?: DeveloperKey };
+  pairing?: { url: string; code: string; pendingKey?: DeveloperKey; firewallBlocked?: boolean; firewallCommand?: string };
+  /** Why the pairing page last stopped listening, so the screen can say. Cleared on the next start. */
+  pairingClosed?: { reason: 'too-many-codes' | 'timeout' | 'error' | 'confirmed' | 'cancelled'; error?: string };
   /** Folders that sshd (StrictModes) would reject because they are group/world-writable. */
   keyFolderProblems?: Array<{ dir: string; command: string }>;
   devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };

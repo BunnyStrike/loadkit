@@ -109,6 +109,7 @@ import { createDeveloperStore } from './developer/store';
 import { createSshServer } from './developer/ssh-server';
 import { createKeyStore, existingKeyLines } from './developer/keys';
 import { createPairingServer, randomPairingCode } from './developer/pairing-server';
+import { detectFirewall } from './developer/firewall';
 import { isPrivateIPv4, privateIPv4 } from './developer/network';
 import { createServer as createHttpServer } from 'node:http';
 import { gatedHandle } from './flags/ipc';
@@ -1328,6 +1329,7 @@ else {
       createPairing: hooks => createPairingServer({
         listen: createHttpServer, isPrivate: isPrivateIPv4, randomCode: randomPairingCode, now: () => Date.now(), ...hooks,
       }),
+      firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),
       address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
     });
     if (developerPlatform.os === 'linux') {
