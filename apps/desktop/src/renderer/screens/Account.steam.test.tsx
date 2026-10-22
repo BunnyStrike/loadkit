@@ -28,6 +28,13 @@ function show(mode: 'desktop' | 'big-picture' = 'desktop') {
   return render(<Account session={session} onBack={vi.fn()} onSignedOut={vi.fn()} mode={mode} />);
 }
 
+
+/** Press an action that lives in a store's "⋯" sheet. */
+async function inSheet(store: string, action: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `${store} options` }));
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+}
+
 describe('Steam account flow with real Norigin controls', () => {
   it('opens the browser, waits for verification and connects only after explicit confirmation', async () => {
     const { steam } = setup();
@@ -42,7 +49,7 @@ describe('Steam account flow with real Norigin controls', () => {
     await waitFor(() => expect(steam.confirmLink).toHaveBeenCalledWith('attempt1', false));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh library' })).toHaveClass('is-focused'));
     expect(nodelessFocusableKeys()).toEqual([]);
-    fireEvent.click(screen.getByRole('button', { name: 'Disconnect Steam' }));
+    await inSheet('Steam', 'Disconnect Steam');
     await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Steam' })).toHaveClass('is-focused'));
     expect(steam.disconnect).toHaveBeenCalledOnce();
     expect(nodelessFocusableKeys()).toEqual([]);
@@ -51,7 +58,7 @@ describe('Steam account flow with real Norigin controls', () => {
   it('requires an explicit replace action for an existing Steam connection', async () => {
     const { steam } = setup(true);
     show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Change Steam account' }));
+    await inSheet('Steam', 'Change Steam account');
     const replace = await screen.findByRole('button', { name: 'Replace Steam account' });
     expect(screen.getByText(/Replace Steam account 76561198000000001/)).toBeInTheDocument();
     expect(steam.confirmLink).not.toHaveBeenCalled();
@@ -143,7 +150,7 @@ describe('Steam account flow with real Norigin controls', () => {
   it('drops connected identity on disconnect and ignores a late refresh after an account switch', async () => {
     const { steam } = setup(true);
     const view = show();
-    fireEvent.click(await screen.findByRole('button', { name: 'Disconnect Steam' }));
+    await inSheet('Steam', 'Disconnect Steam');
     await screen.findByRole('button', { name: 'Connect Steam' });
     expect(screen.queryByText(/Connected Steam account/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Last successful refresh/)).not.toBeInTheDocument();

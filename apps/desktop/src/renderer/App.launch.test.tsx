@@ -98,6 +98,18 @@ describe('App launch requests', () => {
     expect(loadkit.launchGame).not.toHaveBeenCalled();
   });
 
+  it('Escape (B) on the interstitial returns to Home without launching or dismissing anything', async () => {
+    const { loadkit } = setup();
+    loadkit.recipeApplyStatus.mockResolvedValue({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume manual' }));
+    await screen.findByText('Pre-launch interstitial');
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByText('Pre-launch interstitial')).toBeNull());
+    expect(screen.getByRole('button', { name: 'Resume manual' })).toBeTruthy();
+    expect(loadkit.launchGame).not.toHaveBeenCalled();
+    expect(window.localStorage.length).toBe(0);
+  });
+
   // Home's launch used to discard requestLaunch's result, so its failure notice never arrived.
   it('Home gets the notice when the game launched but a fix could not be applied', async () => {
     const { apply } = setup();

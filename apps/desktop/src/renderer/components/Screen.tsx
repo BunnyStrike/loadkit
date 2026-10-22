@@ -35,8 +35,9 @@ export interface ScreenProps {
    *    `mask-image` sized to `--pad-shell`; wrapping that in a padded, capped container breaks
    *    the bleed and misaligns the mask against the padding it was measured from.
    *  - `reading`: a comfortable prose/settings column, centred.
-   *  - `narrow`: a single form, centred. */
-  width?: 'bleed' | 'reading' | 'narrow';
+   *  - `narrow`: a single form, centred.
+   *  - `sheet`: a wide centred modal-style sheet (~60em), e.g. the pre-launch sheet. */
+  width?: 'bleed' | 'reading' | 'narrow' | 'sheet';
   /** `center` centres the content vertically in the viewport. For short screens (a sign-in
    *  form, the first-run usage notice) that otherwise sit at the top of a tall window above a
    *  large empty area. */
@@ -50,6 +51,7 @@ const WIDTH_CLASSES: Record<NonNullable<ScreenProps['width']>, string> = {
   bleed: '',
   reading: 'mx-auto max-w-3xl px-shell',
   narrow: 'mx-auto max-w-sm px-shell',
+  sheet: 'mx-auto max-w-[60em] px-shell',
 };
 
 export const Screen = forwardRef<HTMLDivElement, ScreenProps>(function Screen(

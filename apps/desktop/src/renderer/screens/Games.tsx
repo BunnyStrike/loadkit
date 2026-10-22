@@ -1,13 +1,15 @@
 import { withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { GameCatalogNotice } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
-import { worksOnAppleSilicon } from '../../shared/apple-silicon';
 import { isEditing } from '../input/navigation';
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import type { LibraryGame, GameLibraryEntry, RecipeEntry } from '@shared/types';
+import type { LibraryGame, GameLibraryEntry, GameStatus, RecipeEntry } from '@shared/types';
 import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
-import { TabStrip } from '../components/TabStrip';
+import { worksOnAppleSilicon } from '../../shared/apple-silicon';
+import { useAtom } from 'jotai';
+import { GamesFilterBar } from '../components/GamesFilterBar';
+import { applyGamesFilter, gamesFilterAtom } from '../lib/gamesFilter';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
@@ -19,6 +21,11 @@ import { Screen } from '../components/Screen';
 import { FocusButton } from '../components/FocusButton';
 import { useLaunchHint } from '../lib/useLaunchHint';
 import { fixCount } from '../lib/gameHelp';
+import { StatusChip } from '@novalite/rig-ui';
+import { tileStatus } from '../lib/tileStatus';
+import { ownedPlaytime } from '../lib/playtime';
+import { seenFixes } from '../lib/seenFixes';
+import { usePinnedGames } from '../lib/usePinnedGames';
 
 const GRID_FOCUS_KEY = 'games-grid';
 const BACK_FOCUS_KEY = 'games-back';
@@ -49,12 +56,14 @@ const compositeId = libraryGameKey;
 // navigates identically. CoverArt itself IS reused directly — it was already generic; so is the
 // `useFocusScroll` hook — GameTile wires it into `onFocus` the same way FocusableTile does, so
 // this grid centers the focused row inside `<main data-scroll-viewport>` too.
-function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, pinned, onSetPinned, newFixes }: {
+  entry: GameLibraryEntry; status: GameStatus | undefined; pinned: boolean; newFixes: number; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
+  const chip = tileStatus(entry, status);
+  const playtime = ownedPlaytime(entry.owned);
   const recipes = entry.applicableRecipes;
   const count = fixCount(entry);
   const id = compositeId(entry);
@@ -101,9 +110,11 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   // Right-click and the controller secondary action share this menu.
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const menuReturnFocus = useRef(focusKey);
+  const focusedRef = useRef(focused);
+  useEffect(() => { focusedRef.current = focused; });
   useEffect(() => {
     const openMenu = (event: KeyboardEvent) => {
-      if (menu || !focused || event.key !== 'x' || event.repeat || event.isComposing || isEditing(event.target)) return;
+      if (menu || !focusedRef.current || event.key !== 'x' || event.repeat || event.isComposing || isEditing(event.target)) return;
       event.preventDefault();
       menuReturnFocus.current = focusKey;
       const rect = ref.current?.getBoundingClientRect();
@@ -111,7 +122,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
     };
     window.addEventListener('keydown', openMenu);
     return () => window.removeEventListener('keydown', openMenu);
-  }, [menu, focused, focusKey, ref]);
+  }, [menu, focusKey, ref]);
   const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
   const menuItems: ContextMenuItem[] = [
     { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : 'Game details', onSelect: launch },
@@ -119,6 +130,7 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
   ];
   // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
   if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  menuItems.push({ label: pinned ? 'Unpin' : 'Pin', onSelect: () => onSetPinned(id, !pinned) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
 
   return (
@@ -148,12 +160,12 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
               ? <div className="mt-1 text-[0.65em] font-semibold text-accent">Apple Silicon · Loadkit verified</div>
               : worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'reported')
                 ? <div className="mt-1 text-[0.65em] text-muted">Apple Silicon · Reported working</div> : null}
-            {/* A game with zero applicable recipes stays in the list — never hide a game the
-                user can see in their own library — but says honestly that Loadkit has
-                nothing for it yet, at the same visual weight as a fix count. */}
-            <div className="truncate text-[0.72em] text-muted">
-              {entry.installed ? 'Installed' : hasSavedOwnership(entry.owned) ? 'Saved ownership · Not installed' : 'Owned · Not installed'} · {count > 0 ? `${count} ${count === 1 ? 'fix' : 'fixes'} available` : 'Nothing known for this device yet'}
+            <div className="mt-1 flex flex-wrap gap-1">
+              <StatusChip tone={chip.tone}>{chip.label}</StatusChip>
+              {newFixes > 0 && !status?.installing && !status?.needsRepair
+                ? <StatusChip tone="accent">{newFixes === 1 ? 'New fix' : `${newFixes} new fixes`}</StatusChip> : null}
             </div>
+            <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}{playtime ? ` · ${playtime}` : ''}</div>
             {hasSavedOwnership(entry.owned) && entry.owned && <div className="mt-1 text-[0.65em] text-muted">
               Saved ownership · Last checked: {ownershipCheckedAt(entry.owned)}
               {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') && ` · ${STORE_LABEL[identity.store]} library unavailable`}
@@ -166,10 +178,27 @@ function GameTile({ entry, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryC
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
     </div>
   );
+}, (a, b) => a.entry === b.entry && sameStatus(a.status, b.status) && a.onOpenRecipe === b.onOpenRecipe
+  && a.onOpenGameDetails === b.onOpenGameDetails && a.onLaunch === b.onLaunch && a.onLibraryChange === b.onLibraryChange
+  && a.pinned === b.pinned && a.newFixes === b.newFixes && a.onSetPinned === b.onSetPinned);
+
+/** Status pushes arrive as fresh objects every time; only a changed field should re-render a tile. */
+function sameStatus(a: GameStatus | undefined, b: GameStatus | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.needsRepair === b.needsRepair && a.updateReady === b.updateReady && a.unappliedFixes === b.unappliedFixes
+    && a.installing?.percent === b.installing?.percent && a.installing?.queued === b.installing?.queued
+    && !a.installing === !b.installing;
 }
 
-function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
-  games: GameLibraryEntry[]; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
+// appliedIds is [] on purpose: unappliedFixIds already excludes applied fixes.
+function newFixesFor(entry: GameLibraryEntry, statuses: Record<string, GameStatus>): number {
+  const key = libraryGameKey(entry);
+  return seenFixes.newFixes(key, statuses[key]?.unappliedFixIds ?? [], []).length;
+}
+
+function GamesGrid({ games, statuses, pinned, onSetPinned, onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange }: {
+  games: GameLibraryEntry[]; statuses: Record<string, GameStatus>; pinned: Set<string>; onSetPinned: (gameKey: string, on: boolean) => void; onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => void;
   onOpenGameDetails: (entry: GameLibraryEntry) => void;
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
@@ -177,6 +206,16 @@ function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibrary
   const { ref, focusKey } = useFocusable({
     focusKey: GRID_FOCUS_KEY, trackChildren: true, saveLastFocusedChild: true,
   });
+  // Tiles are memoised, so hand them callbacks whose identity never changes (they read the latest props).
+  const latest = useRef({ onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, onSetPinned });
+  useEffect(() => { latest.current = { onOpenRecipe, onOpenGameDetails, onLaunch, onLibraryChange, onSetPinned }; });
+  const [stable] = useState(() => ({
+    onOpenRecipe: (recipe: RecipeEntry, ctx: { installDir: string; gameKey: string }) => latest.current.onOpenRecipe(recipe, ctx),
+    onOpenGameDetails: (entry: GameLibraryEntry) => latest.current.onOpenGameDetails(entry),
+    onLaunch: (entry: LibraryGame) => latest.current.onLaunch(entry),
+    onLibraryChange: () => latest.current.onLibraryChange(),
+    onSetPinned: (gameKey: string, on: boolean) => latest.current.onSetPinned(gameKey, on),
+  }));
   return (
     <FocusProvider value={focusKey}>
       <div ref={ref} className="grid gap-[var(--gap)]"
@@ -186,9 +225,9 @@ function GamesGrid({ games, onOpenRecipe, onOpenGameDetails, onLaunch, onLibrary
           // merges Steam + Epic (Task 1/3), so two entries can otherwise collide on this key.
           <div key={compositeId(entry)} className="tile-in"
             style={{ '--stagger': `${Math.min(i, 22) * 26}ms` } as CSSProperties}>
-            <GameTile entry={entry} onOpenRecipe={onOpenRecipe}
-              onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
-              onLibraryChange={onLibraryChange} />
+            <GameTile entry={entry} status={statuses[libraryGameKey(entry)]} pinned={pinned.has(compositeId(entry))} newFixes={newFixesFor(entry, statuses)} onSetPinned={stable.onSetPinned} onOpenRecipe={stable.onOpenRecipe}
+              onOpenGameDetails={stable.onOpenGameDetails} onLaunch={stable.onLaunch}
+              onLibraryChange={stable.onLibraryChange} />
           </div>
         ))}
       </div>
@@ -272,13 +311,12 @@ function BackButton({ onPress, focusKey }: { onPress: () => void; focusKey?: str
   return <FocusButton variant="ghost" focusKey={focusKey} onPress={onPress} className="mt-8 self-start">Back</FocusButton>;
 }
 
-function LibraryControl({ label, focusKey, onPress, pressed, busy = false }: {
-  label: string; focusKey: string; onPress: () => void; pressed?: boolean; busy?: boolean;
+function LibraryControl({ label, focusKey, onPress, busy = false }: {
+  label: string; focusKey: string; onPress: () => void; busy?: boolean;
 }) {
   // A busy control stays focusable (so D-pad focus is not dropped) but inert.
-  return <FocusButton focusKey={focusKey} variant={pressed ? 'secondary' : 'ghost'} pressed={pressed}
-    ariaDisabled={busy || undefined} hoverFocus
-    className={pressed ? 'is-selected border-accent text-accent' : undefined} onPress={() => { if (!busy) onPress(); }}>
+  return <FocusButton focusKey={focusKey} variant="ghost" ariaDisabled={busy || undefined} hoverFocus
+    onPress={() => { if (!busy) onPress(); }}>
     {label}
   </FocusButton>;
 }
@@ -296,15 +334,29 @@ export function Games({
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean }>;
   onBack: () => void;
 }) {
-  const [filter, setFilter] = useState('all');
-  const [platformFilter, setPlatformFilter] = useState('all');
-  const [storeFilter, setStoreFilter] = useState('all');
+  const [filter, setFilter] = useAtom(gamesFilterAtom);
+  const [statuses, setStatuses] = useState<Record<string, GameStatus>>({});
+  const [recents, setRecents] = useState<Record<string, string>>({});
+  const pins = usePinnedGames();
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const requestId = useRef(0);
-  const filterChanged = useRef(false);
-  useEffect(() => { if (filterChanged.current) setFocus(`games-filter::${filter}`); }, [filter]);
+  useEffect(() => window.loadkit.onGameStatusesChanged?.(setStatuses), []);
+  useEffect(() => {
+    let live = true;
+    void Promise.resolve().then(() => window.loadkit.getGameRecents?.()).then((rows) => {
+      if (live && rows) setRecents(Object.fromEntries(rows.map((r) => [r.key, r.at])));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, []);
   const [games, setGames] = useState<GameLibraryEntry[] | null>(null);
+  // Baseline what already exists so a fresh install shows no "New fix". Only once the library has
+  // loaded and the status map covers it. seen-fixes baselines per game: the first time a game shows
+  // up with fix ids (a store connected later, a partial first map) its ids are baseline, not new.
+  useEffect(() => {
+    if (!games || !games.some((g) => statuses[libraryGameKey(g)])) return;
+    seenFixes.seed(Object.fromEntries(Object.entries(statuses).map(([key, s]) => [key, s.unappliedFixIds ?? []])));
+  }, [games, statuses]);
 
   // Lifted out of the mount-only effect it used to be (Task 4) so add/remove can re-run it —
   // without this, a freshly added or removed manual game only shows up after a restart. The
@@ -428,6 +480,17 @@ export function Games({
     }
   }, [games]);
 
+  // Unpinning the only pinned game under the Pinned filter empties the grid and takes the focused
+  // tile with it. Main pushes the shrunk list at once, so focus goes to the filter's own segment on
+  // that render, never after the request.
+  const pendingUnpin = useRef<string | null>(null);
+  useEffect(() => {
+    const key = pendingUnpin.current;
+    if (key === null || pins.keySet.has(key)) return;
+    pendingUnpin.current = null;
+    setFocus('games-bar::status::pinned');
+  }, [pins.keySet]);
+
   if (games === null) {
     return (
       <FocusProvider value={focusKey}>
@@ -436,14 +499,14 @@ export function Games({
     );
   }
 
+  const setPinned = (gameKey: string, on: boolean) => {
+    if (!on && filter.status === 'pinned' && pins.keys.length === 1 && pins.keys[0] === gameKey) pendingUnpin.current = gameKey;
+    void pins.setPinned(gameKey, on).then((ok) => { if (!ok) pendingUnpin.current = null; });
+  };
+
   const search = query.trim().toLocaleLowerCase();
-  const visibleGames = games.filter((entry) => {
-    const identity = libraryIdentity(entry);
-    return (filter === 'all' || (filter === 'installed' ? entry.installed !== null : entry.installed === null))
-      && (storeFilter === 'all' || identity.store === storeFilter)
-      && (platformFilter === 'all' || (platformFilter === 'apple-verified' ? worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'verified') : platformFilter === 'apple-reported' ? worksOnAppleSilicon(entry.game?.appleSilicon, identity.store, 'reported') : platformFilter === 'unknown' ? !entry.storeMetadata?.platforms : entry.storeMetadata?.platforms?.includes(platformFilter as 'macos' | 'windows' | 'linux')))
-      && identity.name.toLocaleLowerCase().includes(search);
-  });
+  const visibleGames = applyGamesFilter(games, filter, statuses, recents, pins.keySet)
+    .filter((entry) => libraryIdentity(entry).name.toLocaleLowerCase().includes(search));
   return (
     <FocusProvider value={focusKey}>
       <Screen ref={ref} width="bleed" className="px-shell">
@@ -464,22 +527,8 @@ export function Games({
           </p>
         )}
 
-        <TabStrip tabs={[{ id: 'all', label: 'All games' }, { id: 'installed', label: 'Installed' }, { id: 'owned', label: 'Not installed' }]}
-          active={filter} focusKeyPrefix="games-filter" onSelect={(id) => { filterChanged.current = true; setFilter(id); setFocus(`games-filter::${id}`); }} />
-
-        <div role="group" aria-label="Filter by store" className="mt-3 flex flex-wrap gap-2">
-          {[['all', 'All stores'], ...Object.entries(STORE_LABEL)].map(([id, label]) => (
-            <LibraryControl key={id} label={label} focusKey={`games-store::${id}`} pressed={storeFilter === id}
-              onPress={() => { setStoreFilter(id); setFocus(`games-store::${id}`); }} />
-          ))}
-        </div>
-        <div role="group" aria-label="Filter by platform and compatibility" className="mt-3 flex flex-wrap gap-2">
-          {[['all', 'All platforms'], ['macos', 'Mac'], ['windows', 'Windows'], ['linux', 'Linux'], ['unknown', 'Unknown platform'], ['apple-verified', 'Apple Silicon: verified'], ['apple-reported', 'Apple Silicon: reported']].map(([id, label]) => (
-            <LibraryControl key={id} label={label} focusKey={`games-platform::${id}`} pressed={platformFilter === id}
-              onPress={() => { setPlatformFilter(id); setFocus(`games-platform::${id}`); }} />
-          ))}
-        </div>
-        <p className="mt-2 text-[0.75em] text-muted">Native versions listed by the store. Mac availability does not confirm Apple Silicon support; Linux does not include Proton. Platform details and artwork load gradually. Epic store platform support is currently unknown. Apple Silicon filters use curated results checked within 180 days; open details for the tested configuration.</p>
+        {pins.notice && <p role="status" className="mt-2 text-[0.8em] text-muted">{pins.notice}</p>}
+        <GamesFilterBar filter={filter} onChange={setFilter} />
         <p role="status" className="mt-3 text-[0.8em] text-muted">{visibleGames.length} of {games.length} games shown</p>
         {loadError && <p role="alert" className="mt-2 text-[0.8em] text-muted">Couldn't refresh your library. Try Refresh again. Any games already shown have been kept.</p>}
 
@@ -492,12 +541,12 @@ export function Games({
           <div className="mt-8 rounded-tile border border-line bg-surface/40 px-6 py-14 text-center">
             <p className="font-display text-[1.05em] text-fg">{games.length === 0 ? 'No games found.' : 'No games match your search and filters.'}</p>
             <p className="mt-1 text-[0.85em] text-muted">
-              {games.length === 0 ? 'Connect Steam, Epic or GOG in Account to see owned games, or add a game above.' : 'Try another name, All games, All stores, or All platforms.'}
+              {games.length === 0 ? 'Connect Steam, Epic or GOG in Account to see owned games, or add a game above.' : 'Try another name or clear the filters.'}
             </p>
           </div>
         ) : (
           <div className="mt-8">
-            <GamesGrid games={visibleGames} onOpenRecipe={onOpenRecipe}
+            <GamesGrid games={visibleGames} statuses={statuses} pinned={pins.keySet} onSetPinned={setPinned} onOpenRecipe={onOpenRecipe}
               onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch}
               onLibraryChange={loadLibrary} />
           </div>

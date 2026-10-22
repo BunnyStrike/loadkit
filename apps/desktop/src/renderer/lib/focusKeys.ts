@@ -22,3 +22,9 @@ export const TOPBAR_SEARCH_FOCUS_KEY = 'topbar::search';
 /** The top bar's Settings button: present in every display mode and on every route, so it is the
  *  one focusable a screen can always fall back to when it has nothing of its own to focus. */
 export const TOPBAR_SETTINGS_FOCUS_KEY = 'topbar::settings';
+
+/** The Account screen's Back button: where focus falls when a store row has nothing to offer. */
+export const ACCOUNT_BACK_FOCUS_KEY = 'account-back';
+
+/** The top bar's Downloads button (omitted when the host passes no handler). */
+export const TOPBAR_DOWNLOADS_FOCUS_KEY = 'topbar::downloads';

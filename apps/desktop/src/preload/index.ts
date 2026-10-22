@@ -1,6 +1,7 @@
 import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
+import { subscribeWithCurrent } from './subscribe-current';
 import { contextBridge, ipcRenderer } from 'electron';
-import type { InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
+import type { DeveloperStatus, InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
 import type { SubmissionApi } from '../shared/submission';
 
@@ -99,6 +100,34 @@ const baseApi: LoadkitApi = {
   // Apply engine (Task 5).
   planRecipeApply: (input) => ipcRenderer.invoke('loadkit:planRecipeApply', input),
   applyRecipe: (input) => ipcRenderer.invoke('loadkit:applyRecipe', input),
+  getGameStatuses: () => ipcRenderer.invoke('loadkit:getGameStatuses'),
+  // Delivers the current map immediately on subscribe (a push sent before subscribing is lost), then every change.
+  onGameStatusesChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:getGameStatuses'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, statuses: Parameters<typeof cb>[0]) => listener(statuses);
+      ipcRenderer.on('loadkit:gameStatuses:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:gameStatuses:changed', handler);
+    },
+    cb),
+  listJobs: () => ipcRenderer.invoke('loadkit:listJobs'),
+  onJobsChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:listJobs'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, jobs: Parameters<typeof cb>[0]) => listener(jobs);
+      ipcRenderer.on('loadkit:jobs:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:jobs:changed', handler);
+    },
+    cb),
+  listActivity: (limit) => ipcRenderer.invoke('loadkit:listActivity', limit),
+  onActivity: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:listActivity', 100),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, entries: Parameters<typeof cb>[0]) => listener(entries);
+      ipcRenderer.on('loadkit:activity:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:activity:changed', handler);
+    },
+    cb),
   listRecipeRecovery: (gameKey) => ipcRenderer.invoke('loadkit:listRecipeRecovery', gameKey),
   revertRecipe: (recipeId, gameKey) => ipcRenderer.invoke('loadkit:revertRecipe', recipeId, gameKey),
   recipeApplyStatus: (input) => ipcRenderer.invoke('loadkit:recipeApplyStatus', input),
@@ -115,6 +144,7 @@ const baseApi: LoadkitApi = {
   },
   getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
+  readDiagnostics: () => ipcRenderer.invoke('loadkit:readDiagnostics'),
   writeDiagnosticsSnapshot: (renderer) => ipcRenderer.invoke('loadkit:writeDiagnosticsSnapshot', renderer),
   launchGame: (installed) => ipcRenderer.invoke('loadkit:launchGame', installed),
   pickGameExecutable: () => ipcRenderer.invoke('loadkit:pickGameExecutable'),
@@ -145,6 +175,7 @@ const baseApi: LoadkitApi = {
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
   signOut: () => ipcRenderer.invoke('loadkit:signOut'),
   getSession: () => ipcRenderer.invoke('loadkit:getSession'),
+  openAccountPage: () => ipcRenderer.invoke('loadkit:openAccountPage'),
   startDeviceLogin: () => ipcRenderer.invoke('loadkit:startDeviceLogin'),
   pollDeviceLogin: () => ipcRenderer.invoke('loadkit:pollDeviceLogin'),
   cancelDeviceLogin: () => ipcRenderer.invoke('loadkit:cancelDeviceLogin'),
@@ -185,6 +216,17 @@ const baseApi: LoadkitApi = {
   getLibrary: () => ipcRenderer.invoke('loadkit:getLibrary'),
   toggleFavorite: (slug, on) => ipcRenderer.invoke('loadkit:toggleFavorite', slug, on),
   recordLaunch: (slug) => ipcRenderer.invoke('loadkit:recordLaunch', slug),
+  getPinnedGames: () => ipcRenderer.invoke('loadkit:getPinnedGames'),
+  setGamePinned: (gameKey, on) => ipcRenderer.invoke('loadkit:setGamePinned', gameKey, on),
+  onPinnedGamesChanged: (cb) => subscribeWithCurrent(
+    () => ipcRenderer.invoke('loadkit:getPinnedGames'),
+    listener => {
+      const handler = (_event: Electron.IpcRendererEvent, keys: string[]) => listener(keys);
+      ipcRenderer.on('loadkit:pinnedGames:changed', handler);
+      return () => ipcRenderer.removeListener('loadkit:pinnedGames:changed', handler);
+    },
+    cb,
+  ),
   getUpdateStatus: () => ipcRenderer.invoke('loadkit:getUpdateStatus'),
   installUpdateNow: () => ipcRenderer.invoke('loadkit:installUpdateNow'),
   quit: () => ipcRenderer.invoke('loadkit:quit'),
@@ -192,6 +234,30 @@ const baseApi: LoadkitApi = {
     const listener = (_e: unknown, s: UpdateStatus) => cb(s);
     ipcRenderer.on('loadkit:updateStatus', listener);
     return () => ipcRenderer.removeListener('loadkit:updateStatus', listener);
+  },
+  developer: {
+    getStatus: () => ipcRenderer.invoke('loadkit:developer:getStatus'),
+    unlock: () => ipcRenderer.invoke('loadkit:developer:unlock'),
+    hide: () => ipcRenderer.invoke('loadkit:developer:hide'),
+    setAccess: (on: boolean) => ipcRenderer.invoke('loadkit:developer:setAccess', on),
+    setDevtools: (on: boolean) => ipcRenderer.invoke('loadkit:developer:setDevtools', on),
+    extend: () => ipcRenderer.invoke('loadkit:developer:extend'),
+    startPairing: () => ipcRenderer.invoke('loadkit:developer:startPairing'),
+    stopPairing: () => ipcRenderer.invoke('loadkit:developer:stopPairing'),
+    confirmPairedKey: (accept: boolean) => ipcRenderer.invoke('loadkit:developer:confirmPairedKey', accept),
+    removeKey: (fingerprint: string) => ipcRenderer.invoke('loadkit:developer:removeKey', fingerprint),
+    listExistingKeys: () => ipcRenderer.invoke('loadkit:developer:listExistingKeys'),
+    clearLogs: () => ipcRenderer.invoke('loadkit:developer:clearLogs'),
+    addExistingKey: (fingerprint: string) => ipcRenderer.invoke('loadkit:developer:addExistingKey', fingerprint),
+    onChanged: (cb) => subscribeWithCurrent(
+      () => ipcRenderer.invoke('loadkit:developer:getStatus'),
+      listener => {
+        const handler = (_event: Electron.IpcRendererEvent, status: DeveloperStatus) => listener(status);
+        ipcRenderer.on('loadkit:developer:changed', handler);
+        return () => ipcRenderer.removeListener('loadkit:developer:changed', handler);
+      },
+      cb,
+    ),
   },
   flags: {
     get: () => ipcRenderer.invoke('loadkit:flags:get'),

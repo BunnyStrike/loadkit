@@ -66,6 +66,24 @@ describe('Home, games first', () => {
     expect(hero).toHaveTextContent(/Last played 1 h ago/);
   });
 
+  it('shows synced Steam playtime on the hero, and nothing when unknown or zero', async () => {
+    const withTime = (minutes?: number): GameLibraryEntry => ({
+      ...game('7', 'Celeste'), owned: { appId: '7', name: 'Celeste', ...(minutes === undefined ? {} : { playtimeMinutes: minutes }) },
+    });
+    for (const [minutes, expected] of [[2460, /41 h played/], [0, null], [undefined, null]] as const) {
+      win.loadkit = {
+        getGameLibrary: vi.fn(async () => [withTime(minutes)]),
+        getGameRecents: vi.fn(async () => [{ key: 'steam:7', at: MINUTES_AGO(5) }]),
+        benchmark: { results: vi.fn(async () => ({ status: 'none', rejected: 0, runnable: true })) },
+      };
+      __resetHomeGamesCache();
+      const { unmount } = render(<Provider store={createStore()}><Home entries={apps} recent={[]} favorites={[]} onOpen={() => {}} onOpenGame={vi.fn()} onLaunchGame={vi.fn()} /></Provider>);
+      const hero = await screen.findByTestId('home-hero');
+      if (expected) expect(hero).toHaveTextContent(expected); else expect(hero).not.toHaveTextContent(/played$|\d+ (h|min) played/);
+      unmount();
+    }
+  });
+
   it('takes the newer of Loadkit’s launch log and Steam’s LastPlayed for each game', async () => {
     // Hades II: logged 2 h ago, but Steam saw it 10 min ago. Balatro: logged 1 h ago only.
     const hades = { ...LIBRARY[0], installed: { ...LIBRARY[0].installed, lastPlayedAt: MINUTES_AGO(10) } } as GameLibraryEntry;
@@ -318,5 +336,82 @@ describe('Home, games first', () => {
       unmount();
       expect(changed).toBeUndefined();
     });
+  });
+});
+
+function pinBridge(initial: string[], opts: { reject?: boolean; hold?: Promise<void> } = {}) {
+  let keys = initial;
+  const subs = new Set<(k: string[]) => void>();
+  const setGamePinned = vi.fn(async (key: string, on: boolean) => {
+    if (opts.reject) throw new Error('pin-unavailable');
+    keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
+    subs.forEach((cb) => cb(keys));
+    await opts.hold; // main pushes the shrunk list first, then spends up to seconds on the network send
+  });
+  Object.assign(win.loadkit as object, {
+    getPinnedGames: vi.fn(async () => keys),
+    setGamePinned,
+    onPinnedGamesChanged: vi.fn((cb: (k: string[]) => void) => { subs.add(cb); cb(keys); return () => subs.delete(cb); }),
+  });
+  return { setGamePinned };
+}
+
+describe('Home, Pinned shelf', () => {
+  it('has no Pinned shelf when nothing is pinned', async () => {
+    mockBridge();
+    pinBridge([]);
+    renderHome();
+    await screen.findByRole('heading', { name: 'Recently played' });
+    expect(screen.queryByRole('heading', { name: 'Pinned' })).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('lists pinned games newest first, after Recently played; a tile opens the game', async () => {
+    mockBridge();
+    pinBridge(['steam:3', 'steam:2', 'steam:99']); // 99 is not in the library: no tile
+    const { onOpenGame } = renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    const tiles = within(heading.closest('section')!).getAllByRole('button');
+    expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Celeste'), expect.stringContaining('Balatro')]);
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    expect(headings.indexOf('Pinned')).toBe(headings.indexOf('Recently played') + 1);
+    fireEvent.click(tiles[0]);
+    expect(onOpenGame).toHaveBeenCalledWith(LIBRARY[2]);
+  });
+
+  it('unpinning the last pinned game hands focus off on the render that drops the shelf, not after the request', async () => {
+    mockBridge();
+    let release!: () => void;
+    const { setGamePinned } = pinBridge(['steam:3'], { hold: new Promise<void>((r) => { release = r; }) });
+    renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    const tile = within(heading.closest('section')!).getByRole('button');
+    act(() => { tile.focus(); });
+    fireEvent.contextMenu(tile, { clientX: 5, clientY: 5 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(setGamePinned).toHaveBeenCalledWith('steam:3', false);
+    // The request is still pending; the shelf is already gone and focus already on a real control.
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Pinned' })).toBeNull());
+    await waitFor(() => expect(focused()).not.toBeNull());
+    const landed = focused();
+    expect(landed!.tagName).toBe('BUTTON');
+    // The user moves on; the request finishing later must not pull focus back.
+    const other = screen.getAllByRole('button').find((b) => b !== landed && b.getAttribute('data-focusable') === 'true')!;
+    act(() => { other.focus(); fireEvent.mouseEnter(other); });
+    const afterMove = focused();
+    await act(async () => { release(); });
+    expect(focused()).toBe(afterMove);
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('shows a notice and keeps the shelf when an unpin is refused', async () => {
+    mockBridge();
+    pinBridge(['steam:3'], { reject: true });
+    renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    fireEvent.contextMenu(within(heading.closest('section')!).getByRole('button'), { clientX: 5, clientY: 5 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(await screen.findByText("Couldn't unpin right now")).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Pinned' })).toBeInTheDocument();
   });
 });

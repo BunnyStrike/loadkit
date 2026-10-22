@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useAtom, useAtomValue } from 'jotai';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
-  AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
+  AppEntry, DeveloperStatus, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
   RecipeEntry, Session, UpdateStatus,
 } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
@@ -27,6 +27,7 @@ import { navTrace, trailingThrottle } from './input/navTrace';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
 import { Settings } from './screens/Settings';
+import type { SettingsSectionId } from './components/SettingsSectionNav';
 import { Login } from './screens/Login';
 import { Account } from './screens/Account';
 import { Games } from './screens/Games';
@@ -43,6 +44,8 @@ import { hintsFor } from './lib/hintBar';
 import { PressPlayLayer } from './components/PressPlayLayer';
 import { NoControllerHint } from './components/NoControllerHint';
 import { TopBar } from './components/TopBar';
+import { Downloads } from './screens/Downloads';
+import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 
 initNavigation();
@@ -108,7 +111,7 @@ type Route =
   | { name: 'library' }
   | { name: 'apps' }
   | { name: 'detail'; entry: AppEntry }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: SettingsSectionId; nonce?: number }
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
@@ -117,13 +120,15 @@ type Route =
   // and send Back to a stale screen.
   // `gameFrom` is that game-details screen's own origin, so backing out twice still ends where
   // the player started.
-  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin }
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
-  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin }
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
-  | { name: 'minecraft' };
+  | { name: 'minecraft' }
+  // `from` is the route Back returns to (Downloads opens from a top-bar icon on any screen).
+  | { name: 'downloads'; from?: Route };
 
 export function App() {
   const shellRef = useRef<HTMLDivElement>(null);
@@ -156,6 +161,8 @@ export function App() {
   // Set the instant the user presses Restart to update (header or Settings). Drives the
   // full-screen updating overlay that stays up until the process exits — see UpdatingOverlay.
   const [installingVersion, setInstallingVersion] = useState<string | null>(null);
+  const appInstalls = useAppInstalls();
+  const downloadsActive = useDownloadsActive(updateStatus, appInstalls);
   const [platform, setPlatform] = useAtom(platformAtom);
   const [presentation, setPresentation] = useAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
@@ -248,6 +255,14 @@ export function App() {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [setSession, refreshLibrary]);
+
+  // Developer mode (Linux only) pushes its status; the top bar badge shows while access or DevTools is live.
+  const developerApi = platform.os === 'linux' ? window.loadkit?.developer : undefined;
+  const [developerStatus, setDeveloperStatus] = useState<DeveloperStatus | null>(null);
+  useEffect(() => {
+    if (!developerApi) return;
+    return developerApi.onChanged(setDeveloperStatus);
+  }, [developerApi]);
 
   useEffect(() => {
     // Register the subscription BEFORE firing the initial fetch, so no pushed update is lost
@@ -427,9 +442,11 @@ export function App() {
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
-        if (r.name === 'recipe') return backFromRecipe(r.fromGame, r.gameFrom);
-        if (r.name === 'game-details') return originRoute(r.from);
+        if (r.name === 'recipe') return r.returnTo ?? backFromRecipe(r.fromGame, r.gameFrom);
+        if (r.name === 'game-details') return r.returnTo ?? originRoute(r.from);
+        if (r.name === 'pre-launch') return originRoute(r.from);
         if (r.name === 'detail') return { name: 'apps' };
+        if (r.name === 'downloads') return r.from ?? { name: 'library' };
         if (
           r.name === 'settings' || r.name === 'login' ||
           r.name === 'account' || r.name === 'games' || r.name === 'apps' || r.name === 'minecraft'
@@ -501,6 +518,8 @@ export function App() {
   // Y: expand the top-bar search and land focus in it. The key is preset before the field
   // mounts; Norigin re-focuses a preset key when the component registers (see Ctrl+F above).
   const onSearch = useCallback(() => {
+    // On the pre-launch sheet Y is "Details": hand it to the sheet as the same key its keyboard uses.
+    if (routeRef.current === 'pre-launch') { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', bubbles: true })); return; }
     if (!canSearch(routeRef.current)) return;
     setSearchOpen(true);
     setFocus(LIBRARY_SEARCH_FOCUS_KEY);
@@ -534,6 +553,9 @@ export function App() {
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
+            developerBadge={developerApi && developerStatus?.available ? { status: developerStatus, onPress: () => setRoute((r) => ({ name: 'settings', section: 'developer', nonce: r.name === 'settings' ? (r.nonce ?? 0) + 1 : 1 })) } : undefined}
+            onDownloads={() => setRoute((r) => (r.name === 'downloads' ? r : { name: 'downloads', from: r }))}
+            downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
           />
           <NoControllerHint />
@@ -580,11 +602,20 @@ export function App() {
                 // lists them. Prompting here would be nagging, not helping (its "View fixes" would
                 // just return to this page). Apply failures still come back as the one-line notice.
                 onLaunch={(entry) => requestLaunch(entry, route.from, { prompt: false })}
-                onBack={() => setRoute(originRoute(route.from))} />
+                onBack={() => setRoute(route.returnTo ?? originRoute(route.from))} />
             )}
             {route.name === 'minecraft' && minecraftEnabled && <MinecraftRoute />}
             {route.name === 'pre-launch' && (
-              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice}
+              <PreLaunch entry={route.entry} pending={route.pending} notice={route.notice} family={family}
+                loadStatus={(recipe) => window.loadkit.recipeApplyStatus({ recipe, installDir: route.entry.installed.installDir, gameKey: `${route.entry.installed.store}:${route.entry.installed.appId}` })}
+                // User-initiated apply (NOT automatic:true): the person just pressed Apply and play.
+                applyRecipe={async (recipe) => {
+                  const result = await window.loadkit.applyRecipe({ recipe, installDir: route.entry.installed.installDir, gameKey: `${route.entry.installed.store}:${route.entry.installed.appId}` });
+                  return result.ok ? { ok: true } : { ok: false, message: result.reason };
+                }}
+                onDone={() => setRoute(originRoute(route.from))}
+                // Apply and play launches from inside the sheet, so this screen stays up to show any failure notice.
+                onLaunch={() => { void doLaunch(route.entry); }}
                 onPlay={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onDismissed={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from })} />
@@ -594,9 +625,16 @@ export function App() {
               // silently discard the game-details screen they opened this recipe from, which reads
               // as the app losing their place.
               <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-                onBack={() => setRoute(backFromRecipe(route.fromGame, route.gameFrom))} />
+                onBack={() => setRoute(route.returnTo ?? backFromRecipe(route.fromGame, route.gameFrom))} />
             )}
-            {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
+            {route.name === 'downloads' && (
+              <Downloads onBack={() => setRoute(route.from ?? { name: 'library' })}
+                installs={appInstalls}
+                onOpenRecipe={(recipe, ctx) => setRoute({ name: 'recipe', recipe, ...ctx, returnTo: route })}
+                onOpenGame={(entry) => setRoute({ name: 'game-details', entry, returnTo: route })}
+                onInstallStart={setInstallingVersion} />
+            )}
+            {route.name === 'settings' && <Settings key={`${route.section ?? 'default'}-${route.nonce ?? 0}`} initialSection={route.section} onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
               <Login onBack={() => setRoute({ name: 'library' })}
                 onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />

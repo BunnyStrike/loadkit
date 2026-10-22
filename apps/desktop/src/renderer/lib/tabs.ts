@@ -12,7 +12,7 @@
  *  includes non-stop tabs (`settings`, `account`) used only for the top bar's highlight.
  *  `minecraft` is present only when its feature flag is on (TopBar hides the button otherwise,
  *  so it must not be a bumper stop either). */
-export type TabName = 'library' | 'games' | 'apps' | 'guides' | 'minecraft' | 'settings' | 'account';
+export type TabName = 'library' | 'games' | 'apps' | 'guides' | 'minecraft' | 'settings' | 'account' | 'downloads';
 
 /** Every route the app has, mapped to the tab it lives under — the same mapping TopBar uses for
  *  its `active` highlight. A nested screen (an app's Detail page, a recipe, a game's details, the
@@ -29,6 +29,7 @@ const TAB_OF: Record<string, TabName> = {
   guides: 'guides',
   minecraft: 'minecraft',
   settings: 'settings',
+  downloads: 'downloads',
   account: 'account',
   login: 'account',
 };

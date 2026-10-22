@@ -2,8 +2,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame } from '@shared/types';
+import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
+import { DEFAULT_GAMES_FILTER, gamesFilterAtom } from '../lib/gamesFilter';
 import { nodelessFocusableKeys } from '../input/navTrace';
+import { seenFixes } from '../lib/seenFixes';
 
 // Real focus system, same as every other screen test in this suite (FocusableTile.test.tsx,
 // Library.nav.test.tsx, ...) — Games builds its own focusable tiles rather than reusing
@@ -29,11 +32,62 @@ const libraryGame = (name: string, recipeCount: number, store: InstalledGame['st
 });
 
 beforeEach(() => {
+  window.localStorage.clear();
+  getDefaultStore().set(gamesFilterAtom, DEFAULT_GAMES_FILTER);
   (window as any).loadkit = {
     getGameLibrary: vi.fn(async () => [libraryGame('Dead Space', 1), libraryGame('Unknown', 0)]),
     launchGame: vi.fn(async () => ({ ok: true })),
   };
   vi.mocked(setFocus).mockClear();
+});
+
+describe('Games playtime and New fix badge', () => {
+  const mount = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('shows synced Steam playtime and nothing for Epic or zero', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => [
+      { ...libraryGame('Dead Space', 0, 'steam'), owned: { appId: 'Dead Space', name: 'Dead Space', playtimeMinutes: 2460 } },
+      { ...libraryGame('Alan Wake 2', 0, 'epic'), owned: { appId: 'Alan Wake 2', name: 'Alan Wake 2', store: 'epic' } },
+      { ...libraryGame('Portal', 0, 'steam'), owned: { appId: 'Portal', name: 'Portal', playtimeMinutes: 0 } },
+    ]);
+    mount();
+    await waitFor(() => expect(screen.getByText('Alan Wake 2')).toBeInTheDocument());
+    expect(screen.getByText('Steam · 41 h')).toBeInTheDocument();
+    const tileText = (name: string) => screen.getByText(name).closest('button')!.textContent ?? '';
+    expect(tileText('Alan Wake 2')).not.toMatch(/ h|min/);
+    expect(tileText('Portal')).not.toMatch(/ h|min/);
+    expect(screen.queryByText(/0 h/)).toBeNull();
+  });
+
+  it('ids that first arrive on a later push are baseline, not new (fresh install, catalog loading)', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    const st = (ids: string[]) => ({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: ids.length, unappliedFixIds: ids } });
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => { push = cb; cb(st([])); return () => undefined; };
+    mount();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    act(() => push(st(['r0'])));
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeInTheDocument());
+    expect(screen.queryByText('New fix')).toBeNull();
+    act(() => push(st(['r0', 'r1'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument();
+  });
+
+  it('badges a fix that arrived after the first run, and clears once seen', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    const st = (ids: string[]) => ({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: ids.length, unappliedFixIds: ids } });
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => { push = cb; cb(st(['r0'])); return () => undefined; };
+    mount();
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeInTheDocument());
+    expect(screen.queryByText('New fix')).toBeNull(); // first run seeds what exists
+    act(() => push(st(['r0', 'r1'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument();
+    seenFixes.markSeen('steam:Dead Space', ['r1']);
+    act(() => push(st(['r0', 'r1', 'r2'])));
+    expect(screen.getByText('New fix')).toBeInTheDocument(); // r2 is new
+    seenFixes.markSeen('steam:Dead Space', ['r2']);
+    act(() => push({ 'steam:Dead Space': { ...st(['r0', 'r1', 'r2'])['steam:Dead Space'], updateReady: true } }));
+    expect(screen.queryByText('New fix')).toBeNull();
+  });
 });
 
 describe('Games', () => {
@@ -58,14 +112,25 @@ describe('Games', () => {
     expect(screen.getByText('Unknown')).toBeTruthy();
   });
 
-  it('shows a fix count for a game with applicable recipes', async () => {
+  it('shows a fix-count chip from the status map and updates it live', async () => {
+    let push: (m: unknown) => void = () => undefined;
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => {
+      push = cb;
+      cb({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: 1 } });
+      return () => undefined;
+    };
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/1 fix/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('1 fix')).toBeTruthy());
+    act(() => push({ 'steam:Dead Space': { needsRepair: true, updateReady: false, unappliedFixes: 1 } }));
+    expect(screen.getByText('Needs repair')).toBeTruthy();
+    expect(screen.queryByText('1 fix')).toBeNull();
   });
 
-  it('shows an honest empty state for a game with nothing known', async () => {
+  it('shows an Installed chip for an installed game with no status', async () => {
     render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async (e) => (await window.loadkit.launchGame(e.installed)) ?? { ok: true }} onBack={vi.fn()} />);
-    await waitFor(() => expect(screen.getByText(/nothing known/i)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeTruthy());
+    // The filter bar also has an "Installed" button; the two tile chips are the non-buttons.
+    expect(screen.getAllByText('Installed').filter((el) => el.closest('button[aria-pressed]') === null).length).toBe(2);
   });
 
   it('shows an empty state when no games are installed, mentioning both Steam and Epic', async () => {
@@ -345,7 +410,7 @@ describe('Games', () => {
       const tile = (await waitFor(() => screen.getByText('My Game'))).closest('button')!;
       fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
       const labels = screen.getAllByRole('menuitem').map((el) => el.textContent);
-      expect(labels).toEqual(['Launch', 'Details', 'Remove']);
+      expect(labels).toEqual(['Launch', 'Details', 'Pin', 'Remove']);
     });
 
     it('a non-manual (Steam) tile\'s menu has NO Remove item', async () => {
@@ -430,6 +495,11 @@ describe('Games', () => {
   });
 });
 
+const pick = (select: RegExp, option: string) => {
+  fireEvent.click(screen.getByRole('button', { name: select }));
+  fireEvent.click(screen.getByRole('button', { name: option }));
+};
+
 describe('combined library controls', () => {
   const props = { onOpenRecipe: vi.fn(), onOpenGameDetails: vi.fn(), onLaunch: async () => ({ ok: true }), onBack: vi.fn() };
 
@@ -440,10 +510,10 @@ describe('combined library controls', () => {
     (window as any).loadkit.getGameLibrary = vi.fn(async () => [libraryGame('Control', 0), libraryGame('Other', 0, 'epic'), owned]);
     const { rerender } = render(<Games {...props} query="  CONTROL " />);
     await screen.findByText('2 of 3 games shown');
-    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    pick(/^Store/, 'Epic');
     expect(screen.getByText('1 of 3 games shown')).toBeInTheDocument();
     expect(screen.getByText('Control').closest('button')).toHaveTextContent('Not installed');
-    fireEvent.click(screen.getByRole('tab', { name: 'Installed' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Installed' }));
     expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
     rerender(<Games {...props} query="" />);
     expect(screen.getByText('Other')).toBeInTheDocument();
@@ -457,15 +527,14 @@ describe('combined library controls', () => {
     window.loadkit.getGameLibrary = fetch;
     render(<Games {...props} query="Control" />);
     await screen.findByText('Control');
-    fireEvent.click(screen.getByRole('button', { name: 'Epic' }));
+    pick(/^Store/, 'Epic');
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByRole('alert');
     expect(screen.getByText('Control')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
     await screen.findByText('Control Updated');
     expect(screen.queryByRole('alert')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Epic' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Epic' })).toHaveClass('is-selected');
+    expect(screen.getByRole('button', { name: /^Store/ })).toHaveTextContent('Epic');
   });
 
   it('offers retry after an initial failure and prevents repeat refresh while busy', async () => {
@@ -491,12 +560,12 @@ it('combines native platform and store filters without treating unknown games as
   ]);
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
   await screen.findByText('Mac candidate');
-  fireEvent.click(screen.getByRole('button', { name: 'Mac' }));
+  pick(/^Runs on/, 'Mac');
   expect(screen.getByText('Mac candidate')).toBeInTheDocument();
   expect(screen.queryByText('Windows game')).not.toBeInTheDocument();
   expect(screen.queryByText('Unverified game')).not.toBeInTheDocument();
   expect(screen.getByRole('presentation')).toHaveAttribute('src', 'https://images-2.gog-statics.com/test.jpg');
-  fireEvent.click(screen.getByRole('button', { name: 'Unknown platform' }));
+  pick(/^Runs on/, 'Unknown');
   expect(screen.getByText('Unverified game')).toBeInTheDocument();
 });
 
@@ -533,4 +602,137 @@ it.each(['older failure','older success'] as const)('metadata continuation %s ca
  fireEvent.click(screen.getByText('Ordered').closest('button')!);
  expect(open.mock.calls[0][0].catalogStatus).toMatchObject(older==='older failure'?{source:'signed-cache',version:2}:{source:'unavailable',version:null});
  }finally{vi.useRealTimers();}
+});
+
+describe('Games filter bar', () => {
+  const renderGames = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('renders the segmented status, selects, sort and info, and Clear filters only when active', async () => {
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    for (const name of ['All', 'Installed', 'Not installed', 'Has fixes']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Store/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Runs on/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Sort/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Not installed' }));
+    expect(screen.getByRole('button', { name: 'Not installed' }).getAttribute('data-selected')).toBe('true');
+    expect(screen.getByText('No games match your search and filters.')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
+    expect(screen.getByText('Dead Space')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Clear filters' })).toBeNull();
+  });
+
+  it('the info button opens the platform disclaimer and OK closes it', async () => {
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    expect(screen.queryByText(/Mac availability does not confirm/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'About platform labels' }));
+    expect(screen.getByText(/Mac availability does not confirm/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'OK' }));
+    expect(screen.queryByText(/Mac availability does not confirm/)).toBeNull();
+  });
+
+  it('Has fixes uses the status map', async () => {
+    (window as any).loadkit.onGameStatusesChanged = (cb: (m: unknown) => void) => {
+      cb({ 'steam:Dead Space': { needsRepair: false, updateReady: false, unappliedFixes: 1 } });
+      return () => undefined;
+    };
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Has fixes' }));
+    expect(screen.getByText('Dead Space')).toBeInTheDocument();
+    expect(screen.queryByText('Unknown')).toBeNull();
+  });
+
+  it('an empty library still lands focus on Back', async () => {
+    (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('No games found.')).toBeInTheDocument());
+    expect(setFocus).toHaveBeenLastCalledWith('games-back');
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+});
+
+// A bridge whose pinned list only ever changes through its own pushes, like main's.
+function pinBridge(initial: string[], opts: { reject?: boolean; hold?: Promise<void> } = {}) {
+  let keys = initial;
+  const subs = new Set<(k: string[]) => void>();
+  const setGamePinned = vi.fn(async (key: string, on: boolean) => {
+    if (opts.reject) throw new Error('pin-unavailable');
+    keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
+    subs.forEach((cb) => cb(keys));
+    await opts.hold; // main pushes the shrunk list first, then spends up to seconds on the network send
+  });
+  Object.assign((window as any).loadkit, {
+    getPinnedGames: vi.fn(async () => keys),
+    setGamePinned,
+    onPinnedGamesChanged: vi.fn((cb: (k: string[]) => void) => { subs.add(cb); cb(keys); return () => subs.delete(cb); }),
+  });
+  return { setGamePinned };
+}
+
+describe('Games pinning', () => {
+  const renderGames = () => render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
+
+  it('the tile menu says Pin and calls setGamePinned, then says Unpin once main reports it pinned', async () => {
+    const { setGamePinned } = pinBridge([]);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    const tile = () => screen.getByText('Dead Space').closest('button')!;
+    fireEvent.contextMenu(tile(), { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+    expect(setGamePinned).toHaveBeenCalledWith('steam:Dead Space', true);
+    await waitFor(() => {
+      fireEvent.contextMenu(tile(), { clientX: 10, clientY: 10 });
+      expect(screen.getByRole('menuitem', { name: 'Unpin' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    expect(setGamePinned).toHaveBeenLastCalledWith('steam:Dead Space', false);
+  });
+
+  it('a pinned tile starts out offering Unpin (memoised tile follows the pinned prop)', async () => {
+    pinBridge(['steam:Unknown']);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Unknown')).toBeInTheDocument());
+    fireEvent.contextMenu(screen.getByText('Unknown').closest('button')!, { clientX: 10, clientY: 10 });
+    expect(screen.getByRole('menuitem', { name: 'Unpin' })).toBeInTheDocument();
+  });
+
+  it('shows a short notice, and keeps the menu state, when main refuses the pin', async () => {
+    pinBridge([], { reject: true });
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    const tile = screen.getByText('Dead Space').closest('button')!;
+    fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));
+    expect(await screen.findByText("Couldn't pin right now")).toBeInTheDocument();
+    fireEvent.contextMenu(tile, { clientX: 10, clientY: 10 });
+    expect(screen.getByRole('menuitem', { name: 'Pin' })).toBeInTheDocument();
+  });
+
+  it('the Pinned segment shows only pinned games', async () => {
+    pinBridge(['steam:Unknown']);
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
+    expect(screen.queryByText('Dead Space')).toBeNull();
+    expect(screen.getByText('Unknown')).toBeInTheDocument();
+  });
+
+  it('unpinning the only pinned game under the Pinned filter hands focus to the Pinned segment before the request finishes', async () => {
+    let release!: () => void;
+    pinBridge(['steam:Unknown'], { hold: new Promise<void>((r) => { release = r; }) });
+    renderGames();
+    await waitFor(() => expect(screen.getByText('Unknown')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Pinned' }));
+    vi.mocked(setFocus).mockClear();
+    fireEvent.contextMenu(screen.getByText('Unknown').closest('button')!, { clientX: 10, clientY: 10 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Unpin' }));
+    await waitFor(() => expect(setFocus).toHaveBeenCalledWith('games-bar::status::pinned'));
+    expect(screen.queryByText('Unknown')).toBeNull();
+    vi.mocked(setFocus).mockClear();
+    await act(async () => { release(); });
+    expect(setFocus).not.toHaveBeenCalled();
+  });
 });

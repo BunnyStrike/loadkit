@@ -5,6 +5,8 @@ import { getCurrentFocusKey, init, setFocus } from '@noriginmedia/norigin-spatia
 import { createStore, Provider } from 'jotai';
 import { manualModeAtom } from '../input/inputMode';
 import { TopBar } from './TopBar';
+import { DEVELOPER_BADGE_FOCUS_KEY } from './DeveloperBadge';
+import { mkStatus } from './settings/developer.test-utils';
 
 init({ debug: false });
 
@@ -163,5 +165,57 @@ describe('TopBar — redesigned chrome', () => {
     expect(screen.getByText('RB')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Home' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Search' })).toBeNull();
+  });
+});
+
+describe('TopBar — Downloads', () => {
+  it('shows an active dot only while something is downloading', () => {
+    const { rerender } = render(<TopBar route="library" {...nav} onDownloads={noop} />);
+    expect(screen.getByRole('button', { name: 'Downloads' })).toBeTruthy();
+    expect(screen.queryByTestId('active-dot')).toBeNull();
+    rerender(<TopBar route="library" {...nav} onDownloads={noop} downloadsActive />);
+    expect(screen.getByTestId('active-dot')).toBeTruthy();
+  });
+  it('opens the page', () => {
+    const onDownloads = vi.fn();
+    render(<TopBar route="library" {...nav} onDownloads={onDownloads} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Downloads' }));
+    expect(onDownloads).toHaveBeenCalledOnce();
+  });
+});
+
+const on = (mins: number, over = {}) => mkStatus({ access: { on: true, user: 'deck', port: 2222, endsAt: Date.now() + mins * 60_000 - 1000, ...over } });
+
+describe('Developer badge in the TopBar', () => {
+  it('is absent without the prop (non-Linux)', () => {
+    render(<TopBar route="library" {...nav} />);
+    expect(screen.queryByTestId('developer-badge')).toBeNull();
+  });
+  it('is absent when access and DevTools are both off', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+    expect(screen.queryByTestId('developer-badge')).toBeNull();
+  });
+  it('shows the minutes left while access is on', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: on(42), onPress: noop }} />);
+    expect(screen.getByTestId('developer-badge').textContent).toBe('Developer access on · 42 min');
+  });
+  it('shows no minutes for a stuck unit', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: on(0, { endsAt: Date.now(), error: 'stuck' }), onPress: noop }} />);
+    expect(screen.getByTestId('developer-badge').textContent).toBe('Developer access on');
+  });
+  it('shows DevTools on when only DevTools is live', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus({ devtools: { enabled: true, live: true } }), onPress: noop }} />);
+    expect(screen.getByTestId('developer-badge').textContent).toBe('DevTools on');
+  });
+  it('registers no focusable while hidden', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+    setFocus(DEVELOPER_BADGE_FOCUS_KEY);
+    expect(getCurrentFocusKey()).not.toBe(DEVELOPER_BADGE_FOCUS_KEY);
+  });
+  it('pressing it calls onPress', () => {
+    const onPress = vi.fn();
+    render(<TopBar route="library" {...nav} developerBadge={{ status: on(5), onPress }} />);
+    fireEvent.click(screen.getByTestId('developer-badge'));
+    expect(onPress).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@ import type { ProfileLayer } from './launch-profile';
 import type { OwnedSteamGame, SteamLibraryState } from './steam';
 import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
+import type { ManagedGameInstall } from './game-install';
 import type { TelemetryResult, TelemetryState } from './telemetry';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
@@ -67,6 +68,8 @@ export interface Session {
   userId: string;
   email: string;
   name?: string;
+  /** Present when the server reports it: false means price-alert email can't reach this address yet. */
+  emailVerified?: boolean;
 }
 
 export interface AuthResult {
@@ -100,7 +103,35 @@ export type DeviceLoginPoll =
 export interface LibraryData {
   favorites: string[];
   recent: { slug: string; at: string }[];
+  /** Newest first. Absent when the API predates pinned games. */
+  pinnedGames?: { gameKey: string; pinnedAt: string }[];
+  /** Main-process bookkeeping: the user id `pinnedGames` belongs to (the cache is never shown to another user). */
+  pinOwner?: string;
 }
+
+/** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
+export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
+
+export type DeveloperKey = { fingerprint: string; type: string; comment: string };
+export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed'; detail?: string };
+/** Outcome of turning developer access on or extending it. `error` is a plain reason for the person. */
+export type DeveloperAccessResult = { ok: true } | { ok: false; error: string };
+export type DeveloperStatus = {
+  available: boolean;            // Linux + (later tasks) sshd + systemd-run present
+  unavailableReason?: string;
+  unlocked: boolean;
+  access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
+  keys: DeveloperKey[];
+  pairing?: { url: string; code: string; pendingKey?: DeveloperKey; firewallBlocked?: boolean; firewallCommand?: string };
+  /** Why the pairing page last stopped listening, so the screen can say. Cleared on the next start. */
+  pairingClosed?: { reason: 'too-many-codes' | 'timeout' | 'error' | 'confirmed' | 'cancelled'; error?: string };
+  /** Folders that sshd (StrictModes) would reject because they are group/world-writable. */
+  keyFolderProblems?: Array<{ dir: string; command: string }>;
+  devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };
+  /** Full path of the `loadkit-logs` helper (shown while access is on). */
+  logScriptPath?: string;
+  history: DeveloperHistoryEntry[];   // newest first, max 50
+};
 
 export interface LoadkitApi {
   mods: import('./mods').ModsApi;
@@ -122,6 +153,18 @@ export interface LoadkitApi {
   getPlatformInfo(): Promise<PlatformInfo>;
   getSteamStatus(): Promise<SteamStatus>;
   getGameLibrary(): Promise<GameLibraryEntry[]>;
+  /** Managed GOG + Epic installs for the Downloads page (non-canceled, newest first). */
+  listJobs(): Promise<JobSummary[]>;
+  /** Calls cb with the current list right after subscribing, then on every (coalesced) change. */
+  onJobsChanged(cb: (jobs: JobSummary[]) => void): () => void;
+  /** Device-local activity history, newest first. */
+  listActivity(limit?: number): Promise<ActivityEntry[]>;
+  /** Calls cb with the current history right after subscribing, then whenever an entry is added. */
+  onActivity(cb: (entries: ActivityEntry[]) => void): () => void;
+  /** Per-game status keyed by libraryGameKey. Cached in main; pushed on change. */
+  getGameStatuses(): Promise<Record<string, GameStatus>>;
+  /** Calls cb with the current map right after subscribing, then on every change. */
+  onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by
@@ -137,6 +180,8 @@ export interface LoadkitApi {
     input: DiagnosticsSnapshot['input'];
     nav?: DiagnosticsSnapshot['nav'];
   }): Promise<{ path: string } | null>;
+  /** The diagnostics snapshot (refreshed first), pretty-printed, for "Copy diagnostics". */
+  readDiagnostics(): Promise<string>;
   isAddedToSteam(entry: AppEntry): Promise<boolean>;
   addToSteam(entry: AppEntry): Promise<AddResult>;
   removeFromSteam(entry: AppEntry): Promise<void>;
@@ -159,6 +204,8 @@ export interface LoadkitApi {
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
+  /** Open the hosted account page (email verification) in the system browser. */
+  openAccountPage(): Promise<void>;
   /** "Sign in with your phone": begin an RFC 8628 device-code sign-in. null = unavailable. */
   startDeviceLogin(): Promise<DeviceLoginStart | null>;
   /** One poll of the pending phone sign-in. On `approved` the session is already stored. */
@@ -167,6 +214,11 @@ export interface LoadkitApi {
   getLibrary(): Promise<LibraryData>;
   toggleFavorite(slug: string, on: boolean): Promise<void>;
   recordLaunch(slug: string): Promise<void>;
+  /** Pinned games' keys (`libraryGameKey`), newest first. Local when signed out, the account's when signed in. */
+  getPinnedGames(): Promise<string[]>;
+  setGamePinned(gameKey: string, on: boolean): Promise<void>;
+  /** Delivers the current list immediately, then after every change. */
+  onPinnedGamesChanged(cb: (keys: string[]) => void): () => void;
   getUpdateStatus(): Promise<UpdateStatus>;
   onUpdateStatus(cb: (status: UpdateStatus) => void): () => void;
   /** "Restart to update": install the downloaded update now. See `InstallUpdateResult` for what
@@ -176,6 +228,30 @@ export interface LoadkitApi {
    *  keyboard: without an in-app control the only way out was Steam's own Exit Game. Resolves
    *  true when the quit was requested (the benchmark quit guard may still hold it). */
   quit(): Promise<boolean>;
+  /** Hidden Linux-only developer mode (see main/developer). */
+  developer: {
+    getStatus(): Promise<DeveloperStatus>;
+    unlock(): Promise<void>;
+    hide(): Promise<void>;
+    setAccess(on: boolean): Promise<DeveloperAccessResult>;
+    /** Relaunches Loadkit with DevTools allowed (or not); the SSH access carries on across it. */
+    setDevtools(on: boolean): Promise<DeveloperAccessResult>;
+    /** Adds an hour to running access. */
+    extend(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen opened: starts the pairing page (fresh code). */
+    startPairing(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen left: closes the pairing page and drops any unconfirmed key. */
+    stopPairing(): Promise<void>;
+    /** Answer to the fingerprint of the key the laptop sent. Only an accept saves it. */
+    confirmPairedKey(accept: boolean): Promise<DeveloperAccessResult>;
+    removeKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    listExistingKeys(): Promise<DeveloperKey[]>;
+    addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    /** Deletes the developer log files. */
+    clearLogs(): Promise<DeveloperAccessResult>;
+    /** Delivers the current status immediately, then after every change. */
+    onChanged(cb: (status: DeveloperStatus) => void): () => void;
+  };
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
@@ -583,7 +659,8 @@ export type GogOwnership = import('./gog').OwnedGogGame & {
   status?: NonNullable<import('./gog').GogLibraryState['connection']>['status'];
 };
 export type EpicOwnership = Omit<GogOwnership, 'store'> & { store: 'epic' };
-export type StoreOwnership = SteamOwnership | GogOwnership | EpicOwnership;
+/** `lastPlayedAt` is real for Steam (OwnedSteamGame); GOG/Epic don't report it, so it is simply absent. */
+export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string; playtimeMinutes?: number };
 export interface StoreGameMetadata {
   loading?: boolean;
   platforms?: OSPlatform[];
@@ -746,6 +823,8 @@ export interface DiagnosticsSnapshot {
     ok: boolean | null;
     count: number;
   } | null;
+  /** Whether developer SSH access is on right now. The only developer field in the snapshot. */
+  developerAccess?: boolean;
 }
 
 /** See `DiagnosticsSnapshot.gamepadReader` for why this shape exists. Populated by
@@ -858,4 +937,30 @@ export interface NavFocusState {
    *  Anything above 0 is a bug that will eat D-pad focus; `nodelessSample` names up to five. */
   nodeless: number;
   nodelessSample: string[];
+}
+
+export type ActivityKind = 'fix-applied' | 'fix-reverted' | 'install-finished' | 'install-failed' | 'benchmark' | 'repair-needed';
+/** One line of the device-local activity history (main/activity-log.ts). gameKey is `store:appId`, except
+ *  benchmark entries, which use the benchmark slug (a target is not always a library game). */
+export interface ActivityEntry {
+  id: string;
+  at: string;
+  kind: ActivityKind;
+  gameKey: string;
+  title: string;
+  detail?: string;
+  recipeId?: string;
+}
+/** A managed install as the Downloads page shows it (main/jobs.ts). */
+export interface JobSummary {
+  id: string;
+  store: 'gog' | 'epic';
+  gameKey: string;
+  title: string;
+  state: ManagedGameInstall['state'];
+  percent?: number;
+  writtenBytes?: number;
+  totalBytes?: number;
+  canCancel: boolean;
+  canRetry: boolean;
 }

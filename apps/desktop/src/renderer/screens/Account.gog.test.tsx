@@ -11,6 +11,12 @@ function setup(connected = false, extra: Partial<GogLibraryState> = {}) {
   const view = render(<Account session={{ userId: 'u1', email: 'fixture@example.test' }} onBack={vi.fn()} onSignedOut={vi.fn()} />);
   return { gog, ...view };
 }
+
+/** Press an action that lives in a store's "⋯" sheet. */
+async function inSheet(store: string, action: string) {
+  fireEvent.click(await screen.findByRole('button', { name: `${store} options` }));
+  fireEvent.click(await screen.findByRole('button', { name: action }));
+}
 it('requires account confirmation and returns focus to refresh after connection', async () => {
   const { gog } = setup();
   fireEvent.click(await screen.findByRole('button', { name: 'Connect GOG' }));
@@ -23,7 +29,7 @@ it('requires account confirmation and returns focus to refresh after connection'
 });
 it('explicitly replaces an existing connection and preserves saved games after a refresh failure', async () => {
   const { gog } = setup(true);
-  fireEvent.click(await screen.findByRole('button', { name: 'Change GOG account' }));
+  await inSheet('GOG', 'Change GOG account');
   fireEvent.click(await screen.findByRole('button', { name: 'Replace GOG account' }));
   await waitFor(() => expect(gog.confirm).toHaveBeenCalledWith('candidate', true));
   fireEvent.click(await screen.findByRole('button', { name: 'Refresh GOG library' }));
@@ -32,6 +38,7 @@ it('explicitly replaces an existing connection and preserves saved games after a
 });
 it('removing device access retains the account library', async () => {
   const { gog } = setup(true);
+  fireEvent.click(await screen.findByRole('button', { name: 'GOG options' }));
   await screen.findByRole('button', {name:'Remove access on this device'});
   gog.getLibrary.mockResolvedValue({...state(true),authorizedOnDevice:false,accountSync:'saved',source:'cloud'});
   fireEvent.click(screen.getByRole('button', { name: 'Remove access on this device' }));
@@ -59,11 +66,11 @@ it('leaving Account cancels an unfinished connection', async () => {
 
 it('requires a separate confirmation before disconnecting every device', async () => {
   const {gog}=setup(true);
-  fireEvent.click(await screen.findByRole('button',{name:'Disconnect GOG everywhere…'}));
+  await inSheet('GOG','Disconnect GOG everywhere…');
   expect(gog.disconnectEverywhere).not.toHaveBeenCalled();
   fireEvent.click(await screen.findByRole('button',{name:'Keep GOG connected'}));
   expect(gog.disconnectEverywhere).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button',{name:'Disconnect GOG everywhere…'}));
+  await inSheet('GOG','Disconnect GOG everywhere…');
   gog.getLibrary.mockResolvedValue(state(false));
   fireEvent.click(await screen.findByRole('button',{name:'Disconnect GOG everywhere'}));
   await waitFor(()=>expect(gog.disconnectEverywhere).toHaveBeenCalledOnce());
@@ -71,14 +78,14 @@ it('requires a separate confirmation before disconnecting every device', async (
 });
 it('keeps the connection visible when global removal fails',async()=>{
   const {gog}=setup(true);gog.disconnectEverywhere.mockRejectedValue(new Error('offline'));
-  fireEvent.click(await screen.findByRole('button',{name:'Disconnect GOG everywhere…'}));
+  await inSheet('GOG','Disconnect GOG everywhere…');
   fireEvent.click(await screen.findByRole('button',{name:'Disconnect GOG everywhere'}));
   await screen.findByRole('alert');expect(screen.getByText(/1 owned games/)).toBeInTheDocument();
 });
 
 it('explicitly saves an existing local connection without opening GOG sign-in',async()=>{
   const {gog}=setup(true,{accountSync:'local',authorizedOnDevice:true,canSaveToAccount:true});
-  fireEvent.click(await screen.findByRole('button',{name:'Save to Loadkit account'}));
+  await inSheet('GOG','Save to Loadkit account');
   await waitFor(()=>expect(gog.save).toHaveBeenCalledOnce());expect(gog.connect).not.toHaveBeenCalled();
   await screen.findByText(/Saved to your Loadkit account/);
 });
@@ -86,5 +93,7 @@ it('allows account library refresh without a usable device keychain',async()=>{
   const {gog}=setup(true,{available:false,accountSync:'saved',authorizedOnDevice:false,source:'cloud'});
   fireEvent.click(await screen.findByRole('button',{name:'Refresh GOG library'}));
   await waitFor(()=>expect(gog.refresh).toHaveBeenCalledOnce());
+  fireEvent.click(screen.getByRole('button', { name: 'GOG options' }));
+  await screen.findByRole('button', { name: 'Close' });
   expect(screen.queryByRole('button',{name:'Remove access on this device'})).not.toBeInTheDocument();
 });

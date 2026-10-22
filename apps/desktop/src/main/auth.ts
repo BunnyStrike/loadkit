@@ -17,6 +17,8 @@ export interface AuthService {
   signOut(): Promise<void>;
   getSession(): Promise<Session | null>;
   getToken(): string | null;
+  /** The hosted account page (email verification); fixed to the API origin, never caller-supplied. */
+  accountUrl(): string;
   startDeviceLogin(): Promise<DeviceLoginStart | null>;
   pollDeviceLogin(): Promise<DeviceLoginPoll>;
   cancelDeviceLogin(): void;
@@ -26,12 +28,17 @@ const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com
 const TIMEOUT_MS = 8000;
 const DEVICE_CLIENT_ID = 'loadkit-desktop';
 
-type UserBody = { user?: { id?: string; email?: string; name?: string | null } | null };
+type UserBody = { user?: { id?: string; email?: string; name?: string | null; emailVerified?: unknown } | null };
 
 function toSession(body: UserBody): Session | null {
   const u = body?.user;
   if (!u?.id || !u.email) return null;
-  return { userId: u.id, email: u.email, ...(u.name ? { name: u.name } : {}) };
+  return {
+    userId: u.id,
+    email: u.email,
+    ...(u.name ? { name: u.name } : {}),
+    ...(typeof u.emailVerified === 'boolean' ? { emailVerified: u.emailVerified } : {}),
+  };
 }
 
 export function createAuthService(deps: AuthDeps): AuthService {
@@ -114,6 +121,7 @@ export function createAuthService(deps: AuthDeps): AuthService {
   }
 
   return {
+    accountUrl: () => `${base}/account`,
     signIn: (email, password) => credential('sign-in/email', { email, password }),
     signUp: (email, password, name) => credential('sign-up/email', { email, password, name: name ?? email }),
     async signOut() {

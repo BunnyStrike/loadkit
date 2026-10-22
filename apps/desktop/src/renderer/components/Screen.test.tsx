@@ -22,7 +22,7 @@ describe('Screen', () => {
   // The regression this component exists to prevent: six roots across four screens each
   // reached for max-w-* and forgot mx-auto, so every one rendered pinned to the left edge.
   it('never caps width without also centring', () => {
-    for (const width of ['bleed', 'reading', 'narrow'] as const) {
+    for (const width of ['bleed', 'reading', 'narrow', 'sheet'] as const) {
       const { container } = render(<Screen width={width}>body</Screen>);
       const cls = container.firstElementChild!.className;
       if (/max-w-/.test(cls)) expect(cls).toContain('mx-auto');
@@ -49,7 +49,7 @@ describe('Screen', () => {
   });
 
   it('always carries the shell and entrance classes', () => {
-    for (const width of ['bleed', 'reading', 'narrow'] as const) {
+    for (const width of ['bleed', 'reading', 'narrow', 'sheet'] as const) {
       const { container } = render(<Screen width={width}>body</Screen>);
       const cls = container.firstElementChild!.className;
       expect(cls).toContain('app-shell');

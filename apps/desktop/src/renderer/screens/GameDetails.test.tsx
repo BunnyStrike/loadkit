@@ -932,3 +932,46 @@ describe('GameDetails launch settings', () => {
     expect(screen.queryByText(/Switching to/)).toBeNull();
   });
 });
+
+describe('GameDetails pin button', () => {
+  function pinBridge(initial: string[], opts: { reject?: boolean } = {}) {
+    let keys = initial;
+    const subs = new Set<(k: string[]) => void>();
+    const setGamePinned = vi.fn(async (key: string, on: boolean) => {
+      if (opts.reject) throw new Error('pin-unavailable');
+      keys = on ? [key, ...keys.filter((k) => k !== key)] : keys.filter((k) => k !== key);
+      subs.forEach((cb) => cb(keys));
+    });
+    Object.assign((window as any).loadkit, {
+      getPinnedGames: vi.fn(async () => keys),
+      setGamePinned,
+      onPinnedGamesChanged: vi.fn((cb: (k: string[]) => void) => { subs.add(cb); cb(keys); return () => subs.delete(cb); }),
+    });
+    return { setGamePinned };
+  }
+  const show = () => render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+
+  it('toggles Pin and Unpin from the list main delivers', async () => {
+    const { setGamePinned } = pinBridge([]);
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin' }));
+    expect(setGamePinned).toHaveBeenCalledWith('steam:47780', true);
+    fireEvent.click(await screen.findByRole('button', { name: 'Unpin' }));
+    expect(setGamePinned).toHaveBeenLastCalledWith('steam:47780', false);
+    expect(await screen.findByRole('button', { name: 'Pin' })).toBeInTheDocument();
+  });
+
+  it('starts as Unpin for an already pinned game', async () => {
+    pinBridge(['steam:47780']);
+    show();
+    expect(await screen.findByRole('button', { name: 'Unpin' })).toBeInTheDocument();
+  });
+
+  it('on a refused pin it says so and the button keeps saying Pin', async () => {
+    pinBridge([], { reject: true });
+    show();
+    fireEvent.click(await screen.findByRole('button', { name: 'Pin' }));
+    expect(await screen.findByText("Couldn't pin right now")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pin' })).toBeInTheDocument();
+  });
+});
