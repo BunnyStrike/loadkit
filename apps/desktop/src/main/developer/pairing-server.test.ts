@@ -72,28 +72,35 @@ describe('pairing server', () => {
     expect(h.server.requestTimeout).toBe(15000);
     expect(h.server.headersTimeout).toBe(15000);
   });
-  it('rejects a wrong Host or a foreign Origin with 403, uncounted', async () => {
+  it('rejects a wrong Host with 403, uncounted', async () => {
     const h = harness();
     h.pairing.open('192.168.1.20');
     for (const host of ['evil.example:2223', '192.168.1.20', '192.168.1.20:80', '192.168.1.21:2223', '']) {
       expect((await h.request({ host })).status).toBe(403);
     }
+    expect(h.server.close).not.toHaveBeenCalled();
+  });
+  it('sends Referrer-Policy same-origin so browsers POST with the real Origin; accepts it, refuses null and foreign origins', async () => {
+    const h = harness();
+    h.pairing.open('192.168.1.20');
+    expect((await h.request({})).headers['referrer-policy']).toBe('same-origin');
+    const body = new URLSearchParams({ code: '123456', key: keyLine() }).toString();
     for (const origin of ['http://evil.example', 'null', 'http://192.168.1.20', 'https://192.168.1.20:2223']) {
-      expect((await h.request({ method: 'POST', origin, body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(403);
+      expect((await h.request({ method: 'POST', origin, body })).status).toBe(403);
     }
     expect(h.onKey).not.toHaveBeenCalled();
     expect(h.server.close).not.toHaveBeenCalled(); // none counted as wrong codes
-    expect((await h.request({ method: 'POST', origin: 'http://192.168.1.20:2223', body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(200);
+    expect((await h.request({ method: 'POST', origin: 'http://192.168.1.20:2223', body })).status).toBe(200);
+    expect(h.onKey).toHaveBeenCalledTimes(1);
     const h2 = harness();
     h2.pairing.open('192.168.1.20');
-    expect((await h2.request({ host: '192.168.1.20:2223' })).status).toBe(200);
-    expect((await h2.request({ host: '192.168.1.20:2223', method: 'POST', origin: undefined, body: new URLSearchParams({ code: '123456', key: keyLine() }).toString() })).status).toBe(200);
+    expect((await h2.request({ method: 'POST', body })).status).toBe(200); // no Origin header at all
   });
   it('tells the person to compare the fingerprint with ssh-keygen -lf', async () => {
     const h = harness();
     h.pairing.open('192.168.1.20');
     const body = (await h.request({})).body;
-    expect(body).toContain('Check it matches the fingerprint on your TV. On your Mac: ssh-keygen -lf ~/.ssh/id_ed25519.pub');
+    expect(body).toContain('Check it matches the fingerprint on your TV. On your computer: ssh-keygen -lf ~/.ssh/id_ed25519.pub');
   });
   it('destroys the connection after refusing a request it will not read', async () => {
     const h = harness();

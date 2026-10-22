@@ -206,7 +206,9 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
           const r = await deps.ssh.restart();
           if (!r.ok) {
             await deps.ssh.stop('off'); // fail closed
-            result = { ok: false, error: 'Key removed, but the SSH server could not be restarted, so access was turned off' };
+            result = deps.ssh.state().on
+              ? { ok: false, error: r.error }
+              : { ok: false, error: 'Key removed, but the SSH server could not be restarted, so access was turned off' };
           }
         }
       }

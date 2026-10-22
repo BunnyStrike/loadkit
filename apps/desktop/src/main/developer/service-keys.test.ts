@@ -139,8 +139,18 @@ describe('developer keys service', () => {
     g.keys.add(keyLine('b'));
     g.setOn(true);
     g.ssh.restart.mockResolvedValueOnce({ ok: false, error: 'nope' });
-    expect(await g.service.removeKey(k.fingerprint)).toMatchObject({ ok: false });
+    const r = await g.service.removeKey(k.fingerprint);
+    expect(r).toMatchObject({ ok: false, error: expect.stringContaining('turned off') });
     expect(g.ssh.stop).toHaveBeenCalledWith('off');
+    // If access is still on after the stop attempt, report the server's own error instead.
+    const stuck = setup();
+    const k2 = stuck.keys.add(keyLine('a'));
+    stuck.keys.add(keyLine('b'));
+    stuck.setOn(true);
+    stuck.ssh.restart.mockResolvedValueOnce({ ok: false, error: "Couldn't restart the SSH server" });
+    stuck.ssh.stop.mockImplementationOnce(async () => undefined); // stop did not take effect: still on
+    const r2 = await stuck.service.removeKey(k2.fingerprint);
+    expect(r2).toEqual({ ok: false, error: "Couldn't restart the SSH server" });
   });
   it('pairing status carries the firewall verdict for port 2223', async () => {
     const h = setup({ firewall: { blocked: true, command: 'sudo ufw allow 2223/tcp' } });

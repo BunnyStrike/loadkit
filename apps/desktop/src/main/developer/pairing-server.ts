@@ -65,7 +65,7 @@ const SECURITY_HEADERS = {
   'Content-Security-Policy': CSP,
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
-  'Referrer-Policy': 'no-referrer',
+  'Referrer-Policy': 'same-origin',
   'Cache-Control': 'no-store',
   Connection: 'close',
 };
@@ -85,7 +85,7 @@ ${note}
 <form method="post" action="/" enctype="application/x-www-form-urlencoded">
 <label for="code">Code from the TV</label><input id="code" name="code" inputmode="numeric" autocomplete="off" maxlength="6" required>
 <label for="key">Public key</label><textarea id="key" name="key" spellcheck="false" required>${escapeHtml(key)}</textarea>
-<p><small>Check it matches the fingerprint on your TV. On your Mac: ssh-keygen -lf ~/.ssh/id_ed25519.pub</small></p>
+<p><small>Check it matches the fingerprint on your TV. On your computer: ssh-keygen -lf ~/.ssh/id_ed25519.pub</small></p>
 <button type="submit">Send key</button></form>
 <p><small>You will confirm the key's fingerprint on the TV before it is saved.</small></p>
 </body></html>`;
