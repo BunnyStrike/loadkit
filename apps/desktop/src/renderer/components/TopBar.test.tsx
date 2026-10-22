@@ -5,7 +5,8 @@ import { getCurrentFocusKey, init, setFocus } from '@noriginmedia/norigin-spatia
 import { createStore, Provider } from 'jotai';
 import { manualModeAtom } from '../input/inputMode';
 import { TopBar } from './TopBar';
-import { mkStatus } from './settings/developerTestUtils';
+import { DEVELOPER_BADGE_FOCUS_KEY } from './DeveloperBadge';
+import { mkStatus } from './settings/developer.test-utils';
 
 init({ debug: false });
 
@@ -205,6 +206,11 @@ describe('Developer badge in the TopBar', () => {
   it('shows DevTools on when only DevTools is live', () => {
     render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus({ devtools: { enabled: true, live: true } }), onPress: noop }} />);
     expect(screen.getByTestId('developer-badge').textContent).toBe('DevTools on');
+  });
+  it('registers no focusable while hidden', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+    setFocus(DEVELOPER_BADGE_FOCUS_KEY);
+    expect(getCurrentFocusKey()).not.toBe(DEVELOPER_BADGE_FOCUS_KEY);
   });
   it('pressing it calls onPress', () => {
     const onPress = vi.fn();

@@ -111,7 +111,7 @@ type Route =
   | { name: 'library' }
   | { name: 'apps' }
   | { name: 'detail'; entry: AppEntry }
-  | { name: 'settings'; section?: SettingsSectionId }
+  | { name: 'settings'; section?: SettingsSectionId; nonce?: number }
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
@@ -553,7 +553,7 @@ export function App() {
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
-            developerBadge={developerApi && developerStatus?.available ? { status: developerStatus, onPress: () => setRoute({ name: 'settings', section: 'developer' }) } : undefined}
+            developerBadge={developerApi && developerStatus?.available ? { status: developerStatus, onPress: () => setRoute((r) => ({ name: 'settings', section: 'developer', nonce: r.name === 'settings' ? (r.nonce ?? 0) + 1 : 1 })) } : undefined}
             onDownloads={() => setRoute((r) => (r.name === 'downloads' ? r : { name: 'downloads', from: r }))}
             downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
@@ -634,7 +634,7 @@ export function App() {
                 onOpenGame={(entry) => setRoute({ name: 'game-details', entry, returnTo: route })}
                 onInstallStart={setInstallingVersion} />
             )}
-            {route.name === 'settings' && <Settings key={route.section ?? 'default'} initialSection={route.section} onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
+            {route.name === 'settings' && <Settings key={`${route.section ?? 'default'}-${route.nonce ?? 0}`} initialSection={route.section} onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
               <Login onBack={() => setRoute({ name: 'library' })}
                 onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />

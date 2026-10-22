@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { DeveloperStatus, LoadkitApi } from '@shared/types';
 import { FocusButton } from '../FocusButton';
@@ -11,6 +11,7 @@ export const ADDKEY_REJECT_FOCUS_KEY = 'developer-addkey-reject';
 export const ADDKEY_RETRY_FOCUS_KEY = 'developer-addkey-retry';
 
 type Api = LoadkitApi['developer'];
+const START_GRACE_MS = 3000;
 
 const formatCode = (c: string) => (c.length === 6 ? `${c.slice(0, 3)} ${c.slice(3)}` : c);
 
@@ -20,7 +21,7 @@ function closedMessage(closed: NonNullable<DeveloperStatus['pairingClosed']>): s
     case 'timeout': return 'The page timed out.';
     case 'error': return closed.error || 'The page could not start.';
     case 'confirmed': return 'Key added.';
-    case 'cancelled': return 'The key was not added.';
+    case 'cancelled': return 'The page closed.';
   }
 }
 
@@ -31,14 +32,25 @@ export function DeveloperAddKey({ status, api, onDone }: { status: DeveloperStat
   const [error, setError] = useState<string | null>(null);
   const pairing = status.pairing;
   const pending = pairing?.pendingKey;
-  const closed = !pairing ? status.pairingClosed : undefined;
+  // Pairing gone with no reason (or cancelled, e.g. access timed out) still ends the wait: after a short grace for the
+  // first status to arrive, say so with Try again instead of "Starting the page…" forever.
+  const [waited, setWaited] = useState(false);
+  useEffect(() => { const t = setTimeout(() => setWaited(true), START_GRACE_MS); return () => clearTimeout(t); }, []);
+  const closed: DeveloperStatus['pairingClosed'] = pairing ? undefined
+    : status.pairingClosed ?? (waited ? { reason: 'cancelled' } : undefined);
 
   useEffect(() => () => { void api.stopPairing(); }, [api]);
   useEffect(() => { setFocus(ADDKEY_DONE_FOCUS_KEY); }, []);
 
   // Fingerprint to confirm: the safer answer (Not mine) holds focus, never the accept.
   const pendingFingerprint = pending?.fingerprint;
-  useEffect(() => { if (pendingFingerprint) setFocus(ADDKEY_REJECT_FOCUS_KEY); }, [pendingFingerprint]);
+  // If the panel goes away without a press (page closed, access off), focus must not be left on a dead control.
+  const hadPending = useRef(false);
+  useEffect(() => {
+    if (pendingFingerprint) setFocus(ADDKEY_REJECT_FOCUS_KEY);
+    else if (hadPending.current) setFocus(ADDKEY_DONE_FOCUS_KEY);
+    hadPending.current = !!pendingFingerprint;
+  }, [pendingFingerprint]);
 
   const answer = (accept: boolean) => {
     setError(null);
@@ -47,8 +59,7 @@ export function DeveloperAddKey({ status, api, onDone }: { status: DeveloperStat
   };
   const tryAgain = () => {
     setError(null);
-    setFocus(ADDKEY_DONE_FOCUS_KEY);
-    void api.startPairing().then((r) => { if (!r.ok) setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
+    void api.startPairing().then((r) => { if (r.ok) setFocus(ADDKEY_DONE_FOCUS_KEY); else setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
   };
 
   return (
@@ -73,7 +84,7 @@ export function DeveloperAddKey({ status, api, onDone }: { status: DeveloperStat
           <p className="text-muted">Your computer sent this key. Only add it if it is yours.</p>
           <dl className="mt-2 space-y-1">
             <div><dt className="inline text-muted">Type: </dt><dd className="inline font-mono text-fg">{pending.type}</dd></div>
-            <div><dt className="inline text-muted">Comment: </dt><dd className="inline font-mono text-fg">{pending.comment}</dd></div>
+            <div><dt className="inline text-muted">Comment: </dt><dd className="inline break-all font-mono text-fg">{pending.comment}</dd></div>
             <div><dt className="inline text-muted">Fingerprint: </dt><dd className="inline break-all font-mono text-fg">{pending.fingerprint}</dd></div>
           </dl>
           <div className="mt-3 flex flex-wrap gap-3">

@@ -1,8 +1,9 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { init, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
-import { DeveloperAddKey, ADDKEY_REJECT_FOCUS_KEY } from './DeveloperAddKey';
-import { mkApi, mkStatus } from './developerTestUtils';
+import { act } from '@testing-library/react';
+import { DeveloperAddKey, ADDKEY_REJECT_FOCUS_KEY, ADDKEY_DONE_FOCUS_KEY } from './DeveloperAddKey';
+import { mkApi, mkStatus } from './developer.test-utils';
 
 init({ debug: false });
 
@@ -51,6 +52,39 @@ describe('DeveloperAddKey', () => {
     expect(api.startPairing).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(api.startPairing).toHaveBeenCalledTimes(1);
+  });
+
+  it('focus leaves the pending-key panel for Done when it unmounts without a press', async () => {
+    const api = mkApi();
+    const { rerender } = render(<DeveloperAddKey status={mkStatus({ pairing: { ...pairing, pendingKey: key } })} api={api} onDone={() => {}} />);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe(ADDKEY_REJECT_FOCUS_KEY));
+    rerender(<DeveloperAddKey status={mkStatus({ pairingClosed: { reason: 'timeout' } })} api={api} onDone={() => {}} />);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe(ADDKEY_DONE_FOCUS_KEY));
+  });
+
+  it('Try again ends on Done once the page is back', async () => {
+    const api = mkApi();
+    const { rerender } = render(<DeveloperAddKey status={mkStatus({ pairingClosed: { reason: 'timeout' } })} api={api} onDone={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    rerender(<DeveloperAddKey status={mkStatus({ pairing })} api={api} onDone={() => {}} />);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe(ADDKEY_DONE_FOCUS_KEY));
+  });
+
+  describe('pairing gone with no reason', () => {
+    afterEach(() => vi.useRealTimers());
+    it('says the page closed with Try again instead of waiting forever', () => {
+      vi.useFakeTimers();
+      render(<DeveloperAddKey status={mkStatus()} api={mkApi()} onDone={() => {}} />);
+      expect(screen.getByText('Starting the page…')).toBeTruthy();
+      act(() => { vi.advanceTimersByTime(3100); });
+      expect(screen.getByTestId('developer-pairing-closed').textContent).toBe('The page closed.');
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    });
+    it('cancelled (e.g. access timed out) says the page closed', () => {
+      render(<DeveloperAddKey status={mkStatus({ pairingClosed: { reason: 'cancelled' } })} api={mkApi()} onDone={() => {}} />);
+      expect(screen.getByTestId('developer-pairing-closed').textContent).toBe('The page closed.');
+      expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    });
   });
 
   it('a confirmed key says so with no Try again', () => {

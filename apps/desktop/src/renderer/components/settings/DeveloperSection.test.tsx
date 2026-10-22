@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { init, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { DeveloperSection, DEVELOPER_SWITCH_FOCUS_KEY, DEVELOPER_ADD_KEY_FOCUS_KEY } from './DeveloperSection';
-import { mkApi, mkStatus } from './developerTestUtils';
+import { ADDKEY_DONE_FOCUS_KEY } from './DeveloperAddKey';
+import { mkApi, mkStatus } from './developer.test-utils';
 
 init({ debug: false });
 
@@ -90,6 +91,31 @@ describe('DeveloperSection', () => {
     expect(api.addExistingKey).toHaveBeenCalledWith('SHA256:old');
   });
 
+  it('after Use this key the list refreshes and hides keys already added', async () => {
+    const api = mkApi();
+    const a = { fingerprint: 'SHA256:a', type: 'ssh-rsa', comment: 'a' };
+    const b = { fingerprint: 'SHA256:b', type: 'ssh-rsa', comment: 'b' };
+    (api.listExistingKeys as ReturnType<typeof vi.fn>).mockResolvedValueOnce([a, b]).mockResolvedValueOnce([b]);
+    renderIt(mkStatus({ keys: [] }), api);
+    fireEvent.click(screen.getByRole('button', { name: 'Reuse a key already on this machine' }));
+    const uses = await screen.findAllByRole('button', { name: 'Use this key' });
+    expect(uses).toHaveLength(2);
+    fireEvent.click(uses[0]);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Use this key' })).toHaveLength(1));
+    expect(api.addExistingKey).toHaveBeenCalledWith('SHA256:a');
+    expect(api.listExistingKeys).toHaveBeenCalledTimes(2);
+  });
+
+  it('hides existing keys already in the keys list', async () => {
+    const api = mkApi();
+    const a = { fingerprint: 'SHA256:a', type: 'ssh-rsa', comment: 'a' };
+    (api.listExistingKeys as ReturnType<typeof vi.fn>).mockResolvedValue([a]);
+    renderIt(mkStatus({ keys: [a] }), api);
+    fireEvent.click(screen.getByRole('button', { name: 'Reuse a key already on this machine' }));
+    expect(await screen.findByText('No other keys found on this machine.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Use this key' })).toBeNull();
+  });
+
   it('shows history with time and event', () => {
     renderIt(mkStatus({ history: [{ at: 1_700_000_000_000, event: 'timeout' }, { at: 1_699_999_000_000, event: 'key-added' }] }));
     expect(screen.getByText('Access timed out')).toBeTruthy();
@@ -138,6 +164,14 @@ describe('DeveloperSection', () => {
       rerender(<DeveloperSection status={mkStatus()} api={api} onHide={() => {}} />);
       await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_SWITCH_FOCUS_KEY));
       expect(document.querySelector('[data-focus-key="' + DEVELOPER_SWITCH_FOCUS_KEY + '"]')).toBeTruthy();
+    });
+
+    it('entering the add-key screen leaves focus on Done, not the switch', async () => {
+      renderIt();
+      fireEvent.click(screen.getByRole('button', { name: 'Add a key' }));
+      await screen.findByRole('region', { name: 'Add a key' });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getCurrentFocusKey()).toBe(ADDKEY_DONE_FOCUS_KEY);
     });
 
     it('focus moves to Add a key when leaving the add-key screen', async () => {

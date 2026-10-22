@@ -32,7 +32,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   const [existing, setExisting] = useState<DeveloperKey[] | null>(null);
 
   // Opening the pane puts focus on the switch, a real leaf.
-  useEffect(() => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); }, [adding]);
+  // Mount only: the add-key screen places its own focus, and leaving it hands focus to Add a key.
+  useEffect(() => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); }, []);
 
   if (!status) return null;
   const { access } = status;
@@ -66,9 +67,11 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
     void api.listExistingKeys().then(setExisting).catch(() => setError('Could not read the keys on this machine.'));
   };
   const reuse = (k: DeveloperKey) => {
-    setExisting(null);
     setFocus(DEVELOPER_REUSE_FOCUS_KEY);
-    run(api.addExistingKey(k.fingerprint));
+    setError(null);
+    void api.addExistingKey(k.fingerprint)
+      .then((r) => (r.ok ? api.listExistingKeys().then(setExisting) : setError(r.error)))
+      .catch(() => setError('Could not reach Loadkit.'));
   };
   const remove = (k: DeveloperKey) => {
     setFocus(DEVELOPER_ADD_KEY_FOCUS_KEY);
@@ -79,6 +82,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
 
   const mins = access.on && access.endsAt !== undefined ? minutesLeft(access.endsAt, now) : null;
   const shownError = access.error ?? error;
+  const addedFingerprints = new Set(status.keys.map((k) => k.fingerprint));
+  const reusable = existing?.filter((k) => !addedFingerprints.has(k.fingerprint)) ?? null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -129,11 +134,11 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
           <FocusButton focusKey={DEVELOPER_ADD_KEY_FOCUS_KEY} scrollOnFocus onPress={addKey}>Add a key</FocusButton>
           <FocusButton focusKey={DEVELOPER_REUSE_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={openReuse}>Reuse a key already on this machine</FocusButton>
         </div>
-        {existing && (
+        {reusable && (
           <div data-testid="developer-existing-keys" className="mt-3 text-[0.85em]">
-            {existing.length === 0 && <p className="text-muted">No keys found on this machine.</p>}
+            {reusable.length === 0 && <p className="text-muted">No other keys found on this machine.</p>}
             <ul className="list-none space-y-2 p-0">
-              {existing.map((k) => (
+              {reusable.map((k) => (
                 <li key={k.fingerprint} className="flex flex-wrap items-center justify-between gap-3">
                   <span className="min-w-0 break-all"><span className="font-mono text-fg">{k.fingerprint}</span> <span className="text-muted">{k.type} {k.comment}</span></span>
                   <FocusButton focusKey={reuseKeyFocus(k.fingerprint)} scrollOnFocus onPress={() => reuse(k)}>Use this key</FocusButton>
