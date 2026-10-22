@@ -105,7 +105,8 @@ import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
 import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
-import { createDeveloperStore } from './developer/store';
+import { createDeveloperStore, readDeveloperFileSync } from './developer/store';
+import { devtoolsSwitches, diagnosticsDeveloperFields } from './developer/devtools';
 import { createSshServer } from './developer/ssh-server';
 import { createLogSink } from './developer/log-sink';
 import { createKeyStore, existingKeyLines } from './developer/keys';
@@ -1166,6 +1167,25 @@ const fetchToCache = async (): Promise<string> => {
 // module-load-time call, not something to unit test directly.
 registerArtProtocolScheme();
 
+// DevTools (Linux, developer mode): the remote-debugging switch must be applied before `ready`, and
+// only on the relaunch Loadkit itself performs when the person allows DevTools. Read the file once,
+// keep that copy for adoptOrCleanup (whenReady), then clear the one-shot `relaunchKeepUntil` so a
+// later ordinary start (or crash restart) can neither open the port nor adopt a unit.
+let developerStartFile: ReturnType<typeof readDeveloperFileSync> | undefined;
+let developerDevtoolsLive = false;
+if (process.platform === 'linux') {
+  try {
+    const userData = app.getPath('userData');
+    developerStartFile = readDeveloperFileSync(userData);
+    const switches = devtoolsSwitches(developerStartFile, Date.now());
+    for (const [name, value] of switches) app.commandLine.appendSwitch(name, value);
+    developerDevtoolsLive = switches.length > 0;
+    createDeveloperStore(userData).write({ relaunchKeepUntil: undefined, devtools: developerDevtoolsLive });
+  } catch (err) {
+    console.warn('[loadkit] developer startup read failed', err);
+  }
+}
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
@@ -1322,6 +1342,7 @@ else {
       record: entry => developerStore.appendHistory(entry),
       log: m => console.log(m),
       logs: developerLogSink,
+      onOff: () => developerStore.write({ devtools: false, relaunchKeepUntil: undefined }),
     });
     const developerService = createDeveloperService({
       platform: developerPlatform,
@@ -1335,6 +1356,14 @@ else {
         listen: createHttpServer, isPrivate: isPrivateIPv4, randomCode: randomPairingCode, now: () => Date.now(), ...hooks,
       }),
       clearLogs: () => developerLogSink.clear(),
+      devtoolsLive: developerDevtoolsLive,
+      // Release the single-instance lock first so the relaunched process can take it as soon as
+      // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
+      relaunch: () => {
+        app.releaseSingleInstanceLock();
+        app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined);
+        app.exit(0);
+      },
       logScriptPath: () => developerSsh.logScriptPath,
       firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),
       address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
@@ -1342,8 +1371,12 @@ else {
     if (developerPlatform.os === 'linux') {
       // Access always starts off: stop any unit a previous (killed) Loadkit left running, and stop
       // ours when Loadkit quits. `RuntimeMaxSec` on the unit is the backstop for a hard kill.
-      void developerSsh.adoptOrCleanup(developerStore.read());
-      app.on('before-quit', () => { developerService.stopPairing(); void developerSsh.stop('quit'); });
+      void developerSsh.adoptOrCleanup(developerStartFile ?? developerStore.read());
+      // The DevTools relaunch keeps the unit running (and its end time) for the next start to adopt.
+      app.on('before-quit', () => {
+        developerService.stopPairing();
+        if (!developerService.keepsUnitOnQuit()) void developerSsh.stop('quit');
+      });
     }
     registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
     developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
@@ -2265,6 +2298,7 @@ else {
           steamForceInput: steamForceInputPlanValue
             ? { appId: steamForceInputPlanValue.appId, ...steamForceInputState }
             : null,
+          ...diagnosticsDeveloperFields(developerSsh.state().on),
         };
         const out = join(app.getPath('userData'), 'diagnostics-snapshot.json');
         // temp+rename so a reader never sees a half-written file.

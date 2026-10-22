@@ -30,7 +30,7 @@ const platform = (os: PlatformInfo['os']): PlatformInfo => ({
   deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
 });
 
-function setup(os: PlatformInfo['os'], ssh = fakeSsh(), clearLogs?: () => void) {
+function setup(os: PlatformInfo['os'], ssh = fakeSsh(), clearLogs?: () => void, extra: Partial<Parameters<typeof createDeveloperService>[0]> = {}) {
   const handlers = new Map<string, (...a: never[]) => unknown>();
   const ipc: Pick<IpcMain, 'handle'> = { handle: (c, h) => { handlers.set(c, h as (...a: never[]) => unknown); } };
   const store = createDeveloperStore(mkdtempSync(join(tmpdir(), 'loadkit-dev-ipc-')));
@@ -39,6 +39,7 @@ function setup(os: PlatformInfo['os'], ssh = fakeSsh(), clearLogs?: () => void) 
     platform: p, store, ssh, user: 'deck', now: () => 1000, clearLogs,
     keys: noKeys as never, existingKeys: () => [], address: () => null, firewall: async () => ({ blocked: false }),
     createPairing: () => ({ open: vi.fn(), close: vi.fn(), isOpen: () => false }),
+    ...extra,
   });
   registerDeveloperIpc(ipc, { service, platform: p });
   const call = (c: string, ...a: unknown[]) => (handlers.get(c) as (...x: unknown[]) => unknown)({}, ...a);
@@ -51,7 +52,7 @@ describe('developer ipc', () => {
     expect([...handlers.keys()].sort()).toEqual([
       'loadkit:developer:addExistingKey', 'loadkit:developer:clearLogs', 'loadkit:developer:confirmPairedKey', 'loadkit:developer:extend',
       'loadkit:developer:getStatus', 'loadkit:developer:hide', 'loadkit:developer:listExistingKeys',
-      'loadkit:developer:removeKey', 'loadkit:developer:setAccess', 'loadkit:developer:startPairing',
+      'loadkit:developer:removeKey', 'loadkit:developer:setAccess', 'loadkit:developer:setDevtools', 'loadkit:developer:startPairing',
       'loadkit:developer:stopPairing', 'loadkit:developer:unlock']);
   });
 
@@ -146,5 +147,54 @@ describe('developer ipc', () => {
   it('status reports the live access state', async () => {
     const { call } = setup('linux', fakeSsh({ on: true }));
     expect(await call('loadkit:developer:getStatus')).toMatchObject({ available: true, access: { on: true } });
+  });
+});
+
+describe('developer ipc: devtools', () => {
+  const onSsh = () => {
+    const ssh = fakeSsh({ on: true });
+    ssh.state = () => ({ on: true, endsAt: 5_000_000, user: 'deck', port: 2222 as const, address: '192.168.1.20', command: 'x' });
+    return ssh;
+  };
+  it('setDevtools(true) persists, records the keep time, relaunches and never stops the unit', async () => {
+    const relaunch = vi.fn();
+    const ssh = onSsh();
+    const { call, store, service } = setup('linux', ssh, undefined, { relaunch });
+    expect(service.keepsUnitOnQuit()).toBe(false);
+    expect(await call('loadkit:developer:setDevtools', true)).toEqual({ ok: true });
+    expect(store.read()).toMatchObject({ devtools: true, relaunchKeepUntil: 5_000_000 });
+    expect(relaunch).toHaveBeenCalledTimes(1);
+    expect(ssh.stop).not.toHaveBeenCalled();
+    expect(service.keepsUnitOnQuit()).toBe(true);
+  });
+  it('setDevtools(true) with access off is refused and does not relaunch', async () => {
+    const relaunch = vi.fn();
+    const { call, store } = setup('linux', fakeSsh(), undefined, { relaunch });
+    expect(await call('loadkit:developer:setDevtools', true)).toEqual({ ok: false, error: 'Turn developer access on first' });
+    expect(relaunch).not.toHaveBeenCalled();
+    expect(store.read().devtools).toBe(false);
+  });
+  it('setDevtools(false) with access off relaunches with no keep time', async () => {
+    const relaunch = vi.fn();
+    const { call, store } = setup('linux', fakeSsh(), undefined, { relaunch });
+    await call('loadkit:developer:setDevtools', false);
+    expect(store.read().relaunchKeepUntil).toBeUndefined();
+    expect(relaunch).toHaveBeenCalledTimes(1);
+  });
+  it('rejects non-booleans and is inert off Linux', async () => {
+    const relaunch = vi.fn();
+    const linux = setup('linux', onSsh(), undefined, { relaunch });
+    expect(await linux.call('loadkit:developer:setDevtools', 'yes')).toEqual({ ok: false, error: 'Invalid request' });
+    const mac = setup('macos', fakeSsh(), undefined, { relaunch });
+    expect((await mac.call('loadkit:developer:setDevtools', true) as { ok: boolean }).ok).toBe(false);
+    expect(relaunch).not.toHaveBeenCalled();
+  });
+  it('status: live only when the switch was applied; tunnelCommand only while access is on', async () => {
+    const notLive = setup('linux', onSsh(), undefined, { devtoolsLive: false });
+    expect((await notLive.service.getStatus()).devtools).toEqual({ enabled: false, live: false });
+    const live = setup('linux', onSsh(), undefined, { devtoolsLive: true });
+    expect((await live.service.getStatus()).devtools).toEqual({ enabled: false, live: true, tunnelCommand: 'ssh -p 2222 -L 9222:127.0.0.1:9222 deck@192.168.1.20' });
+    const liveOff = setup('linux', fakeSsh(), undefined, { devtoolsLive: true });
+    expect((await liveOff.service.getStatus()).devtools.tunnelCommand).toBeUndefined();
   });
 });

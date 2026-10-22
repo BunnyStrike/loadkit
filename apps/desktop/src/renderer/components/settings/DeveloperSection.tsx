@@ -10,6 +10,7 @@ import { FirewallNote, KeyFolderProblems } from './DeveloperNotes';
 export const DEVELOPER_HIDE_FOCUS_KEY = 'settings-developer-hide';
 export const DEVELOPER_SWITCH_FOCUS_KEY = 'settings-developer-switch';
 export const DEVELOPER_ADD_KEY_FOCUS_KEY = 'settings-developer-add-key';
+export const DEVELOPER_DEVTOOLS_FOCUS_KEY = 'settings-developer-devtools';
 export const DEVELOPER_REUSE_FOCUS_KEY = 'settings-developer-reuse';
 const removeKey = (fp: string) => `settings-developer-remove-${fp}`;
 const reuseKeyFocus = (fp: string) => `settings-developer-use-${fp}`;
@@ -53,6 +54,7 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
       run(api.setAccess(true));
     }
   };
+  const setDevtools = (on: boolean) => run(api.setDevtools(on));
   const turnOff = () => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); run(api.setAccess(false)); };
 
   const addKey = () => {
@@ -102,7 +104,15 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
           </FocusButton>
         </div>
 
-        {!access.on && <p className="mt-3 text-[0.85em] text-muted">Developer access is off. Nothing is listening.</p>}
+        {!access.on && !status.devtools.live && <p className="mt-3 text-[0.85em] text-muted">Developer access is off. Nothing is listening.</p>}
+        {!access.on && status.devtools.live && (
+          <div className="mt-3 text-[0.85em]">
+            <p data-testid="developer-devtools-lingering" className="text-muted">DevTools is still allowed until Loadkit restarts.</p>
+            <div className="mt-2">
+              <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setDevtools(false)}>Restart to turn off</FocusButton>
+            </div>
+          </div>
+        )}
 
         {access.on && (
           <div className="mt-3 flex flex-wrap items-start gap-5">
@@ -116,9 +126,19 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
                   Live logs: run <code className="font-mono text-fg">loadkit-logs</code> in your SSH session (full path: <code className="break-all font-mono text-fg">{status.logScriptPath}</code>)
                 </p>
               )}
+              {status.devtools.live && status.devtools.tunnelCommand && (
+                <div data-testid="developer-devtools" className="mt-2">
+                  <p className="text-muted">DevTools is on. On your computer, run:</p>
+                  <code data-testid="developer-devtools-command" className="block break-all font-mono text-fg">{status.devtools.tunnelCommand}</code>
+                  <p className="text-muted">Then open chrome://inspect on your computer.</p>
+                </div>
+              )}
               <p className="mt-2 text-muted">This is your normal user. sudo only works if it has a password; run passwd once if you want root.</p>
               <div className="mt-3 flex flex-wrap gap-3">
                 <FocusButton scrollOnFocus onPress={() => run(api.extend())}>Add an hour</FocusButton>
+                {!status.devtools.live && (
+                  <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setDevtools(true)}>Allow DevTools</FocusButton>
+                )}
                 <FocusButton scrollOnFocus variant="danger" onPress={turnOff}>Turn off</FocusButton>
               </div>
             </div>

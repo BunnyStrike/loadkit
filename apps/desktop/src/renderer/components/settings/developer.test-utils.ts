@@ -9,6 +9,7 @@ export const mkStatus = (over: Partial<DeveloperStatus> = {}): DeveloperStatus =
 export const mkApi = (): LoadkitApi['developer'] => ({
   getStatus: vi.fn(), unlock: vi.fn(), hide: vi.fn(),
   setAccess: vi.fn(() => Promise.resolve({ ok: true as const })),
+  setDevtools: vi.fn(() => Promise.resolve({ ok: true as const })),
   extend: vi.fn(() => Promise.resolve({ ok: true as const })),
   startPairing: vi.fn(() => Promise.resolve({ ok: true as const })),
   stopPairing: vi.fn(() => Promise.resolve()),

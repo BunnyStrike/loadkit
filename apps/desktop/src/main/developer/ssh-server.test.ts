@@ -17,6 +17,8 @@ function harness(over: { files?: Record<string, string>; ifaces?: ReturnType<Ssh
   let t = 1_000_000;
   const history: DeveloperHistoryEntry[] = [];
   const resumeCbs: Array<() => void> = [];
+  const sink: string[] = [];
+  let offs = 0;
   const exec: SshServerDeps['execFile'] = async (file, args) => {
     calls.push([file, args]);
     const custom = over.exec?.(file, args);
@@ -39,10 +41,11 @@ function harness(over: { files?: Record<string, string>; ifaces?: ReturnType<Ssh
   const server = createSshServer({
     execFile: exec, fs, now: () => t, userDataDir: '/ud', user: 'deck', uid: 1000, home: '/home/deck',
     networkInterfaces: () => over.ifaces ?? ({ wlan0: [v4('192.168.1.20')] }),
-    record: e => history.push(e), pause: async () => undefined, powerMonitor: { on: (_e: 'resume', cb: () => void) => { resumeCbs.push(cb); } },
+    record: e => history.push(e), logs: { enable: () => sink.push('enable'), disable: () => sink.push('disable') }, onOff: () => { offs++; },
+    pause: async () => undefined, powerMonitor: { on: (_e: 'resume', cb: () => void) => { resumeCbs.push(cb); } },
   });
   const spawned = () => calls.filter(([f]) => f === 'systemd-run');
-  return { server, resume: () => resumeCbs.forEach(c => c()), calls, files, modes, history, spawned, advance: (ms: number) => { t += ms; }, setNow: (n: number) => { t = n; } };
+  return { server, sink, offs: () => offs, resume: () => resumeCbs.forEach(c => c()), calls, files, modes, history, spawned, advance: (ms: number) => { t += ms; }, setNow: (n: number) => { t = n; } };
 }
 
 describe('start refusals spawn nothing', () => {
@@ -414,10 +417,53 @@ describe('adoptOrCleanup', () => {
     expect(h.server.state().on).toBe(true);
     vi.useRealTimers();
   });
-  it('even with a keepUntil in the file, Task 2 always stops the leftover (adoption arrives in Task 6)', async () => {
+  it('adopts an active unit with a future keepUntil: on, original endsAt, sink enabled, no stop or launch', async () => {
     const h = harness();
-    await h.server.adoptOrCleanup({ ...file, relaunchKeepUntil: 9_999_999_999 });
+    const keep = 1_000_000 + 30 * 60_000;
+    await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: keep });
+    expect(h.server.state()).toMatchObject({ on: true, endsAt: keep, command: 'ssh -p 2222 deck@192.168.1.20' });
+    expect(h.calls.some(([f, a]) => f === 'systemctl' && a[1] === 'stop')).toBe(false);
+    expect(h.spawned()).toEqual([]);
+    expect(h.sink).toEqual(['enable']);
+    expect(h.history).toEqual([]);
+  });
+  it('an adopted unit times out at its original end (timer armed) and clears devtools via onOff', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: 1_000_000 + 60_000 });
+    h.advance(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(h.server.state().on).toBe(false);
+    expect(h.history.map(e => e.event)).toEqual(['timeout']);
+    expect(h.offs()).toBeGreaterThan(0);
+    expect(h.sink).toEqual(['enable', 'disable']);
+    vi.useRealTimers();
+  });
+  it('an adopted unit honours resume past its end', async () => {
+    const h = harness();
+    await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: 1_000_000 + 60_000 });
+    h.advance(2 * HOUR);
+    h.resume();
+    await new Promise(r => setTimeout(r, 0));
+    expect(h.server.state().on).toBe(false);
+  });
+  it('a future keepUntil but an inactive unit is cleaned up, not adopted', async () => {
+    const h = harness({ exec: (f, a) => (f === 'systemctl' && a[1] === 'is-active' ? { error: { code: 3 } } : undefined) });
+    await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: 9_999_999_999 });
+    expect(h.server.state().on).toBe(false);
+    expect(h.calls.some(([f, a]) => f === 'systemctl' && a[1] === 'stop')).toBe(true);
+    expect(h.offs()).toBeGreaterThan(0);
+  });
+  it('no keepUntil at all never even asks is-active', async () => {
+    const h = harness();
+    await h.server.adoptOrCleanup({ ...file, devtools: true });
+    expect(h.calls.some(([, a]) => a[1] === 'is-active')).toBe(false);
+  });
+  it('keepUntil in the past stops the leftover and never adopts', async () => {
+    const h = harness();
+    await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: 1 });
     expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']]]);
+    expect(h.server.state().on).toBe(false);
   });
 });
 

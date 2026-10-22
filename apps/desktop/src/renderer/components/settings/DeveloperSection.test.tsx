@@ -204,4 +204,25 @@ describe('DeveloperSection', () => {
       await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_ADD_KEY_FOCUS_KEY));
     });
   });
+
+  it('Allow DevTools is hidden while access is off and shown (calling setDevtools) while on', () => {
+    renderIt();
+    expect(screen.queryByRole('button', { name: 'Allow DevTools' })).toBeNull();
+  });
+  it('Allow DevTools asks main to relaunch with DevTools', () => {
+    const { api } = renderIt(onStatus());
+    fireEvent.click(screen.getByRole('button', { name: 'Allow DevTools' }));
+    expect(api.setDevtools).toHaveBeenCalledWith(true);
+  });
+  it('live DevTools with access on shows the tunnel command and chrome://inspect', () => {
+    renderIt(onStatus({ devtools: { enabled: true, live: true, tunnelCommand: 'ssh -p 2222 -L 9222:127.0.0.1:9222 deck@192.168.1.5' } }));
+    expect(screen.getByTestId('developer-devtools-command').textContent).toBe('ssh -p 2222 -L 9222:127.0.0.1:9222 deck@192.168.1.5');
+    expect(screen.getByText(/chrome:\/\/inspect/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Allow DevTools' })).toBeNull();
+  });
+  it('live DevTools with access off offers Restart to turn off', () => {
+    const { api } = renderIt(mkStatus({ devtools: { enabled: false, live: true } }));
+    fireEvent.click(screen.getByRole('button', { name: 'Restart to turn off' }));
+    expect(api.setDevtools).toHaveBeenCalledWith(false);
+  });
 });

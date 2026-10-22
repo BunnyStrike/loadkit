@@ -53,6 +53,8 @@ export interface SshServerDeps {
   logs?: { enable(): void; disable(): void };
   /** Electron's powerMonitor: timers can lag across suspend, so 'resume' re-checks the deadline. */
   powerMonitor?: { on(event: 'resume', listener: () => void): unknown };
+  /** Called whenever access ends or is found off (so DevTools, which only lives with access, is cleared). */
+  onOff?: () => void;
 }
 
 export type SshServer = ReturnType<typeof createSshServer>;
@@ -198,9 +200,10 @@ export function createSshServer(deps: SshServerDeps) {
     return null;
   };
 
-  const setOn = (endsAt: number, address: string, firewall: FirewallStatus): void => {
+  const setOn = (endsAt: number, address: string | undefined, firewall: FirewallStatus): void => {
     access = {
-      on: true, endsAt, user: deps.user, port: SSH_PORT, address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}`,
+      on: true, endsAt, user: deps.user, port: SSH_PORT,
+      ...(address ? { address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}` } : {}),
       ...(firewall.blocked ? { firewallBlocked: true, firewallCommand: firewall.command } : {}),
     };
     logs(true);
@@ -210,6 +213,7 @@ export function createSshServer(deps: SshServerDeps) {
     clearTimers();
     logs(false);
     access = { on: false, user: deps.user, port: SSH_PORT, ...(error ? { error } : {}) };
+    try { deps.onOff?.(); } catch { /* clearing DevTools must not break turning access off */ }
   };
   /** A stop failed, so a unit might still be running: report ON (expiring now) with the reason and
    *  keep retrying the stop. Never claim off while we cannot prove the unit is gone. */
@@ -333,12 +337,29 @@ export function createSshServer(deps: SshServerDeps) {
       return serial(() => doStop(reason, 0));
     },
 
-    /** Called once at Loadkit start (Linux): a unit that outlived the last Loadkit is stopped and
-     *  access reports off. `file` is accepted for the DevTools-relaunch adoption added in a later
-     *  task; until then a leftover unit is ALWAYS stopped, whatever the file says. */
+    /** Called once at Loadkit start (Linux). A unit that outlived the last Loadkit is stopped and
+     *  access reports off, with one exception: the relaunch Loadkit performs itself when DevTools
+     *  is turned on leaves `relaunchKeepUntil` in the file. If that is still in the future and the
+     *  unit is active, it is adopted: access is on again with its ORIGINAL end time, and the log
+     *  sink, timeout timer and resume handling are armed exactly as for a normal start. */
     adoptOrCleanup(file: DeveloperFile): Promise<void> {
-      void file;
       return serial(async () => {
+        const keepUntil = file.relaunchKeepUntil;
+        if (keepUntil !== undefined && keepUntil > deps.now()) {
+          let active = false;
+          try {
+            active = (await exec('systemctl', ['--user', 'is-active', SSH_UNIT])).stdout.trim() === 'active';
+          } catch { /* inactive/failed exits non-zero */ }
+          if (active) {
+            // Never trust the file past the cap, whatever it says.
+            const endsAt = Math.min(keepUntil, deps.now() + MAX_REMAINING_MS);
+            let firewall: FirewallStatus = { blocked: false };
+            try { firewall = await detectFirewall((f, a) => exec(f, a)); } catch { /* informational only */ }
+            setOn(endsAt, privateIPv4(deps.networkInterfaces(), deps.readRoute) ?? undefined, firewall);
+            emit();
+            return;
+          }
+        }
         if (await stopUnit()) { setOff(); emit(); return; }
         stuckOn("Couldn't stop a leftover SSH server. Retrying", privateIPv4(deps.networkInterfaces(), deps.readRoute) ?? undefined);
       });

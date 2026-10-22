@@ -4,6 +4,7 @@ import { PAIRING_PORT, type PairingClosedReason, type PairingServer } from './pa
 import type { FirewallStatus } from './firewall';
 import type { SshServer } from './ssh-server';
 import type { DeveloperStore } from './store';
+import { tunnelCommand } from './devtools';
 
 /** The developer-mode backend. Later tasks add methods (setAccess, extend, pairing, keys,
  *  devtools, clearLogs); the IPC module only ever talks to this interface. */
@@ -27,6 +28,10 @@ export interface DeveloperService {
   addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
   /** Deletes the developer log files (loadkit.log and loadkit.log.1). */
   clearLogs(): Promise<DeveloperAccessResult>;
+  /** Allow (or stop allowing) DevTools. Both relaunch Loadkit; the running SSH unit is kept across it. */
+  setDevtools(on: boolean): Promise<DeveloperAccessResult>;
+  /** True once a DevTools relaunch has begun: the quit must NOT stop the SSH unit. */
+  keepsUnitOnQuit(): boolean;
   /** Subscribe to status changes; returns the unsubscribe. */
   onChanged(listener: (status: DeveloperStatus) => void): () => void;
 }
@@ -60,6 +65,10 @@ export interface DeveloperServiceDeps {
   clearLogs?: () => void;
   /** The full path of the `loadkit-logs` helper, shown while access is on. */
   logScriptPath?: () => string;
+  /** True when the remote-debugging switch was applied at this process start. */
+  devtoolsLive?: boolean;
+  /** Relaunches Loadkit (releases the single-instance lock, `app.relaunch()`, `app.exit(0)`). */
+  relaunch?: () => void;
   now?: () => number;
 }
 
@@ -75,6 +84,7 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
   };
   let pairing: { url: string; code: string; pendingKey?: DeveloperKey; pendingLine?: string; firewallBlocked?: boolean; firewallCommand?: string } | undefined;
   let pairingClosed: DeveloperStatus['pairingClosed'];
+  let relaunching = false;
 
   const keyFolderProblems = (): Pick<DeveloperStatus, 'keyFolderProblems'> => {
     let dirs: string[] = [];
@@ -87,10 +97,14 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     const file = deps.store.read();
     const why = capabilityReason();
     if (why) return { ...unavailableStatus(why, deps.user), unlocked: file.unlocked, history: file.history };
+    const access = deps.ssh.state();
+    const live = deps.devtoolsLive === true;
     return {
       available: true, unlocked: file.unlocked,
-      access: deps.ssh.state(),
-      keys: deps.keys.list(), devtools: { enabled: file.devtools, live: false }, history: file.history,
+      access,
+      keys: deps.keys.list(),
+      devtools: { enabled: file.devtools, live, ...(live && access.on && access.address ? { tunnelCommand: tunnelCommand(deps.user, access.address) } : {}) },
+      history: file.history,
       ...(deps.logScriptPath ? { logScriptPath: deps.logScriptPath() } : {}),
       ...(pairing ? { pairing: {
         url: pairing.url, code: pairing.code,
@@ -241,6 +255,20 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       try { deps.clearLogs?.(); } catch { return { ok: false, error: "Couldn't clear the logs" }; }
       return { ok: true };
     },
+    async setDevtools(on) {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      if (!deps.relaunch) return { ok: false, error: "DevTools can't be changed right now" };
+      const access = deps.ssh.state();
+      if (on && (!access.on || access.endsAt === undefined)) return { ok: false, error: 'Turn developer access on first' };
+      // The relaunch keeps the running unit and its original end time (adoptOrCleanup picks it up).
+      // With access off there is nothing to keep, so no keepUntil: the new start is ordinary.
+      deps.store.write({ devtools: on, relaunchKeepUntil: access.on ? access.endsAt : undefined });
+      stopPairing();
+      relaunching = true;
+      deps.relaunch();
+      return { ok: true };
+    },
+    keepsUnitOnQuit: () => relaunching,
     onChanged(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

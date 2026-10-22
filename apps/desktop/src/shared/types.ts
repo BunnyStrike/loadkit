@@ -233,6 +233,8 @@ export interface LoadkitApi {
     unlock(): Promise<void>;
     hide(): Promise<void>;
     setAccess(on: boolean): Promise<DeveloperAccessResult>;
+    /** Relaunches Loadkit with DevTools allowed (or not); the SSH access carries on across it. */
+    setDevtools(on: boolean): Promise<DeveloperAccessResult>;
     /** Adds an hour to running access. */
     extend(): Promise<DeveloperAccessResult>;
     /** Add-a-key screen opened: starts the pairing page (fresh code). */
@@ -820,6 +822,8 @@ export interface DiagnosticsSnapshot {
     ok: boolean | null;
     count: number;
   } | null;
+  /** Whether developer SSH access is on right now. The only developer field in the snapshot. */
+  developerAccess?: boolean;
 }
 
 /** See `DiagnosticsSnapshot.gamepadReader` for why this shape exists. Populated by

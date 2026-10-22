@@ -230,6 +230,7 @@ const baseApi: LoadkitApi = {
     unlock: () => ipcRenderer.invoke('loadkit:developer:unlock'),
     hide: () => ipcRenderer.invoke('loadkit:developer:hide'),
     setAccess: (on: boolean) => ipcRenderer.invoke('loadkit:developer:setAccess', on),
+    setDevtools: (on: boolean) => ipcRenderer.invoke('loadkit:developer:setDevtools', on),
     extend: () => ipcRenderer.invoke('loadkit:developer:extend'),
     startPairing: () => ipcRenderer.invoke('loadkit:developer:startPairing'),
     stopPairing: () => ipcRenderer.invoke('loadkit:developer:stopPairing'),

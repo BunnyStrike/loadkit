@@ -23,6 +23,12 @@ export function registerDeveloperIpc(ipc: Pick<IpcMain, 'handle'>, deps: Develop
     if (typeof on !== 'boolean') return { ok: false, error: 'Invalid request' };
     return deps.service.setAccess(on);
   });
+  // DevTools relaunches Loadkit; the unit and its end time are kept (see ssh-server adoptOrCleanup).
+  ipc.handle('loadkit:developer:setDevtools', async (_e, on: unknown) => {
+    if (!linux) return { ok: false, error: UNSUPPORTED_REASON };
+    if (typeof on !== 'boolean') return { ok: false, error: 'Invalid request' };
+    return deps.service.setDevtools(on);
+  });
   ipc.handle('loadkit:developer:extend', async () => (linux ? deps.service.extend() : { ok: false, error: UNSUPPORTED_REASON }));
   // Keys. Nothing here takes a path, a key line or a duration from the renderer: a key only ever
   // arrives through the pairing page (and is saved after the on-device confirmation), or is picked
