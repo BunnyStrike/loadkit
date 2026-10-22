@@ -197,4 +197,16 @@ describe('developer ipc: devtools', () => {
     const liveOff = setup('linux', fakeSsh(), undefined, { devtoolsLive: true });
     expect((await liveOff.service.getStatus()).devtools.tunnelCommand).toBeUndefined();
   });
+  it('setDevtools(true) is refused with under 2 minutes left or while access has an error', async () => {
+    const relaunch = vi.fn();
+    const soon = fakeSsh({ on: true });
+    soon.state = () => ({ on: true, endsAt: 1000 + 119_000, user: 'deck', port: 2222 as const });
+    const a = setup('linux', soon, undefined, { relaunch });
+    expect(await a.call('loadkit:developer:setDevtools', true)).toEqual({ ok: false, error: 'Not enough time left — add an hour first' });
+    const stuck = fakeSsh({ on: true });
+    stuck.state = () => ({ on: true, endsAt: 9_000_000, user: 'deck', port: 2222 as const, error: 'stuck' });
+    const b = setup('linux', stuck, undefined, { relaunch });
+    expect((await b.call('loadkit:developer:setDevtools', true) as { ok: boolean }).ok).toBe(false);
+    expect(relaunch).not.toHaveBeenCalled();
+  });
 });

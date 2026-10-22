@@ -16,6 +16,7 @@ describe('buildSshdConfig', () => {
       'PasswordAuthentication no', 'KbdInteractiveAuthentication no', 'PubkeyAuthentication yes',
       'AuthenticationMethods publickey', 'PermitRootLogin no', 'UsePAM no', 'PidFile none', 'LogLevel VERBOSE',
       `HostKey ${base.hostKeyPath}`, `AuthorizedKeysFile ${base.authorizedKeysPath}`,
+      'PermitOpen 127.0.0.1:9222', 'AllowTcpForwarding local', 'X11Forwarding no', 'AllowAgentForwarding no', 'PermitTunnel no',
       'AllowUsers deck@10.0.0.0/8 deck@172.16.0.0/12 deck@192.168.0.0/16',
       'SetEnv XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus PATH=/home/deck/.config/loadkit/developer/bin:/usr/local/bin:/usr/bin:/bin',
     ]) expect(lines).toContain(l);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { init, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { DeveloperSection, DEVELOPER_SWITCH_FOCUS_KEY, DEVELOPER_ADD_KEY_FOCUS_KEY } from './DeveloperSection';
 import { ADDKEY_DONE_FOCUS_KEY } from './DeveloperAddKey';
@@ -205,9 +205,12 @@ describe('DeveloperSection', () => {
     });
   });
 
-  it('Allow DevTools is hidden while access is off and shown (calling setDevtools) while on', () => {
+  it('Allow DevTools is hidden while access is off and shown while on', () => {
     renderIt();
     expect(screen.queryByRole('button', { name: 'Allow DevTools' })).toBeNull();
+    cleanup();
+    renderIt(onStatus());
+    expect(screen.getByRole('button', { name: 'Allow DevTools' })).toBeTruthy();
   });
   it('Allow DevTools asks main to relaunch with DevTools', () => {
     const { api } = renderIt(onStatus());

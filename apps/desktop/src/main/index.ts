@@ -62,7 +62,7 @@ import {
 } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
-import { execFile, spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import electronUpdater from 'electron-updater';
@@ -106,7 +106,7 @@ import { registerFlagIpc } from './flags/ipc';
 import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
 import { createDeveloperStore, readDeveloperFileSync } from './developer/store';
-import { devtoolsSwitches, diagnosticsDeveloperFields } from './developer/devtools';
+import { createDevtoolsRelaunch, diagnosticsDeveloperFields, onBeforeQuit, startupSwitches } from './developer/devtools';
 import { createSshServer } from './developer/ssh-server';
 import { createLogSink } from './developer/log-sink';
 import { createKeyStore, existingKeyLines } from './developer/keys';
@@ -1177,9 +1177,12 @@ if (process.platform === 'linux') {
   try {
     const userData = app.getPath('userData');
     developerStartFile = readDeveloperFileSync(userData);
-    const switches = devtoolsSwitches(developerStartFile, Date.now());
+    // A missed relaunch (Steam failed to restart us, a manual kill) leaves keepUntil in the file; it
+    // is honoured only while the unit is really active, so it carries over at most until endsAt,
+    // which RuntimeMaxSec also bounds.
+    const { switches, live } = startupSwitches(developerStartFile, Date.now(), execFileSync);
     for (const [name, value] of switches) app.commandLine.appendSwitch(name, value);
-    developerDevtoolsLive = switches.length > 0;
+    developerDevtoolsLive = live;
     createDeveloperStore(userData).write({ relaunchKeepUntil: undefined, devtools: developerDevtoolsLive });
   } catch (err) {
     console.warn('[loadkit] developer startup read failed', err);
@@ -1359,11 +1362,15 @@ else {
       devtoolsLive: developerDevtoolsLive,
       // Release the single-instance lock first so the relaunched process can take it as soon as
       // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
-      relaunch: () => {
-        app.releaseSingleInstanceLock();
-        app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined);
-        app.exit(0);
-      },
+      relaunch: createDevtoolsRelaunch({
+        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => updateLog(m) }),
+        releaseLock: () => app.releaseSingleInstanceLock(),
+        relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined),
+        // app.quit(), not app.exit(): before-quit runs, arming the exit killer and watchdog.
+        quit: () => app.quit(),
+        log: m => updateLog(m),
+      }),
       logScriptPath: () => developerSsh.logScriptPath,
       firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),
       address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
@@ -1373,10 +1380,7 @@ else {
       // ours when Loadkit quits. `RuntimeMaxSec` on the unit is the backstop for a hard kill.
       void developerSsh.adoptOrCleanup(developerStartFile ?? developerStore.read());
       // The DevTools relaunch keeps the unit running (and its end time) for the next start to adopt.
-      app.on('before-quit', () => {
-        developerService.stopPairing();
-        if (!developerService.keepsUnitOnQuit()) void developerSsh.stop('quit');
-      });
+      app.on('before-quit', () => onBeforeQuit(developerService, developerSsh));
     }
     registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
     developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });

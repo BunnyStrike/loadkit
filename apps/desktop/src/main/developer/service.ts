@@ -259,7 +259,11 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
       if (!deps.relaunch) return { ok: false, error: "DevTools can't be changed right now" };
       const access = deps.ssh.state();
-      if (on && (!access.on || access.endsAt === undefined)) return { ok: false, error: 'Turn developer access on first' };
+      if (on) {
+        if (!access.on || access.endsAt === undefined) return { ok: false, error: 'Turn developer access on first' };
+        if (access.error) return { ok: false, error: access.error };
+        if (access.endsAt - now() < 120_000) return { ok: false, error: 'Not enough time left — add an hour first' };
+      }
       // The relaunch keeps the running unit and its original end time (adoptOrCleanup picks it up).
       // With access off there is nothing to keep, so no keepUntil: the new start is ordinary.
       deps.store.write({ devtools: on, relaunchKeepUntil: access.on ? access.endsAt : undefined });

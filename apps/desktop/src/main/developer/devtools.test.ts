@@ -29,3 +29,65 @@ describe('helpers', () => {
     expect(diagnosticsDeveloperFields(false)).toEqual({ developerAccess: false });
   });
 });
+
+import { vi } from 'vitest';
+import { createDevtoolsRelaunch, startupSwitches } from './devtools';
+
+describe('createDevtoolsRelaunch', () => {
+  const mk = (steamAppId: string | null, scheduled: boolean) => {
+    const calls: string[] = [];
+    const run = createDevtoolsRelaunch({
+      steamAppId, scheduleSteam: vi.fn((id: string) => { calls.push(`steam:${id}`); return scheduled; }),
+      releaseLock: () => calls.push('release'), relaunch: () => calls.push('relaunch'), quit: () => calls.push('quit'),
+      log: () => undefined,
+    });
+    return { run, calls };
+  };
+  it('not launched by Steam: releases the lock, self-relaunches, then quits (never app.exit)', () => {
+    const { run, calls } = mk(null, false);
+    run();
+    expect(calls).toEqual(['release', 'relaunch', 'quit']);
+  });
+  it('launched by Steam and scheduled: Steam relaunches, no self-relaunch', () => {
+    const { run, calls } = mk('123', true);
+    run();
+    expect(calls).toEqual(['steam:123', 'quit']);
+  });
+  it('launched by Steam but scheduling failed: falls back to self-relaunch', () => {
+    const { run, calls } = mk('123', false);
+    run();
+    expect(calls).toEqual(['steam:123', 'release', 'relaunch', 'quit']);
+  });
+});
+
+describe('startupSwitches', () => {
+  const file = f({ devtools: true, relaunchKeepUntil: 2000 });
+  it('applies the switch only when the unit is active', () => {
+    const exec = vi.fn(() => 'active\n');
+    expect(startupSwitches(file, 1000, exec)).toEqual({ switches: [['remote-debugging-port', '9222']], live: true });
+    expect(exec).toHaveBeenCalledWith('systemctl', ['--user', 'is-active', 'loadkit-dev-ssh'], { timeout: 2000, encoding: 'utf8' });
+  });
+  it('inactive or failing check: no switch, not live', () => {
+    expect(startupSwitches(file, 1000, () => 'inactive\n').live).toBe(false);
+    expect(startupSwitches(file, 1000, () => { throw new Error('exit 3'); })).toEqual({ switches: [], live: false });
+  });
+  it('does not even ask when the file does not call for DevTools', () => {
+    const exec = vi.fn(() => 'active');
+    expect(startupSwitches(f({}), 1000, exec).live).toBe(false);
+    expect(exec).not.toHaveBeenCalled();
+  });
+});
+
+import { onBeforeQuit } from './devtools';
+describe('onBeforeQuit', () => {
+  it('stops the unit on a normal quit and keeps it during a DevTools relaunch', () => {
+    const ssh = { stop: vi.fn(async () => undefined) };
+    onBeforeQuit({ stopPairing: vi.fn(), keepsUnitOnQuit: () => false }, ssh);
+    expect(ssh.stop).toHaveBeenCalledWith('quit');
+    const ssh2 = { stop: vi.fn(async () => undefined) };
+    const pairing = vi.fn();
+    onBeforeQuit({ stopPairing: pairing, keepsUnitOnQuit: () => true }, ssh2);
+    expect(pairing).toHaveBeenCalled();
+    expect(ssh2.stop).not.toHaveBeenCalled();
+  });
+});

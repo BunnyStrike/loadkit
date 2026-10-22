@@ -61,6 +61,12 @@ export function buildSshdConfig(o: SshdConfigInput): string {
     'UsePAM no',
     'PidFile none',
     'LogLevel VERBOSE',
+    // The only forward allowed is the DevTools tunnel to Chromium's localhost-only port.
+    'PermitOpen 127.0.0.1:9222',
+    'AllowTcpForwarding local',
+    'X11Forwarding no',
+    'AllowAgentForwarding no',
+    'PermitTunnel no',
     `AllowUsers ${PRIVATE_NETWORKS.map(n => `${o.user}@${n}`).join(' ')}`,
     `SetEnv ${env.join(' ')}`,
     '',
