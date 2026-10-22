@@ -4,31 +4,48 @@ import type { PlatformInfo } from '../../shared/types';
 import { registerDeveloperIpc } from './ipc';
 import { createDeveloperService } from './service';
 import { createDeveloperStore } from './store';
+import type { SshServer } from './ssh-server';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+function fakeSsh(over: Partial<{ reason: string | null; on: boolean }> = {}) {
+  const listeners = new Set<() => void>();
+  let on = over.on ?? false;
+  const ssh = {
+    unavailableReason: () => over.reason ?? null,
+    state: () => ({ on, user: 'deck', port: 2222 as const }),
+    onChanged: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
+    start: vi.fn(async () => { on = true; listeners.forEach(l => l()); return { ok: true as const }; }),
+    extend: vi.fn(async () => ({ ok: true as const })),
+    stop: vi.fn(async () => { on = false; listeners.forEach(l => l()); }),
+    adoptOrCleanup: vi.fn(async () => undefined),
+  };
+  return ssh as typeof ssh & SshServer;
+}
 
 const platform = (os: PlatformInfo['os']): PlatformInfo => ({
   os, nodePlatform: os === 'linux' ? 'linux' : 'darwin', isSteamDeck: false, isGameMode: false,
   deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
 });
 
-function setup(os: PlatformInfo['os']) {
+function setup(os: PlatformInfo['os'], ssh = fakeSsh()) {
   const handlers = new Map<string, (...a: never[]) => unknown>();
   const ipc: Pick<IpcMain, 'handle'> = { handle: (c, h) => { handlers.set(c, h as (...a: never[]) => unknown); } };
   const store = createDeveloperStore(mkdtempSync(join(tmpdir(), 'loadkit-dev-ipc-')));
   const p = platform(os);
-  const service = createDeveloperService({ platform: p, store, user: 'deck', now: () => 1000 });
+  const service = createDeveloperService({ platform: p, store, ssh, user: 'deck', now: () => 1000 });
   registerDeveloperIpc(ipc, { service, platform: p });
-  const call = (c: string) => (handlers.get(c) as () => unknown)();
-  return { call, handlers, store, service };
+  const call = (c: string, ...a: unknown[]) => (handlers.get(c) as (...x: unknown[]) => unknown)({}, ...a);
+  return { call, handlers, store, service, ssh };
 }
 
 describe('developer ipc', () => {
-  it('registers the three channels', () => {
+  it('registers the channels', () => {
     const { handlers } = setup('linux');
     expect([...handlers.keys()].sort()).toEqual([
-      'loadkit:developer:getStatus', 'loadkit:developer:hide', 'loadkit:developer:unlock']);
+      'loadkit:developer:extend', 'loadkit:developer:getStatus', 'loadkit:developer:hide',
+      'loadkit:developer:setAccess', 'loadkit:developer:unlock']);
   });
 
   it('non-Linux reports unavailable and unlock is a no-op', async () => {
@@ -61,5 +78,56 @@ describe('developer ipc', () => {
     off();
     await service.unlock();
     expect(seen).toHaveBeenCalledTimes(2);
+  });
+
+  it('setAccess(true) starts the server for 60 minutes and pushes the new status', async () => {
+    const { call, service, ssh } = setup('linux');
+    const seen = vi.fn();
+    service.onChanged(seen);
+    expect(await call('loadkit:developer:setAccess', true)).toEqual({ ok: true });
+    expect(ssh.start).toHaveBeenCalledWith(60);
+    expect(seen).toHaveBeenCalled();
+    expect(seen.mock.calls.at(-1)![0].access.on).toBe(true);
+    expect(await call('loadkit:developer:setAccess', false)).toEqual({ ok: true });
+    expect(ssh.stop).toHaveBeenCalledWith('off');
+  });
+
+  it('setAccess only accepts a real boolean', async () => {
+    const { call, ssh } = setup('linux');
+    for (const bad of ['true', 1, null, undefined, {}]) {
+      expect(await call('loadkit:developer:setAccess', bad)).toMatchObject({ ok: false });
+    }
+    expect(ssh.start).not.toHaveBeenCalled();
+    expect(ssh.stop).not.toHaveBeenCalled();
+  });
+
+  it('extend adds an hour; the renderer cannot choose the duration', async () => {
+    const { call, ssh } = setup('linux');
+    await call('loadkit:developer:extend', 100000);
+    expect(ssh.extend).toHaveBeenCalledWith(60);
+  });
+
+  it('non-Linux: access channels are inert and touch nothing', async () => {
+    const { call, ssh } = setup('macos');
+    expect(await call('loadkit:developer:setAccess', true)).toMatchObject({ ok: false });
+    expect(await call('loadkit:developer:setAccess', false)).toMatchObject({ ok: false });
+    expect(await call('loadkit:developer:extend')).toMatchObject({ ok: false });
+    expect(ssh.start).not.toHaveBeenCalled();
+    expect(ssh.stop).not.toHaveBeenCalled();
+    expect(ssh.extend).not.toHaveBeenCalled();
+  });
+
+  it('no sshd: unavailable with a reason, still unlockable, and the switch refuses', async () => {
+    const { call, store, ssh } = setup('linux', fakeSsh({ reason: "The OpenSSH server (sshd) isn't installed on this device." }));
+    await call('loadkit:developer:unlock');
+    expect(store.read().unlocked).toBe(true);
+    expect(await call('loadkit:developer:getStatus')).toMatchObject({ available: false, unlocked: true, unavailableReason: expect.stringContaining('sshd') });
+    expect(await call('loadkit:developer:setAccess', true)).toMatchObject({ ok: false });
+    expect(ssh.start).not.toHaveBeenCalled();
+  });
+
+  it('status reports the live access state', async () => {
+    const { call } = setup('linux', fakeSsh({ on: true }));
+    expect(await call('loadkit:developer:getStatus')).toMatchObject({ available: true, access: { on: true } });
   });
 });

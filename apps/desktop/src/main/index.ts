@@ -62,7 +62,8 @@ import {
 } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, isLoadkitSignedMacApp, type UpdaterHandle } from './updater/index';
@@ -105,6 +106,7 @@ import { registerFlagIpc } from './flags/ipc';
 import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
 import { createDeveloperStore } from './developer/store';
+import { createSshServer } from './developer/ssh-server';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
 import { buildOutcome } from './telemetry/outcomes';
@@ -1295,11 +1297,32 @@ else {
     // Hidden Linux-only developer mode. Nothing here turns access on; the section only appears
     // after the person unlocks it from Settings. Inert (unavailable) on other platforms.
     const developerPlatform = await getPlatformInfo();
+    const developerStore = createDeveloperStore(app.getPath('userData'));
+    const developerUser = os.userInfo();
+    const developerSsh = createSshServer({
+      execFile: (file, args, opts) => promisify(execFile)(file, args, { timeout: opts?.timeout, encoding: 'utf8' }),
+      fs: { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync },
+      now: () => Date.now(),
+      userDataDir: app.getPath('userData'),
+      user: developerUser.username,
+      uid: developerUser.uid,
+      home: developerUser.homedir,
+      networkInterfaces: () => os.networkInterfaces(),
+      record: entry => developerStore.appendHistory(entry),
+      log: m => console.log(m),
+    });
     const developerService = createDeveloperService({
       platform: developerPlatform,
-      store: createDeveloperStore(app.getPath('userData')),
-      user: os.userInfo().username,
+      store: developerStore,
+      ssh: developerSsh,
+      user: developerUser.username,
     });
+    if (developerPlatform.os === 'linux') {
+      // Access always starts off: stop any unit a previous (killed) Loadkit left running, and stop
+      // ours when Loadkit quits. `RuntimeMaxSec` on the unit is the backstop for a hard kill.
+      void developerSsh.adoptOrCleanup(developerStore.read());
+      app.on('before-quit', () => { void developerSsh.stop('quit'); });
+    }
     registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
     developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
     const pinnedGames = createPinnedGamesService({

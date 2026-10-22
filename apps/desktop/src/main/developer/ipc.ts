@@ -17,4 +17,11 @@ export function registerDeveloperIpc(ipc: Pick<IpcMain, 'handle'>, deps: Develop
   ipc.handle('loadkit:developer:getStatus', () => (linux ? deps.service.getStatus() : unavailableStatus(UNSUPPORTED_REASON)));
   ipc.handle('loadkit:developer:unlock', async () => { if (linux) await deps.service.unlock(); });
   ipc.handle('loadkit:developer:hide', async () => { if (linux) await deps.service.hide(); });
+  // Both take no renderer-supplied number: the duration is fixed in the service (60 minutes).
+  ipc.handle('loadkit:developer:setAccess', async (_e, on: unknown) => {
+    if (!linux) return { ok: false, error: UNSUPPORTED_REASON };
+    if (typeof on !== 'boolean') return { ok: false, error: 'Invalid request' };
+    return deps.service.setAccess(on);
+  });
+  ipc.handle('loadkit:developer:extend', async () => (linux ? deps.service.extend() : { ok: false, error: UNSUPPORTED_REASON }));
 }

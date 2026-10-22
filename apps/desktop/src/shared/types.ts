@@ -114,6 +114,8 @@ export type GameStatus = { installing?: { percent: number; queued?: boolean }; n
 
 export type DeveloperKey = { fingerprint: string; type: string; comment: string };
 export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed'; detail?: string };
+/** Outcome of turning developer access on or extending it. `error` is a plain reason for the person. */
+export type DeveloperAccessResult = { ok: true } | { ok: false; error: string };
 export type DeveloperStatus = {
   available: boolean;            // Linux + (later tasks) sshd + systemd-run present
   unavailableReason?: string;
@@ -224,6 +226,9 @@ export interface LoadkitApi {
     getStatus(): Promise<DeveloperStatus>;
     unlock(): Promise<void>;
     hide(): Promise<void>;
+    setAccess(on: boolean): Promise<DeveloperAccessResult>;
+    /** Adds an hour to running access. */
+    extend(): Promise<DeveloperAccessResult>;
     /** Delivers the current status immediately, then after every change. */
     onChanged(cb: (status: DeveloperStatus) => void): () => void;
   };
