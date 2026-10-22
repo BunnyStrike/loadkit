@@ -4,6 +4,7 @@ import type { DeveloperAccessResult, DeveloperHistoryEntry, DeveloperStatus } fr
 import type { DeveloperFile } from './store';
 import { detectFirewall, type FirewallStatus } from './firewall';
 import { privateIPv4 } from './network';
+import { LOG_FILE, logScriptContent } from './log-sink';
 import { SESSION_PATH_TAIL, SSH_PORT, SSH_UNIT, buildRunCommand, buildSshdConfig, findSshd, findSystemdRun } from './sshd-config';
 
 /**
@@ -48,6 +49,8 @@ export interface SshServerDeps {
   /** Waits before the "did it come up" check. Injected so tests do not sleep. */
   pause?: (ms: number) => Promise<void>;
   log?: (message: string) => void;
+  /** The live-log sink: on while access is on (start/extend/restart), off otherwise. */
+  logs?: { enable(): void; disable(): void };
   /** Electron's powerMonitor: timers can lag across suspend, so 'resume' re-checks the deadline. */
   powerMonitor?: { on(event: 'resume', listener: () => void): unknown };
 }
@@ -55,6 +58,7 @@ export interface SshServerDeps {
 export type SshServer = ReturnType<typeof createSshServer>;
 export type AccessState = DeveloperStatus['access'];
 
+export const LOG_SCRIPT_NAME = 'loadkit-logs';
 export const MAX_MINUTES = 60;
 /** Remaining time is never allowed past this, however often "Add an hour" is pressed. */
 export const MAX_REMAINING_MS = 4 * 3_600_000;
@@ -79,6 +83,9 @@ export function createSshServer(deps: SshServerDeps) {
   const { fs } = deps;
   const sshDir = join(deps.userDataDir, 'developer', 'ssh');
   const binDir = join(deps.userDataDir, 'developer', 'bin');
+  const logScriptPath = join(binDir, LOG_SCRIPT_NAME);
+  const logPath = join(deps.userDataDir, 'logs', LOG_FILE);
+  const logs = (on: boolean): void => { try { if (on) deps.logs?.enable(); else deps.logs?.disable(); } catch { /* log forwarding must not break the action */ } };
   const configPath = join(sshDir, 'sshd_config');
   const hostKeyPath = join(sshDir, 'ssh_host_ed25519_key');
   const authorizedKeysPath = join(sshDir, 'authorized_keys');
@@ -156,6 +163,11 @@ export function createSshServer(deps: SshServerDeps) {
       await exec('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'loadkit-developer', '-f', hostKeyPath], 15_000);
       if (!fs.existsSync(hostKeyPath)) throw new Error('host key was not created');
     }
+    // The `loadkit-logs` helper lives in binDir, which the sshd config puts first on PATH. Written
+    // every start so it always names the current log path; the file is tiny and idempotent.
+    fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(logScriptPath, logScriptContent(logPath), { mode: 0o755 });
+    try { fs.chmodSync(logScriptPath, 0o755); } catch { /* best effort */ }
     fs.writeFileSync(configPath, buildSshdConfig({
       user: deps.user, uid: deps.uid, dir: sshDir, authorizedKeysPath, hostKeyPath, binDir,
     }), { mode: 0o600 });
@@ -191,15 +203,18 @@ export function createSshServer(deps: SshServerDeps) {
       on: true, endsAt, user: deps.user, port: SSH_PORT, address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}`,
       ...(firewall.blocked ? { firewallBlocked: true, firewallCommand: firewall.command } : {}),
     };
+    logs(true);
     arm(endsAt);
   };
   const setOff = (error?: string): void => {
     clearTimers();
+    logs(false);
     access = { on: false, user: deps.user, port: SSH_PORT, ...(error ? { error } : {}) };
   };
   /** A stop failed, so a unit might still be running: report ON (expiring now) with the reason and
    *  keep retrying the stop. Never claim off while we cannot prove the unit is gone. */
   const stuckOn = (error: string, address?: string): void => {
+    logs(false); // expiring now: nothing new should be written for a session that is ending
     access = {
       on: true, endsAt: deps.now(), user: deps.user, port: SSH_PORT,
       ...(address ? { address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}` } : {}), error,
@@ -223,6 +238,7 @@ export function createSshServer(deps: SshServerDeps) {
 
   const api = {
     unavailableReason,
+    logScriptPath,
     state: (): AccessState => ({ ...access }),
     onChanged(listener: () => void): () => void {
       listeners.add(listener);
@@ -334,6 +350,7 @@ export function createSshServer(deps: SshServerDeps) {
       arm(access.endsAt); // an extend landed first: this timeout is stale
       return;
     }
+    if (reason === 'quit') logs(false);
     const wasOn = access.on;
     if (!(await stopUnit())) {
       if (reason === 'quit') return;

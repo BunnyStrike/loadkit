@@ -107,6 +107,7 @@ import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
 import { createDeveloperStore } from './developer/store';
 import { createSshServer } from './developer/ssh-server';
+import { createLogSink } from './developer/log-sink';
 import { createKeyStore, existingKeyLines } from './developer/keys';
 import { createPairingServer, randomPairingCode } from './developer/pairing-server';
 import { detectFirewall } from './developer/firewall';
@@ -1304,6 +1305,9 @@ else {
     const developerPlatform = await getPlatformInfo();
     const developerStore = createDeveloperStore(app.getPath('userData'));
     const developerUser = os.userInfo();
+    // Live logs for the SSH session: a file that is written only while developer access is on.
+    const developerLogSink = createLogSink(join(app.getPath('userData'), 'logs'),
+      { mkdirSync, chmodSync, appendFileSync, statSync, renameSync, rmSync }, () => new Date());
     const developerSsh = createSshServer({
       execFile: (file, args, opts) => promisify(execFile)(file, args, { timeout: opts?.timeout, encoding: 'utf8' }),
       fs: { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync },
@@ -1317,6 +1321,7 @@ else {
       powerMonitor,
       record: entry => developerStore.appendHistory(entry),
       log: m => console.log(m),
+      logs: developerLogSink,
     });
     const developerService = createDeveloperService({
       platform: developerPlatform,
@@ -1329,6 +1334,8 @@ else {
       createPairing: hooks => createPairingServer({
         listen: createHttpServer, isPrivate: isPrivateIPv4, randomCode: randomPairingCode, now: () => Date.now(), ...hooks,
       }),
+      clearLogs: () => developerLogSink.clear(),
+      logScriptPath: () => developerSsh.logScriptPath,
       firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),
       address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
     });
@@ -1961,6 +1968,7 @@ else {
         },
         writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
         onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
+        sink: (entry) => developerLogSink.write(entry),
       });
     } catch (err) {
       console.warn('[loadkit] diagnostics init failed', err);
@@ -2138,6 +2146,7 @@ else {
     const updateLog = (msg: string): void => {
       const line = `${new Date().toISOString()} ${msg}`;
       try { appendFileSync(updateDebugLogPath, `${line}\n`); } catch { /* logging must never break a quit */ }
+      developerLogSink.write({ source: 'updateLog', message: msg });
       console.warn(msg);
     };
     // Steam Input release that does NOT depend on a graceful exit (see

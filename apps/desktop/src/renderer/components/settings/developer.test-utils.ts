@@ -15,6 +15,7 @@ export const mkApi = (): LoadkitApi['developer'] => ({
   confirmPairedKey: vi.fn(() => Promise.resolve({ ok: true as const })),
   removeKey: vi.fn(() => Promise.resolve({ ok: true as const })),
   listExistingKeys: vi.fn(() => Promise.resolve([])),
+  clearLogs: vi.fn(() => Promise.resolve({ ok: true as const })),
   addExistingKey: vi.fn(() => Promise.resolve({ ok: true as const })),
   onChanged: vi.fn(() => () => {}),
 } as unknown as LoadkitApi['developer']);

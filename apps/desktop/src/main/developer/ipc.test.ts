@@ -30,13 +30,13 @@ const platform = (os: PlatformInfo['os']): PlatformInfo => ({
   deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
 });
 
-function setup(os: PlatformInfo['os'], ssh = fakeSsh()) {
+function setup(os: PlatformInfo['os'], ssh = fakeSsh(), clearLogs?: () => void) {
   const handlers = new Map<string, (...a: never[]) => unknown>();
   const ipc: Pick<IpcMain, 'handle'> = { handle: (c, h) => { handlers.set(c, h as (...a: never[]) => unknown); } };
   const store = createDeveloperStore(mkdtempSync(join(tmpdir(), 'loadkit-dev-ipc-')));
   const p = platform(os);
   const service = createDeveloperService({
-    platform: p, store, ssh, user: 'deck', now: () => 1000,
+    platform: p, store, ssh, user: 'deck', now: () => 1000, clearLogs,
     keys: noKeys as never, existingKeys: () => [], address: () => null, firewall: async () => ({ blocked: false }),
     createPairing: () => ({ open: vi.fn(), close: vi.fn(), isOpen: () => false }),
   });
@@ -49,7 +49,7 @@ describe('developer ipc', () => {
   it('registers the channels', () => {
     const { handlers } = setup('linux');
     expect([...handlers.keys()].sort()).toEqual([
-      'loadkit:developer:addExistingKey', 'loadkit:developer:confirmPairedKey', 'loadkit:developer:extend',
+      'loadkit:developer:addExistingKey', 'loadkit:developer:clearLogs', 'loadkit:developer:confirmPairedKey', 'loadkit:developer:extend',
       'loadkit:developer:getStatus', 'loadkit:developer:hide', 'loadkit:developer:listExistingKeys',
       'loadkit:developer:removeKey', 'loadkit:developer:setAccess', 'loadkit:developer:startPairing',
       'loadkit:developer:stopPairing', 'loadkit:developer:unlock']);
@@ -106,6 +106,16 @@ describe('developer ipc', () => {
     }
     expect(ssh.start).not.toHaveBeenCalled();
     expect(ssh.stop).not.toHaveBeenCalled();
+  });
+
+  it('clearLogs calls the service on Linux and is inert elsewhere', async () => {
+    const clearLogs = vi.fn();
+    const h = setup('linux', undefined, clearLogs);
+    expect(await h.call('loadkit:developer:clearLogs')).toEqual({ ok: true });
+    expect(clearLogs).toHaveBeenCalledTimes(1);
+    const other = vi.fn();
+    expect(await setup('macos', undefined, other).call('loadkit:developer:clearLogs')).toMatchObject({ ok: false });
+    expect(other).not.toHaveBeenCalled();
   });
 
   it('extend adds an hour; the renderer cannot choose the duration', async () => {

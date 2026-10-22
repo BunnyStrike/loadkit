@@ -30,6 +30,7 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<DeveloperKey[] | null>(null);
+  const [logsCleared, setLogsCleared] = useState(false);
 
   // Opening the pane puts focus on the switch, a real leaf.
   // Mount only: the add-key screen places its own focus, and leaving it hands focus to Add a key.
@@ -73,6 +74,11 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
       .then((r) => (r.ok ? api.listExistingKeys().then(setExisting) : setError(r.error)))
       .catch(() => setError('Could not reach Loadkit.'));
   };
+  const clearLogs = () => {
+    setError(null);
+    setLogsCleared(false);
+    void api.clearLogs().then((r) => { if (r.ok) setLogsCleared(true); else setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
+  };
   const remove = (k: DeveloperKey) => {
     setFocus(DEVELOPER_ADD_KEY_FOCUS_KEY);
     run(api.removeKey(k.fingerprint));
@@ -105,6 +111,11 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
               {access.command && <code data-testid="developer-command" className="block break-all font-mono text-fg">{access.command}</code>}
               {/* An error (a stuck unit that would not stop) replaces the countdown: "Turns off in 0 min" would be a lie. */}
               {!access.error && mins !== null && <p data-testid="developer-countdown" className="mt-2 text-muted">Turns off in {mins} min</p>}
+              {status.logScriptPath && (
+                <p data-testid="developer-logs-hint" className="mt-2 text-muted">
+                  Live logs: run <code className="font-mono text-fg">loadkit-logs</code> in your SSH session (full path: <code className="break-all font-mono text-fg">{status.logScriptPath}</code>)
+                </p>
+              )}
               <p className="mt-2 text-muted">This is your normal user. sudo only works if it has a password; run passwd once if you want root.</p>
               <div className="mt-3 flex flex-wrap gap-3">
                 <FocusButton scrollOnFocus onPress={() => run(api.extend())}>Add an hour</FocusButton>
@@ -113,6 +124,11 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
             </div>
           </div>
         )}
+
+        <div className="mt-3">
+          <FocusButton scrollOnFocus variant="ghost" onPress={clearLogs}>Clear developer logs</FocusButton>
+          {logsCleared && <p role="status" data-testid="developer-logs-cleared" className="mt-2 text-[0.82em] text-muted">Developer logs cleared.</p>}
+        </div>
 
         {shownError && <p role="alert" data-testid="developer-error" className="mt-3 text-[0.82em] text-danger">{shownError}</p>}
         {access.firewallBlocked && <FirewallNote command={access.firewallCommand} />}

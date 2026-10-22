@@ -40,6 +40,7 @@ export function registerDeveloperIpc(ipc: Pick<IpcMain, 'handle'>, deps: Develop
     return deps.service.removeKey(fingerprint);
   });
   ipc.handle('loadkit:developer:listExistingKeys', () => (linux ? deps.service.listExistingKeys() : []));
+  ipc.handle('loadkit:developer:clearLogs', async () => (linux ? deps.service.clearLogs() : { ok: false, error: UNSUPPORTED_REASON }));
   ipc.handle('loadkit:developer:addExistingKey', async (_e, fingerprint: unknown) => {
     if (!linux) return { ok: false, error: UNSUPPORTED_REASON };
     if (typeof fingerprint !== 'string') return { ok: false, error: 'Invalid request' };

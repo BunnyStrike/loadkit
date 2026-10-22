@@ -42,6 +42,29 @@ describe('DeveloperSection', () => {
     expect(api.setAccess).toHaveBeenCalledWith(false);
   });
 
+  it('on: shows how to read live logs, with the full script path', () => {
+    renderIt(onStatus({ logScriptPath: '/home/deck/.config/loadkit/developer/bin/loadkit-logs' }));
+    expect(screen.getByTestId('developer-logs-hint').textContent)
+      .toBe('Live logs: run loadkit-logs in your SSH session (full path: /home/deck/.config/loadkit/developer/bin/loadkit-logs)');
+  });
+
+  it('Clear developer logs is available when off and confirms with a status line', async () => {
+    const { api } = renderIt();
+    expect(screen.queryByTestId('developer-logs-hint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear developer logs' }));
+    expect(api.clearLogs).toHaveBeenCalledTimes(1);
+    expect((await screen.findByTestId('developer-logs-cleared')).textContent).toBe('Developer logs cleared.');
+  });
+
+  it('a failed clear shows the error and no cleared line', async () => {
+    const api = mkApi();
+    (api.clearLogs as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ ok: false, error: "Couldn't clear the logs" });
+    renderIt(mkStatus(), api);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear developer logs' }));
+    expect((await screen.findByTestId('developer-error')).textContent).toBe("Couldn't clear the logs");
+    expect(screen.queryByTestId('developer-logs-cleared')).toBeNull();
+  });
+
   it('a refusal shows the error', () => {
     renderIt(mkStatus({ access: { on: false, user: 'deck', port: 2222, error: 'No private network address found.' } }));
     expect(screen.getByTestId('developer-error').textContent).toBe('No private network address found.');

@@ -236,6 +236,7 @@ const baseApi: LoadkitApi = {
     confirmPairedKey: (accept: boolean) => ipcRenderer.invoke('loadkit:developer:confirmPairedKey', accept),
     removeKey: (fingerprint: string) => ipcRenderer.invoke('loadkit:developer:removeKey', fingerprint),
     listExistingKeys: () => ipcRenderer.invoke('loadkit:developer:listExistingKeys'),
+    clearLogs: () => ipcRenderer.invoke('loadkit:developer:clearLogs'),
     addExistingKey: (fingerprint: string) => ipcRenderer.invoke('loadkit:developer:addExistingKey', fingerprint),
     onChanged: (cb) => subscribeWithCurrent(
       () => ipcRenderer.invoke('loadkit:developer:getStatus'),

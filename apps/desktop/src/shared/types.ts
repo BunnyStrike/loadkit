@@ -128,6 +128,8 @@ export type DeveloperStatus = {
   /** Folders that sshd (StrictModes) would reject because they are group/world-writable. */
   keyFolderProblems?: Array<{ dir: string; command: string }>;
   devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };
+  /** Full path of the `loadkit-logs` helper (shown while access is on). */
+  logScriptPath?: string;
   history: DeveloperHistoryEntry[];   // newest first, max 50
 };
 
@@ -242,6 +244,8 @@ export interface LoadkitApi {
     removeKey(fingerprint: string): Promise<DeveloperAccessResult>;
     listExistingKeys(): Promise<DeveloperKey[]>;
     addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    /** Deletes the developer log files. */
+    clearLogs(): Promise<DeveloperAccessResult>;
     /** Delivers the current status immediately, then after every change. */
     onChanged(cb: (status: DeveloperStatus) => void): () => void;
   };

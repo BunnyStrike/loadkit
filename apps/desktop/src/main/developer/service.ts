@@ -25,6 +25,8 @@ export interface DeveloperService {
   /** Keys in the person's own ~/.ssh/authorized_keys that could be reused. */
   listExistingKeys(): DeveloperKey[];
   addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
+  /** Deletes the developer log files (loadkit.log and loadkit.log.1). */
+  clearLogs(): Promise<DeveloperAccessResult>;
   /** Subscribe to status changes; returns the unsubscribe. */
   onChanged(listener: (status: DeveloperStatus) => void): () => void;
 }
@@ -54,6 +56,10 @@ export interface DeveloperServiceDeps {
   address: () => string | null;
   /** Read-only firewall verdict for a TCP port (see firewall.ts). */
   firewall: (port: number) => Promise<FirewallStatus>;
+  /** Deletes the developer log files. Optional so callers without a log sink keep working. */
+  clearLogs?: () => void;
+  /** The full path of the `loadkit-logs` helper, shown while access is on. */
+  logScriptPath?: () => string;
   now?: () => number;
 }
 
@@ -85,6 +91,7 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       available: true, unlocked: file.unlocked,
       access: deps.ssh.state(),
       keys: deps.keys.list(), devtools: { enabled: file.devtools, live: false }, history: file.history,
+      ...(deps.logScriptPath ? { logScriptPath: deps.logScriptPath() } : {}),
       ...(pairing ? { pairing: {
         url: pairing.url, code: pairing.code,
         ...(pairing.pendingKey ? { pendingKey: pairing.pendingKey } : {}),
@@ -228,6 +235,11 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       const result = addKeyLine(found.line);
       emit();
       return result;
+    },
+    async clearLogs() {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      try { deps.clearLogs?.(); } catch { return { ok: false, error: "Couldn't clear the logs" }; }
+      return { ok: true };
     },
     onChanged(listener) {
       listeners.add(listener);
