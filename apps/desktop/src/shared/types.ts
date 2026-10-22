@@ -123,6 +123,8 @@ export type DeveloperStatus = {
   access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
   keys: DeveloperKey[];
   pairing?: { url: string; code: string; pendingKey?: DeveloperKey };
+  /** Folders that sshd (StrictModes) would reject because they are group/world-writable. */
+  keyFolderProblems?: Array<{ dir: string; command: string }>;
   devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };
   history: DeveloperHistoryEntry[];   // newest first, max 50
 };
@@ -229,6 +231,15 @@ export interface LoadkitApi {
     setAccess(on: boolean): Promise<DeveloperAccessResult>;
     /** Adds an hour to running access. */
     extend(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen opened: starts the pairing page (fresh code). */
+    startPairing(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen left: closes the pairing page and drops any unconfirmed key. */
+    stopPairing(): Promise<void>;
+    /** Answer to the fingerprint of the key the laptop sent. Only an accept saves it. */
+    confirmPairedKey(accept: boolean): Promise<DeveloperAccessResult>;
+    removeKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    listExistingKeys(): Promise<DeveloperKey[]>;
+    addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
     /** Delivers the current status immediately, then after every change. */
     onChanged(cb: (status: DeveloperStatus) => void): () => void;
   };

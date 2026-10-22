@@ -24,6 +24,7 @@ function fakeSsh(over: Partial<{ reason: string | null; on: boolean }> = {}) {
   return ssh as typeof ssh & SshServer;
 }
 
+const noKeys = { list: () => [], add: vi.fn(), remove: vi.fn(), unsafeDirs: () => [] as string[] };
 const platform = (os: PlatformInfo['os']): PlatformInfo => ({
   os, nodePlatform: os === 'linux' ? 'linux' : 'darwin', isSteamDeck: false, isGameMode: false,
   deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
@@ -34,7 +35,11 @@ function setup(os: PlatformInfo['os'], ssh = fakeSsh()) {
   const ipc: Pick<IpcMain, 'handle'> = { handle: (c, h) => { handlers.set(c, h as (...a: never[]) => unknown); } };
   const store = createDeveloperStore(mkdtempSync(join(tmpdir(), 'loadkit-dev-ipc-')));
   const p = platform(os);
-  const service = createDeveloperService({ platform: p, store, ssh, user: 'deck', now: () => 1000 });
+  const service = createDeveloperService({
+    platform: p, store, ssh, user: 'deck', now: () => 1000,
+    keys: noKeys as never, existingKeys: () => [], address: () => null,
+    createPairing: () => ({ open: vi.fn(), close: vi.fn(), isOpen: () => false }),
+  });
   registerDeveloperIpc(ipc, { service, platform: p });
   const call = (c: string, ...a: unknown[]) => (handlers.get(c) as (...x: unknown[]) => unknown)({}, ...a);
   return { call, handlers, store, service, ssh };
@@ -44,8 +49,10 @@ describe('developer ipc', () => {
   it('registers the channels', () => {
     const { handlers } = setup('linux');
     expect([...handlers.keys()].sort()).toEqual([
-      'loadkit:developer:extend', 'loadkit:developer:getStatus', 'loadkit:developer:hide',
-      'loadkit:developer:setAccess', 'loadkit:developer:unlock']);
+      'loadkit:developer:addExistingKey', 'loadkit:developer:confirmPairedKey', 'loadkit:developer:extend',
+      'loadkit:developer:getStatus', 'loadkit:developer:hide', 'loadkit:developer:listExistingKeys',
+      'loadkit:developer:removeKey', 'loadkit:developer:setAccess', 'loadkit:developer:startPairing',
+      'loadkit:developer:stopPairing', 'loadkit:developer:unlock']);
   });
 
   it('non-Linux reports unavailable and unlock is a no-op', async () => {

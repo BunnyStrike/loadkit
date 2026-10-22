@@ -1,4 +1,6 @@
-import type { DeveloperAccessResult, DeveloperStatus, PlatformInfo } from '../../shared/types';
+import type { DeveloperAccessResult, DeveloperKey, DeveloperStatus, PlatformInfo } from '../../shared/types';
+import { FINGERPRINT_RE, MAX_KEYS, fixPermissionsCommand, type KeyStore } from './keys';
+import type { PairingClosedReason, PairingServer } from './pairing-server';
 import type { SshServer } from './ssh-server';
 import type { DeveloperStore } from './store';
 
@@ -12,6 +14,16 @@ export interface DeveloperService {
   setAccess(on: boolean): Promise<DeveloperAccessResult>;
   /** "Add an hour". */
   extend(): Promise<DeveloperAccessResult>;
+  /** Opens the pairing page (Add-a-key screen opened). Fresh code every time. */
+  startPairing(): Promise<DeveloperAccessResult>;
+  /** Closes the pairing page and discards any unconfirmed key (screen left, Loadkit quitting). */
+  stopPairing(): void;
+  /** The person's answer on the TV to the fingerprint of the key the laptop sent. */
+  confirmPairedKey(accept: boolean): Promise<DeveloperAccessResult>;
+  removeKey(fingerprint: string): Promise<DeveloperAccessResult>;
+  /** Keys in the person's own ~/.ssh/authorized_keys that could be reused. */
+  listExistingKeys(): DeveloperKey[];
+  addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
   /** Subscribe to status changes; returns the unsubscribe. */
   onChanged(listener: (status: DeveloperStatus) => void): () => void;
 }
@@ -32,6 +44,13 @@ export interface DeveloperServiceDeps {
   ssh: SshServer;
   /** The OS account SSH will log in as. */
   user: string;
+  keys: KeyStore;
+  /** Valid keys from ~/.ssh/authorized_keys, with the line to copy. */
+  existingKeys: () => Array<{ key: DeveloperKey; line: string }>;
+  /** Builds the pairing server around the service's callbacks. */
+  createPairing: (hooks: { onKey: (key: DeveloperKey, line: string) => void; onClosed: (reason: PairingClosedReason) => void }) => PairingServer;
+  /** The private IPv4 address to put in the pairing URL, or null when not on a home network. */
+  address: () => string | null;
   now?: () => number;
 }
 
@@ -41,6 +60,17 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
   // Linux but no sshd / systemd-run: the section still unlocks so the person can read why.
   const capabilityReason = (): string | undefined => deps.ssh.unavailableReason() ?? undefined;
 
+  const now = deps.now ?? Date.now;
+  const record = (event: 'key-added' | 'key-removed', detail: string): void => {
+    try { deps.store.appendHistory({ at: now(), event, detail }); } catch { /* history is best effort */ }
+  };
+  let pairing: { url: string; code: string; pendingKey?: DeveloperKey; pendingLine?: string } | undefined;
+
+  const keyFolderProblems = (): Pick<DeveloperStatus, 'keyFolderProblems'> => {
+    let dirs: string[] = [];
+    try { dirs = deps.keys.unsafeDirs(); } catch { /* unreadable: nothing to report */ }
+    return dirs.length ? { keyFolderProblems: dirs.map(dir => ({ dir, command: fixPermissionsCommand(dir) })) } : {};
+  };
   const getStatus = (): DeveloperStatus => {
     const platformWhy = platformReason();
     if (platformWhy) return unavailableStatus(platformWhy, deps.user);
@@ -50,12 +80,42 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     return {
       available: true, unlocked: file.unlocked,
       access: deps.ssh.state(),
-      keys: [], devtools: { enabled: file.devtools, live: false }, history: file.history,
+      keys: deps.keys.list(), devtools: { enabled: file.devtools, live: false }, history: file.history,
+      ...(pairing ? { pairing: { url: pairing.url, code: pairing.code, ...(pairing.pendingKey ? { pendingKey: pairing.pendingKey } : {}) } } : {}),
+      ...keyFolderProblems(),
     };
   };
   const emit = (): void => { const s = getStatus(); for (const l of [...listeners]) l(s); };
   // Timeouts and failed launches change access without a call from the UI.
   deps.ssh.onChanged(emit);
+  // The not-Linux guard is on every method; pairing is also dropped whenever the section is hidden.
+  const pairingServer = deps.createPairing({
+    onKey(key, line) {
+      // One pending key at a time: the server closes after the first, this is the backstop.
+      if (!pairing || pairing.pendingKey) return;
+      pairing = { ...pairing, pendingKey: key, pendingLine: line };
+      emit();
+    },
+    onClosed() {
+      // Closed without a key (wrong codes, timeout, error): the code is dead, clear it. With a
+      // pending key the entry stays so the TV can ask for the confirmation.
+      if (pairing && !pairing.pendingKey) { pairing = undefined; emit(); }
+    },
+  });
+  const stopPairing = (): void => {
+    pairingServer.close();
+    if (pairing) { pairing = undefined; emit(); }
+  };
+  const addKeyLine = (line: string): { ok: true } | { ok: false; error: string } => {
+    try {
+      const before = deps.keys.list().length;
+      const key = deps.keys.add(line);
+      if (deps.keys.list().length > before) record('key-added', key.fingerprint);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : "Couldn't save the key" };
+    }
+  };
 
   return {
     getStatus,
@@ -66,6 +126,7 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     },
     hide() {
       if (platformReason()) return;
+      stopPairing();
       deps.store.write({ unlocked: false });
       emit();
     },
@@ -83,6 +144,53 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     async extend() {
       if (platformReason() || capabilityReason()) return { ok: false, error: 'Developer access is not available' };
       return deps.ssh.extend(60);
+    },
+    async startPairing() {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      if (pairing?.pendingKey) return { ok: false, error: 'Confirm or discard the key that was sent first' };
+      const address = deps.address();
+      if (!address) return { ok: false, error: 'Not on a home network' };
+      if (deps.keys.list().length >= MAX_KEYS) return { ok: false, error: `At most ${MAX_KEYS} keys. Remove one first` };
+      const opened = pairingServer.open(address);
+      pairing = { url: opened.url, code: opened.code };
+      emit();
+      return { ok: true };
+    },
+    stopPairing,
+    async confirmPairedKey(accept) {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      const line = pairing?.pendingLine;
+      if (!pairing?.pendingKey || !line) return { ok: false, error: 'No key is waiting for confirmation' };
+      pairingServer.close();
+      pairing = undefined;
+      const result = accept ? addKeyLine(line) : { ok: true as const };
+      emit();
+      return result;
+    },
+    async removeKey(fingerprint) {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      if (typeof fingerprint !== 'string' || !FINGERPRINT_RE.test(fingerprint)) return { ok: false, error: 'Unknown key' };
+      if (!deps.keys.list().some(k => k.fingerprint === fingerprint)) return { ok: false, error: 'Unknown key' };
+      try { deps.keys.remove(fingerprint); } catch { return { ok: false, error: "Couldn't remove the key" }; }
+      record('key-removed', fingerprint);
+      // With no key left nobody can log in, so access must not stay on.
+      if (deps.keys.list().length === 0 && deps.ssh.state().on) await deps.ssh.stop('off');
+      emit();
+      return { ok: true };
+    },
+    listExistingKeys() {
+      if (platformReason()) return [];
+      const have = new Set(deps.keys.list().map(k => k.fingerprint));
+      return deps.existingKeys().map(e => e.key).filter(k => !have.has(k.fingerprint));
+    },
+    async addExistingKey(fingerprint) {
+      if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
+      if (typeof fingerprint !== 'string' || !FINGERPRINT_RE.test(fingerprint)) return { ok: false, error: 'Unknown key' };
+      const found = deps.existingKeys().find(e => e.key.fingerprint === fingerprint);
+      if (!found) return { ok: false, error: 'That key is no longer in ~/.ssh/authorized_keys' };
+      const result = addKeyLine(found.line);
+      emit();
+      return result;
     },
     onChanged(listener) {
       listeners.add(listener);

@@ -107,6 +107,10 @@ import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
 import { createDeveloperStore } from './developer/store';
 import { createSshServer } from './developer/ssh-server';
+import { createKeyStore, existingKeyLines } from './developer/keys';
+import { createPairingServer, randomPairingCode } from './developer/pairing-server';
+import { isPrivateIPv4, privateIPv4 } from './developer/network';
+import { createServer as createHttpServer } from 'node:http';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
 import { buildOutcome } from './telemetry/outcomes';
@@ -1318,12 +1322,19 @@ else {
       store: developerStore,
       ssh: developerSsh,
       user: developerUser.username,
+      keys: createKeyStore(join(app.getPath('userData'), 'developer', 'ssh', 'authorized_keys'),
+        { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync, rmSync, statSync }, developerUser.homedir),
+      existingKeys: () => existingKeyLines(developerUser.homedir, { readFileSync }),
+      createPairing: hooks => createPairingServer({
+        listen: createHttpServer, isPrivate: isPrivateIPv4, randomCode: randomPairingCode, now: () => Date.now(), ...hooks,
+      }),
+      address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
     });
     if (developerPlatform.os === 'linux') {
       // Access always starts off: stop any unit a previous (killed) Loadkit left running, and stop
       // ours when Loadkit quits. `RuntimeMaxSec` on the unit is the backstop for a hard kill.
       void developerSsh.adoptOrCleanup(developerStore.read());
-      app.on('before-quit', () => { void developerSsh.stop('quit'); });
+      app.on('before-quit', () => { developerService.stopPairing(); void developerSsh.stop('quit'); });
     }
     registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
     developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
