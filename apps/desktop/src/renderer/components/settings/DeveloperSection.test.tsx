@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import { init, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { DeveloperSection, DEVELOPER_SWITCH_FOCUS_KEY, DEVELOPER_ADD_KEY_FOCUS_KEY, DEVELOPER_DEVTOOLS_FOCUS_KEY, DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY } from './DeveloperSection';
 import { ADDKEY_DONE_FOCUS_KEY } from './DeveloperAddKey';
@@ -272,6 +272,24 @@ describe('DeveloperSection DevTools restart confirm', () => {
         expect(screen.queryByText('Restarting Loadkit…')).toBeNull();
         expect(screen.getByRole('button', { name: c.name })).toBeTruthy();
         await waitFor(() => expect(getCurrentFocusKey()).toBe(DEVELOPER_DEVTOOLS_FOCUS_KEY));
+      });
+      it('gives the button back if the app is still here 30 s after an accepted restart', () => {
+        vi.useFakeTimers();
+        try {
+          const api = mkApi();
+          (api.setDevtools as ReturnType<typeof vi.fn>).mockReturnValue(new Promise(() => {}));
+          renderIt(c.status(), api);
+          fireEvent.click(screen.getByRole('button', { name: c.name }));
+          fireEvent.click(screen.getByRole('button', { name: 'Restart' }));
+          act(() => { vi.advanceTimersByTime(29_999); });
+          expect(screen.getByText('Restarting Loadkit…')).toBeTruthy();
+          act(() => { vi.advanceTimersByTime(1); });
+          expect(screen.queryByText('Restarting Loadkit…')).toBeNull();
+          expect(screen.getByText("Loadkit didn't restart. Try again, or quit and reopen it.")).toBeTruthy();
+          expect(screen.getByRole('button', { name: c.name })).toBeTruthy();
+        } finally {
+          vi.useRealTimers();
+        }
       });
     });
   }

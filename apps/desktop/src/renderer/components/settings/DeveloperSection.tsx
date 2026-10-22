@@ -13,6 +13,7 @@ export const DEVELOPER_ADD_KEY_FOCUS_KEY = 'settings-developer-add-key';
 export const DEVELOPER_DEVTOOLS_FOCUS_KEY = 'settings-developer-devtools';
 export const DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY = 'settings-developer-devtools-cancel';
 export const DEVELOPER_DEVTOOLS_RESTART_FOCUS_KEY = 'settings-developer-devtools-restart';
+const RESTART_STALL_MS = 30_000;
 export const DEVELOPER_REUSE_FOCUS_KEY = 'settings-developer-reuse';
 const removeKey = (fp: string) => `settings-developer-remove-${fp}`;
 const reuseKeyFocus = (fp: string) => `settings-developer-use-${fp}`;
@@ -30,14 +31,28 @@ function DevtoolsRestart({ on, label, onRestart }: { on: boolean; label: string;
     setFocus(phase === 'confirm' ? DEVELOPER_DEVTOOLS_CANCEL_FOCUS_KEY : phase === 'idle' ? DEVELOPER_DEVTOOLS_FOCUS_KEY : DEVELOPER_SWITCH_FOCUS_KEY);
   }, [phase]);
 
+  const [stalled, setStalled] = useState(false);
+  // If the app is somehow still here well after the restart was accepted, give the button back.
+  useEffect(() => {
+    if (phase !== 'restarting') return;
+    const t = setTimeout(() => { setStalled(true); setPhase('idle'); }, RESTART_STALL_MS);
+    return () => clearTimeout(t);
+  }, [phase]);
+
   const restart = () => {
+    setStalled(false);
     setPhase('restarting');
     void onRestart().then((ok) => { if (!ok) setPhase('idle'); });
   };
 
   if (phase === 'restarting') return <p role="status" className="text-muted">Restarting Loadkit…</p>;
   if (phase === 'idle') {
-    return <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setPhase('confirm')}>{label}</FocusButton>;
+    return (
+      <div>
+        {stalled && <p role="status" className="text-muted">Loadkit didn't restart. Try again, or quit and reopen it.</p>}
+        <FocusButton focusKey={DEVELOPER_DEVTOOLS_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={() => setPhase('confirm')}>{label}</FocusButton>
+      </div>
+    );
   }
   return (
     <div>
