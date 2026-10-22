@@ -116,3 +116,22 @@ describe('updaterLogger', () => {
     });
   });
 });
+
+describe('createLogger sink', () => {
+  it('mirrors each event (without the tail) to the sink', () => {
+    const seen: Record<string, unknown>[] = [];
+    const { log } = harness({ sink: (e) => { seen.push(e); } });
+    log.info('a', { x: 1 });
+    log.error('b');
+    expect(seen).toEqual([
+      { source: 'diagnostics', level: 'info', event: 'a', seq: 1, at: 1000, fields: { x: 1 } },
+      { source: 'diagnostics', level: 'error', event: 'b', seq: 2, at: 1000 },
+    ]);
+  });
+
+  it('a throwing sink neither throws nor stops the event reaching the reporter', () => {
+    const { log, emitted } = harness({ sink: () => { throw new Error('disk full'); } });
+    expect(() => log.warn('c')).not.toThrow();
+    expect(emitted).toHaveLength(1);
+  });
+});

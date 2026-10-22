@@ -5,6 +5,9 @@ export interface LoggerDeps {
   ring: Ring;
   now(): number;
   emit(event: DiagEvent): void;
+  /** Optional local mirror (the developer-mode log file). Gets the event WITHOUT `tail`, and its
+   *  failures never reach the app or the reporter. */
+  sink?(entry: Record<string, unknown>): void;
 }
 
 export interface DiagnosticsLogger {
@@ -42,6 +45,9 @@ export function createLogger(deps: LoggerDeps): DiagnosticsLogger {
       // batch by the ring size for no diagnostic gain.
       if (level === 'error') record.tail = deps.ring.snapshot();
       deps.ring.push(`[${level}] ${event}${fieldsText ? ` ${fieldsText}` : ''}`);
+      try {
+        deps.sink?.({ source: 'diagnostics', level, event, seq, at: record.at, ...(record.fields ? { fields: record.fields } : {}) });
+      } catch { /* a local mirror must never stop the event reaching the reporter */ }
       deps.emit(record);
     } catch {
       // A logger that throws takes the app with it. Never.

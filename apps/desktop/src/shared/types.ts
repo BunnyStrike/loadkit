@@ -112,6 +112,27 @@ export interface LibraryData {
 /** What the Games grid shows beside a tile, computed in main and cached (main/game-status.ts). */
 export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
 
+export type DeveloperKey = { fingerprint: string; type: string; comment: string };
+export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed'; detail?: string };
+/** Outcome of turning developer access on or extending it. `error` is a plain reason for the person. */
+export type DeveloperAccessResult = { ok: true } | { ok: false; error: string };
+export type DeveloperStatus = {
+  available: boolean;            // Linux + (later tasks) sshd + systemd-run present
+  unavailableReason?: string;
+  unlocked: boolean;
+  access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
+  keys: DeveloperKey[];
+  pairing?: { url: string; code: string; pendingKey?: DeveloperKey; firewallBlocked?: boolean; firewallCommand?: string };
+  /** Why the pairing page last stopped listening, so the screen can say. Cleared on the next start. */
+  pairingClosed?: { reason: 'too-many-codes' | 'timeout' | 'error' | 'confirmed' | 'cancelled'; error?: string };
+  /** Folders that sshd (StrictModes) would reject because they are group/world-writable. */
+  keyFolderProblems?: Array<{ dir: string; command: string }>;
+  devtools: { enabled: boolean; live: boolean; tunnelCommand?: string };
+  /** Full path of the `loadkit-logs` helper (shown while access is on). */
+  logScriptPath?: string;
+  history: DeveloperHistoryEntry[];   // newest first, max 50
+};
+
 export interface LoadkitApi {
   gameStorage: import('./game-storage').GameStorageApi;
   gameInstall: import('./game-install').ManagedGameInstallApi & {
@@ -206,6 +227,30 @@ export interface LoadkitApi {
    *  keyboard: without an in-app control the only way out was Steam's own Exit Game. Resolves
    *  true when the quit was requested (the benchmark quit guard may still hold it). */
   quit(): Promise<boolean>;
+  /** Hidden Linux-only developer mode (see main/developer). */
+  developer: {
+    getStatus(): Promise<DeveloperStatus>;
+    unlock(): Promise<void>;
+    hide(): Promise<void>;
+    setAccess(on: boolean): Promise<DeveloperAccessResult>;
+    /** Relaunches Loadkit with DevTools allowed (or not); the SSH access carries on across it. */
+    setDevtools(on: boolean): Promise<DeveloperAccessResult>;
+    /** Adds an hour to running access. */
+    extend(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen opened: starts the pairing page (fresh code). */
+    startPairing(): Promise<DeveloperAccessResult>;
+    /** Add-a-key screen left: closes the pairing page and drops any unconfirmed key. */
+    stopPairing(): Promise<void>;
+    /** Answer to the fingerprint of the key the laptop sent. Only an accept saves it. */
+    confirmPairedKey(accept: boolean): Promise<DeveloperAccessResult>;
+    removeKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    listExistingKeys(): Promise<DeveloperKey[]>;
+    addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
+    /** Deletes the developer log files. */
+    clearLogs(): Promise<DeveloperAccessResult>;
+    /** Delivers the current status immediately, then after every change. */
+    onChanged(cb: (status: DeveloperStatus) => void): () => void;
+  };
   flags: {
     get(): Promise<FlagState>;
     setBeta(on: boolean): Promise<SetBetaResult>;
@@ -777,6 +822,8 @@ export interface DiagnosticsSnapshot {
     ok: boolean | null;
     count: number;
   } | null;
+  /** Whether developer SSH access is on right now. The only developer field in the snapshot. */
+  developerAccess?: boolean;
 }
 
 /** See `DiagnosticsSnapshot.gamepadReader` for why this shape exists. Populated by

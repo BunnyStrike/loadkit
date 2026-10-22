@@ -21,6 +21,8 @@ export interface DiagnosticsOptions {
   readDeviceId(): string | null;
   writeDeviceId(id: string): void;
   onFlushTimer(fn: () => void, ms: number): void;
+  /** Optional local mirror of every event (developer-mode log file); see LoggerDeps.sink. */
+  sink?(entry: Record<string, unknown>): void;
 }
 
 export interface Diagnostics {
@@ -79,6 +81,7 @@ export function initDiagnostics(opts: DiagnosticsOptions): Diagnostics {
   const log = createLogger({
     ring,
     now: () => Date.now(),
+    sink: opts.sink,
     emit: (event) => {
       reporter.record(event);
       // Flush immediately on an error (spec §3.4). Waiting out the rest of a 30s window is

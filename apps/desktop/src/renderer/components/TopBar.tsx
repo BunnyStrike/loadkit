@@ -1,12 +1,13 @@
 import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { ReactNode } from 'react';
 import { useAtomValue } from 'jotai';
-import type { GlyphFamily, UpdateStatus } from '@shared/types';
+import type { DeveloperStatus, GlyphFamily, UpdateStatus } from '@shared/types';
 import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY, TOPBAR_DOWNLOADS_FOCUS_KEY } from '../lib/focusKeys';
 import { displayModeAtom } from '../input/inputMode';
 import { FACE_LABELS } from '../input/glyphs';
 import { SearchField } from './SearchField';
 import { UpdateStatusLine } from './UpdateStatusLine';
+import { DeveloperBadge } from './DeveloperBadge';
 import { tabForRoute } from '../lib/tabs';
 
 function NavButton({ label, active, pill, onPress }: {
@@ -117,7 +118,7 @@ const BrandMark = (
   </svg>
 );
 
-export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onApps, onGuides, onMinecraft, onSettings, onAccount, onDownloads, downloadsActive, account, family }: {
+export function TopBar({ route, search, updateStatus, onInstallStart, onHome, onGames, onApps, onGuides, onMinecraft, onSettings, onAccount, onDownloads, downloadsActive, account, family, developerBadge }: {
   route: string;
   /** Omitted on every route that has nothing to search — a box that filters nothing is worse
    *  than no box, and on a controller it is one more thing to navigate past. */
@@ -137,6 +138,8 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
   /** Omitted when the `minecraftTiles` flag is off, so the button does not exist rather than
    *  existing and failing — main has not registered the handlers in that case. */
   onMinecraft?: () => void;
+  /** Linux developer mode: shows "Developer access on" while access or DevTools is live. Omitted elsewhere. */
+  developerBadge?: { status: DeveloperStatus; onPress: () => void };
 }) {
   const mode = useAtomValue(displayModeAtom);
   const handheld = mode === 'handheld' || mode === 'tv';
@@ -162,6 +165,7 @@ export function TopBar({ route, search, updateStatus, onInstallStart, onHome, on
       </button>
 
       <div className="flex items-center gap-4">
+        {developerBadge && <DeveloperBadge status={developerBadge.status} onPress={developerBadge.onPress} />}
         {updateStatus && <UpdateStatusLine status={updateStatus} onInstallStart={onInstallStart} />}
         {search && searchShown && (
           <SearchField value={search.value} onChange={search.onChange} autoFocus={search.open}

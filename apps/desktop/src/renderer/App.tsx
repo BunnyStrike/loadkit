@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useAtom, useAtomValue } from 'jotai';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
-  AppEntry, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
+  AppEntry, DeveloperStatus, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
   RecipeEntry, Session, UpdateStatus,
 } from '@shared/types';
 import { loadCatalogOnce } from './catalog/load';
@@ -27,6 +27,7 @@ import { navTrace, trailingThrottle } from './input/navTrace';
 import { Library } from './screens/Library';
 import { Detail } from './screens/Detail';
 import { Settings } from './screens/Settings';
+import type { SettingsSectionId } from './components/SettingsSectionNav';
 import { Login } from './screens/Login';
 import { Account } from './screens/Account';
 import { Games } from './screens/Games';
@@ -110,7 +111,7 @@ type Route =
   | { name: 'library' }
   | { name: 'apps' }
   | { name: 'detail'; entry: AppEntry }
-  | { name: 'settings' }
+  | { name: 'settings'; section?: SettingsSectionId; nonce?: number }
   | { name: 'login' }
   | { name: 'account' }
   | { name: 'games' }
@@ -254,6 +255,14 @@ export function App() {
     }).catch(() => {});
     return () => { cancelled = true; };
   }, [setSession, refreshLibrary]);
+
+  // Developer mode (Linux only) pushes its status; the top bar badge shows while access or DevTools is live.
+  const developerApi = platform.os === 'linux' ? window.loadkit?.developer : undefined;
+  const [developerStatus, setDeveloperStatus] = useState<DeveloperStatus | null>(null);
+  useEffect(() => {
+    if (!developerApi) return;
+    return developerApi.onChanged(setDeveloperStatus);
+  }, [developerApi]);
 
   useEffect(() => {
     // Register the subscription BEFORE firing the initial fetch, so no pushed update is lost
@@ -544,6 +553,7 @@ export function App() {
             onGuides={() => setRoute({ name: 'guides' })}
             onMinecraft={minecraftEnabled ? () => setRoute({ name: 'minecraft' }) : undefined}
             onSettings={() => setRoute({ name: 'settings' })}
+            developerBadge={developerApi && developerStatus?.available ? { status: developerStatus, onPress: () => setRoute((r) => ({ name: 'settings', section: 'developer', nonce: r.name === 'settings' ? (r.nonce ?? 0) + 1 : 1 })) } : undefined}
             onDownloads={() => setRoute((r) => (r.name === 'downloads' ? r : { name: 'downloads', from: r }))}
             downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
@@ -624,7 +634,7 @@ export function App() {
                 onOpenGame={(entry) => setRoute({ name: 'game-details', entry, returnTo: route })}
                 onInstallStart={setInstallingVersion} />
             )}
-            {route.name === 'settings' && <Settings onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
+            {route.name === 'settings' && <Settings key={`${route.section ?? 'default'}-${route.nonce ?? 0}`} initialSection={route.section} onBack={() => setRoute({ name: 'library' })} onInstallStart={setInstallingVersion} />}
             {route.name === 'login' && (
               <Login onBack={() => setRoute({ name: 'library' })}
                 onAuthed={(s: Session) => { acceptSession(s); refreshLibrary(); setRoute({ name: 'account' }); }} />

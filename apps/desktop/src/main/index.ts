@@ -44,7 +44,7 @@ import { listProcfsProcesses } from './epic/processes';
 import { createEpicCloudClient } from './epic/cloud';
 import { openEpicLogin } from './epic/login-window';
 import { createAccountSyncService } from './account-sync';
-import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, powerMonitor, safeStorage, screen, shell } from 'electron';
 import { join, dirname, parse, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -62,7 +62,8 @@ import {
 } from 'node:fs';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import electronUpdater from 'electron-updater';
 import { initUpdater, isLoadkitSignedMacApp, type UpdaterHandle } from './updater/index';
@@ -102,6 +103,17 @@ import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
 import { registerFlagIpc } from './flags/ipc';
+import { registerDeveloperIpc } from './developer/ipc';
+import { createDeveloperService } from './developer/service';
+import { createDeveloperStore, readDeveloperFileSync } from './developer/store';
+import { createDevtoolsRelaunch, diagnosticsDeveloperFields, onBeforeQuit, runDeveloperStartup } from './developer/devtools';
+import { createSshServer } from './developer/ssh-server';
+import { createLogSink } from './developer/log-sink';
+import { createKeyStore, existingKeyLines } from './developer/keys';
+import { createPairingServer, randomPairingCode } from './developer/pairing-server';
+import { detectFirewall } from './developer/firewall';
+import { isPrivateIPv4, privateIPv4 } from './developer/network';
+import { createServer as createHttpServer } from 'node:http';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
 import { buildOutcome } from './telemetry/outcomes';
@@ -1155,9 +1167,30 @@ const fetchToCache = async (): Promise<string> => {
 // module-load-time call, not something to unit test directly.
 registerArtProtocolScheme();
 
+// DevTools (Linux, developer mode): the remote-debugging switch must be applied before `ready`, and
+// only on the relaunch Loadkit itself performs when the person allows DevTools. Read the file once,
+// keep that copy for adoptOrCleanup (whenReady), then clear the one-shot `relaunchKeepUntil` so a
+// later ordinary start (or crash restart) can neither open the port nor adopt a unit.
+let developerStartFile: ReturnType<typeof readDeveloperFileSync> | undefined;
+let developerDevtoolsLive = false;
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
+  // Only the instance holding the lock may touch developer.json (a second instance must not).
+  if (process.platform === 'linux') {
+    const userData = app.getPath('userData');
+    const startup = runDeveloperStartup({
+      readFile: () => readDeveloperFileSync(userData),
+      now: () => Date.now(),
+      execFileSync,
+      appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
+      writeFile: patch => createDeveloperStore(userData).write(patch),
+      warn: (m, err) => console.warn(m, err),
+    });
+    developerStartFile = startup.file;
+    developerDevtoolsLive = startup.live;
+  }
   app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
     // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
@@ -1289,6 +1322,67 @@ else {
       for (const window of BrowserWindow.getAllWindows())
         if (loadkitWindows.has(window.webContents.id)) window.webContents.send(channel, payload);
     };
+    // Hidden Linux-only developer mode. Nothing here turns access on; the section only appears
+    // after the person unlocks it from Settings. Inert (unavailable) on other platforms.
+    const developerPlatform = await getPlatformInfo();
+    const developerStore = createDeveloperStore(app.getPath('userData'));
+    const developerUser = os.userInfo();
+    // Live logs for the SSH session: a file that is written only while developer access is on.
+    const developerLogSink = createLogSink(join(app.getPath('userData'), 'logs'),
+      { mkdirSync, chmodSync, appendFileSync, statSync, renameSync, rmSync }, () => new Date());
+    const developerSsh = createSshServer({
+      execFile: (file, args, opts) => promisify(execFile)(file, args, { timeout: opts?.timeout, encoding: 'utf8' }),
+      fs: { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync },
+      now: () => Date.now(),
+      userDataDir: app.getPath('userData'),
+      user: developerUser.username,
+      uid: developerUser.uid,
+      home: developerUser.homedir,
+      networkInterfaces: () => os.networkInterfaces(),
+      readRoute: () => readFileSync('/proc/net/route', 'utf8'),
+      powerMonitor,
+      record: entry => developerStore.appendHistory(entry),
+      log: m => console.log(m),
+      logs: developerLogSink,
+      onOff: () => developerStore.write({ devtools: false, relaunchKeepUntil: undefined }),
+    });
+    const developerService = createDeveloperService({
+      platform: developerPlatform,
+      store: developerStore,
+      ssh: developerSsh,
+      user: developerUser.username,
+      keys: createKeyStore(join(app.getPath('userData'), 'developer', 'ssh', 'authorized_keys'),
+        { readFileSync, writeFileSync, mkdirSync, chmodSync, renameSync, rmSync, statSync }, developerUser.homedir),
+      existingKeys: () => existingKeyLines(developerUser.homedir, { readFileSync }),
+      createPairing: hooks => createPairingServer({
+        listen: createHttpServer, isPrivate: isPrivateIPv4, randomCode: randomPairingCode, now: () => Date.now(), ...hooks,
+      }),
+      clearLogs: () => developerLogSink.clear(),
+      devtoolsLive: developerDevtoolsLive,
+      // Release the single-instance lock first so the relaunched process can take it as soon as
+      // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
+      relaunch: createDevtoolsRelaunch({
+        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => console.warn(m) }),
+        releaseLock: () => app.releaseSingleInstanceLock(),
+        relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined),
+        // app.quit(), not app.exit(): before-quit runs, arming the exit killer and watchdog.
+        quit: () => app.quit(),
+        log: m => console.warn(m),
+      }),
+      logScriptPath: () => developerSsh.logScriptPath,
+      firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),
+      address: () => privateIPv4(os.networkInterfaces(), () => readFileSync('/proc/net/route', 'utf8')),
+    });
+    if (developerPlatform.os === 'linux') {
+      // Access always starts off: stop any unit a previous (killed) Loadkit left running, and stop
+      // ours when Loadkit quits. `RuntimeMaxSec` on the unit is the backstop for a hard kill.
+      void developerSsh.adoptOrCleanup(developerStartFile ?? developerStore.read());
+      // The DevTools relaunch keeps the unit running (and its end time) for the next start to adopt.
+      app.on('before-quit', () => onBeforeQuit(developerService, developerSsh));
+    }
+    registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
+    developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
     const pinnedGames = createPinnedGamesService({
       getToken: auth.getToken,
       path: join(app.getPath('userData'), 'loadkit', 'pinned-games.json'),
@@ -1910,6 +2004,7 @@ else {
         },
         writeDeviceId: (id) => { writeFileSync(diagIdPath, JSON.stringify({ id })); },
         onFlushTimer: (fn, ms) => { setInterval(fn, ms).unref?.(); },
+        sink: (entry) => developerLogSink.write(entry),
       });
     } catch (err) {
       console.warn('[loadkit] diagnostics init failed', err);
@@ -2087,6 +2182,7 @@ else {
     const updateLog = (msg: string): void => {
       const line = `${new Date().toISOString()} ${msg}`;
       try { appendFileSync(updateDebugLogPath, `${line}\n`); } catch { /* logging must never break a quit */ }
+      developerLogSink.write({ source: 'updateLog', message: msg });
       console.warn(msg);
     };
     // Steam Input release that does NOT depend on a graceful exit (see
@@ -2205,6 +2301,7 @@ else {
           steamForceInput: steamForceInputPlanValue
             ? { appId: steamForceInputPlanValue.appId, ...steamForceInputState }
             : null,
+          ...diagnosticsDeveloperFields(developerSsh.state().on),
         };
         const out = join(app.getPath('userData'), 'diagnostics-snapshot.json');
         // temp+rename so a reader never sees a half-written file.
