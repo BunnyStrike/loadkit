@@ -550,8 +550,8 @@ describe('Settings developer unlock', () => {
   it('does nothing on macOS', async () => {
     const { developer } = setup('macos');
     await screen.findByText('0.1.56');
-    const row = screen.queryByTestId('settings-version-row');
-    if (row) for (let i = 0; i < 7; i++) fireEvent.click(row);
+    // The Version value is a plain value on macOS, not a press target.
+    expect(screen.queryByTestId('settings-version-row')).toBeNull();
     expect(developer.unlock).not.toHaveBeenCalled();
     expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
   });
@@ -560,13 +560,30 @@ describe('Settings developer unlock', () => {
     setup('linux');
     await pressVersion(7);
     fireEvent.click(await screen.findByTestId('settings-nav-developer'));
-    expect(screen.getByText('Developer access is off')).toBeTruthy();
+    expect(screen.getByText('Developer access is off. Nothing is listening.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Hide developer settings' }));
     await waitFor(() => expect(screen.queryByTestId('settings-nav-developer')).toBeNull());
     await waitFor(() => {
-      const focused = document.querySelector('.is-focused');
-      expect(focused).toBeTruthy();
-      expect(document.body.contains(focused)).toBe(true);
+      expect(document.querySelector('.is-focused')).toBe(screen.getByTestId('settings-nav-display'));
     });
+  });
+
+  it('pressing 7 more times while unlocked says so and does not unlock again', async () => {
+    const { developer } = setup('linux');
+    await pressVersion(7);
+    await screen.findByText('Developer settings unlocked');
+    await pressVersion(7);
+    expect(await screen.findByText('Developer settings are already unlocked')).toBeTruthy();
+    expect(developer.unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to Display when status flips to locked while Developer is open', async () => {
+    const { developer } = setup('linux');
+    await pressVersion(7);
+    fireEvent.click(await screen.findByTestId('settings-nav-developer'));
+    expect(await screen.findByRole('button', { name: 'Hide developer settings' })).toBeTruthy();
+    act(() => { developer.hide(); });
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Hide developer settings' })).toBeNull());
+    expect(screen.getByTestId('detected-mode')).toBeTruthy();
   });
 });

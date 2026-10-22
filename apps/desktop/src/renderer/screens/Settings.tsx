@@ -1,5 +1,5 @@
 import { GameStorage } from '../components/GameStorage';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation';
@@ -202,7 +202,7 @@ function About({ info, unavailable, install, onInstallStart, onVersionPress }: {
   );
 }
 
-export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onInstallStart?: (version: string) => void } = {}) {
+export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: () => void; onInstallStart?: (version: string) => void; initialSection?: SettingsSectionId } = {}) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
@@ -279,7 +279,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
 
   const { info, unavailable } = useAppInfo();
   const install = useInstallNow();
-  const [section, setSection] = useState<SettingsSectionId>('display');
+  const [section, setSection] = useState<SettingsSectionId>(initialSection ?? 'display');
 
   // Copy diagnostics: read the snapshot from main, put it on the clipboard, and when that is not
   // possible (no clipboard API, or it rejects) show the text in a sheet instead - Game Mode has
@@ -309,9 +309,18 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
   // Developer mode: Linux only. The status arrives by push (current value delivered on subscribe).
   const developerApi = platform.os === 'linux' ? window.loadkit?.developer : undefined;
   const [developer, setDeveloper] = useState<DeveloperStatus | null>(null);
+  const sectionRef = useRef(section);
+  useEffect(() => { sectionRef.current = section; }, [section]);
   useEffect(() => {
     if (!developerApi) return;
-    return developerApi.onChanged(setDeveloper);
+    return developerApi.onChanged((s) => {
+      setDeveloper(s);
+      // Developer settings went away (hidden, or no longer available) while open: land on a section that exists.
+      if ((!s.available || !s.unlocked) && sectionRef.current === 'developer') {
+        setSection('display');
+        setFocus(settingsNavItemKey('display'));
+      }
+    });
   }, [developerApi]);
   const [toast, setToast] = useState<string | null>(null);
   useEffect(() => {
@@ -322,6 +331,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
   const developerShown = !!developerApi && !!developer?.available && developer.unlocked;
   const unlockPress = useDeveloperUnlock(() => {
     if (!developerApi) return;
+    if (developer?.unlocked) { setToast('Developer settings are already unlocked'); return; }
     void developerApi.unlock().then(() => developerApi.getStatus()).then((s) => {
       setDeveloper(s);
       if (s.unlocked) setToast('Developer settings unlocked');
@@ -387,7 +397,7 @@ export function Settings({ onBack, onInstallStart }: { onBack?: () => void; onIn
             {section === 'updates' && <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart}
               onVersionPress={developerApi ? unlockPress.press : undefined} />}
 
-            {section === 'developer' && developerShown && <DeveloperSection status={developer} onHide={onHideDeveloper} />}
+            {section === 'developer' && developerShown && developerApi && <DeveloperSection status={developer} api={developerApi} onHide={onHideDeveloper} />}
 
             {section === 'privacy' && (
               <section aria-label="Usage report" className={`${panel} p-5`}>

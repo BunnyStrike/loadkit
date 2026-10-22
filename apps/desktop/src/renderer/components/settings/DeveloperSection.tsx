@@ -1,18 +1,165 @@
-import type { DeveloperStatus } from '@shared/types';
+import { useEffect, useState } from 'react';
+import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import type { DeveloperHistoryEntry, DeveloperKey, DeveloperStatus, LoadkitApi } from '@shared/types';
 import { FocusButton } from '../FocusButton';
+import { QrCode } from '../QrCode';
+import { minutesLeft, useNow } from '../../lib/useDeveloperClock';
+import { DeveloperAddKey } from './DeveloperAddKey';
+import { FirewallNote, KeyFolderProblems } from './DeveloperNotes';
 
 export const DEVELOPER_HIDE_FOCUS_KEY = 'settings-developer-hide';
+export const DEVELOPER_SWITCH_FOCUS_KEY = 'settings-developer-switch';
+export const DEVELOPER_ADD_KEY_FOCUS_KEY = 'settings-developer-add-key';
+export const DEVELOPER_REUSE_FOCUS_KEY = 'settings-developer-reuse';
+const removeKey = (fp: string) => `settings-developer-remove-${fp}`;
+const reuseKeyFocus = (fp: string) => `settings-developer-use-${fp}`;
 
-/** The Developer settings pane. Task 1 is the shell: access is always off and the one control
- *  hides the section again. Later tasks add the switch, keys, DevTools and logs above it. */
-export function DeveloperSection({ status, onHide }: { status: DeveloperStatus | null; onHide: () => void }) {
+type Api = LoadkitApi['developer'];
+
+const EVENT_TEXT: Record<DeveloperHistoryEntry['event'], string> = {
+  on: 'Access turned on', off: 'Access turned off', timeout: 'Access timed out', extended: 'Added an hour',
+  login: 'Someone logged in', 'key-added': 'Key added', 'key-removed': 'Key removed',
+};
+
+const panel = 'rounded-tile border border-line bg-surface/80 p-5';
+const heading = 'font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg';
+
+/** The Developer settings pane: the access switch, the keys that may log in, and what happened. */
+export function DeveloperSection({ status, api, onHide }: { status: DeveloperStatus | null; api: Api; onHide: () => void }) {
+  const now = useNow();
+  const [adding, setAdding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [existing, setExisting] = useState<DeveloperKey[] | null>(null);
+
+  // Opening the pane puts focus on the switch, a real leaf.
+  useEffect(() => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); }, [adding]);
+
+  if (!status) return null;
+  const { access } = status;
+
+  const run = (p: Promise<{ ok: true } | { ok: false; error: string }>) => {
+    setError(null);
+    void p.then((r) => { if (!r.ok) setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
+  };
+
+  const onSwitch = () => {
+    if (access.on) {
+      // The on-panel (Add an hour / Turn off) unmounts; the switch stays, so it keeps focus.
+      setFocus(DEVELOPER_SWITCH_FOCUS_KEY);
+      run(api.setAccess(false));
+    } else {
+      run(api.setAccess(true));
+    }
+  };
+  const turnOff = () => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); run(api.setAccess(false)); };
+
+  const addKey = () => {
+    setError(null);
+    void api.startPairing().then((r) => {
+      if (r.ok) setAdding(true); else setError(r.error);
+    }).catch(() => setError('Could not reach Loadkit.'));
+  };
+  const closeAdd = () => { setAdding(false); setFocus(DEVELOPER_ADD_KEY_FOCUS_KEY); };
+
+  const openReuse = () => {
+    setError(null);
+    void api.listExistingKeys().then(setExisting).catch(() => setError('Could not read the keys on this machine.'));
+  };
+  const reuse = (k: DeveloperKey) => {
+    setExisting(null);
+    setFocus(DEVELOPER_REUSE_FOCUS_KEY);
+    run(api.addExistingKey(k.fingerprint));
+  };
+  const remove = (k: DeveloperKey) => {
+    setFocus(DEVELOPER_ADD_KEY_FOCUS_KEY);
+    run(api.removeKey(k.fingerprint));
+  };
+
+  if (adding) return <DeveloperAddKey status={status} api={api} onDone={closeAdd} />;
+
+  const mins = access.on && access.endsAt !== undefined ? minutesLeft(access.endsAt, now) : null;
+  const shownError = access.error ?? error;
+
   return (
-    <section aria-label="Developer" className="rounded-tile border border-line bg-surface/80 p-5">
-      <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Developer</h2>
-      <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-        {status?.access.on ? 'Developer access is on.' : 'Developer access is off'}
-      </p>
-      <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus onPress={onHide}>Hide developer settings</FocusButton>
-    </section>
+    <div className="flex flex-col gap-4">
+      <section aria-label="Developer access" className={panel}>
+        <h2 className={heading}>Developer</h2>
+        <div className="mt-3">
+          <FocusButton focusKey={DEVELOPER_SWITCH_FOCUS_KEY} scrollOnFocus ariaLabel="Developer access" pressed={access.on} testId="developer-switch"
+            variant={access.on ? 'primary' : 'ghost'} onPress={onSwitch}>
+            Developer access: {access.on ? 'On' : 'Off'}
+          </FocusButton>
+        </div>
+
+        {!access.on && <p className="mt-3 text-[0.85em] text-muted">Developer access is off. Nothing is listening.</p>}
+
+        {access.on && (
+          <div className="mt-3 flex flex-wrap items-start gap-5">
+            {access.command && <QrCode text={access.command} alt="QR code of the ssh command" size={160} />}
+            <div className="min-w-0 text-[0.85em]">
+              {access.command && <code data-testid="developer-command" className="block break-all font-mono text-fg">{access.command}</code>}
+              {/* An error (a stuck unit that would not stop) replaces the countdown: "Turns off in 0 min" would be a lie. */}
+              {!access.error && mins !== null && <p data-testid="developer-countdown" className="mt-2 text-muted">Turns off in {mins} min</p>}
+              <p className="mt-2 text-muted">This is your normal user. sudo only works if it has a password; run passwd once if you want root.</p>
+              <div className="mt-3 flex flex-wrap gap-3">
+                <FocusButton scrollOnFocus onPress={() => run(api.extend())}>Add an hour</FocusButton>
+                <FocusButton scrollOnFocus variant="danger" onPress={turnOff}>Turn off</FocusButton>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {shownError && <p role="alert" data-testid="developer-error" className="mt-3 text-[0.82em] text-danger">{shownError}</p>}
+        {access.firewallBlocked && <FirewallNote command={access.firewallCommand} />}
+      </section>
+
+      <section aria-label="Keys" className={panel}>
+        <h2 className={heading}>Keys</h2>
+        <KeyFolderProblems problems={status.keyFolderProblems} />
+        {status.keys.length === 0 && <p className="mt-2 text-[0.85em] text-muted">No keys yet. Only a key you add can log in.</p>}
+        <ul className="mt-2 list-none space-y-2 p-0">
+          {status.keys.map((k) => (
+            <li key={k.fingerprint} className="flex flex-wrap items-center justify-between gap-3 text-[0.85em]">
+              <span className="min-w-0 break-all"><span className="font-mono text-fg">{k.fingerprint}</span> <span className="text-muted">{k.type} {k.comment}</span></span>
+              <FocusButton focusKey={removeKey(k.fingerprint)} scrollOnFocus variant="ghost" onPress={() => remove(k)}>Remove</FocusButton>
+            </li>
+          ))}
+        </ul>
+        <div className="mt-4 flex flex-wrap gap-3">
+          <FocusButton focusKey={DEVELOPER_ADD_KEY_FOCUS_KEY} scrollOnFocus onPress={addKey}>Add a key</FocusButton>
+          <FocusButton focusKey={DEVELOPER_REUSE_FOCUS_KEY} scrollOnFocus variant="ghost" onPress={openReuse}>Reuse a key already on this machine</FocusButton>
+        </div>
+        {existing && (
+          <div data-testid="developer-existing-keys" className="mt-3 text-[0.85em]">
+            {existing.length === 0 && <p className="text-muted">No keys found on this machine.</p>}
+            <ul className="list-none space-y-2 p-0">
+              {existing.map((k) => (
+                <li key={k.fingerprint} className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="min-w-0 break-all"><span className="font-mono text-fg">{k.fingerprint}</span> <span className="text-muted">{k.type} {k.comment}</span></span>
+                  <FocusButton focusKey={reuseKeyFocus(k.fingerprint)} scrollOnFocus onPress={() => reuse(k)}>Use this key</FocusButton>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      <section aria-label="History" className={panel}>
+        <h2 className={heading}>History</h2>
+        {status.history.length === 0 && <p className="mt-2 text-[0.85em] text-muted">Nothing yet.</p>}
+        <ul className="mt-2 list-none space-y-1 p-0 text-[0.82em]">
+          {status.history.map((h, i) => (
+            <li key={`${h.at}-${i}`} className="text-muted">
+              <time dateTime={new Date(h.at).toISOString()} className="mr-2 font-mono">{new Date(h.at).toLocaleString()}</time>
+              <span className="text-fg">{EVENT_TEXT[h.event]}</span>{h.detail ? ` (${h.detail})` : ''}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <div>
+        <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus onPress={onHide}>Hide developer settings</FocusButton>
+      </div>
+    </div>
   );
 }
