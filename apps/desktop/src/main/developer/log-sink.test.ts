@@ -73,7 +73,7 @@ describe('log sink', () => {
     h.sink.enable();
     h.files.set('/ud/logs/loadkit.log.1', 'old');
     h.sink.write({ a: 1 });
-    h.sink.clear();
+    expect(h.sink.clear()).toBe(true);
     expect(h.files.size).toBe(0);
     h.sink.write({ a: 2 });
     expect(h.files.get('/ud/logs/loadkit.log')).toContain('"a":2');
@@ -92,6 +92,7 @@ describe('log sink', () => {
     h.sink.write({ a: 3 });
     expect(h.warn).toHaveBeenCalledTimes(2);
     expect(() => mk({ rmSync: boom as never }).sink.clear()).not.toThrow();
+    expect(mk({ rmSync: boom as never }).sink.clear()).toBe(false);
   });
 
   it('survives an entry that cannot be serialized', () => {

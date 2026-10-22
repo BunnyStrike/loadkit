@@ -20,6 +20,8 @@ function fakeSsh(over: Partial<{ reason: string | null; on: boolean }> = {}) {
     extend: vi.fn(async () => ({ ok: true as const })),
     stop: vi.fn(async () => { on = false; listeners.forEach(l => l()); }),
     adoptOrCleanup: vi.fn(async () => undefined),
+    armGuard: vi.fn(async () => true),
+    disarmGuard: vi.fn(async () => undefined),
   };
   return ssh as typeof ssh & SshServer;
 }
@@ -165,6 +167,7 @@ describe('developer ipc: devtools', () => {
     expect(store.read()).toMatchObject({ devtools: true, relaunchKeepUntil: 5_000_000 });
     expect(relaunch).toHaveBeenCalledTimes(1);
     expect(ssh.stop).not.toHaveBeenCalled();
+    expect(ssh.armGuard).toHaveBeenCalledTimes(1);
     expect(service.keepsUnitOnQuit()).toBe(true);
   });
   it('setDevtools(true) with access off is refused and does not relaunch', async () => {
@@ -208,5 +211,55 @@ describe('developer ipc: devtools', () => {
     const b = setup('linux', stuck, undefined, { relaunch });
     expect((await b.call('loadkit:developer:setDevtools', true) as { ok: boolean }).ok).toBe(false);
     expect(relaunch).not.toHaveBeenCalled();
+  });
+});
+
+describe('developer ipc: relaunch guard and hide', () => {
+  const onSsh = () => {
+    const ssh = fakeSsh({ on: true });
+    const base = ssh.state;
+    ssh.state = () => ({ ...base(), endsAt: 5_000_000, address: '192.168.1.20', command: 'x' });
+    return ssh;
+  };
+  it('guard failure: stops access, relaunches normally with nothing kept, reports the reason', async () => {
+    const relaunch = vi.fn();
+    const ssh = onSsh();
+    ssh.armGuard = vi.fn(async () => false);
+    const { call, store, service } = setup('linux', ssh, undefined, { relaunch });
+    expect(await call('loadkit:developer:setDevtools', true)).toEqual({ ok: false, error: "Couldn't keep access through the restart" });
+    expect(ssh.stop).toHaveBeenCalledWith('off');
+    expect(store.read()).toMatchObject({ devtools: false });
+    expect(store.read().relaunchKeepUntil).toBeUndefined();
+    expect(relaunch).toHaveBeenCalledTimes(1);
+    expect(service.keepsUnitOnQuit()).toBe(false);
+  });
+  it('a throwing relaunch resets the flag, clears the keep time and disarms the guard', async () => {
+    const ssh = onSsh();
+    const { call, store, service } = setup('linux', ssh, undefined, { relaunch: () => { throw new Error('boom'); } });
+    const r = await call('loadkit:developer:setDevtools', true) as { ok: boolean };
+    expect(r.ok).toBe(false);
+    expect(service.keepsUnitOnQuit()).toBe(false);
+    expect(store.read().relaunchKeepUntil).toBeUndefined();
+    expect(ssh.disarmGuard).toHaveBeenCalled();
+  });
+  it('hide with access on turns access off first and clears devtools', async () => {
+    const ssh = fakeSsh({ on: true });
+    const { call, store } = setup('linux', ssh);
+    store.write({ unlocked: true, devtools: true });
+    await call('loadkit:developer:hide');
+    expect(ssh.stop).toHaveBeenCalledWith('off');
+    expect(store.read()).toMatchObject({ unlocked: false, devtools: false });
+  });
+  it('hide stays unlocked when access cannot be turned off', async () => {
+    const ssh = fakeSsh({ on: true });
+    ssh.stop = vi.fn(async () => undefined);
+    const { call, store } = setup('linux', ssh);
+    store.write({ unlocked: true });
+    await call('loadkit:developer:hide');
+    expect(store.read().unlocked).toBe(true);
+  });
+  it('clearLogs reports failure when the sink says it failed', async () => {
+    const h = setup('linux', undefined, (() => false) as never);
+    expect(await h.call('loadkit:developer:clearLogs')).toEqual({ ok: false, error: "Couldn't clear developer logs." });
   });
 });

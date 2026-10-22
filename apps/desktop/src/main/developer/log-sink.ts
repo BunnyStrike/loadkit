@@ -22,7 +22,8 @@ export interface LogSink {
   enable(): void;
   disable(): void;
   write(entry: Record<string, unknown>): void;
-  clear(): void;
+  /** False when a file could not be removed. */
+  clear(): boolean;
 }
 
 export function createLogSink(dir: string, fs: LogFs, now: () => Date, warn: (message: string, err?: unknown) => void = (m, e) => console.warn(m, e)): LogSink {
@@ -71,10 +72,12 @@ export function createLogSink(dir: string, fs: LogFs, now: () => Date, warn: (me
       }
     },
     clear() {
+      let ok = true;
       for (const f of [file, rotated]) {
-        try { fs.rmSync(f, { force: true }); } catch (e) { failed('clearing', e); }
+        try { fs.rmSync(f, { force: true }); } catch (e) { ok = false; failed('clearing', e); }
       }
       size = 0;
+      return ok;
     },
   };
 }

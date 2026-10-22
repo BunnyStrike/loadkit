@@ -65,7 +65,7 @@ describe('startupSwitches', () => {
   it('applies the switch only when the unit is active', () => {
     const exec = vi.fn(() => 'active\n');
     expect(startupSwitches(file, 1000, exec)).toEqual({ switches: [['remote-debugging-port', '9222']], live: true });
-    expect(exec).toHaveBeenCalledWith('systemctl', ['--user', 'is-active', 'loadkit-dev-ssh'], { timeout: 2000, encoding: 'utf8' });
+    expect(exec).toHaveBeenCalledWith('systemctl', ['--user', 'is-active', 'loadkit-dev-ssh'], { timeout: 2000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   });
   it('inactive or failing check: no switch, not live', () => {
     expect(startupSwitches(file, 1000, () => 'inactive\n').live).toBe(false);
@@ -89,5 +89,29 @@ describe('onBeforeQuit', () => {
     onBeforeQuit({ stopPairing: pairing, keepsUnitOnQuit: () => true }, ssh2);
     expect(pairing).toHaveBeenCalled();
     expect(ssh2.stop).not.toHaveBeenCalled();
+  });
+});
+
+import { runDeveloperStartup } from './devtools';
+describe('runDeveloperStartup', () => {
+  const mk = (file: DeveloperFile, active = true) => {
+    const writes: unknown[] = []; const switches: string[][] = [];
+    const r = runDeveloperStartup({
+      readFile: () => file, now: () => 1000, execFileSync: () => (active ? 'active' : 'inactive'),
+      appendSwitch: (n, v) => switches.push([n, v]), writeFile: p => writes.push(p), warn: () => undefined,
+    });
+    return { r, writes, switches };
+  };
+  it('applies the switch, clears the one-shot keep time and records live', () => {
+    const m = mk(f({ devtools: true, relaunchKeepUntil: 2000 }));
+    expect(m.switches).toEqual([['remote-debugging-port', '9222']]);
+    expect(m.writes).toEqual([{ relaunchKeepUntil: undefined, devtools: true }]);
+    expect(m.r.live).toBe(true);
+  });
+  it('a read failure warns and changes nothing', () => {
+    const warn = vi.fn();
+    const r = runDeveloperStartup({ readFile: () => { throw new Error('x'); }, now: () => 1, execFileSync: () => '', appendSwitch: vi.fn(), writeFile: vi.fn(), warn });
+    expect(r).toEqual({ file: undefined, live: false });
+    expect(warn).toHaveBeenCalled();
   });
 });

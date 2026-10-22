@@ -229,3 +229,31 @@ describe('DeveloperSection', () => {
     expect(api.setDevtools).toHaveBeenCalledWith(false);
   });
 });
+
+describe('DeveloperSection hide and logs note', () => {
+  it('Hide is disabled with a note while DevTools is live', () => {
+    renderIt(onStatus({ devtools: { enabled: true, live: true, tunnelCommand: 'x' } }));
+    expect((screen.getByRole('button', { name: 'Hide developer settings' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('Restart Loadkit to fully turn off DevTools.')).toBeTruthy();
+  });
+  it('Hide is enabled otherwise, even with access on', () => {
+    renderIt(onStatus());
+    expect((screen.getByRole('button', { name: 'Hide developer settings' }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByText('Restart Loadkit to fully turn off DevTools.')).toBeNull();
+  });
+  it('a failed clear shows the error; the cleared note resets when access changes', async () => {
+    const api = mkApi();
+    (api.clearLogs as any) = vi.fn(() => Promise.resolve({ ok: false as const, error: "Couldn't clear developer logs." }));
+    const { rerender } = render(<DeveloperSection status={mkStatus()} api={api} onHide={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear developer logs' }));
+    expect((await screen.findByTestId('developer-error')).textContent).toBe("Couldn't clear developer logs.");
+    cleanup();
+    const api2 = mkApi();
+    const r = render(<DeveloperSection status={mkStatus()} api={api2} onHide={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Clear developer logs' }));
+    await screen.findByTestId('developer-logs-cleared');
+    r.rerender(<DeveloperSection status={onStatus()} api={api2} onHide={() => {}} />);
+    expect(screen.queryByTestId('developer-logs-cleared')).toBeNull();
+    void rerender;
+  });
+});

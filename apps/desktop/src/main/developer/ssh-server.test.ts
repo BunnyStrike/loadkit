@@ -9,6 +9,8 @@ const SSH_DIR = '/ud/developer/ssh';
 const v4 = (address: string): NetworkInterfaceInfo => ({ address, netmask: '255.255.255.0', family: 'IPv4', mac: '', internal: false, cidr: null });
 
 type Call = [string, string[]];
+const GUARD_STOP: Call = ['systemctl', ['--user', 'stop', 'loadkit-dev-ssh-guard.timer', 'loadkit-dev-ssh-guard.service']];
+const GUARD_RUN: Call = ['systemd-run', ['--user', '--collect', '--quiet', '--unit=loadkit-dev-ssh-guard', '--on-active=120', 'systemctl', '--user', 'stop', 'loadkit-dev-ssh']];
 
 function harness(over: { files?: Record<string, string>; ifaces?: ReturnType<SshServerDeps['networkInterfaces']>; exec?: (file: string, args: string[]) => { stdout?: string; error?: object } | undefined; exists?: (p: string) => boolean } = {}) {
   const files = new Map<string, string>(Object.entries(over.files ?? { [`${SSH_DIR}/authorized_keys`]: 'ssh-ed25519 AAAA me@laptop\n' }));
@@ -167,7 +169,7 @@ describe('timeout and stop', () => {
     h.calls.length = 0;
     h.advance(HOUR);
     await vi.advanceTimersByTimeAsync(HOUR);
-    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']]]);
+    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']], GUARD_STOP]);
     expect(h.server.state()).toMatchObject({ on: false });
     expect(h.server.state().endsAt).toBeUndefined();
     expect(h.history.map(e => e.event)).toEqual(['on', 'timeout']);
@@ -187,7 +189,7 @@ describe('timeout and stop', () => {
     await h.server.start(60);
     h.calls.length = 0;
     await h.server.stop('quit');
-    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']]]);
+    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']], GUARD_STOP]);
     expect(h.history.map(e => e.event)).toEqual(['on']);
   });
   it('treats "unit not loaded" as success', async () => {
@@ -406,7 +408,7 @@ describe('adoptOrCleanup', () => {
   it('with no keepUntil stops any leftover unit and reports off', async () => {
     const h = harness();
     await h.server.adoptOrCleanup(file);
-    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']]]);
+    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']], GUARD_STOP]);
     expect(h.server.state().on).toBe(false);
     expect(h.history).toEqual([]);
   });
@@ -422,7 +424,8 @@ describe('adoptOrCleanup', () => {
     const keep = 1_000_000 + 30 * 60_000;
     await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: keep });
     expect(h.server.state()).toMatchObject({ on: true, endsAt: keep, command: 'ssh -p 2222 deck@192.168.1.20' });
-    expect(h.calls.some(([f, a]) => f === 'systemctl' && a[1] === 'stop')).toBe(false);
+    expect(h.calls.some(([f, a]) => f === 'systemctl' && a[1] === 'stop' && a[2] === 'loadkit-dev-ssh')).toBe(false);
+    expect(h.calls).toContainEqual(GUARD_STOP);
     expect(h.spawned()).toEqual([]);
     expect(h.sink).toEqual(['enable']);
     expect(h.history).toEqual([]);
@@ -462,7 +465,7 @@ describe('adoptOrCleanup', () => {
   it('keepUntil in the past stops the leftover and never adopts', async () => {
     const h = harness();
     await h.server.adoptOrCleanup({ ...file, devtools: true, relaunchKeepUntil: 1 });
-    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']]]);
+    expect(h.calls).toEqual([['systemctl', ['--user', 'stop', 'loadkit-dev-ssh']], GUARD_STOP]);
     expect(h.server.state().on).toBe(false);
   });
 });
@@ -470,5 +473,63 @@ describe('adoptOrCleanup', () => {
 describe('unavailableReason', () => {
   it('is null when sshd and systemd-run exist', () => {
     expect(harness().server.unavailableReason()).toBeNull();
+  });
+});
+
+describe('relaunch guard', () => {
+  it('armGuard runs the transient timer with an args array and reports success', async () => {
+    const h = harness();
+    expect(await h.server.armGuard()).toBe(true);
+    expect(h.calls).toEqual([GUARD_RUN]);
+  });
+  it('armGuard reports failure when systemd-run fails', async () => {
+    const h = harness({ exec: f => (f === 'systemd-run' ? { error: { code: 1 } } : undefined) });
+    expect(await h.server.armGuard()).toBe(false);
+  });
+  it('disarmGuard stops the timer and service and tolerates not-loaded', async () => {
+    const h = harness({ exec: (f, a) => (a[2] === 'loadkit-dev-ssh-guard.timer' ? { error: { code: 5, stderr: 'not loaded' } } : undefined) });
+    await expect(h.server.disarmGuard()).resolves.toBeUndefined();
+    expect(h.calls).toEqual([GUARD_STOP]);
+  });
+  it('a normal stop disarms the guard', async () => {
+    const h = harness();
+    await h.server.start(60);
+    h.calls.length = 0;
+    await h.server.stop('off');
+    expect(h.calls).toContainEqual(GUARD_STOP);
+  });
+  it('a failed unit stop does not disarm the guard', async () => {
+    vi.useFakeTimers();
+    const h = harness({ exec: (f, a) => (f === 'systemctl' && a[2] === 'loadkit-dev-ssh' && a[1] === 'stop' ? { error: { code: 1, stderr: 'bus' } } : undefined) });
+    await h.server.adoptOrCleanup({ unlocked: true, devtools: false, history: [] });
+    expect(h.calls).not.toContainEqual(GUARD_STOP);
+    vi.useRealTimers();
+  });
+});
+
+describe('stuck leftover unit at start', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  it('a failed stop of a leftover unit is stuck-on with an error, and a second start reports it', async () => {
+    const h = harness({ exec: (f, a) => (f === 'systemctl' && a[1] === 'stop' && a[2] === 'loadkit-dev-ssh' ? { error: { code: 1, stderr: 'bus' } } : undefined) });
+    const r = await h.server.start(60);
+    expect(r.ok).toBe(false);
+    expect(h.server.state()).toMatchObject({ on: true });
+    expect(h.server.state().error).toBeTruthy();
+    const again = await h.server.start(60);
+    expect(again).toEqual({ ok: false, error: h.server.state().error });
+    expect(h.spawned()).toEqual([]);
+  });
+});
+
+describe('extend gain floor', () => {
+  it('refuses when less than a minute could be added', async () => {
+    const h = harness();
+    await h.server.start(60);
+    await h.server.extend(60); await h.server.extend(60); await h.server.extend(60);
+    h.advance(30_000); // 4h - 30s left: a 30 s gain
+    h.calls.length = 0;
+    expect(await h.server.extend(60)).toEqual({ ok: false, error: 'Already at the 4-hour limit' });
+    expect(h.calls).toEqual([]);
   });
 });

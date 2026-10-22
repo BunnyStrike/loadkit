@@ -60,6 +60,8 @@ export interface SshServerDeps {
 export type SshServer = ReturnType<typeof createSshServer>;
 export type AccessState = DeveloperStatus['access'];
 
+export const GUARD_UNIT = 'loadkit-dev-ssh-guard';
+export const GUARD_SECONDS = 120;
 export const LOG_SCRIPT_NAME = 'loadkit-logs';
 export const MAX_MINUTES = 60;
 /** Remaining time is never allowed past this, however often "Add an hour" is pressed. */
@@ -94,6 +96,7 @@ export function createSshServer(deps: SshServerDeps) {
   const pause = deps.pause ?? (ms => new Promise<void>(r => setTimeout(r, ms)));
   const log = (m: string): void => { try { deps.log?.(`[developer] ${m}`); } catch { /* logging must not break the action */ } };
 
+  let stuck = false;
   let access: AccessState = { on: false, user: deps.user, port: SSH_PORT };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -119,6 +122,24 @@ export function createSshServer(deps: SshServerDeps) {
       if (unitAbsent(e)) return true;
       log(`systemctl stop failed: ${errText(e)}`);
       return false;
+    }
+  };
+
+  /** A transient timer that stops the SSH unit if the DevTools relaunch never comes back to adopt it. */
+  const armGuard = async (): Promise<boolean> => {
+    try {
+      await exec('systemd-run', ['--user', '--collect', '--quiet', `--unit=${GUARD_UNIT}`, `--on-active=${GUARD_SECONDS}`, 'systemctl', '--user', 'stop', SSH_UNIT]);
+      return true;
+    } catch (e) {
+      log(`guard failed: ${errText(e)}`);
+      return false;
+    }
+  };
+  const disarmGuard = async (): Promise<void> => {
+    try {
+      await exec('systemctl', ['--user', 'stop', `${GUARD_UNIT}.timer`, `${GUARD_UNIT}.service`]);
+    } catch (e) {
+      if (!unitAbsent(e)) log(`guard stop failed: ${errText(e)}`);
     }
   };
 
@@ -201,6 +222,7 @@ export function createSshServer(deps: SshServerDeps) {
   };
 
   const setOn = (endsAt: number, address: string | undefined, firewall: FirewallStatus): void => {
+    stuck = false;
     access = {
       on: true, endsAt, user: deps.user, port: SSH_PORT,
       ...(address ? { address, command: `ssh -p ${SSH_PORT} ${deps.user}@${address}` } : {}),
@@ -210,6 +232,7 @@ export function createSshServer(deps: SshServerDeps) {
     arm(endsAt);
   };
   const setOff = (error?: string): void => {
+    stuck = false;
     clearTimers();
     logs(false);
     access = { on: false, user: deps.user, port: SSH_PORT, ...(error ? { error } : {}) };
@@ -218,6 +241,7 @@ export function createSshServer(deps: SshServerDeps) {
   /** A stop failed, so a unit might still be running: report ON (expiring now) with the reason and
    *  keep retrying the stop. Never claim off while we cannot prove the unit is gone. */
   const stuckOn = (error: string, address?: string): void => {
+    stuck = true;
     logs(false); // expiring now: nothing new should be written for a session that is ending
     access = {
       on: true, endsAt: deps.now(), user: deps.user, port: SSH_PORT,
@@ -243,6 +267,8 @@ export function createSshServer(deps: SshServerDeps) {
   const api = {
     unavailableReason,
     logScriptPath,
+    armGuard,
+    disarmGuard,
     state: (): AccessState => ({ ...access }),
     onChanged(listener: () => void): () => void {
       listeners.add(listener);
@@ -252,7 +278,7 @@ export function createSshServer(deps: SshServerDeps) {
     start(minutes: number): Promise<DeveloperAccessResult> {
       return serial(async () => {
         if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_MINUTES) return fail('Invalid duration');
-        if (access.on) return { ok: true };
+        if (access.on) return stuck && access.error ? { ok: false, error: access.error } : { ok: true };
         const pre = preflight();
         if (!pre.ok) { setOff(pre.error); emit(); return pre; }
         try {
@@ -263,7 +289,11 @@ export function createSshServer(deps: SshServerDeps) {
           return { ok: false, error: "Couldn't set up the SSH server" };
         }
         // A leftover unit of the same name would make systemd-run fail, or keep an old deadline.
-        if (!(await stopUnit())) { setOff("Couldn't clear the previous SSH server"); emit(); return { ok: false, error: "Couldn't clear the previous SSH server" }; }
+        if (!(await stopUnit())) {
+          const error = "Couldn't clear the previous SSH server";
+          stuckOn(`${error}, and couldn't stop it. Retrying`, pre.address);
+          return { ok: false, error };
+        }
         const err = await launch(pre.sshdPath, minutes * 60);
         if (err) {
           if (err.stuck) stuckOn(`${err.error}, and couldn't stop it. Retrying`, pre.address);
@@ -290,7 +320,7 @@ export function createSshServer(deps: SshServerDeps) {
         const pre = preflight();
         if (!pre.ok) return fail(pre.error);
         const cap = deps.now() + MAX_REMAINING_MS;
-        if (access.endsAt >= cap) return fail('Already at the 4-hour limit');
+        if (cap - Math.max(access.endsAt, deps.now()) < 60_000) return fail('Already at the 4-hour limit');
         const endsAt = Math.min(Math.max(access.endsAt, deps.now()) + minutes * 60_000, cap);
         if (!(await stopUnit())) return fail("Couldn't restart the SSH server");
         const err = await launch(pre.sshdPath, Math.ceil((endsAt - deps.now()) / 1000));
@@ -356,11 +386,12 @@ export function createSshServer(deps: SshServerDeps) {
             let firewall: FirewallStatus = { blocked: false };
             try { firewall = await detectFirewall((f, a) => exec(f, a)); } catch { /* informational only */ }
             setOn(endsAt, privateIPv4(deps.networkInterfaces(), deps.readRoute) ?? undefined, firewall);
+            await disarmGuard();
             emit();
             return;
           }
         }
-        if (await stopUnit()) { setOff(); emit(); return; }
+        if (await stopUnit()) { await disarmGuard(); setOff(); emit(); return; }
         stuckOn("Couldn't stop a leftover SSH server. Retrying", privateIPv4(deps.networkInterfaces(), deps.readRoute) ?? undefined);
       });
     },
@@ -380,6 +411,7 @@ export function createSshServer(deps: SshServerDeps) {
       scheduleRetry(reason, attempt, quiet);
       return;
     }
+    await disarmGuard();
     setOff();
     if (wasOn && reason !== 'quit' && !quiet) record({ at: deps.now(), event: reason });
     emit();

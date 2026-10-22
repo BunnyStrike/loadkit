@@ -17,8 +17,8 @@ vi.mock('./screens/Settings', () => ({
   },
 }));
 
-function setup(os: 'linux' | 'macos') {
-  const status = mkStatus({ access: { on: true, user: 'deck', port: 2222, endsAt: Date.now() + 600_000 } });
+function setup(os: 'linux' | 'macos', unlocked = true) {
+  const status = mkStatus({ unlocked, access: { on: true, user: 'deck', port: 2222, endsAt: Date.now() + 600_000 } });
   (window as any).loadkit = {
     getSession: vi.fn(async () => null), getLibrary: vi.fn(async () => ({ favorites: [], recent: [] })),
     getCatalog: vi.fn(async () => []),
@@ -40,6 +40,13 @@ describe('App developer badge', () => {
     expect(screen.getByTestId('section').textContent).toBe('display');
     fireEvent.click(screen.getByTestId('developer-badge'));
     expect(screen.getByTestId('section').textContent).toBe('developer');
+  });
+
+  it('never shows while the section is hidden (it would route nowhere)', async () => {
+    setup('linux', false);
+    await screen.findByText('library screen');
+    await act(async () => {});
+    expect(screen.queryByTestId('developer-badge')).toBeNull();
   });
 
   it('never shows on non-Linux', async () => {

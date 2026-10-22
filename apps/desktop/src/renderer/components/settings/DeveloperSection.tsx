@@ -31,7 +31,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [existing, setExisting] = useState<DeveloperKey[] | null>(null);
-  const [logsCleared, setLogsCleared] = useState(false);
+  // The access state the logs were cleared under; the note is stale once access changes.
+  const [clearedWhile, setClearedWhile] = useState<boolean | null>(null);
 
   // Opening the pane puts focus on the switch, a real leaf.
   // Mount only: the add-key screen places its own focus, and leaving it hands focus to Add a key.
@@ -78,8 +79,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   };
   const clearLogs = () => {
     setError(null);
-    setLogsCleared(false);
-    void api.clearLogs().then((r) => { if (r.ok) setLogsCleared(true); else setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
+    setClearedWhile(null);
+    void api.clearLogs().then((r) => { if (r.ok) setClearedWhile(access.on); else setError(r.error); }).catch(() => setError('Could not reach Loadkit.'));
   };
   const remove = (k: DeveloperKey) => {
     setFocus(DEVELOPER_ADD_KEY_FOCUS_KEY);
@@ -147,7 +148,7 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
 
         <div className="mt-3">
           <FocusButton scrollOnFocus variant="ghost" onPress={clearLogs}>Clear developer logs</FocusButton>
-          {logsCleared && <p role="status" data-testid="developer-logs-cleared" className="mt-2 text-[0.82em] text-muted">Developer logs cleared.</p>}
+          {clearedWhile === access.on && <p role="status" data-testid="developer-logs-cleared" className="mt-2 text-[0.82em] text-muted">Developer logs cleared.</p>}
         </div>
 
         {shownError && <p role="alert" data-testid="developer-error" className="mt-3 text-[0.82em] text-danger">{shownError}</p>}
@@ -199,7 +200,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
       </section>
 
       <div>
-        <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus onPress={onHide}>Hide developer settings</FocusButton>
+        <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus disabled={status.devtools.live} onPress={onHide}>Hide developer settings</FocusButton>
+        {status.devtools.live && <p className="mt-2 text-[0.85em] text-muted">Restart Loadkit to fully turn off DevTools.</p>}
       </div>
     </div>
   );

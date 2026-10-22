@@ -106,7 +106,7 @@ import { registerFlagIpc } from './flags/ipc';
 import { registerDeveloperIpc } from './developer/ipc';
 import { createDeveloperService } from './developer/service';
 import { createDeveloperStore, readDeveloperFileSync } from './developer/store';
-import { createDevtoolsRelaunch, diagnosticsDeveloperFields, onBeforeQuit, startupSwitches } from './developer/devtools';
+import { createDevtoolsRelaunch, diagnosticsDeveloperFields, onBeforeQuit, runDeveloperStartup } from './developer/devtools';
 import { createSshServer } from './developer/ssh-server';
 import { createLogSink } from './developer/log-sink';
 import { createKeyStore, existingKeyLines } from './developer/keys';
@@ -1173,25 +1173,24 @@ registerArtProtocolScheme();
 // later ordinary start (or crash restart) can neither open the port nor adopt a unit.
 let developerStartFile: ReturnType<typeof readDeveloperFileSync> | undefined;
 let developerDevtoolsLive = false;
-if (process.platform === 'linux') {
-  try {
-    const userData = app.getPath('userData');
-    developerStartFile = readDeveloperFileSync(userData);
-    // A missed relaunch (Steam failed to restart us, a manual kill) leaves keepUntil in the file; it
-    // is honoured only while the unit is really active, so it carries over at most until endsAt,
-    // which RuntimeMaxSec also bounds.
-    const { switches, live } = startupSwitches(developerStartFile, Date.now(), execFileSync);
-    for (const [name, value] of switches) app.commandLine.appendSwitch(name, value);
-    developerDevtoolsLive = live;
-    createDeveloperStore(userData).write({ relaunchKeepUntil: undefined, devtools: developerDevtoolsLive });
-  } catch (err) {
-    console.warn('[loadkit] developer startup read failed', err);
-  }
-}
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
 else {
+  // Only the instance holding the lock may touch developer.json (a second instance must not).
+  if (process.platform === 'linux') {
+    const userData = app.getPath('userData');
+    const startup = runDeveloperStartup({
+      readFile: () => readDeveloperFileSync(userData),
+      now: () => Date.now(),
+      execFileSync,
+      appendSwitch: (name, value) => app.commandLine.appendSwitch(name, value),
+      writeFile: patch => createDeveloperStore(userData).write(patch),
+      warn: (m, err) => console.warn(m, err),
+    });
+    developerStartFile = startup.file;
+    developerDevtoolsLive = startup.live;
+  }
   app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
     // menu bar has no pointer to drive it and breaks the full-bleed presentation. Remove it
@@ -1364,12 +1363,12 @@ else {
       // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
       relaunch: createDevtoolsRelaunch({
         steamAppId: steamForceInputPlanValue?.appId ?? null,
-        scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => updateLog(m) }),
+        scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => console.warn(m) }),
         releaseLock: () => app.releaseSingleInstanceLock(),
         relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined),
         // app.quit(), not app.exit(): before-quit runs, arming the exit killer and watchdog.
         quit: () => app.quit(),
-        log: m => updateLog(m),
+        log: m => console.warn(m),
       }),
       logScriptPath: () => developerSsh.logScriptPath,
       firewall: port => detectFirewall((file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }), port),

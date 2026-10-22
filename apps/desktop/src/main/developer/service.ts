@@ -62,7 +62,7 @@ export interface DeveloperServiceDeps {
   /** Read-only firewall verdict for a TCP port (see firewall.ts). */
   firewall: (port: number) => Promise<FirewallStatus>;
   /** Deletes the developer log files. Optional so callers without a log sink keep working. */
-  clearLogs?: () => void;
+  clearLogs?: () => boolean | void;
   /** The full path of the `loadkit-logs` helper, shown while access is on. */
   logScriptPath?: () => string;
   /** True when the remote-debugging switch was applied at this process start. */
@@ -160,10 +160,16 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       deps.store.write({ unlocked: true });
       emit();
     },
-    hide() {
+    async hide() {
       if (platformReason()) return;
       stopPairing();
-      deps.store.write({ unlocked: false });
+      // Hidden means off: access (and with it DevTools state) is turned off first. If the unit
+      // cannot be stopped, stay unlocked so the person can still see and act on it.
+      if (deps.ssh.state().on) {
+        await deps.ssh.stop('off');
+        if (deps.ssh.state().on) { emit(); return; }
+      }
+      deps.store.write({ unlocked: false, devtools: false, relaunchKeepUntil: undefined });
       emit();
     },
     async setAccess(on) {
@@ -252,7 +258,7 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     },
     async clearLogs() {
       if (platformReason()) return { ok: false, error: UNSUPPORTED_REASON };
-      try { deps.clearLogs?.(); } catch { return { ok: false, error: "Couldn't clear the logs" }; }
+      try { if (deps.clearLogs?.() === false) return { ok: false, error: "Couldn't clear developer logs." }; } catch { return { ok: false, error: "Couldn't clear developer logs." }; }
       return { ok: true };
     },
     async setDevtools(on) {
@@ -264,12 +270,34 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
         if (access.error) return { ok: false, error: access.error };
         if (access.endsAt - now() < 120_000) return { ok: false, error: 'Not enough time left — add an hour first' };
       }
+      const before = deps.store.read().devtools;
+      const restore = async (): Promise<void> => {
+        relaunching = false;
+        deps.store.write({ devtools: before, relaunchKeepUntil: undefined });
+        await deps.ssh.disarmGuard();
+      };
+      if (access.on) {
+        // A guard stops the kept unit if the relaunch never comes back to adopt it.
+        if (!(await deps.ssh.armGuard())) {
+          await deps.ssh.stop('off');
+          if (deps.ssh.state().on) return { ok: false, error: deps.ssh.state().error ?? "Couldn't keep access through the restart" };
+          deps.store.write({ devtools: false, relaunchKeepUntil: undefined });
+          stopPairing();
+          try { deps.relaunch(); } catch { /* the app keeps running with access off */ }
+          return { ok: false, error: "Couldn't keep access through the restart" };
+        }
+      }
       // The relaunch keeps the running unit and its original end time (adoptOrCleanup picks it up).
       // With access off there is nothing to keep, so no keepUntil: the new start is ordinary.
       deps.store.write({ devtools: on, relaunchKeepUntil: access.on ? access.endsAt : undefined });
       stopPairing();
       relaunching = true;
-      deps.relaunch();
+      try {
+        deps.relaunch();
+      } catch {
+        await restore();
+        return { ok: false, error: "Couldn't restart Loadkit" };
+      }
       return { ok: true };
     },
     keepsUnitOnQuit: () => relaunching,
