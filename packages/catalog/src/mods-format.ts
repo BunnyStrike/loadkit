@@ -12,7 +12,8 @@ export const MAX_MODS_CATALOG_BYTES = 1_500_000;
 
 const BASE_GAME_FOLDERS = ["valve", "valve_hd", "gearbox", "bshift", "cstrike"];
 
-const id = z.string().regex(/^[a-z0-9][a-z0-9-]{1,48}$/);
+export const MOD_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/;
+const id = z.string().regex(MOD_ID_PATTERN);
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const nonnegative = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
