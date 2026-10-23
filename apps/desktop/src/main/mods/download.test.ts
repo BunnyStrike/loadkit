@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { downloadModArchive } from './download';
@@ -56,4 +56,22 @@ it('refuses a non-https publisher URL', async () => {
 it('pins the inspected RTSL release', () => {
   expect(THEY_HUNGER.downloadUrl).toBe('https://files.runthinkshootlive.com/half-life-1/hl1-sp-they-hunger-with-steamfix.7z');
   expect(THEY_HUNGER.archive).toMatchObject({ bytes: 47437198, sha256: expect.stringMatching(/^1a3e45ba/) });
+});
+
+it('clears leftovers from an interrupted download first', async () => {
+  const d = await dir();
+  await writeFile(join(d, 'old.7z'), 'x');
+  await writeFile(join(d, '.old.7z.abc.part'), 'x');
+  const file = await downloadModArchive(release, d, { fetchHttps: respond(bytes) });
+  expect(await readdir(d)).toEqual([file.split('/').pop()]);
+});
+
+it('explains a missing publisher file and a user cancel', async () => {
+  const d = await dir();
+  const gone = vi.fn(async () => new Response('gone', { status: 404 }));
+  await expect(downloadModArchive(release, d, { fetchHttps: gone })).rejects.toThrow(/not available right now/);
+  const controller = new AbortController();
+  controller.abort();
+  const aborted = vi.fn(async () => { throw new DOMException('aborted', 'AbortError'); });
+  await expect(downloadModArchive(release, d, { fetchHttps: aborted, signal: controller.signal })).rejects.toThrow(/canceled/);
 });

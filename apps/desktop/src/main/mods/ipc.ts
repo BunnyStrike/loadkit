@@ -33,5 +33,6 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
   bind('launch', z.tuple([id, mod]), service.launch);
   bind('openSource', z.tuple([mod]), service.openSource);
   bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
+  bind('cancelDownload', z.tuple([]), service.cancelDownload);
   bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
 }

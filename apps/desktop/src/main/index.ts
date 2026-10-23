@@ -1788,6 +1788,7 @@ else {
           writeArchiveManifestCache(change.artifact.sha256, change.targetPath, outputs, manifestCacheDeps());
       } catch { /* A cache miss only makes a later status less certain. */ }
     };
+    let modDownload: AbortController | null = null;
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity);
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
@@ -1832,12 +1833,18 @@ else {
         return true;
       },
       downloadArchive: async () => {
-        const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'));
+        if (modDownload) throw new Error('A download is already running.');
+        const controller = new AbortController();
+        modDownload = controller;
         try {
-          return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
-            app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
-        } finally { await rm(file, { force: true }); }
+          const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
+          try {
+            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, controller.signal,
+              app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
+          } finally { await rm(file, { force: true }); }
+        } finally { modDownload = null; }
       },
+      cancelDownload: () => modDownload?.abort(),
       pickArchive: async () => {
         const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
         if (result.canceled || !result.filePaths[0]) return null;

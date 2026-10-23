@@ -52,6 +52,7 @@ const baseApi: LoadkitApi = {
     openSource: mod => ipcRenderer.invoke('loadkit:mods:openSource', mod),
     chooseSteamRoot: () => ipcRenderer.invoke('loadkit:mods:chooseSteamRoot'),
     configureSteam: (id, mod) => ipcRenderer.invoke('loadkit:mods:configureSteam', id, mod),
+    cancelDownload: () => ipcRenderer.invoke('loadkit:mods:cancelDownload'),
   },
   gameStorage: {
     get: () => ipcRenderer.invoke('loadkit:gameStorage:get'),

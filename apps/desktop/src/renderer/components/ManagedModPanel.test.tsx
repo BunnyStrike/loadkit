@@ -41,6 +41,7 @@ beforeEach(() => {
     launch: vi.fn(),
     chooseSteamRoot: vi.fn(),
     configureSteam: vi.fn().mockResolvedValue({ ok: true }),
+    cancelDownload: vi.fn().mockResolvedValue(undefined),
   };
   Object.defineProperty(window, 'loadkit', { configurable: true, value: { mods: api } });
 });
@@ -101,4 +102,15 @@ it('asks for the change in Steam while Steam is running', async () => {
   expect(screen.queryByText('Set up Steam for me')).not.toBeInTheDocument();
   fireEvent.click(screen.getByText('Check again'));
   await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+});
+it('offers to cancel while downloading', async () => {
+  let finish: (v: null) => void = () => {};
+  vi.mocked(api.prepare).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'absent', canImport: true, canDownload: true }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Download and install'));
+  fireEvent.click(await screen.findByText('Cancel download'));
+  expect(api.cancelDownload).toHaveBeenCalledOnce();
+  finish(null);
+  await waitFor(() => expect(screen.queryByText('Cancel download')).not.toBeInTheDocument());
 });

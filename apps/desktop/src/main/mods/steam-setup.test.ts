@@ -147,3 +147,36 @@ it('detects the Steam client by process name', async () => {
   await writeFile(join(proc, '99/comm'), 'steam\n');
   expect(await steamClientRunning(proc)).toBe(true);
 });
+
+it('refuses to rewrite a settings file that is not plain UTF-8 or uses CRLF', async () => {
+  const f = await steamFixture();
+  const config = join(f.steam, 'config/config.vdf');
+  const latin1 = Buffer.concat([Buffer.from(CONFIG.replace('keep-me', 'caf')), Buffer.from([0xe9])]);
+  await writeFile(config, latin1);
+  const context = { ...f.context, running: async () => false };
+  await expect(configureSteamProton(binding, context)).rejects.toThrow(/unexpected characters/);
+  expect(await readFile(config)).toEqual(latin1);
+  const status = await inspectSteamSetup(f.install, binding, context);
+  expect(status).toMatchObject({ canConfigure: false, note: expect.stringMatching(/unexpected characters/) });
+  expect(() => withProtonSelection(CONFIG.replace(/\n/g, '\r\n'), binding)).toThrow(/unexpected format/);
+});
+
+it('does not offer the change when an unusable Half-Life entry already exists', async () => {
+  const f = await steamFixture();
+  await writeFile(join(f.steam, 'config/config.vdf'), CONFIG.replace('"620"', '"70"').replace('"steamlinuxruntime"', '""'));
+  const status = await inspectSteamSetup(f.install, binding, { ...f.context, running: async () => false });
+  expect(status.canConfigure).toBe(false);
+  expect(status.note).toMatch(/already/);
+});
+
+it('says when launch options could not be read instead of claiming they are set', async () => {
+  const f = await steamFixture();
+  await writeFile(join(f.steam, 'userdata/42/config/localconfig.vdf'), '"UserLocalConfigStore" { "bad\\n" "x" }');
+  const status = await inspectSteamSetup(f.install, binding, { ...f.context, running: async () => true });
+  expect(status.steps[2]).toMatchObject({ done: false, label: expect.stringMatching(/could not read/) });
+});
+
+it('refuses Flatpak Steam roots', async () => {
+  await expect(configureSteamProton(binding, { steamRoot: '/home/u/.var/app/com.valvesoftware.Steam/data/Steam', backupDir: '/tmp/x', running: async () => false }))
+    .rejects.toThrow(/Flatpak/);
+});

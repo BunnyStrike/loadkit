@@ -21,6 +21,8 @@ export interface ModSetup {
   /** Loadkit can make the Proton selection itself (Steam is closed and nothing else is selected). */
   canConfigure: boolean;
   steamRunning: boolean;
+  /** Why Loadkit cannot make the change itself, when that is not just Steam being open. */
+  note?: string;
 }
 export interface ModView {
   installationId: string;
@@ -67,4 +69,6 @@ export interface ModsApi {
   openSource(modId: ModId): Promise<void>;
   /** Make the Steam setting changes a route needs, when that is safe (see ModSetup.canConfigure). */
   configureSteam(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
+  /** Stop a download started by prepare(…, 'download'). */
+  cancelDownload(): Promise<void>;
 }

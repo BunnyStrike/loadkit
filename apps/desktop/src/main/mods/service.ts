@@ -16,6 +16,7 @@ export interface ModServiceDependencies {
   pickArchive(): Promise<StagedMod | null>;
   /** Fetch the release from its publisher and stage it; absent where downloading is not offered. */
   downloadArchive?(): Promise<StagedMod>;
+  cancelDownload?(): void;
   route(install: ModInstallation): Promise<ModRouteStatus>;
   activity(install: ModInstallation): Promise<Activity>;
   launch(
@@ -279,6 +280,9 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);
         return { ok: result.ok, reason: result.reason };
       });
+    },
+    async cancelDownload() {
+      d.cancelDownload?.();
     },
     async configureSteam(id, modId) {
       validMod(modId);

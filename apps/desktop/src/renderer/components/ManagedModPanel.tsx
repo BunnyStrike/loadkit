@@ -30,7 +30,8 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
   const [views, setViews] = useState<ModView[]>([]),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
-    [activity, setActivity] = useState('Working…');
+    [activity, setActivity] = useState('Working…'),
+    [downloading, setDownloading] = useState(false);
   const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
     null,
   );
@@ -68,7 +69,15 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
   }
   async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
     await run(async () => {
-      const value = await window.loadkit.mods.prepare(view.installationId, view.modId, operation, source);
+      if (source === 'download') {
+        setDownloading(true);
+        setTimeout(() => setFocus('managed-mod-cancel-download'), 0);
+      }
+      const value = await window.loadkit.mods
+        .prepare(view.installationId, view.modId, operation, source)
+        .finally(() => {
+          if (live.current) setDownloading(false);
+        });
       if (!value) return;
       if (!live.current) {
         await window.loadkit.mods.cancel(value.token);
@@ -124,6 +133,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                 {view.setup.steamRunning && !view.setup.canConfigure && (
                   <p className="mt-1 text-[0.8em] text-muted">Make these changes in Steam, then choose Check again.</p>
                 )}
+                {view.setup.note && <p className="mt-1 text-[0.8em] text-muted">{view.setup.note}</p>}
                 <div className="mt-2 flex flex-wrap gap-2">
                   {view.setup.canConfigure && (
                     <Action
@@ -135,6 +145,8 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                           const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
                           if (!result.ok) throw new Error(result.reason);
                           await refresh();
+                          // The button disappears once Steam is set up; keep D-pad focus in the panel.
+                          setTimeout(() => setFocus(`managed-mod-source-${view.installationId}`), 0);
                         })
                       }
                     >
@@ -266,9 +278,16 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
           </Action>
         </div>
         {busy && (
-          <p role="status" className="mt-2 text-muted">
-            {activity}
-          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <p role="status" className="text-muted">
+              {activity}
+            </p>
+            {downloading && (
+              <Action id="managed-mod-cancel-download" variant="ghost" onClick={() => void window.loadkit.mods.cancelDownload()}>
+                Cancel download
+              </Action>
+            )}
+          </div>
         )}
         {error && (
           <p role="alert" className="mt-2 text-[0.85em] text-danger">
