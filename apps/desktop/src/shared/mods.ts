@@ -10,8 +10,17 @@ export interface ModRelease {
   recipeId: string;
   archive: { format: '7z'; bytes: number; sha256: string };
   sourceUrl: string;
+  /** The publisher's own file URL. Loadkit downloads from here on the user's request; it never hosts these bytes. */
+  downloadUrl: string;
   root: 'Hunger';
   content: { os: 'windows'; arch: 'x86' };
+}
+/** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
+export interface ModSetup {
+  steps: { id: 'proton' | 'windows-files' | 'launch-options'; done: boolean; label: string }[];
+  /** Loadkit can make the Proton selection itself (Steam is closed and nothing else is selected). */
+  canConfigure: boolean;
+  steamRunning: boolean;
 }
 export interface ModView {
   installationId: string;
@@ -21,11 +30,17 @@ export interface ModView {
   status: 'absent' | 'external' | 'installed' | 'conflict' | 'recovery-needed' | 'unsupported';
   reason?: string;
   canImport: boolean;
+  /** The release can be fetched from its publisher (and is verified against the pinned hash). */
+  canDownload?: boolean;
   canLaunch: boolean;
   canRemove: boolean;
   canRecover: boolean;
+  /** Present while the platform route is waiting on Steam settings. */
+  setup?: ModSetup;
 }
 export type ModOperation = 'install' | 'update' | 'remove';
+/** Where install/update bytes come from: the publisher's URL, or an archive the user picks. */
+export type ModSource = 'download' | 'file';
 export interface ModPreview {
   token: string;
   add: number;
@@ -46,8 +61,10 @@ export interface ModsApi {
   chooseSteamRoot(): Promise<boolean>;
   cancel(token: string): Promise<void>;
   recover(installationId: string, modId: ModId): Promise<ModTransactionResult>;
-  prepare(installationId: string, modId: ModId, operation: ModOperation): Promise<ModPreview | null>;
+  prepare(installationId: string, modId: ModId, operation: ModOperation, source?: ModSource): Promise<ModPreview | null>;
   commit(token: string): Promise<ModTransactionResult>;
   launch(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
   openSource(modId: ModId): Promise<void>;
+  /** Make the Steam setting changes a route needs, when that is safe (see ModSetup.canConfigure). */
+  configureSteam(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
 }

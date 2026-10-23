@@ -57,7 +57,7 @@ export async function downloadVerifiedHosted(
   return downloadPinned({ url: url.href, sha256: parsed.data.sha256, byteLength: parsed.data.byteLength }, targetPath, deps);
 }
 
-async function downloadPinned(
+export async function downloadPinned(
   pinned: { url: string; sha256: string; byteLength?: number },
   targetPath: string,
   deps: OriginDownloadDeps,

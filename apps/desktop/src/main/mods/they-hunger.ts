@@ -10,6 +10,12 @@ export const THEY_HUNGER: ModRelease = {
     sha256: '1a3e45ba0d3e4fa764885ac2e1440d46df78352867bc736686a220dc2ef7b2b1',
   },
   sourceUrl: 'https://www.runthinkshootlive.com/posts/they-hunger/',
+  downloadUrl: 'https://files.runthinkshootlive.com/half-life-1/hl1-sp-they-hunger-with-steamfix.7z',
   root: 'Hunger',
   content: { os: 'windows', arch: 'x86' },
 };
+
+/** The Proton that Loadkit sets up and qualifies for They Hunger on SteamOS. Name and app ID come from
+ *  Steam's own compatibility-tool manifest (app 891390, "Proton 11.0-2"), read on James's Steam Machine
+ *  on 2026-10-22; never inferred from a folder name. */
+export const THEY_HUNGER_PROTON = { name: 'proton_11', appId: '4628710' } as const;

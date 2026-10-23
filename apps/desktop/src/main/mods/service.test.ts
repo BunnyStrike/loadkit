@@ -12,7 +12,7 @@ const roots: string[] = [];
 afterEach(async () => {
   for (const p of roots.splice(0)) await rm(p, { recursive: true, force: true });
 });
-async function fixture() {
+async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mod-service-')));
   roots.push(root);
   const game = join(root, 'steamapps/common/Half Life');
@@ -61,6 +61,7 @@ async function fixture() {
     openSource: async () => {},
     chooseSteamRoot: async () => false,
     now: () => time,
+    ...extra,
   });
   return {
     root,
@@ -134,4 +135,46 @@ it('launches only verified installed bytes and refuses later edits', async () =>
   await writeFile(join(f.game, 'Hunger/a'), 'mine');
   await expect(f.api.launch(f.install.id, 'they-hunger')).rejects.toThrow(/changed/);
   expect(f.launch).toHaveBeenCalledOnce();
+});
+
+it('installs from the publisher download when offered, without opening a picker', async () => {
+  const downloadArchive = vi.fn(async () => {
+    const stage = await mkdtemp(join(tmpdir(), 'mod-download-stage-'));
+    roots.push(stage);
+    await mkdir(join(stage, 'Hunger'));
+    await writeFile(join(stage, 'Hunger/a'), 'mod');
+    return { token: 'dl', release: THEY_HUNGER, stagingRoot: stage, files: [{ path: 'Hunger/a', size: 3, sha256: digest(Buffer.from('mod')) }] };
+  });
+  const f = await fixture({ downloadArchive });
+  const [view] = await f.api.list('steam:70');
+  expect(view.canDownload).toBe(true);
+  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install', 'download');
+  expect(downloadArchive).toHaveBeenCalledOnce();
+  expect(f.pickArchive).not.toHaveBeenCalled();
+  expect((await f.api.commit(p!.token)).ok).toBe(true);
+  expect(await readFile(join(f.game, 'Hunger/a'), 'utf8')).toBe('mod');
+});
+it('does not offer a download where none is configured, and refuses one', async () => {
+  const f = await fixture();
+  expect((await f.api.list('steam:70'))[0].canDownload).toBe(false);
+  await expect(f.api.prepare(f.install.id, 'they-hunger', 'install', 'download')).rejects.toThrow(/not available/);
+  await expect(f.api.prepare(f.install.id, 'they-hunger', 'install', 'web' as never)).rejects.toThrow(/Invalid mod source/);
+});
+it('shows outstanding Steam setup on an unready route and passes configuration through', async () => {
+  const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton' }], canConfigure: true, steamRunning: false };
+  const configureSteam = vi.fn(async () => {});
+  const f = await fixture({ setup: async () => setup, configureSteam });
+  f.unsupported();
+  const [view] = await f.api.list('steam:70');
+  expect(view.setup).toEqual(setup);
+  expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: true });
+  expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }));
+  configureSteam.mockRejectedValueOnce(new Error('Close Steam first'));
+  expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: false, reason: 'Close Steam first' });
+});
+it('hides setup once every step is done or the route is ready', async () => {
+  const done = { steps: [{ id: 'proton' as const, done: true, label: 'x' }], canConfigure: false, steamRunning: true };
+  const f = await fixture({ setup: async () => done });
+  f.unsupported();
+  expect((await f.api.list('steam:70'))[0].setup).toBeUndefined();
 });

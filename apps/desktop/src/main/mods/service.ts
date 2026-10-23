@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { ModsApi, ModId, ModPreview, ModView } from '../../shared/mods';
+import type { ModsApi, ModId, ModPreview, ModSetup, ModSource, ModView } from '../../shared/mods';
 import { ModLedger, type ModIntent } from '../apply/mod-ledger';
 import { prepareModTransaction, commitModTransaction, recoverModTransaction } from '../apply/mod-transaction';
 import { checkedTarget, revalidateInstallation, type ModInstallation } from './installation';
@@ -14,6 +14,8 @@ export interface ModServiceDependencies {
   storage: string;
   scan(): Promise<ModInstallation[]>;
   pickArchive(): Promise<StagedMod | null>;
+  /** Fetch the release from its publisher and stage it; absent where downloading is not offered. */
+  downloadArchive?(): Promise<StagedMod>;
   route(install: ModInstallation): Promise<ModRouteStatus>;
   activity(install: ModInstallation): Promise<Activity>;
   launch(
@@ -23,6 +25,10 @@ export interface ModServiceDependencies {
   otherOwned(install: ModInstallation): Promise<ReadonlySet<string>>;
   openSource(url: string): Promise<void>;
   chooseSteamRoot(): Promise<boolean>;
+  /** Outstanding Steam settings for a route that is not ready yet; undefined where none apply. */
+  setup?(install: ModInstallation): Promise<ModSetup | undefined>;
+  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). */
+  configureSteam?(install: ModInstallation): Promise<void>;
   now?(): number;
   markLaunch?(install: ModInstallation): Promise<string>;
   cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
@@ -123,12 +129,15 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
                 canRecover: true,
               };
             const route = await d.route(i);
+            const setup = route.supported ? undefined : await d.setup?.(i).catch(() => undefined);
+            if (setup && !setup.steps.every((step) => step.done)) view.setup = setup;
             if (state.receipt) {
               await inspectFiles(i);
               return {
                 ...view,
                 status: 'installed' as const,
                 canImport: route.supported,
+                canDownload: route.supported && !!d.downloadArchive,
                 canRemove: true,
                 canLaunch: route.supported,
                 reason: route.supported ? undefined : route.reason,
@@ -149,6 +158,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
               ...view,
               status: route.supported ? ('absent' as const) : ('unsupported' as const),
               canImport: route.supported,
+              canDownload: route.supported && !!d.downloadArchive,
               reason: route.supported ? undefined : route.reason,
             };
           } catch (e) {
@@ -161,9 +171,10 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         }),
       );
     },
-    async prepare(id, modId, operation) {
+    async prepare(id, modId, operation, source: ModSource = 'file') {
       validMod(modId);
       if (!['install', 'update', 'remove'].includes(operation)) throw new Error('Invalid mod operation');
+      if (source !== 'file' && source !== 'download') throw new Error('Invalid mod source');
       purge();
       if (pending.size >= 8) throw new Error('Finish or cancel the existing mod previews first');
       const i = await resolve(id);
@@ -172,7 +183,10 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         if (operation !== 'remove') {
           const route = await d.route(i);
           if (!route.supported) throw new Error(route.reason);
-          staged = await d.pickArchive();
+          if (source === 'download') {
+            if (!d.downloadArchive) throw new Error('Downloading this mod is not available here');
+            staged = await d.downloadArchive();
+          } else staged = await d.pickArchive();
           if (!staged) return null;
         }
         return await lease(i, async () => {
@@ -265,6 +279,17 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);
         return { ok: result.ok, reason: result.reason };
       });
+    },
+    async configureSteam(id, modId) {
+      validMod(modId);
+      if (!d.configureSteam) return { ok: false, reason: 'Loadkit cannot change Steam settings on this system.' };
+      const i = await resolve(id);
+      try {
+        await d.configureSteam(i);
+        return { ok: true };
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : 'Steam settings could not be changed.' };
+      }
     },
     async openSource(modId) {
       validMod(modId);

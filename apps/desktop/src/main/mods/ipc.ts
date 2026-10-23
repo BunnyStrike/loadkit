@@ -19,11 +19,19 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
     });
   }
   bind('list', z.tuple([z.literal('steam:70')]), service.list);
-  bind('prepare', z.tuple([id, mod, z.enum(['install', 'update', 'remove'])]), service.prepare);
+  bind(
+    'prepare',
+    z.union([
+      z.tuple([id, mod, z.enum(['install', 'update', 'remove'])]),
+      z.tuple([id, mod, z.enum(['install', 'update', 'remove']), z.enum(['download', 'file'])]),
+    ]),
+    service.prepare,
+  );
   bind('commit', z.tuple([token]), service.commit);
   bind('cancel', z.tuple([token]), service.cancel);
   bind('recover', z.tuple([id, mod]), service.recover);
   bind('launch', z.tuple([id, mod]), service.launch);
   bind('openSource', z.tuple([mod]), service.openSource);
+  bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
   bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { StatusChip } from '@novalite/rig-ui';
 import type { ButtonVariant } from '@novalite/rig-ui';
-import type { ModOperation, ModPreview, ModView } from '@shared/mods';
+import type { ModOperation, ModPreview, ModSource, ModView } from '@shared/mods';
 import { FocusButton } from './FocusButton';
 
 /** A busy action stays focusable (aria-disabled) so the D-pad never loses its place mid-operation. */
@@ -29,7 +29,8 @@ function Action({
 export function ManagedModPanel({ gameKey }: { gameKey: string }) {
   const [views, setViews] = useState<ModView[]>([]),
     [error, setError] = useState(''),
-    [busy, setBusy] = useState(false);
+    [busy, setBusy] = useState(false),
+    [activity, setActivity] = useState('Working…');
   const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
     null,
   );
@@ -50,9 +51,10 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       if (token.current) void window.loadkit.mods.cancel(token.current);
     };
   }, [refresh]);
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, label = 'Working…') {
     if (working.current) return;
     working.current = true;
+    setActivity(label);
     setBusy(true);
     setError('');
     try {
@@ -64,9 +66,9 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       if (live.current) setBusy(false);
     }
   }
-  async function prepare(view: ModView, operation: ModOperation) {
+  async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
     await run(async () => {
-      const value = await window.loadkit.mods.prepare(view.installationId, view.modId, operation);
+      const value = await window.loadkit.mods.prepare(view.installationId, view.modId, operation, source);
       if (!value) return;
       if (!live.current) {
         await window.loadkit.mods.cancel(value.token);
@@ -75,7 +77,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       token.current = value.token;
       setPreview({ value, operation, id: view.installationId });
       setTimeout(() => setFocus('managed-mod-confirm'), 0);
-    });
+    }, source === 'download' ? 'Downloading They Hunger (47 MB) and checking it…' : 'Working…');
   }
   async function finish(commit: boolean) {
     if (!preview) return;
@@ -97,7 +99,8 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       <div className="mt-2 rounded-sm2 border border-line p-3">
         <h3 className="font-display text-fg">They Hunger</h3>
         <p className="mt-1 text-[0.85em] text-muted">
-          The Half-Life horror trilogy. Requires your own Half-Life installation and mod archive.
+          The Half-Life horror trilogy. Requires your own Half-Life. Loadkit downloads the mod from
+          runthinkshootlive.com and checks it before installing.
         </p>
         {views.map((view) => (
           <div key={view.installationId} className="mt-3">
@@ -106,7 +109,55 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
               {view.status === 'installed' && <StatusChip tone="success">Installed</StatusChip>}
               {view.reason}
             </p>
+            {view.setup && (
+              <div className="mb-3">
+                <p className="text-[0.85em] text-fg">Set up Half-Life in Steam first:</p>
+                <ol className="mt-1 space-y-1 text-[0.85em]">
+                  {view.setup.steps.map((step) => (
+                    <li key={step.id} className={step.done ? 'text-muted line-through' : 'text-fg'}>
+                      <span aria-hidden="true">{step.done ? '✓ ' : '○ '}</span>
+                      <span className="sr-only">{step.done ? 'Done: ' : 'To do: '}</span>
+                      {step.label}
+                    </li>
+                  ))}
+                </ol>
+                {view.setup.steamRunning && !view.setup.canConfigure && (
+                  <p className="mt-1 text-[0.8em] text-muted">Make these changes in Steam, then choose Check again.</p>
+                )}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {view.setup.canConfigure && (
+                    <Action
+                      id={`managed-mod-configure-${view.installationId}`}
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
+                          if (!result.ok) throw new Error(result.reason);
+                          await refresh();
+                        })
+                      }
+                    >
+                      Set up Steam for me
+                    </Action>
+                  )}
+                  <Action id={`managed-mod-recheck-${view.installationId}`} disabled={busy} onClick={() => void run(refresh)}>
+                    Check again
+                  </Action>
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap gap-2">
+              {view.canDownload && view.status !== 'installed' && (
+                <Action
+                  id={`managed-mod-download-${view.installationId}`}
+                  variant="primary"
+                  disabled={busy || !!preview}
+                  onClick={() => void prepare(view, 'install', 'download')}
+                >
+                  Download and install
+                </Action>
+              )}
               <Action
                 id={`managed-mod-source-${view.installationId}`}
                 disabled={busy}
@@ -120,7 +171,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                   disabled={busy || !!preview}
                   onClick={() => void prepare(view, view.status === 'installed' ? 'update' : 'install')}
                 >
-                  {view.status === 'installed' ? 'Choose update archive' : 'Import archive'}
+                  {view.status === 'installed' ? 'Choose update archive' : 'Use a file I downloaded'}
                 </Action>
               )}
               {view.canLaunch && (
@@ -216,7 +267,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
         </div>
         {busy && (
           <p role="status" className="mt-2 text-muted">
-            Working…
+            {activity}
           </p>
         )}
         {error && (

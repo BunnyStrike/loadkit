@@ -40,6 +40,7 @@ beforeEach(() => {
     recover: vi.fn(),
     launch: vi.fn(),
     chooseSteamRoot: vi.fn(),
+    configureSteam: vi.fn().mockResolvedValue({ ok: true }),
   };
   Object.defineProperty(window, 'loadkit', { configurable: true, value: { mods: api } });
 });
@@ -68,4 +69,36 @@ it('cancels a preview when leaving the screen', async () => {
   await screen.findByText('Confirm removal');
   mounted.unmount();
   expect(api.cancel).toHaveBeenCalledWith('preview');
+});
+it('downloads from the publisher as the main install action', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'absent', canImport: true, canDownload: true }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Download and install'));
+  await waitFor(() => expect(api.prepare).toHaveBeenCalledWith(view.installationId, 'they-hunger', 'install', 'download'));
+  expect(screen.getByText('Use a file I downloaded')).toBeInTheDocument();
+});
+it('lists Steam setup steps and sets Steam up when Loadkit safely can', async () => {
+  const setup = {
+    steps: [
+      { id: 'proton' as const, done: false, label: 'Choose Proton 11.0' },
+      { id: 'launch-options' as const, done: true, label: 'Clear launch options' },
+    ],
+    canConfigure: true,
+    steamRunning: false,
+  };
+  vi.mocked(api.list).mockResolvedValue([{ ...view, setup }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText('Choose Proton 11.0')).toBeInTheDocument();
+  expect(screen.getByText('Done:')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Set up Steam for me'));
+  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger'));
+});
+it('asks for the change in Steam while Steam is running', async () => {
+  const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton 11.0' }], canConfigure: false, steamRunning: true };
+  vi.mocked(api.list).mockResolvedValue([{ ...view, setup }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText(/Make these changes in Steam/)).toBeInTheDocument();
+  expect(screen.queryByText('Set up Steam for me')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Check again'));
+  await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
 });

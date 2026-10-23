@@ -74,7 +74,7 @@ async function steamFixture() {
     configPath,
     userPath,
     install,
-    context: { steamRoot: steam, nativeSteamRoot: steam, launcherPath },
+    context: { steamRoot: steam, nativeSteamRoot: steam, launcherPath, systemCompatDirs: [join(root, 'system-tools')] },
     bindings: [{ name: 'proton_fixture', appId: '999' }],
   };
 }
@@ -118,7 +118,10 @@ it.each([
     });
   }
   if (mode === 'custom-tool')
-    await f.put(join(f.steam, 'compatibilitytools.d/custom/compatibilitytool.vdf'), 'custom');
+    await f.put(
+      join(f.steam, 'compatibilitytools.d/custom/compatibilitytool.vdf'),
+      '"compatibilitytools" { "compat_tools" { "proton_fixture" { "display_name" "Shadow" } } }',
+    );
   if (mode === 'options')
     await f.put(
       f.userPath,
@@ -137,6 +140,44 @@ it.each([
   }
   if (mode === 'changed-root') f.context.nativeSteamRoot = f.library;
   await expect(observeSteamProton(f.install, f.context, bindings)).rejects.toThrow();
+});
+
+// The declaration found on James's Steam Machine (a pass-through scout runtime no game uses).
+const LEGACY_RUNTIME = `"compatibilitytools"
+{
+  "compat_tools"
+  {
+    "scout_ldlp"
+    {
+      "display_name" "Legacy runtime 1.0"
+      "install_path" "."
+      "from_oslist"  "linux"
+      "to_oslist"    "linux"
+      "aliases"      "scout_legacy"
+    }
+  }
+}`;
+it('allows custom tools that do not claim the selected Proton', async () => {
+  const f = await steamFixture();
+  await f.put(join(f.steam, 'compatibilitytools.d/LegacyRuntime/compatibilitytool.vdf'), LEGACY_RUNTIME);
+  await mkdir(join(f.steam, 'compatibilitytools.d/empty-folder'), { recursive: true });
+  await f.put(join(f.steam, 'compatibilitytools.d/stray-file.txt'), 'not a tool');
+  await expect(observeSteamProton(f.install, f.context, f.bindings)).resolves.toMatchObject({ selection: 'proton_fixture' });
+});
+it.each([
+  ['an alias', 'compatibilitytools.d/alias/compatibilitytool.vdf', '"compatibilitytools" { "compat_tools" { "other" { "aliases" "x PROTON_FIXTURE" } } }'],
+  ['a malformed declaration', 'compatibilitytools.d/broken/compatibilitytool.vdf', '"compatibilitytools" { "compat_tools" {'],
+  ['an unexpected layout', 'compatibilitytools.d/odd/compatibilitytool.vdf', '"something" { }'],
+])('refuses a custom tool with %s', async (_label, path, body) => {
+  const f = await steamFixture();
+  await f.put(join(f.steam, path), body);
+  await expect(observeSteamProton(f.install, f.context, f.bindings)).rejects.toThrow(/custom Steam compatibility tool/i);
+});
+it('refuses a system-wide custom tool that claims the selected name', async () => {
+  const f = await steamFixture();
+  await f.put(join(f.root, 'system-tools/shadow/compatibilitytool.vdf'),
+    '"compatibilitytools" { "compat_tools" { "proton_fixture" { } } }');
+  await expect(observeSteamProton(f.install, f.context, f.bindings)).rejects.toThrow(/selected Proton name/);
 });
 
 async function qualifiedFixture() {

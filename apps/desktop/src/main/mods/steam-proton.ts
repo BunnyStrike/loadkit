@@ -2,7 +2,7 @@ import { lstat, readdir, realpath } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { digest, regularBytes } from '../apply/mod-files';
 import { revalidateInstallation, type ModInstallation } from './installation';
-import { configNode, selectedProton, strictSteamConfig } from './steam-config';
+import { configNode, selectedProton, strictSteamConfig, type SteamConfig } from './steam-config';
 
 /** Official name-to-app mapping must come from device qualification, never folder-name guessing. */
 export interface ProtonBinding {
@@ -13,6 +13,8 @@ export interface SteamProtonContext {
   steamRoot: string;
   nativeSteamRoot: string;
   launcherPath: string;
+  /** System-wide custom-tool folders; defaults to Steam's standard locations. */
+  systemCompatDirs?: readonly string[];
 }
 export interface SteamProtonObservation {
   steamRoot: string;
@@ -38,6 +40,44 @@ async function containedDirectory(base: string, relative: string): Promise<strin
     throw new Error('Steam directory is outside its library or uses a link');
   return path;
 }
+/** Steam's system-wide custom-tool folders. `STEAM_EXTRA_COMPAT_TOOLS_PATHS` is read by the caller. */
+export const SYSTEM_COMPAT_DIRS = ['/usr/share/steam/compatibilitytools.d', '/usr/local/share/steam/compatibilitytools.d'];
+/** A custom tool is harmless unless it claims the selected official name or alias, which would let it
+ *  shadow that Proton. Unreadable or malformed declarations refuse: their claim cannot be ruled out. */
+export async function refuseShadowingTools(selection: string, dirs: readonly string[]): Promise<void> {
+  const wanted = selection.toLowerCase();
+  for (const dir of dirs) {
+    let entries: string[];
+    try {
+      entries = await readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    if (entries.length > 256) throw new Error('Too many custom Steam compatibility tools to verify.');
+    for (const entry of entries) {
+      let declaration: string;
+      try {
+        declaration = await text(join(dir, entry, 'compatibilitytool.vdf'));
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') continue; // Steam ignores folders without a declaration.
+        throw new Error('A custom Steam compatibility tool could not be verified.');
+      }
+      let tools: SteamConfig;
+      try {
+        tools = configNode(configNode(strictSteamConfig(declaration).compatibilitytools).compat_tools);
+      } catch {
+        throw new Error('A custom Steam compatibility tool could not be verified.');
+      }
+      for (const [name, tool] of Object.entries(tools)) {
+        const aliases = typeof tool === 'string' ? '' : typeof tool.aliases === 'string' ? tool.aliases : '';
+        if (name === wanted || aliases.toLowerCase().split(/[\s,]+/).includes(wanted))
+          throw new Error('A custom Steam compatibility tool uses the selected Proton name. Remove it to use this route.');
+      }
+    }
+  }
+}
 /** Read only: no Proton invocation, prefix creation, Steam setting edits or fallback to a GOG runner. */
 export async function observeSteamProton(
   install: ModInstallation,
@@ -56,13 +96,7 @@ export async function observeSteamProton(
   if (matches.length !== 1)
     throw new Error('The selected Steam compatibility tool has not been qualified for They Hunger.');
   const binding = matches[0];
-  // Custom tools can shadow official names. Refuse them in this first native-official candidate.
-  try {
-    if ((await readdir(join(root, 'compatibilitytools.d'))).length)
-      throw new Error('Custom Steam compatibility tools require separate qualification.');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  await refuseShadowingTools(selection, [join(root, 'compatibilitytools.d'), ...(context.systemCompatDirs ?? SYSTEM_COMPAT_DIRS)]);
   const libraryText = await text(join(root, 'steamapps/libraryfolders.vdf'));
   const libraries = new Set([root]);
   const folderNodes = configNode(strictSteamConfig(libraryText).libraryfolders);

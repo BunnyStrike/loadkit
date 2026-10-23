@@ -7,8 +7,12 @@ import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
 import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
+import { downloadModArchive } from './mods/download';
 import { legacyModOwnership } from './mods/ownership';
-import { THEY_HUNGER } from './mods/they-hunger';
+import { THEY_HUNGER, THEY_HUNGER_PROTON } from './mods/they-hunger';
+import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
+import type { ModInstallation } from './mods/installation';
+import { SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
 import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
@@ -71,7 +75,7 @@ import {
   statSync,
   realpathSync,
 } from 'node:fs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -1791,9 +1795,25 @@ else {
       route: install => {
         const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
         return process.platform === 'linux' && process.arch === 'x64' && root
-          ? inspectSteamModRoute(install, THEY_HUNGER, { steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam' })
+          ? inspectSteamModRoute(install, THEY_HUNGER, {
+              steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam',
+              // Loadkit is usually started by Steam, so it sees the same extra custom-tool folders Steam does.
+              systemCompatDirs: [...SYSTEM_COMPAT_DIRS, ...(process.env.STEAM_EXTRA_COMPAT_TOOLS_PATHS ?? '').split(':').filter(p => p.startsWith('/'))],
+            })
           : inspectModRoute(install, THEY_HUNGER);
       },
+      ...(process.platform === 'linux' && process.arch === 'x64' ? {
+        setup: (install: ModInstallation) => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return root ? inspectSteamSetup(install, THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
+            : Promise.resolve(undefined);
+        },
+        configureSteam: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          if (!root) throw new Error('Steam could not be found. Choose its folder.');
+          await configureSteamProton(THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
+        },
+      } : {}),
       activity: modLifetime.inspect,
       launch: async (install, route) => {
         const result = await launchQualifiedMod(install, route);
@@ -1810,6 +1830,13 @@ else {
         const root = await validateSteamRoot(result.filePaths[0]);
         await atomicBytes(join(app.getPath('userData'), 'loadkit', 'steam-root.json'), Buffer.from(JSON.stringify({ root })));
         return true;
+      },
+      downloadArchive: async () => {
+        const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'));
+        try {
+          return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
+            app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
+        } finally { await rm(file, { force: true }); }
       },
       pickArchive: async () => {
         const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
