@@ -6,7 +6,8 @@ import {
   parseJsonV3,
   sha256V3,
   validateJsonV3,
-  type TrustV3,
+  PRODUCTION_CATALOG_ORIGIN_V3,
+  releaseKeysV3Schema,
 } from "./protocol-v3";
 import { MAX_MODS_CATALOG_BYTES } from "./mods-format";
 
@@ -39,18 +40,36 @@ const snapshot = z.object({
   size: integer.refine((n) => n >= 1 && n <= MAX_MODS_CATALOG_BYTES),
 }).strict().refine((v) => v.path === modsSnapshotPath(v.sha256), "Exact snapshot path required");
 
+const environment = z.enum(["production", "local-test"]);
+const origin = z.string().refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && url.origin === value && url.username === "" && url.password === "";
+  } catch { return false; }
+}, "Exact HTTPS origin required");
+
 const header = { protocolVersion: z.literal(MODS_PROTOCOL_VERSION), product: z.literal(MODS_PRODUCT) };
-const fields = { releaseId: uuid, version: positive, predecessor, catalogSha256: sha, snapshot };
+const fields = { environment, catalogOrigin: origin, releaseId: uuid, version: positive, predecessor, catalogSha256: sha, snapshot };
 const entry = z.object({ keyId, signature: canonical64 }).strict();
 
+const advances = (v: { version: number; predecessor: { version: number } }) => v.version > v.predecessor.version;
+const productionOrigin = (v: { environment: string; catalogOrigin: string }) =>
+  v.environment !== "production" || v.catalogOrigin === PRODUCTION_CATALOG_ORIGIN_V3;
 export const modsApprovalPayloadSchema = z.object({ ...header, ...fields }).strict()
-  .refine((v) => v.version > v.predecessor.version, "Release version must advance");
+  .refine(advances, "Release version must advance").refine(productionOrigin, "Production catalog origin is fixed");
 export const modsApprovalSchema = z.object({ ...fields, signatures: z.array(entry).min(1).max(4) }).strict()
-  .refine((v) => v.version > v.predecessor.version, "Release version must advance");
+  .refine(advances, "Release version must advance").refine(productionOrigin, "Production catalog origin is fixed");
 export const modsManifestSchema = z.object({ ...header, approval: modsApprovalSchema }).strict();
 export type ModsApprovalPayload = z.infer<typeof modsApprovalPayloadSchema>;
 export type ModsManifest = z.infer<typeof modsManifestSchema>;
-export type ModsTrust = Pick<TrustV3, "releaseKeys" | "catalogOrigin">;
+/** Same release keys / environment / origin anchors as protocol 3, plus a bundled mods version floor. */
+export const modsTrustSchema = z.object({
+  environment,
+  catalogOrigin: origin,
+  releaseKeys: releaseKeysV3Schema,
+  minimumModsReleaseVersion: positive,
+}).strict().refine(productionOrigin, "Production catalog origin is fixed");
+export type ModsTrust = z.infer<typeof modsTrustSchema>;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -92,8 +111,12 @@ async function verifyOne(publicKey: string, signature: string, bytes: Uint8Array
 }
 
 /** Requires at least one valid signature from a trusted release key (the same anchors v3 uses). */
-export async function verifyModsManifest(input: unknown, trust: ModsTrust): Promise<{ manifest: ModsManifest; approvalSha256: string }> {
+export async function verifyModsManifest(input: unknown, trustInput: ModsTrust): Promise<{ manifest: ModsManifest; approvalSha256: string }> {
+  const trust = validateJsonV3(modsTrustSchema, trustInput);
   const manifest = validateJsonV3(modsManifestSchema, input, MODS_MANIFEST_MAX_BYTES);
+  const a = manifest.approval;
+  if (a.environment !== trust.environment || a.catalogOrigin !== trust.catalogOrigin ||
+      a.version < trust.minimumModsReleaseVersion) throw new Error("Mods release trust mismatch");
   const bytes = modsSigningBytes(payloadOf(manifest));
   for (const { keyId: id, signature } of manifest.approval.signatures) {
     const key = Object.hasOwn(trust.releaseKeys, id) ? trust.releaseKeys[id] : undefined;
