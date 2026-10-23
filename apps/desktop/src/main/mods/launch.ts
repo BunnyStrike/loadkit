@@ -46,7 +46,30 @@ export interface SteamModEvidence extends WindowsModEvidence {
   > & { observedAt?: string; device?: string; notes?: string };
 }
 // Entries are added only after a recorded in-game run on that device.
-const STEAM_EVIDENCE: readonly SteamModEvidence[] = [];
+const STEAM_EVIDENCE: readonly SteamModEvidence[] = [
+  {
+    // James's Steam Machine, 2026-10-22: Loadkit installed the RTSL release and launched
+    // `steam -applaunch 70 -game Hunger`; Proton ran `hl.exe -steam -game Hunger` with
+    // Hunger/cl_dlls/client.dll loaded, and James saw They Hunger's own menu on the TV.
+    evidenceId: 'steamos-proton11-hl15961492-2026-10-22',
+    releaseSha256: '1a3e45ba0d3e4fa764885ac2e1440d46df78352867bc736686a220dc2ef7b2b1',
+    engineSha256: 'be7c061a2d36a3517c98412a06642f98985ab746e3d65c8d105d25b6ac77369c',
+    buildId: '15961492',
+    binding: { name: 'proton_11', appId: '4628710' },
+    recorded: {
+      observedAt: '2026-10-22',
+      device: 'Steam Machine, SteamOS 3.9.2 (20260925.101), Game Mode',
+      toolBuildId: '25833067',
+      toolVersion: '1791559474 proton-11.0-2e-x86_64',
+      protonSha256: 'a4f94c208355639c87877ba63e8faf1f26d8c0731db04f722dee66cdfcfbf478',
+      toolManifestSha256: 'bb81d44a687cc6f4ea7ae05fa9f0502f35c48e462051809dce3b2a58492e3498',
+      launcherSha256: '8a6fc7b5f7c4dd5d761dfbdf746164804dcdfa0b88ba74d0f0f3ebad17fe207c',
+      clientManifestSha256: '780528a1216bcb7c951e8da473e8447c076a66abc5c1d60ce225f5675dd916ca',
+      gameDepotsSha256: '9f7773c213e399a84710f329a1a437c8acbceb0832290a005b4ae38ac55a4320',
+      notes: 'Menu reached; save/load/exit not yet exercised. Menu is clipped top and bottom on a 16:9 TV.',
+    },
+  },
+];
 export async function inspectSteamModRoute(
   install: ModInstallation,
   release: ModRelease,
