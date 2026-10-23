@@ -31,7 +31,7 @@ export function SearchField({ value, onChange, onClose, autoFocus }: {
     <div className={`focus-ring flex w-52 items-center gap-2 rounded-sm2 border border-line
       bg-[rgba(20,23,30,0.8)] px-3 py-1.5 transition-colors
       ${focused ? 'is-focused' : 'focus-within:border-line-strong'}`}>
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
+      <svg width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"
         className="shrink-0 text-muted-2" aria-hidden>
         <circle cx="11" cy="11" r="7" /><path d="m21 21-4.3-4.3" />
       </svg>

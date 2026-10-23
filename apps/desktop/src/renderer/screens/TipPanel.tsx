@@ -212,7 +212,7 @@ export function TipPanel({ entry, mode, onClose }: {
   useEffect(() => {
     if (!handoff) return;
     // toDataURL, not a canvas ref: an <img src> renders under jsdom, so the QR is testable.
-    void QRCode.toDataURL(handoff).then(setQr);
+    void QRCode.toDataURL(handoff, { width: 672, margin: 2 }).then(setQr);
   }, [handoff]);
 
   // Targets whichever leaf is actually on screen, in EVERY state including the resolving one -

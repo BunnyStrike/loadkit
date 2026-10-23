@@ -61,7 +61,7 @@ export function SteamAccountRow({ mode, syncEnabled, resumeTick, autoFocusPrimar
   useEffect(() => {
     let cancelled = false;
     if (mode === 'big-picture' && attempt?.status === 'pending') {
-      void QRCode.toDataURL(attempt.url, { width: 320, margin: 2 }).then((url) => { if (!cancelled) setQr(url); })
+      void QRCode.toDataURL(attempt.url, { width: 960, margin: 2 }).then((url) => { if (!cancelled) setQr(url); })
         .catch(() => { if (!cancelled) setError('Could not display the QR code. Cancel and try again.'); });
     }
     return () => { cancelled = true; };
@@ -123,7 +123,7 @@ export function SteamAccountRow({ mode, syncEnabled, resumeTick, autoFocusPrimar
   }, [attempt?.status, library, syncEnabled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return <StoreRow store="steam" label="Steam" focusKey={FOCUS_KEY} busy={busy} autoFocusPrimary={autoFocusPrimary} {...props}>
-    {attempt?.status === 'pending' && qr && <img src={qr} alt="QR code to connect Steam" width={320} height={320} />}
+    {attempt?.status === 'pending' && qr && <img src={qr} alt="QR code to connect Steam" style={{ width: "20em", height: "20em" }} />}
     {busy && <p role="status" className="text-[0.82em] text-muted">Updating Steam connection…</p>}
   </StoreRow>;
 }
