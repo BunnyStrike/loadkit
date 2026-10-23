@@ -1792,6 +1792,7 @@ else {
       } catch { /* A cache miss only makes a later status less certain. */ }
     };
     let modDownload: AbortController | null = null;
+    let modLaunchMode: { width: number; height: number } | undefined;
     const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
     const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
@@ -1823,15 +1824,15 @@ else {
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
       beforeLaunch: async (install, route) => {
-        const mode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
-        if (route.kind === 'steam-proton' && mode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, mode);
+        // One mode per launch: the remembered `applied` must equal what -w/-h actually passes.
+        modLaunchMode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
+        if (route.kind === 'steam-proton' && modLaunchMode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
       },
       afterExit: restoreModVideo,
       launch: async (install, route) => {
         if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
-        const result = await launchQualifiedMod(install, route, {
-          platform: process.platform, spawn, display: modDisplayMode(THEY_HUNGER, await primaryDisplayMode()),
-        });
+        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode });
+        if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
       },
@@ -2456,6 +2457,7 @@ else {
       // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
       if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
       const result = await launchInstalledGame(installed);
+      if (installed?.store === 'steam' && !result?.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
       // Home's "Continue playing" reads this. Only a launch that actually went out counts.
       if (result?.ok && installed?.store && installed?.appId) {
         recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());

@@ -116,7 +116,9 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       const installations = await d.scan();
       return Promise.all(
         installations.map(async (i) => {
-          if (d.afterExit && (await d.activity(i).catch(() => 'unknown')) === 'idle') await d.afterExit(i).catch(() => undefined);
+          // Under the lease, so it can't run between a Play's beforeLaunch and the game starting.
+          if (d.afterExit && (await d.activity(i).catch(() => 'unknown')) === 'idle')
+            await lease(i, () => d.afterExit!(i), false).catch(() => undefined);
           const view: ModView = {
             installationId: i.id,
             modId: 'they-hunger',

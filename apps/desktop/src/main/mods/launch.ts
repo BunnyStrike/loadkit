@@ -172,14 +172,16 @@ export async function inspectModRoute(
     return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
   }
 }
-/** The release's 4:3 launch mode for this screen: as tall as the screen allows up to `maxHeight`,
- *  even dimensions. Unknown screen → `maxHeight`. */
+/** The release's 4:3 launch mode for this screen: the largest 4:3 that fits (portrait and
+ *  ultrawide included), at most `maxHeight` and at least 480 tall, even dimensions. An unknown
+ *  screen gets 1066x800, which fits every supported device. */
 export function modDisplayMode(
   release: ModRelease,
   screen: { width: number; height: number } | null,
 ): { width: number; height: number } | undefined {
   if (!release.display) return undefined;
-  const fit = Math.min(release.display.maxHeight, screen && screen.height > 0 ? screen.height : release.display.maxHeight);
+  const usable = screen && screen.width > 0 && screen.height > 0;
+  const fit = Math.max(480, Math.min(release.display.maxHeight, usable ? Math.min(screen.height, Math.floor((screen.width * 3) / 4)) : 800));
   const height = fit - (fit % 2);
   return { width: Math.floor((height * 4) / 3 / 2) * 2, height };
 }

@@ -53,14 +53,17 @@ const record = z
   .strict();
 const sameMode = (a: VideoMode | null, b: VideoMode) => !!a && a.width === b.width && a.height === b.height;
 
-/** Before a launch that forces `applied`: remember the user's own mode (the first one, if a
- *  restore is still pending from an earlier run). */
+/** Before a launch that forces `applied`: remember the user's own mode. A restore still pending
+ *  from an earlier run keeps its `previous` (the user's mode) and adopts the new `applied`, so a
+ *  different screen this time (a docked Deck) can still be put back. */
 export async function rememberVideoMode(file: string, prefix: string, applied: VideoMode): Promise<void> {
   try {
-    record.parse(JSON.parse((await regularBytes(file, 4096)).toString()));
+    const pending = record.parse(JSON.parse((await regularBytes(file, 4096)).toString()));
+    if (!sameMode(pending.applied, applied)) await atomicBytes(file, Buffer.from(JSON.stringify({ ...pending, applied })));
     return;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return; // keep a damaged record untouched
+    // A damaged record can never be restored; drop it and remember afresh.
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') await rm(file, { force: true });
   }
   let previous: VideoMode | null;
   try {
@@ -96,11 +99,19 @@ export async function restoreVideoMode(file: string, busy: (prefix: string) => P
     saved = record.parse(JSON.parse((await regularBytes(file, 4096)).toString()));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'none';
-    throw error;
+    await rm(file, { force: true }); // damaged: nothing trustworthy to restore
+    return 'none';
   }
   if (await busy(saved.prefix)) return 'waiting';
   const path = join(saved.prefix, 'user.reg');
-  const bytes = await regularBytes(path, 16 * 1024 * 1024);
+  let bytes: Buffer;
+  try {
+    bytes = await regularBytes(path, 16 * 1024 * 1024);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    await unlink(file); // the prefix was reset: Steam starts Half-Life afresh
+    return 'kept';
+  }
   const text = bytes.toString('utf8');
   let outcome: 'restored' | 'kept' = 'kept';
   if (Buffer.from(text, 'utf8').equals(bytes) && sameMode(readVideoMode(text), saved.applied)) {

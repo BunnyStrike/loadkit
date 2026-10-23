@@ -34,6 +34,9 @@ it('derives They Hunger’s 4:3 mode from the screen: TV, Steam Deck and unknown
   expect(modDisplayMode(THEY_HUNGER, { width: 3840, height: 2160 })).toEqual({ width: 1440, height: 1080 });
   expect(modDisplayMode(THEY_HUNGER, { width: 1920, height: 1080 })).toEqual({ width: 1440, height: 1080 });
   expect(modDisplayMode(THEY_HUNGER, { width: 1280, height: 800 })).toEqual({ width: 1066, height: 800 });
-  expect(modDisplayMode(THEY_HUNGER, null)).toEqual({ width: 1440, height: 1080 });
+  expect(modDisplayMode(THEY_HUNGER, null)).toEqual({ width: 1066, height: 800 });
+  expect(modDisplayMode(THEY_HUNGER, { width: 1080, height: 1920 })).toEqual({ width: 1080, height: 810 });
+  expect(modDisplayMode(THEY_HUNGER, { width: 3440, height: 1440 })).toEqual({ width: 1440, height: 1080 });
+  expect(modDisplayMode(THEY_HUNGER, { width: 10, height: 1 })).toEqual({ width: 640, height: 480 });
   expect(modDisplayMode({ ...THEY_HUNGER, display: undefined }, { width: 1280, height: 800 })).toBeUndefined();
 });

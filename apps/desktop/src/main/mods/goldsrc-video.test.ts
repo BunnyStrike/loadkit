@@ -92,3 +92,26 @@ it('treats a running Wine server or a process in the prefix as busy', async () =
   await writeFile(join(proc, '5/comm'), 'wineserver\n');
   expect(await prefixBusy('/p/pfx', proc)).toBe(true);
 });
+
+it('keeps the user’s mode when the screen (and so the forced mode) changes before a restore', async () => {
+  const f = await prefix();
+  await rememberVideoMode(f.record, f.pfx, FOUR_THREE);
+  await writeFile(join(f.pfx, 'user.reg'), withVideoMode(REG, FOUR_THREE));
+  // Restore is still pending (another Proton game kept Wine busy); next launch on a Deck screen.
+  const deck = { width: 1066, height: 800 };
+  await rememberVideoMode(f.record, f.pfx, deck);
+  await writeFile(join(f.pfx, 'user.reg'), withVideoMode(REG, deck));
+  expect(await restoreVideoMode(f.record, async () => false)).toBe('restored');
+  expect(readVideoMode(await readFile(join(f.pfx, 'user.reg'), 'utf8'))).toEqual({ width: 3840, height: 2160 });
+});
+
+it('clears a damaged record and a record whose prefix was reset', async () => {
+  const f = await prefix();
+  await mkdir(join(f.record, '..'), { recursive: true });
+  await writeFile(f.record, '{not json');
+  expect(await restoreVideoMode(f.record, async () => false)).toBe('none');
+  await rememberVideoMode(f.record, f.pfx, FOUR_THREE);
+  await rm(f.pfx, { recursive: true });
+  expect(await restoreVideoMode(f.record, async () => false)).toBe('kept');
+  expect(await restoreVideoMode(f.record, async () => false)).toBe('none');
+});

@@ -148,12 +148,22 @@ describe('createSteamInputArbiter', () => {
     const tick = async () => { const fn = timers.shift(); fn?.(); await new Promise((r) => setTimeout(r, 0)); };
     return { arbiter, calls, timers, tick, setGame: (v: boolean) => (running = v), advance: (ms: number) => (now += ms) };
   }
-  it('re-holds at once on the next focus after releasing for a launch', async () => {
+  it('does not re-pin in the seconds before Steam shows the launched game, then re-pins once it never did', async () => {
     const t = setup();
     await t.arbiter.focused();
     t.arbiter.gameLaunching();
     t.advance(100);
+    await t.arbiter.focused(); // e.g. a Steam prompt closing hands focus back
+    expect(t.calls).toEqual(['force', 'release']);
+    t.advance(30_000);
+    await t.tick();
+    expect(t.calls).toEqual(['force', 'release', 'force']);
+  });
+  it('takes the pad back at once when the launch failed', async () => {
+    const t = setup();
     await t.arbiter.focused();
+    t.arbiter.gameLaunching();
+    await t.arbiter.launchFailed();
     expect(t.calls).toEqual(['force', 'release', 'force']);
   });
   it('never grabs while another Steam game runs, and lets go if it was holding', async () => {

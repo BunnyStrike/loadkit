@@ -176,11 +176,14 @@ export interface SteamInputArbiterDeps {
  * the Steam menu). Loadkit's own child games (managed GOG/Epic) keep the pin, as before. A focus
  * while already holding re-fires at most every `refreshMs`, the old focus refresh.
  */
-export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs = 5000, recheckMs = 2000) {
+export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs = 5000, recheckMs = 2000, launchGraceMs = 30_000) {
   const later = deps.later ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms).unref?.());
-  const refresh = createFocusRefireThrottle(deps.now ?? Date.now, refreshMs);
+  const now = deps.now ?? Date.now;
+  const refresh = createFocusRefireThrottle(now, refreshMs);
   let held = false;
   let generation = 0;
+  // Steam takes a few seconds to start a game; a focus in that gap must not re-pin before it shows up.
+  let launchedAt = -Infinity;
   const release = () => {
     generation++;
     if (!held) return;
@@ -190,7 +193,8 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   async function settle(mine: number): Promise<void> {
     const busy = await deps.otherGameRunning().catch(() => false);
     if (mine !== generation) return; // a newer focus or a launch superseded this one
-    if (busy) {
+    if (busy) launchedAt = -Infinity; // the game appeared; from now on its exit decides
+    if (busy || now() - launchedAt < launchGraceMs) {
       if (held) {
         held = false;
         deps.release();
@@ -205,7 +209,15 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   }
   return {
     focused: () => settle(++generation),
-    gameLaunching: release,
+    gameLaunching() {
+      launchedAt = now();
+      release();
+    },
+    /** The launch never went out: take the pad back for Loadkit now. */
+    launchFailed() {
+      launchedAt = -Infinity;
+      return settle(++generation);
+    },
     /** For diagnostics/tests. */
     holding: () => held,
   };
