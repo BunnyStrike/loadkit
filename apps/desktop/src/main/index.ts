@@ -4,7 +4,7 @@ import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
 import { registerModsIpc } from './mods/ipc';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
-import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
+import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod, modDisplayMode } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { downloadModArchive } from './mods/download';
@@ -1823,12 +1823,15 @@ else {
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
       beforeLaunch: async (install, route) => {
-        if (route.kind === 'steam-proton' && THEY_HUNGER.display) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, THEY_HUNGER.display);
+        const mode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
+        if (route.kind === 'steam-proton' && mode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, mode);
       },
       afterExit: restoreModVideo,
       launch: async (install, route) => {
         if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
-        const result = await launchQualifiedMod(install, route);
+        const result = await launchQualifiedMod(install, route, {
+          platform: process.platform, spawn, display: modDisplayMode(THEY_HUNGER, await primaryDisplayMode()),
+        });
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
       },

@@ -14,8 +14,11 @@ export interface ModRelease {
   downloadUrl: string;
   root: 'Hunger';
   content: { os: 'windows'; arch: 'x86' };
-  /** Video mode to launch with. Old mods' 4:3 menu art is cropped when stretched to 16:9. */
-  display?: { width: number; height: number };
+  /** Launch in a 4:3 mode derived from the screen (at most `maxHeight` tall). Old mods' 4:3 menu
+   *  art is cropped when stretched to 16:9, and their HUD is unreadably small at 4K. */
+  display?: { aspect: '4:3'; maxHeight: number };
+  /** The release only plays with keyboard and mouse; shown to the user before they install. */
+  input?: 'keyboard-mouse';
 }
 /** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
 export interface ModSetup {
@@ -41,6 +44,7 @@ export interface ModView {
   canRecover: boolean;
   /** Present while the platform route is waiting on Steam settings. */
   setup?: ModSetup;
+  input?: 'keyboard-mouse';
 }
 export type ModOperation = 'install' | 'update' | 'remove';
 /** Where install/update bytes come from: the publisher's URL, or an archive the user picks. */

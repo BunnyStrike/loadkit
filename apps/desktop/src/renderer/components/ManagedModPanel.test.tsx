@@ -114,3 +114,8 @@ it('offers to cancel while downloading', async () => {
   finish(null);
   await waitFor(() => expect(screen.queryByText('Cancel download')).not.toBeInTheDocument());
 });
+it('says when a mod plays with keyboard and mouse only', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, input: 'keyboard-mouse' }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText(/Keyboard and mouse only/)).toBeInTheDocument();
+});

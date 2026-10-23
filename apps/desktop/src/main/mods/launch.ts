@@ -9,7 +9,6 @@ import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
 import { digest, regularBytes } from '../apply/mod-files';
 import { revalidateInstallation, type ModInstallation } from './installation';
-import { THEY_HUNGER } from './they-hunger';
 export type ModRouteStatus =
   | { supported: false; reason: string }
   | {
@@ -67,7 +66,8 @@ const STEAM_EVIDENCE: readonly SteamModEvidence[] = [
       launcherSha256: '8a6fc7b5f7c4dd5d761dfbdf746164804dcdfa0b88ba74d0f0f3ebad17fe207c',
       clientManifestSha256: '780528a1216bcb7c951e8da473e8447c076a66abc5c1d60ce225f5675dd916ca',
       gameDepotsSha256: '9f7773c213e399a84710f329a1a437c8acbceb0832290a005b4ae38ac55a4320',
-      notes: 'Menu reached; save/load/exit not yet exercised. Menu is clipped top and bottom on a 16:9 TV.',
+      notes:
+        'Menu, new game, save, load and exit all worked (2026-10-23). Launched at 1440x1080 because the 4:3 menu is cropped at 16:9. Keyboard and mouse only: no controller movement in this mod. Steam Deck shares this route but has not been tried.',
     },
   },
 ];
@@ -172,9 +172,20 @@ export async function inspectModRoute(
     return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
   }
 }
+/** The release's 4:3 launch mode for this screen: as tall as the screen allows up to `maxHeight`,
+ *  even dimensions. Unknown screen → `maxHeight`. */
+export function modDisplayMode(
+  release: ModRelease,
+  screen: { width: number; height: number } | null,
+): { width: number; height: number } | undefined {
+  if (!release.display) return undefined;
+  const fit = Math.min(release.display.maxHeight, screen && screen.height > 0 ? screen.height : release.display.maxHeight);
+  const height = fit - (fit % 2);
+  return { width: Math.floor((height * 4) / 3 / 2) * 2, height };
+}
 /** Only on the Steam/Proton route, where Loadkit also restores the base game's saved mode afterwards. */
-function displayArgs(release: ModRelease | undefined): string[] {
-  return release?.display ? ['-w', String(release.display.width), '-h', String(release.display.height)] : [];
+function displayArgs(mode: { width: number; height: number } | undefined): string[] {
+  return mode ? ['-w', String(mode.width), '-h', String(mode.height)] : [];
 }
 export async function launchQualifiedMod(
   install: ModInstallation,
@@ -187,9 +198,9 @@ export async function launchQualifiedMod(
       args: string[],
       options: { cwd: string; shell: false; stdio: 'ignore' },
     ) => ChildProcess;
-    /** Supplies the launch display mode. */
-    release?: ModRelease;
-  } = { platform: process.platform, spawn, release: THEY_HUNGER },
+    /** Launch display mode (see modDisplayMode). */
+    display?: { width: number; height: number };
+  } = { platform: process.platform, spawn },
 ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
   try {
     if (
@@ -212,7 +223,7 @@ export async function launchQualifiedMod(
           reason: 'Steam compatibility settings changed. Refresh before playing.',
         };
       command = current.launcherPath;
-      args = ['-applaunch', '70', '-game', 'Hunger', ...displayArgs(deps.release)];
+      args = ['-applaunch', '70', '-game', 'Hunger', ...displayArgs(deps.display)];
     }
     // Steam observation awaits disk reads; reject a game update that happened during them.
     await revalidateInstallation(install);

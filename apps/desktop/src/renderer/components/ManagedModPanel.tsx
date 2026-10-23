@@ -114,6 +114,11 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
         {views.map((view) => (
           <div key={view.installationId} className="mt-3">
             {views.length > 1 && <p className="break-all text-[0.8em] text-muted">{view.location}</p>}
+            {view.input === 'keyboard-mouse' && (
+              <p className="mb-2 text-[0.85em] text-muted">
+                Keyboard and mouse only: this 2006 mod doesn’t support a controller.
+              </p>
+            )}
             <p role="status" className="mb-2 flex flex-wrap items-center gap-2 text-[0.85em] text-muted">
               {view.status === 'installed' && <StatusChip tone="success">Installed</StatusChip>}
               {view.reason}

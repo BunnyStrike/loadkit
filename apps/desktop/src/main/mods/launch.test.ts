@@ -27,3 +27,13 @@ it('requires exact release, engine, build and x86 PE evidence before selecting W
     windowsRoute(install, THEY_HUNGER, engine, [{ ...record, engineSha256: digest(engine) }]).supported,
   ).toBe(false);
 });
+
+it('derives They Hunger’s 4:3 mode from the screen: TV, Steam Deck and unknown', async () => {
+  const { modDisplayMode } = await import('./launch');
+  const { THEY_HUNGER } = await import('./they-hunger');
+  expect(modDisplayMode(THEY_HUNGER, { width: 3840, height: 2160 })).toEqual({ width: 1440, height: 1080 });
+  expect(modDisplayMode(THEY_HUNGER, { width: 1920, height: 1080 })).toEqual({ width: 1440, height: 1080 });
+  expect(modDisplayMode(THEY_HUNGER, { width: 1280, height: 800 })).toEqual({ width: 1066, height: 800 });
+  expect(modDisplayMode(THEY_HUNGER, null)).toEqual({ width: 1440, height: 1080 });
+  expect(modDisplayMode({ ...THEY_HUNGER, display: undefined }, { width: 1280, height: 800 })).toBeUndefined();
+});

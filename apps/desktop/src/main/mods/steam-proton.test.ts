@@ -383,6 +383,7 @@ it('launches with the release’s display mode on the Steam route', async () => 
     queueMicrotask(() => child.emit('spawn'));
     return child as import('node:child_process').ChildProcess;
   });
-  await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, release: THEY_HUNGER });
+  const { modDisplayMode } = await import('./launch');
+  await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, display: modDisplayMode(THEY_HUNGER, { width: 3840, height: 2160 }) });
   expect(spawn).toHaveBeenCalledWith(f.context.launcherPath, ['-applaunch', '70', '-game', 'Hunger', '-w', '1440', '-h', '1080'], expect.anything());
 });

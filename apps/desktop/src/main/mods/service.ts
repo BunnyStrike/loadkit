@@ -121,6 +121,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
             installationId: i.id,
             modId: 'they-hunger',
             title: 'They Hunger',
+            ...(THEY_HUNGER.input ? { input: THEY_HUNGER.input } : {}),
             location: i.canonicalRoot,
             status: 'absent',
             canImport: false,

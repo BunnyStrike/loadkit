@@ -13,8 +13,12 @@ export const THEY_HUNGER: ModRelease = {
   downloadUrl: 'https://files.runthinkshootlive.com/half-life-1/hl1-sp-they-hunger-with-steamfix.7z',
   root: 'Hunger',
   content: { os: 'windows', arch: 'x86' },
-  // Its 2006 menu art is 4:3 and is cropped top and bottom at 16:9 (James's Steam Machine, 2026-10-22).
-  display: { width: 1440, height: 1080 },
+  // Its 2006 menu art is 4:3 and is cropped top and bottom at 16:9 (James's Steam Machine, 2026-10-22):
+  // 1440x1080 on a 4K TV, 1066x800 on a Steam Deck.
+  display: { aspect: '4:3', maxHeight: 1080 },
+  // Its 2006 client code has no analog movement and reads the pad's axes crossed under Proton; Steam
+  // Input layouts didn't rescue it either (Steam Machine, 2026-10-23).
+  input: 'keyboard-mouse',
 };
 
 /** The Proton that Loadkit sets up and qualifies for They Hunger on SteamOS. Name and app ID come from
