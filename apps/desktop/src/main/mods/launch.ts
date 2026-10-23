@@ -33,17 +33,19 @@ export interface WindowsModEvidence {
 }
 // Add entries only after the recorded gameplay, save/load, process and removal qualification gate.
 const WINDOWS_EVIDENCE: readonly WindowsModEvidence[] = [];
+/** Binds only what decides whether They Hunger runs: the archive, the x86 engine + Half-Life build
+ *  (WindowsModEvidence) and the official Proton line. Steam client, launcher and Proton point-release
+ *  details are recorded for reference but do not gate Play, so routine Steam updates keep it working. */
 export interface SteamModEvidence extends WindowsModEvidence {
   binding: ProtonBinding;
-  toolBuildId: string;
-  toolVersion: string;
-  protonSha256: string;
-  toolManifestSha256: string;
-  launcherSha256: string;
-  clientManifestSha256: string;
-  gameDepotsSha256: string;
+  recorded?: Partial<
+    Pick<
+      SteamProtonObservation,
+      'toolBuildId' | 'toolVersion' | 'protonSha256' | 'toolManifestSha256' | 'launcherSha256' | 'clientManifestSha256' | 'gameDepotsSha256'
+    >
+  > & { observedAt?: string; device?: string; notes?: string };
 }
-// Empty until native Steam argument transport, running-client identity and gameplay are qualified.
+// Entries are added only after a recorded in-game run on that device.
 const STEAM_EVIDENCE: readonly SteamModEvidence[] = [];
 export async function inspectSteamModRoute(
   install: ModInstallation,
@@ -59,13 +61,6 @@ export async function inspectSteamModRoute(
       (e) =>
         e.binding.name === observed.selection &&
         e.binding.appId === observed.toolAppId &&
-        e.gameDepotsSha256 === observed.gameDepotsSha256 &&
-        e.toolBuildId === observed.toolBuildId &&
-        e.toolVersion === observed.toolVersion &&
-        e.protonSha256 === observed.protonSha256 &&
-        e.toolManifestSha256 === observed.toolManifestSha256 &&
-        e.launcherSha256 === observed.launcherSha256 &&
-        e.clientManifestSha256 === observed.clientManifestSha256 &&
         windowsRoute(install, release, engine, [e]).supported,
     );
     if (!record)

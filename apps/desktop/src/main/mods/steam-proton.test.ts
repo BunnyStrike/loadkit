@@ -191,13 +191,12 @@ async function qualifiedFixture() {
     buildId: '123',
     evidenceId: 'synthetic-only',
     binding: f.bindings[0],
-    toolBuildId: observed.toolBuildId,
-    toolVersion: observed.toolVersion,
-    protonSha256: observed.protonSha256,
-    toolManifestSha256: observed.toolManifestSha256,
-    launcherSha256: observed.launcherSha256,
-    clientManifestSha256: observed.clientManifestSha256,
-    gameDepotsSha256: observed.gameDepotsSha256,
+    recorded: {
+      toolBuildId: observed.toolBuildId,
+      toolVersion: observed.toolVersion,
+      launcherSha256: observed.launcherSha256,
+      clientManifestSha256: observed.clientManifestSha256,
+    },
   };
   return { f, record };
 }
@@ -208,7 +207,7 @@ it('requires exact runner and engine evidence, and rechecks selection before a f
   const { EventEmitter } = await import('node:events');
   expect((await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [])).supported).toBe(false);
   expect(
-    (await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, toolVersion: 'different' }]))
+    (await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, binding: { ...record.binding, appId: '998' } }]))
       .supported,
   ).toBe(false);
   const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record]);
@@ -255,18 +254,7 @@ it('requires installed depot records and detects their change independently of b
   await expect(observeSteamProton(f.install, f.context, f.bindings)).rejects.toThrow(/configuration|depot/i);
 });
 
-it.each([
-  'releaseSha256',
-  'engineSha256',
-  'buildId',
-  'toolBuildId',
-  'toolVersion',
-  'protonSha256',
-  'toolManifestSha256',
-  'launcherSha256',
-  'clientManifestSha256',
-  'gameDepotsSha256',
-] as const)('refuses mismatched qualification field %s', async (field) => {
+it.each(['releaseSha256', 'engineSha256', 'buildId'] as const)('refuses mismatched qualification field %s', async (field) => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute } = await import('./launch');
   const { THEY_HUNGER } = await import('./they-hunger');
@@ -274,6 +262,25 @@ it.each([
     (await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, [field]: 'mismatch' }]))
       .supported,
   ).toBe(false);
+});
+it('refuses a different Proton line than the recorded one', async () => {
+  const { f, record } = await qualifiedFixture();
+  const { inspectSteamModRoute } = await import('./launch');
+  const { THEY_HUNGER } = await import('./they-hunger');
+  const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, binding: { name: 'proton_other', appId: '999' } }]);
+  expect(route.supported).toBe(false);
+});
+it('keeps Play qualified across Steam client and Proton point updates (James, 2026-10-22)', async () => {
+  const { f, record } = await qualifiedFixture();
+  const { inspectSteamModRoute } = await import('./launch');
+  const { THEY_HUNGER } = await import('./they-hunger');
+  await f.put(join(f.steam, 'package/steam_client_ubuntu12.installed'), 'newer-client');
+  await f.put(f.context.launcherPath, 'newer-wrapper');
+  await f.put(join(f.tool, 'version'), 'fixture-proton-2\n');
+  await f.put(join(f.tool, 'proton'), 'newer proton script');
+  await f.put(join(f.library, 'steamapps/appmanifest_999.acf'),
+    '"AppState" { "appid" "999" "installdir" "Proton Fixture" "StateFlags" "4" "buildid" "789" }');
+  expect((await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record])).supported).toBe(true);
 });
 it.each(['engine', 'proton', 'client', 'version', 'options', 'depots'])(
   'refuses %s drift before launching',
