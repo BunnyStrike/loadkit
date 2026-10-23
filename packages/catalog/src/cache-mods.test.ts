@@ -145,10 +145,10 @@ describe("ModsCatalogCache", () => {
 
   it("rejects a trusted keyId carrying an invalid signature", async () => {
     const store = memoryStore();
-    const bad = await release(1, undefined, { patch: async () => undefined });
+    const bad = await release(1);
     const wrong = await release(1, undefined, { key: other });
     bad.manifest.approval.signatures = [{ keyId: "release-test", signature: wrong.manifest.approval.signatures[0].signature }];
-    expect((await mk(store, routesFor(bad)).refresh()).ok).toBe(false);
+    expect((await mk(store, routesFor(bad)).refresh()).reason).toBe("No valid trusted mods catalog signature");
     expect(store.record).toBeNull();
   });
 
@@ -192,6 +192,13 @@ describe("ModsCatalogCache", () => {
     expect(await mk(store, {}).current()).toBeNull();
   });
 
+  it("a held record with the floor's version but a different approval is not served", async () => {
+    const store = memoryStore();
+    await mk(store, routesFor(await release(1))).refresh();
+    store.floor = { version: 1, approvalSha256: "b".repeat(64) };
+    expect(await mk(store, {}).current()).toBeNull();
+  });
+
   it("serializes overlapping refreshes on one instance", async () => {
     const store = memoryStore();
     let calls = 0;
@@ -223,14 +230,12 @@ describe("ModsCatalogCache", () => {
     expect((await mk(store, {}).current())).not.toBeNull();
   });
 
-  it("a mods refresh failure performs no writes and cannot reach a v3 store", async () => {
-    const v3 = { writes: 0, read: () => "v3-bytes", write() { this.writes++; } };
+  it("a failed mods refresh performs no writes in the mods store", async () => {
     const store = memoryStore();
     const res = await mk(store, { [MODS_MANIFEST_PATH]: new Error("down") }).refresh();
     expect(res.ok).toBe(false);
     expect(store.writes).toBe(0);
     expect(store.floor).toBeNull();
-    expect(v3.writes).toBe(0);
   });
 
   it("stores snapshot bytes exactly (base64) so a stored record always re-verifies", async () => {

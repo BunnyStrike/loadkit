@@ -22,7 +22,16 @@ export interface ModsCacheRecord { manifest: unknown; snapshot: string }
 /** Monotonic anti-rollback floor. Persisted separately so it survives a missing or corrupt record. */
 export interface ModsFloor { version: number; approvalSha256: string }
 const floorSchema = z.object({ version: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), approvalSha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
-/** Storage is owned by the app and MUST be separate from the v2/v3 catalog cache. */
+/**
+ * Storage is owned by the app and MUST be separate from the v2/v3 catalog cache.
+ *
+ * Contract:
+ * - `writeFloor` MUST compare-and-raise: keep the max of the stored and incoming version, never lower it,
+ *   and be safe across processes (atomic).
+ * - `readFloor` MUST throw on unreadable data and return null only when no floor was ever written.
+ *   A corrupt floor fails closed permanently; the app's remedy is an explicit, user-visible
+ *   "reset mods catalog" action that clears both the record and the floor.
+ */
 export interface ModsCacheStore {
   read(): Promise<ModsCacheRecord | null>;
   write(record: ModsCacheRecord): Promise<void>;
@@ -79,7 +88,8 @@ export class ModsCatalogCache {
       const held = await this.load();
       if (!held) return null;
       const floor = await this.readFloor();
-      if (floor && held.manifest.approval.version < floor.version) return null; // stored record was rolled back
+      if (floor && (held.manifest.approval.version < floor.version ||
+          (held.manifest.approval.version === floor.version && held.approvalSha256 !== floor.approvalSha256))) return null; // rolled back or swapped
       return held.catalog;
     } catch { return null; }
   }
