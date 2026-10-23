@@ -78,6 +78,19 @@ export async function refuseShadowingTools(selection: string, dirs: readonly str
     }
   }
 }
+/** Recorded for reference only. The installed-client file is named per branch and runtime
+ *  (`steam_client_ubuntu12`, `steam_client_steamdeck_publicbeta_steamrt64`, …), so hash all of them. */
+async function clientManifestDigest(root: string): Promise<string> {
+  let names: string[] = [];
+  try {
+    names = (await readdir(join(root, 'package'))).filter((n) => /^steam_client_[a-z0-9_]+\.installed$/.test(n)).sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+  const parts: [string, string][] = [];
+  for (const name of names.slice(0, 16)) parts.push([name, digest(await regularBytes(join(root, 'package', name), 2 * 1024 * 1024))]);
+  return digest(Buffer.from(JSON.stringify(parts)));
+}
 /** Read only: no Proton invocation, prefix creation, Steam setting edits or fallback to a GOG runner. */
 export async function observeSteamProton(
   install: ModInstallation,
@@ -171,9 +184,7 @@ export async function observeSteamProton(
     steamRoot: root,
     launcherPath,
     launcherSha256: digest(await regularBytes(launcherPath, 2 * 1024 * 1024)),
-    clientManifestSha256: digest(
-      await regularBytes(join(root, 'package/steam_client_ubuntu12.installed'), 2 * 1024 * 1024),
-    ),
+    clientManifestSha256: await clientManifestDigest(root),
     selection,
     toolAppId: binding.appId,
     toolRoot: tool.root,

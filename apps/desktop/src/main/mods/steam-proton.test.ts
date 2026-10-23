@@ -362,3 +362,11 @@ it.each(['engine', 'build'])('refuses a late %s update during Steam re-observati
     spy.mockRestore();
   }
 });
+
+it('observes SteamOS clients whose installed-client file has a branch-specific name', async () => {
+  const f = await steamFixture();
+  await rm(join(f.steam, 'package/steam_client_ubuntu12.installed'));
+  await f.put(join(f.steam, 'package/steam_client_steamdeck_publicbeta_steamrt64.installed'), 'deck client');
+  const observed = await observeSteamProton(f.install, f.context, f.bindings);
+  expect(observed.clientManifestSha256).toMatch(/^[a-f0-9]{64}$/);
+});
