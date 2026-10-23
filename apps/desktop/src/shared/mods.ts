@@ -14,6 +14,8 @@ export interface ModRelease {
   downloadUrl: string;
   root: 'Hunger';
   content: { os: 'windows'; arch: 'x86' };
+  /** Video mode to launch with. Old mods' 4:3 menu art is cropped when stretched to 16:9. */
+  display?: { width: number; height: number };
 }
 /** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
 export interface ModSetup {

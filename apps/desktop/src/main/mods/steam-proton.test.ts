@@ -370,3 +370,19 @@ it('observes SteamOS clients whose installed-client file has a branch-specific n
   const observed = await observeSteamProton(f.install, f.context, f.bindings);
   expect(observed.clientManifestSha256).toMatch(/^[a-f0-9]{64}$/);
 });
+
+it('launches with the release’s display mode on the Steam route', async () => {
+  const { f, record } = await qualifiedFixture();
+  const { inspectSteamModRoute, launchQualifiedMod } = await import('./launch');
+  const { THEY_HUNGER } = await import('./they-hunger');
+  const { EventEmitter } = await import('node:events');
+  const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record]);
+  if (!route.supported) throw new Error(route.reason);
+  const spawn = vi.fn(() => {
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('spawn'));
+    return child as import('node:child_process').ChildProcess;
+  });
+  await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, release: THEY_HUNGER });
+  expect(spawn).toHaveBeenCalledWith(f.context.launcherPath, ['-applaunch', '70', '-game', 'Hunger', '-w', '1440', '-h', '1080'], expect.anything());
+});

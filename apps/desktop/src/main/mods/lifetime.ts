@@ -34,6 +34,8 @@ export function createModLifetime(
   storage: string,
   probe: (install: ModInstallation) => Promise<Activity>,
   readBoot: () => Promise<ModBoot | undefined> = readModBoot,
+  /** Called once a remembered launch is known to have ended. */
+  onEnded?: (install: ModInstallation) => Promise<void>,
 ) {
   // One Electron process cannot span a reboot. Cache the stamp for this instance.
   let bootRead: Promise<ModBoot | undefined> | undefined;
@@ -80,6 +82,7 @@ export function createModLifetime(
         const file = await path(i);
         await unlink(file);
         await syncDirectory(join(file, '..'));
+        await onEnded?.(i).catch(() => undefined);
         return 'idle';
       } catch {
         return 'unknown';

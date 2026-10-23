@@ -194,3 +194,23 @@ it('lets Play retry after a Steam handoff that never started, but keeps file cha
   expect(await f.api.launch(f.install.id, 'they-hunger')).toMatchObject({ ok: false, reason: expect.stringMatching(/already running/) });
   expect(f.launch).toHaveBeenCalledOnce();
 });
+
+it('remembers display state before Play and restores it once Half-Life is idle', async () => {
+  const beforeLaunch = vi.fn(async () => {}), afterExit = vi.fn(async () => {});
+  let activity: 'idle' | 'running' = 'idle';
+  const f = await fixture({ beforeLaunch, afterExit, activity: async () => activity });
+  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  await f.api.commit(p!.token);
+  await f.api.launch(f.install.id, 'they-hunger');
+  expect(beforeLaunch).toHaveBeenCalledOnce();
+  expect(beforeLaunch.mock.invocationCallOrder[0]).toBeLessThan(f.launch.mock.invocationCallOrder[0]);
+  activity = 'running';
+  afterExit.mockClear();
+  await f.api.list('steam:70');
+  expect(afterExit).not.toHaveBeenCalled();
+  activity = 'idle';
+  await f.api.list('steam:70');
+  expect(afterExit).toHaveBeenCalledOnce();
+  await f.api.withBaseLaunch(f.install, async () => 'played');
+  expect(afterExit).toHaveBeenCalledTimes(2);
+});

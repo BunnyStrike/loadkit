@@ -11,6 +11,7 @@ import { downloadModArchive } from './mods/download';
 import { legacyModOwnership } from './mods/ownership';
 import { THEY_HUNGER, THEY_HUNGER_PROTON } from './mods/they-hunger';
 import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
+import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
 import type { ModInstallation } from './mods/installation';
 import { SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
 import { atomicBytes } from './apply/mod-files';
@@ -1789,7 +1790,9 @@ else {
       } catch { /* A cache miss only makes a later status less certain. */ }
     };
     let modDownload: AbortController | null = null;
-    const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity);
+    const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
+    const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
+    const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
@@ -1817,6 +1820,10 @@ else {
       } : {}),
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
+      beforeLaunch: async (install, route) => {
+        if (route.kind === 'steam-proton' && THEY_HUNGER.display) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, THEY_HUNGER.display);
+      },
+      afterExit: restoreModVideo,
       launch: async (install, route) => {
         const result = await launchQualifiedMod(install, route);
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());

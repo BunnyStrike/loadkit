@@ -34,6 +34,10 @@ export interface ModServiceDependencies {
   configureSteam?(install: ModInstallation): Promise<void>;
   now?(): number;
   markLaunch?(install: ModInstallation): Promise<string>;
+  /** Just before the mod starts (e.g. remember the base game's display mode). */
+  beforeLaunch?(install: ModInstallation, route: Extract<ModRouteStatus, { supported: true }>): Promise<void>;
+  /** When the game is known to be closed (e.g. put that display mode back). Failures are ignored. */
+  afterExit?(install: ModInstallation): Promise<void>;
   cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
 }
 export function createModService(d: ModServiceDependencies): ModsApi & {
@@ -100,6 +104,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           await revalidateInstallation(i);
           if ((await ledger(i).read()).intent)
             throw new Error('Recover the interrupted mod change before launching Half-Life');
+          await d.afterExit?.(i).catch(() => undefined);
           await d.markLaunch?.(i);
           return op();
         },
@@ -111,6 +116,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       const installations = await d.scan();
       return Promise.all(
         installations.map(async (i) => {
+          if (d.afterExit && (await d.activity(i).catch(() => 'unknown')) === 'idle') await d.afterExit(i).catch(() => undefined);
           const view: ModView = {
             installationId: i.id,
             modId: 'they-hunger',
@@ -284,6 +290,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           return { ok: false, reason: 'Import a verified They Hunger release before playing.' };
         const route = await d.route(i);
         if (!route.supported) return { ok: false, reason: route.reason };
+        await d.beforeLaunch?.(i, route);
         const attempt = await d.markLaunch?.(i);
         const result = await d.launch(i, route);
         if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);

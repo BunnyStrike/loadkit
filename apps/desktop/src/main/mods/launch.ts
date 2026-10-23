@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
 import { digest, regularBytes } from '../apply/mod-files';
 import { revalidateInstallation, type ModInstallation } from './installation';
+import { THEY_HUNGER } from './they-hunger';
 export type ModRouteStatus =
   | { supported: false; reason: string }
   | {
@@ -171,6 +172,10 @@ export async function inspectModRoute(
     return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
   }
 }
+/** Only on the Steam/Proton route, where Loadkit also restores the base game's saved mode afterwards. */
+function displayArgs(release: ModRelease | undefined): string[] {
+  return release?.display ? ['-w', String(release.display.width), '-h', String(release.display.height)] : [];
+}
 export async function launchQualifiedMod(
   install: ModInstallation,
   route: Extract<ModRouteStatus, { supported: true }>,
@@ -182,7 +187,9 @@ export async function launchQualifiedMod(
       args: string[],
       options: { cwd: string; shell: false; stdio: 'ignore' },
     ) => ChildProcess;
-  } = { platform: process.platform, spawn },
+    /** Supplies the launch display mode. */
+    release?: ModRelease;
+  } = { platform: process.platform, spawn, release: THEY_HUNGER },
 ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
   try {
     if (
@@ -205,7 +212,7 @@ export async function launchQualifiedMod(
           reason: 'Steam compatibility settings changed. Refresh before playing.',
         };
       command = current.launcherPath;
-      args = ['-applaunch', '70', '-game', 'Hunger'];
+      args = ['-applaunch', '70', '-game', 'Hunger', ...displayArgs(deps.release)];
     }
     // Steam observation awaits disk reads; reject a game update that happened during them.
     await revalidateInstallation(install);
