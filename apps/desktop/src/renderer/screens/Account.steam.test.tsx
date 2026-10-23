@@ -73,7 +73,7 @@ describe('Steam account flow with real Norigin controls', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Connect Steam' }));
     expect(await screen.findByAltText('QR code to connect Steam')).toBeInTheDocument();
     expect(steam.startLink).toHaveBeenCalledWith(false);
-    expect(QRCode.toDataURL).toHaveBeenCalledWith(link.url, expect.objectContaining({ width: 320 }));
+    expect(QRCode.toDataURL).toHaveBeenCalledWith(link.url, expect.objectContaining({ width: 960 }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('is-focused'));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Steam' })).toHaveClass('is-focused'));

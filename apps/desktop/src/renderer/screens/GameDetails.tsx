@@ -167,7 +167,7 @@ function Section({
 function PlayButton({ onPress }: { onPress: () => void }) {
   return (
     <FocusButton focusKey="game-details::play" variant="primary" onPress={onPress} className="gap-2">
-      <svg aria-hidden width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+      <svg aria-hidden width="1em" height="1em" viewBox="0 0 24 24" fill="currentColor">
         <path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z" />
       </svg>
       Play
