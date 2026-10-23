@@ -1816,6 +1816,7 @@ else {
         },
       } : {}),
       activity: modLifetime.inspect,
+      processActivity: inspectGameActivity,
       launch: async (install, route) => {
         const result = await launchQualifiedMod(install, route);
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());

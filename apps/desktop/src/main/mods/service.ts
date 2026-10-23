@@ -19,6 +19,8 @@ export interface ModServiceDependencies {
   cancelDownload?(): void;
   route(install: ModInstallation): Promise<ModRouteStatus>;
   activity(install: ModInstallation): Promise<Activity>;
+  /** A plain process scan, without the remembered launch handoff that `activity` also considers. */
+  processActivity?(install: ModInstallation): Promise<Activity>;
   launch(
     install: ModInstallation,
     route: Extract<ModRouteStatus, { supported: true }>,
@@ -270,6 +272,13 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       validMod(modId);
       const i = await resolve(id);
       return lease(i, async () => {
+        // An earlier Steam handoff that never produced a game (e.g. the user canceled a Steam prompt)
+        // stays "unknown" so files are never changed under it. Starting the game again writes nothing
+        // and Steam ignores a duplicate launch, so only a game that is actually running blocks Play.
+        const activity = await d.activity(i);
+        if (activity === 'running') return { ok: false, reason: 'They Hunger or Half-Life is already running.' };
+        if (activity !== 'idle' && (await (d.processActivity ?? d.activity)(i)) !== 'idle')
+          return { ok: false, reason: 'Cannot confirm Half-Life is closed.' };
         const state = await inspectFiles(i);
         if (!state.receipt || state.receipt.releaseId !== THEY_HUNGER.releaseId)
           return { ok: false, reason: 'Import a verified They Hunger release before playing.' };
@@ -279,7 +288,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         const result = await d.launch(i, route);
         if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);
         return { ok: result.ok, reason: result.reason };
-      });
+      }, false);
     },
     async cancelDownload() {
       d.cancelDownload?.();

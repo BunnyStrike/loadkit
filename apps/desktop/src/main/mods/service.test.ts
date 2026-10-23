@@ -178,3 +178,19 @@ it('hides setup once every step is done or the route is ready', async () => {
   f.unsupported();
   expect((await f.api.list('steam:70'))[0].setup).toBeUndefined();
 });
+it('lets Play retry after a Steam handoff that never started, but keeps file changes blocked', async () => {
+  let activity: 'idle' | 'running' | 'unknown' = 'idle';
+  let processes: 'idle' | 'running' | 'unknown' = 'idle';
+  const f = await fixture({ activity: async () => activity, processActivity: async () => processes });
+  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  await f.api.commit(p!.token);
+  activity = 'unknown'; // remembered handoff from a launch canceled at a Steam prompt
+  expect(await f.api.launch(f.install.id, 'they-hunger')).toEqual({ ok: true });
+  expect(f.launch).toHaveBeenCalledOnce();
+  await expect(f.api.prepare(f.install.id, 'they-hunger', 'remove')).rejects.toThrow(/Cannot confirm/);
+  processes = 'unknown';
+  expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(false);
+  activity = 'running';
+  expect(await f.api.launch(f.install.id, 'they-hunger')).toMatchObject({ ok: false, reason: expect.stringMatching(/already running/) });
+  expect(f.launch).toHaveBeenCalledOnce();
+});
