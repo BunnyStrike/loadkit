@@ -94,7 +94,7 @@ import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import {
-  steamForceInputPlan, forceSteamInput, createFocusRefireThrottle, STEAM_FORCE_INPUT_RELEASE_URL,
+  steamForceInputPlan, forceSteamInput, createSteamInputArbiter, scanOtherSteamGame, STEAM_FORCE_INPUT_RELEASE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
@@ -1042,7 +1042,11 @@ let steamForceInputState: {
 // Guards the startup timer against firing more than once across repeated createWindow() calls
 // (app.on('activate') can recreate the window later in the same process).
 let steamForceInputStartupTimer: ReturnType<typeof setTimeout> | null = null;
-const steamForceInputFocusThrottle = createFocusRefireThrottle();
+const steamInputArbiter = createSteamInputArbiter({
+  force: () => { if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue); },
+  release: () => { if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL }); },
+  otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
+});
 
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
@@ -1158,18 +1162,16 @@ function createWindow(): void {
     // `createWindow()` call in the same process doesn't schedule a second startup timer.
     if (steamForceInputPlanValue && !steamForceInputStartupTimer) {
       steamForceInputStartupTimer = setTimeout(() => {
-        if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue);
+        if (steamForceInputPlanValue) void steamInputArbiter.focused();
       }, 1500);
     }
   });
-  // Re-fire on focus, throttled to at most once per 5s (steamForceInputFocusThrottle):
-  // Steam re-evaluates the active controller layout on focus changes, e.g. after the user opens
-  // the Steam overlay/menu and returns to Loadkit — the layout it applied on the way out is not
-  // guaranteed to still be ours on the way back in.
+  // Re-fire on focus, at most once per 5s while already holding (steamInputArbiter): Steam
+  // re-evaluates the active controller layout on focus changes, e.g. after the user opens the
+  // Steam overlay/menu and returns to Loadkit. Never while another Steam game runs: that game owns
+  // the controller (a pin here left They Hunger without one, Steam Machine 2026-10-23).
   win.on('focus', () => {
-    if (steamForceInputPlanValue && steamForceInputFocusThrottle.tryFire()) {
-      fireSteamForceInput(steamForceInputPlanValue);
-    }
+    if (steamForceInputPlanValue) void steamInputArbiter.focused();
   });
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(appDocument);
@@ -1825,6 +1827,7 @@ else {
       },
       afterExit: restoreModVideo,
       launch: async (install, route) => {
+        if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
         const result = await launchQualifiedMod(install, route);
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
@@ -2447,6 +2450,8 @@ else {
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
       guardGameRequest(_e);
+      // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
+      if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
       const result = await launchInstalledGame(installed);
       // Home's "Continue playing" reads this. Only a launch that actually went out counts.
       if (result?.ok && installed?.store && installed?.appId) {

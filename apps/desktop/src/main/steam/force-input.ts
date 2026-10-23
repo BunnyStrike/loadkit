@@ -131,3 +131,82 @@ export function createFocusRefireThrottle(nowFn: () => number = Date.now, thrott
     },
   };
 }
+
+/** True when Steam is running a game other than `ownAppId` (Steam wraps every game it launches in
+ *  `reaper SteamLaunch AppId=<n>`). While it runs, Steam Input belongs to that game: pinning it to
+ *  Loadkit leaves the game with no controller (measured on the Steam Machine 2026-10-23: They
+ *  Hunger had no pad when launched from Loadkit, and a working one when launched from Steam). */
+export function otherSteamGameRunning(ownAppId: string, commands: readonly string[][]): boolean {
+  return commands.some((argv) => {
+    const at = argv.findIndex((arg) => /(^|\/)reaper$/.test(arg));
+    if (at < 0 || argv[at + 1] !== 'SteamLaunch') return false;
+    const id = argv.slice(at + 2).find((arg) => arg.startsWith('AppId='))?.slice('AppId='.length);
+    return !!id && /^\d+$/.test(id) && id !== ownAppId;
+  });
+}
+
+export async function scanOtherSteamGame(ownAppId: string, proc = '/proc'): Promise<boolean> {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const commands: string[][] = [];
+  for (const pid of await readdir(proc).catch(() => [] as string[])) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      commands.push((await readFile(`${proc}/${pid}/cmdline`, 'utf8')).split('\0').filter(Boolean));
+    } catch {
+      // Exited or not ours.
+    }
+  }
+  return otherSteamGameRunning(ownAppId, commands);
+}
+
+export interface SteamInputArbiterDeps {
+  force(): void;
+  release(): void;
+  otherGameRunning(): Promise<boolean>;
+  now?: () => number;
+  /** Re-checks a focus that found another game running, so Loadkit takes the pad back once it ends. */
+  later?: (fn: () => void, ms: number) => void;
+}
+
+/**
+ * Decides when Loadkit holds Steam Input. Loadkit pins the controller to itself so its own UI gets
+ * the gamepad layout (see steamForceInputPlan), but a pin held while a Steam game runs leaves that
+ * game with no controller. So: release right before Loadkit starts a Steam game, and never grab
+ * while another Steam game runs, even if Loadkit's window gets focus meanwhile (it does, e.g. around
+ * the Steam menu). Loadkit's own child games (managed GOG/Epic) keep the pin, as before. A focus
+ * while already holding re-fires at most every `refreshMs`, the old focus refresh.
+ */
+export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs = 5000, recheckMs = 2000) {
+  const later = deps.later ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms).unref?.());
+  const refresh = createFocusRefireThrottle(deps.now ?? Date.now, refreshMs);
+  let held = false;
+  let generation = 0;
+  const release = () => {
+    generation++;
+    if (!held) return;
+    held = false;
+    deps.release();
+  };
+  async function settle(mine: number): Promise<void> {
+    const busy = await deps.otherGameRunning().catch(() => false);
+    if (mine !== generation) return; // a newer focus or a launch superseded this one
+    if (busy) {
+      if (held) {
+        held = false;
+        deps.release();
+      }
+      later(() => void settle(mine), recheckMs);
+      return;
+    }
+    if (held && !refresh.tryFire()) return;
+    if (!held) refresh.tryFire();
+    held = true;
+    deps.force();
+  }
+  return {
+    focused: () => settle(++generation),
+    gameLaunching: release,
+    /** For diagnostics/tests. */
+    holding: () => held,
+  };
+}
