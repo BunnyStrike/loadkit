@@ -119,14 +119,16 @@ function Section({
 
 /** The Fixes tab: today's fixes / patches / mods lists, unchanged. Existing `mod` recipes stay
  *  in their own "Mods" section here until the Mods tab takes them over. */
-export function FixesTab({ entry, ctx, onOpenRecipe, status, emptyMessage }: {
+export function FixesTab({ entry, recipes: shown, ctx, onOpenRecipe, status, emptyMessage }: {
   entry: LibraryGame; ctx: RecipeCtx;
+  /** The recipes to list. Defaults to every recipe that applies; the game page narrows it when the Mods tab owns the mods. */
+  recipes?: RecipeEntry[];
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   status: Record<string, RecipeApplyStatus>;
   /** Shown when the game has no recipes at all and the catalog has settled. */
   emptyMessage?: string;
 }) {
-  const recipes = entry.applicableRecipes;
+  const recipes = shown ?? entry.applicableRecipes;
   const fixes = recipes.filter((r) => sectionFor(r.category) === 'fixes');
   const mods = recipes.filter((r) => sectionFor(r.category) === 'mods');
   const unknown = recipes.filter((r) => sectionFor(r.category) === 'unknown');

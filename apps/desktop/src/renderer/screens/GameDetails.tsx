@@ -1,5 +1,6 @@
 import { isSignedCatalogRow, withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { RecipeRecovery } from '../components/RecipeRecovery';
+import { RecoveryNote } from '../components/game-details/RecoveryNote';
 import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
@@ -79,8 +80,16 @@ function RunningWithButton({ label, onPress }: { label: string; onPress: () => v
 export interface GameModsSeam {
   /** How many mods the game has. The Mods tab shows only when this is above zero. */
   count: number;
-  /** The Mods tab's panel. */
-  renderTab: () => ReactNode;
+  /** The Mods tab's panel. It also gets the catalog's `mod`-category recipes for this game (taken out of
+   *  Fixes while a seam is present), plus what it needs to show and open them like Fixes does. */
+  renderTab: (args: {
+    modRecipes: RecipeEntry[];
+    recipeCtx: RecipeCtx;
+    status: Record<string, RecipeApplyStatus>;
+    onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  }) => ReactNode;
+  /** Recipe ids to hide everywhere on this page, e.g. the old recipe of a mod Loadkit now manages itself. */
+  excludeRecipeIds?: string[];
   /** The "Mods for this game" card on Overview. `seeMods` switches to the Mods tab. */
   renderOverviewCard?: (seeMods: () => void) => ReactNode;
 }
@@ -120,13 +129,17 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [epicChoosing, setEpicChoosing] = useState(false);
   const openPressPlay = useSetAtom(pressPlayAtom);
   const hasLaunch = installed.store === 'gog' || installed.store === 'epic';
-  const recipeCount = entry.applicableRecipes.length;
   const playtime = ownedPlaytime(entry.owned);
-  const recipes = entry.applicableRecipes;
+  const hasModsTab = !!mods && mods.count > 0;
+  // With a Mods tab, `mod`-category recipes move there; without one they stay in Fixes exactly as before.
+  const excluded = new Set(mods?.excludeRecipeIds ?? []);
+  const recipes = entry.applicableRecipes.filter((r) => !excluded.has(r.id));
+  const modRecipes = hasModsTab ? recipes.filter((r) => sectionFor(r.category) === 'mods') : [];
+  const fixRecipes = hasModsTab ? recipes.filter((r) => sectionFor(r.category) !== 'mods') : recipes;
+  const recipeCount = fixRecipes.length;
   // A tab with nothing in it is not shown. Overview is always there; Settings needs launch settings (GOG/Epic); Fixes needs
   // fixes (or read-only guidance to show; catalog status notes then sit on Overview); Benchmark and Guides need a catalog match.
-  const hasFixesTab = recipes.length > 0 || (game?.readOnlyCatalog?.recipes.length ?? 0) > 0;
-  const hasModsTab = !!mods && mods.count > 0;
+  const hasFixesTab = fixRecipes.length > 0 || (game?.readOnlyCatalog?.recipes.length ?? 0) > 0;
   const emptyMessage = recipes.length === 0 && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus)
     ? `Loadkit has no fixes, patches or mods for ${installed.name} yet.` : undefined;
   const tabs: GameTabDef[] = [
@@ -222,7 +235,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // Mount focus targets a LEAF the user can act on: on a deep-linked Fixes tab the first fix,
   // otherwise Play, else Back. Same reasoning as Library.tsx: a container only delegates if a
   // child is registered at that instant, so aim at the child.
-  const firstRecipe = recipes.find((r) => sectionFor(r.category) === 'fixes') ?? recipes.find((r) => sectionFor(r.category) === 'mods');
+  const firstRecipe = fixRecipes.find((r) => sectionFor(r.category) === 'fixes') ?? fixRecipes.find((r) => sectionFor(r.category) === 'mods');
   const initialFocusKey = showing === 'fixes' && firstRecipe ? recipeRowFocusKey(firstRecipe.id)
     : onLaunch ? 'game-details::play' : 'game-details::back';
   useEffect(() => { setFocus(initialFocusKey); }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -255,7 +268,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
                 setFocus(gameTabFocusKey('settings'));
                 setFocusLaunchControl(true);
               }} /> : null}
-            {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
+            {fixRecipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <FocusButton focusKey="game-details::tip" variant="secondary" testId="game-details-tip" onPress={() => setTipOpen(true)}>
               {TIP_PANEL_TITLE}
@@ -287,6 +300,8 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             fixesApplied={fixesOn} fixesAvailable={recipeCount}
             onSeeFixes={hasFixesTab ? () => selectTab('fixes') : undefined}
             emptyMessage={emptyMessage}
+            recoveryNote={hasFixesTab && installed.store !== 'manual'
+              ? <RecoveryNote key={ctx.gameKey} gameKey={ctx.gameKey} onSee={() => selectTab('fixes')} /> : null}
             catalogNotes={hasFixesTab ? null : (
               <>
                 <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
@@ -297,10 +312,10 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
         ) : null}
 
         {showing === 'fixes' ? (
-          <FixesTab entry={entry} ctx={ctx} onOpenRecipe={onOpenRecipe} status={status} emptyMessage={emptyMessage} />
+          <FixesTab entry={entry} recipes={fixRecipes} ctx={ctx} onOpenRecipe={onOpenRecipe} status={status} emptyMessage={emptyMessage} />
         ) : null}
 
-        {showing === 'mods' && hasModsTab ? mods.renderTab() : null}
+        {showing === 'mods' && hasModsTab ? mods.renderTab({ modRecipes, recipeCtx: ctx, status, onOpenRecipe }) : null}
 
         {showing === 'guides' && game ? (
           <Guides embedded gameSlug={game.id} load={loadGuides}

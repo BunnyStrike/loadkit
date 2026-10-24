@@ -150,4 +150,22 @@ describe('useInput — keyboard [ and ] are the bumpers', () => {
     expect(onTab.mock.calls).toEqual([[1], [-1]]);
     unmount();
   });
+
+  it('does not switch tabs while a dialog or menu is open', () => {
+    const onTab = vi.fn();
+    const store = createStore();
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn(), onTab), { wrapper: wrap(store) });
+    const keydown = addSpy.mock.calls.find(([type]) => type === 'keydown')?.[1] as (e: unknown) => void;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.appendChild(dialog);
+    keydown({ isTrusted: true, key: ']' });
+    keydown({ isTrusted: true, key: '[' });
+    expect(onTab).not.toHaveBeenCalled();
+    dialog.remove();
+    keydown({ isTrusted: true, key: ']' });
+    expect(onTab.mock.calls).toEqual([[1]]);
+    unmount();
+  });
 });

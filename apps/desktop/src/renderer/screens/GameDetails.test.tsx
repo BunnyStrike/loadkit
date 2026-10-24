@@ -369,6 +369,72 @@ describe('GameDetails tabs', () => {
     expect(screen.getByText('Mods panel')).toBeInTheDocument();
   });
 
+  describe('mods seam takes over mod recipes', () => {
+    const seam = (over: Record<string, unknown> = {}) => ({
+      count: 1,
+      renderTab: ({ modRecipes }: { modRecipes: RecipeEntry[] }) => <ul>{modRecipes.map((r) => <li key={r.id}>mod-panel:{r.title}</li>)}</ul>,
+      ...over,
+    });
+    const mixed = () => game([
+      recipe({ id: 'a', category: 'fix', title: 'A fix' }),
+      recipe({ id: 'm', category: 'mod', title: 'A legacy mod' }),
+    ]);
+
+    it('hides mod recipes from Fixes and from its count, and hands them to the Mods tab', () => {
+      render(<GameDetails tab="fixes" mods={seam()} entry={mixed()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText('A fix')).toBeInTheDocument();
+      expect(screen.queryByText('A legacy mod')).toBeNull();
+      expect(screen.getByTestId('game-tab-count-fixes')).toHaveTextContent('1');
+      fireEvent.click(screen.getByRole('button', { name: /^Mods/ }));
+      expect(screen.getByText('mod-panel:A legacy mod')).toBeInTheDocument();
+    });
+
+    it('passes the open handler, context and applied status to the Mods tab', async () => {
+      const onOpenRecipe = vi.fn();
+      const renderTab = vi.fn(() => <p>panel</p>);
+      render(<GameDetails tab="mods" mods={seam({ renderTab })} entry={mixed()} onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
+      await waitFor(() => expect(Object.keys((renderTab.mock.calls.at(-1) as any)[0].status)).toContain('m'));
+      const arg = (renderTab.mock.calls.at(-1) as any)[0];
+      expect(arg.onOpenRecipe).toBe(onOpenRecipe);
+      expect(arg.recipeCtx).toEqual({ installDir: '/games/Dead Space 2', gameKey: 'steam:47780' });
+      expect(arg.modRecipes.map((r: RecipeEntry) => r.id)).toEqual(['m']);
+    });
+
+    it('shows no Fixes tab when the only recipe is a mod', () => {
+      render(<GameDetails mods={seam()} entry={game([recipe({ id: 'm', category: 'mod', title: 'A legacy mod' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(tabLabels()).toEqual(['Overview', 'Mods1', 'Benchmark', 'Guides']);
+    });
+
+    it('excludeRecipeIds hides a managed mod legacy recipe everywhere', () => {
+      render(<GameDetails tab="mods" mods={seam({ excludeRecipeIds: ['m'] })} entry={mixed()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.queryByText('mod-panel:A legacy mod')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: /^Fixes/ }));
+      expect(screen.queryByText('A legacy mod')).toBeNull();
+    });
+
+    it('without a seam, mod recipes stay in Fixes and are counted', () => {
+      render(<GameDetails tab="fixes" entry={mixed()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+      expect(screen.getByText('A legacy mod')).toBeInTheDocument();
+      expect(screen.getByTestId('game-tab-count-fixes')).toHaveTextContent('2');
+    });
+  });
+
+  it('Overview points at saved changes that can be restored, and the button opens Fixes', async () => {
+    window.loadkit.listRecipeRecovery = vi.fn(async () => [{ recipeId: 'old-fix', appliedAt: '2026-10-08', recoveryNeeded: false }]);
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(await screen.findByText(/saved changes you can restore/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'See saved changes' }));
+    expect(screen.getByRole('button', { name: /^Fixes/ })).toHaveAttribute('aria-current', 'page');
+    expect(await screen.findByRole('button', { name: 'Restore saved changes' })).toBeInTheDocument();
+  });
+
+  it('Overview shows no saved-changes note when there is nothing to restore', async () => {
+    window.loadkit.listRecipeRecovery = vi.fn(async () => []);
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    await waitFor(() => expect(window.loadkit.listRecipeRecovery).toHaveBeenCalled());
+    expect(screen.queryByText(/saved changes you can restore/i)).toBeNull();
+  });
+
   it('the Overview fix summary says how many fixes are applied and "See Fixes" switches tabs', async () => {
     (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: false }));
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);

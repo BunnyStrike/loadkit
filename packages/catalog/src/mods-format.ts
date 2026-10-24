@@ -57,6 +57,13 @@ const unpackSchema = z.discriminatedUnion("kind", [
 
 const artworkEntry = z.object({ url: httpsUrl, sha256: sha, source: text(512) }).strict();
 
+/**
+ * Path bases (each field is relative to a different root):
+ * - `unpack.installer`: relative to the extracted archive root.
+ * - `unpack.files[].path`: relative to the game directory, so it INCLUDES the mod folder prefix
+ *   (`Hunger/liblist.gam` for `layout.folder` "Hunger"). Enforced below.
+ * - `mutablePaths` and `layout.ignore`: relative to the mod folder (`layout.folder`), without the prefix.
+ */
 export const modReleaseSchema = z
   .object({
     modId: id,
@@ -134,7 +141,15 @@ export const modReleaseSchema = z
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  .superRefine((mod, ctx) => {
+    if (mod.unpack.kind !== "nsis") return;
+    const prefix = `${mod.layout.folder}/`;
+    mod.unpack.files.forEach((file, index) => {
+      if (!file.path.startsWith(prefix))
+        ctx.addIssue({ code: "custom", path: ["unpack", "files", index, "path"], message: `Installer file paths must start with the mod folder "${prefix}"` });
+    });
+  });
 export type ModReleaseV1 = z.infer<typeof modReleaseSchema>;
 
 export const modsCatalogSchema = z

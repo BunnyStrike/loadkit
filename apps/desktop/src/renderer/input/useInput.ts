@@ -74,6 +74,8 @@ export function useInput(
       if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey || (e.key !== '[' && e.key !== ']')) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      // Same overlay test InputBridge uses: a dialog or menu owns the keyboard, so the page behind must not change.
+      if (document.querySelector('[role="dialog"], [role="menu"], [aria-modal="true"]')) return;
       bridge.handleIntent(e.key === ']' ? 'tabNext' : 'tabPrev');
     };
     const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; onBracket(e); bridge.cancelPending(); setModality('keyboard'); setSawNonGamepadInput(true); };

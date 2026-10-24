@@ -73,6 +73,8 @@ describe("mods catalog schema", () => {
     ["absolute mutablePaths", (m) => { m.mutablePaths = ["/etc/x"]; }],
     ["unnormalised mutablePaths", (m) => { m.mutablePaths = ["a//b"]; }],
     ["traversal in nsis files", (m) => { m.unpack = { kind: "nsis", installer: "s.exe", files: [{ path: "../x", size: 1, sha256: "b".repeat(64) }] }; }],
+    ["nsis file outside the mod folder", (m) => { m.unpack = { kind: "nsis", installer: "s.exe", files: [{ path: "liblist.gam", size: 1, sha256: "b".repeat(64) }] }; }],
+    ["nsis file in another folder", (m) => { m.unpack = { kind: "nsis", installer: "s.exe", files: [{ path: "Hungry/liblist.gam", size: 1, sha256: "b".repeat(64) }] }; }],
     ["nsis with empty files", (m) => { m.unpack = { kind: "nsis", installer: "s.exe", files: [] }; }],
     ["unknown release key", (m) => { m.extra = 1; }],
     ["bad modId", (m) => { m.modId = "Bad_Id"; }],

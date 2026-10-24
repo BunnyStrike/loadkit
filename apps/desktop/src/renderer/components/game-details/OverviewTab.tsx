@@ -12,7 +12,7 @@ function Card({ title, children }: { title: string; children: ReactNode }) {
 
 /** The Overview tab: a grid of short cards. Each one points at a longer tab rather than
  *  repeating it. */
-export function OverviewTab({ deviceNotes, rigReadout, fixesApplied, fixesAvailable, onSeeFixes, emptyMessage, catalogNotes, modsCard }: {
+export function OverviewTab({ deviceNotes, rigReadout, fixesApplied, fixesAvailable, onSeeFixes, emptyMessage, recoveryNote, catalogNotes, modsCard }: {
   /** Setup notes for this device (Apple Silicon on a Mac). */
   deviceNotes?: ReactNode;
   /** "On this rig" benchmark readout, for games Loadkit has a catalog entry for. */
@@ -22,6 +22,8 @@ export function OverviewTab({ deviceNotes, rigReadout, fixesApplied, fixesAvaila
   /** Present only when there is a Fixes tab to go to. */
   onSeeFixes?: () => void;
   emptyMessage?: string;
+  /** One line (with a button to Fixes) when there are saved changes to restore. */
+  recoveryNote?: ReactNode;
   /** Catalog status and saved-change recovery. Shown here only when there is no Fixes tab, so
    *  neither is lost for a game with no fixes. */
   catalogNotes?: ReactNode;
@@ -44,6 +46,7 @@ export function OverviewTab({ deviceNotes, rigReadout, fixesApplied, fixesAvaila
         {onSeeFixes ? (
           <div className="mt-2"><FocusButton focusKey="game-details::see-fixes" variant="secondary" onPress={onSeeFixes}>See Fixes</FocusButton></div>
         ) : null}
+        {recoveryNote}
         {catalogNotes}
       </Card>
       {rigReadout}
