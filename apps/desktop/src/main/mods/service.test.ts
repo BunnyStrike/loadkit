@@ -549,12 +549,12 @@ it('does not offer Play, or any tested note, when Loadkit’s own files changed 
   expect(unsupported).toMatchObject({ canLaunch: false });
   expect(unsupported.tested).toBeUndefined();
 });
-it('plays a mod saved by an earlier build with its arguments after -game, not repeating -game', async () => {
+it('plays a mod saved by an earlier build with its extra arguments only, whatever folder its saved -game named', async () => {
   const f = await fixture({}, [FAKE_MOD]);
   await installMod(f, 'fake-mod');
   const ledger = f.ledger('fake-mod');
   const { receipt } = await ledger.read();
-  await ledger.save({ receipt: { ...receipt!, snapshot: { ...receipt!.snapshot!, launchArgs: ['-game', 'fakemod', '-console'] } }, intent: null });
+  await ledger.save({ receipt: { ...receipt!, snapshot: { ...receipt!.snapshot!, launchArgs: ['-game', 'FakeMod-old', '-console'] } }, intent: null });
   f.setCatalog([]);
   expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
   expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ root: 'fakemod', launchArgs: ['-console'] }));

@@ -30,26 +30,25 @@ export type ModRouteStatus =
       context: SteamProtonContext;
       observed: SteamProtonObservation;
     };
-/** What the setup on this device is made of, in the terms a release's `tested` entries record. `proton` is null where
- *  no Proton is involved (Windows), which no tested entry can match and which is never listed as different. */
+/** What the setup on this device is made of, in the terms a release's `tested` entries record. */
 export interface ObservedSetup {
   archiveSha256: string;
   engineSha256: string;
   baseBuildId: string;
-  proton: ProtonBinding | null;
+  proton: ProtonBinding;
 }
 /** Tested never gates Play (a different Proton or Half-Life build may well work); it decides only the note shown with it. */
 export function matchTestedSetup(release: Pick<ModRelease, 'tested'>, observed: ObservedSetup): TestedSetup {
   let closest: Extract<TestedSetup, { tested: false }>['differs'] | null = null;
-  for (const t of observed.proton ? release.tested : []) {
+  for (const t of release.tested) {
     const differs: Extract<TestedSetup, { tested: false }>['differs'] = [];
     if (t.archiveSha256 !== observed.archiveSha256) differs.push('mod files');
     if (t.engineSha256 !== observed.engineSha256 || t.baseBuildId !== observed.baseBuildId) differs.push('Half-Life version');
-    if (t.proton.name !== observed.proton!.name || t.proton.appId !== observed.proton!.appId) differs.push('Proton version');
+    if (t.proton.name !== observed.proton.name || t.proton.appId !== observed.proton.appId) differs.push('Proton version');
     if (!differs.length) return { tested: true, evidenceId: t.evidenceId };
     if (!closest || differs.length < closest.length) closest = differs;
   }
-  return { tested: false, differs: closest ?? (observed.proton ? ['mod files', 'Half-Life version', 'Proton version'] : ['mod files', 'Half-Life version']) };
+  return { tested: false, differs: closest ?? ['mod files', 'Half-Life version', 'Proton version'] };
 }
 /** Only a 32-bit Windows engine can load the mod's x86 game libraries. */
 function isX86Engine(engine: Buffer): boolean {
@@ -102,19 +101,9 @@ export async function inspectSteamModRoute(
   }
 }
 
-export function windowsRoute(install: ModInstallation, release: ModRelease, engine: Buffer): ModRouteStatus {
-  if (!isX86Engine(engine)) return { supported: false, reason: NOT_X86 };
-  const engineSha256 = digest(engine);
-  return {
-    supported: true,
-    kind: 'windows-goldsrc',
-    engineSha256,
-    tested: matchTestedSetup(release, { archiveSha256: release.archive.sha256, engineSha256, baseBuildId: install.buildId ?? '', proton: null }),
-  };
-}
-/** Host bitness cannot prove that an engine accepts this release's x86 game DLLs. */
+/** The routes other than Steam/Proton on SteamOS, which are all unsupported. */
 export async function inspectModRoute(
-  install: ModInstallation,
+  _install: ModInstallation,
   release: ModRelease,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ModRouteStatus> {
@@ -129,14 +118,8 @@ export async function inspectModRoute(
       reason:
         'SteamOS support is awaiting a verified Windows Half-Life installation and Steam compatibility setup.',
     };
-  if (platform !== 'win32')
-    return { supported: false, reason: `${release.title} is not supported on this system yet.` };
-  try {
-    await revalidateInstallation(install);
-    return windowsRoute(install, release, await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024));
-  } catch {
-    return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
-  }
+  // Only SteamOS (the Steam route) runs mods; a Windows route is not offered.
+  return { supported: false, reason: `${release.title} is not supported on this system yet.` };
 }
 const ASPECT = { '4:3': [4, 3], '16:10': [16, 10], '16:9': [16, 9] } as const;
 /** The release's launch mode for this screen: the largest of its aspect that fits (portrait and

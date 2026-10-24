@@ -1,8 +1,7 @@
 import { expect, it } from 'vitest';
-import { displayPlan, matchTestedSetup, windowsRoute } from './launch';
+import { displayPlan, inspectModRoute, matchTestedSetup } from './launch';
 import { THEY_HUNGER } from './__fixtures__/they-hunger';
 import { FAKE_MOD } from './__fixtures__/fake-mod';
-import { digest } from '../apply/mod-files';
 import type { ModInstallation } from './installation';
 const SHA = (c: string) => c.repeat(64);
 const HUNGER_TESTED = THEY_HUNGER.tested[0];
@@ -44,29 +43,11 @@ it('matches any tested entry, and reports against the closest one when none matc
 it('lists all three differences when nothing was tested', () => {
   expect(matchTestedSetup(FAKE_MOD, observedHunger)).toEqual({ tested: false, differs: ['mod files', 'Half-Life version', 'Proton version'] });
 });
-it('has no Proton to compare on Windows, where nothing is recorded', () => {
-  expect(matchTestedSetup(THEY_HUNGER, { ...observedHunger, proton: null })).toEqual({ tested: false, differs: ['mod files', 'Half-Life version'] });
-});
-
-function pe(machine: number): Buffer {
-  const engine = Buffer.alloc(128);
-  engine.write('MZ');
-  engine.writeUInt32LE(64, 0x3c);
-  engine.write('PE\0\0', 64);
-  engine.writeUInt16LE(machine, 68);
-  return engine;
-}
-it('plays on Windows with any x86 engine, tested or not, and refuses engines that cannot load x86 mod libraries', () => {
+it('does not offer Windows, Mac or any other system a launch route', async () => {
   const install = { buildId: '123' } as ModInstallation;
-  const engine = pe(0x14c);
-  expect(windowsRoute(install, FAKE_MOD, engine)).toMatchObject({
-    supported: true,
-    kind: 'windows-goldsrc',
-    engineSha256: digest(engine),
-    tested: { tested: false, differs: ['mod files', 'Half-Life version'] },
-  });
-  expect(windowsRoute(install, FAKE_MOD, pe(0x8664)).supported).toBe(false);
-  expect(windowsRoute(install, FAKE_MOD, Buffer.from('\x7fELF native engine')).supported).toBe(false);
+  expect(await inspectModRoute(install, FAKE_MOD, 'win32')).toEqual({ supported: false, reason: 'Fake Mod is not supported on this system yet.' });
+  expect((await inspectModRoute(install, FAKE_MOD, 'darwin')).supported).toBe(false);
+  expect((await inspectModRoute(install, FAKE_MOD, 'linux')).supported).toBe(false);
 });
 
 it('derives They Hunger’s 4:3 mode from the screen: TV, Steam Deck and unknown', async () => {

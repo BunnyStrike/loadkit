@@ -26,9 +26,9 @@ const RELEASES_BEFORE_SNAPSHOTS: Record<string, Pick<ModRelease, 'title' | 'sour
   },
 };
 
-/** Loadkit adds `-game <folder>` itself. Snapshots saved while it was still part of the arguments are read without it. */
-function extraArgs(args: string[], folder: string): string[] {
-  return args[0] === '-game' && args[1]?.toLowerCase() === folder.toLowerCase() ? args.slice(2) : args;
+/** Loadkit always adds `-game <root>` itself. Snapshots saved while it was still part of the arguments are read without it. */
+function extraArgs(args: string[]): string[] {
+  return args[0] === '-game' ? args.slice(2) : args;
 }
 
 /**
@@ -47,7 +47,7 @@ export function releaseFromReceipt(receipt: ModReceipt): ModRelease {
     downloadUrl: '',
     root: receipt.folder,
     content: { os: 'windows', arch: 'x86' },
-    launchArgs: snapshot ? extraArgs(snapshot.launchArgs, receipt.folder) : [],
+    launchArgs: snapshot ? extraArgs(snapshot.launchArgs) : [],
     ...((snapshot?.display ?? legacy?.display) ? { display: snapshot?.display ?? legacy?.display } : {}),
     ...((snapshot?.input ?? legacy?.input) ? { input: snapshot?.input ?? legacy?.input } : {}),
     mutablePaths: snapshot?.mutablePaths ?? [],
