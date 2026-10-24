@@ -16,7 +16,10 @@
     "./local-approval": "./src/local-approval/index.ts",
     "./cache-v3": "./src/cache-v3.ts",
     "./slug": "./src/slug.ts",
-    "./content-checks": "./src/content-checks.ts"
+    "./content-checks": "./src/content-checks.ts",
+    "./mods-format": "./src/mods-format.ts",
+    "./protocol-mods": "./src/protocol-mods.ts",
+    "./cache-mods": "./src/cache-mods.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

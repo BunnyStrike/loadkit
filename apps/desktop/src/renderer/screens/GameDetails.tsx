@@ -1,7 +1,8 @@
 import { isSignedCatalogRow, withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { RecipeRecovery } from '../components/RecipeRecovery';
+import { RecoveryNote } from '../components/game-details/RecoveryNote';
+import { managedModsSeam } from '../components/game-details/ManagedModsSeam';
 import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
-import { ManagedModPanel } from '../components/ManagedModPanel';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -14,9 +15,8 @@ import { useAtomValue, useSetAtom } from 'jotai';
 import { pressPlayAtom } from '../lib/pressPlay';
 import { platformAtom } from '../input/inputMode';
 import type { BenchmarkTarget } from '@shared/bench-types';
-import { TabStrip, type TabDef } from '../components/TabStrip';
+import type { ReactNode } from 'react';
 import { Benchmark, BenchmarkAffordance } from './Benchmark';
-import { useFocusScroll } from '../lib/useFocusScroll';
 import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { GameHero } from '../components/GameHero';
 import { gameArt } from '../lib/gameDisplay';
@@ -24,129 +24,23 @@ import { RigReadout } from '../components/RigReadout';
 import { TipPanel } from './TipPanel';
 import { FocusButton } from '../components/FocusButton';
 import { PinButton } from '../components/PinButton';
-import { StatusChip } from '@novalite/rig-ui';
 import { ownedPlaytime } from '../lib/playtime';
 import { seenFixes } from '../lib/seenFixes';
-import { GameStateChip, applyStatusTone } from '../components/GameStateChip';
 import { Guides } from './Guides';
 import { readAutoApply, setAutoApply } from '../lib/prelaunch';
 import type { ManagedGameInstall } from '@shared/game-install';
-import { LaunchSettings } from './LaunchSettings';
 import { useLaunchSummary } from '../lib/useLaunchSummary';
 import { launchFailureHint, switchingHint, useLaunchHint, type LaunchOutcome } from '../lib/useLaunchHint';
 
 const loadGuides = () => window.loadkit.getGuides();
 
-export type RecipeCtx = { installDir: string; gameKey: string };
+import { Badge, FixesTab, recipeRowFocusKey, sectionFor, type RecipeCtx } from '../components/game-details/FixesTab';
+import { OverviewTab } from '../components/game-details/OverviewTab';
+import { SettingsTab } from '../components/game-details/SettingsTab';
+import { GameTabs, gameTabFocusKey, type GameTabDef, type GameTabId } from '../components/GameTabs';
 
-/** Which section a category belongs to. `fix` and `patch` share one — from a user's point of
- *  view "something that makes the game work properly" is one idea, and splitting it three ways
- *  would make a two-recipe game look like a filing cabinet. `mod` is genuinely different: it
- *  changes the game rather than repairing it. */
-function sectionFor(category: string): 'fixes' | 'mods' | 'unknown' {
-  if (category === 'fix' || category === 'patch') return 'fixes';
-  if (category === 'mod') return 'mods';
-  return 'unknown';
-}
-
-function Badge({ children, tone = 'muted' }: { children: React.ReactNode; tone?: 'muted' | 'warn' }) {
-  const cls =
-    tone === 'warn' ? 'text-warn border-warn' : 'text-muted border-line';
-  return (
-    <span className={`rounded-sm2 border px-1.5 py-0.5 text-[0.7em] uppercase tracking-wide ${cls}`}>
-      {children}
-    </span>
-  );
-}
-
-/** A recipe whose category this build does not know. It must still RENDER — silently dropping
- *  it leaves someone believing they have seen everything that applies to their game, which is
- *  the same reasoning KNOWN_STEP_KINDS already encodes for steps. It is deliberately NOT
- *  openable: this build cannot be trusted to render a category it has never heard of. */
-function UnknownCategoryRow({ recipe }: { recipe: RecipeEntry }) {
-  return (
-    <li className={`rounded-sm2 border border-danger p-2.5 text-[0.85em] text-danger`}>
-      <div className="font-semibold">{recipe.title}</div>
-      <div className="mt-0.5">This needs a newer version of Loadkit ({recipe.category}).</div>
-    </li>
-  );
-}
-
-export const recipeRowFocusKey = (recipeId: string): string => `game-details::recipe::${recipeId}`;
-
-function RecipeRow({
-  recipe, ctx, onOpenRecipe, applied,
-}: {
-  recipe: RecipeEntry; ctx: RecipeCtx;
-  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  applied?: RecipeApplyStatus;
-}) {
-  const centerOnFocus = useFocusScroll();
-  // An earlier version passed `autoRestoreFocus: autoFocus` here believing it meant "focus me
-  // on mount". It does not (it is Norigin's unmount-restore-to-parent switch), which is one of
-  // the reasons nothing on this screen was ever focused. Mount focus is the screen's job below.
-  const { ref, focused } = useFocusable({
-    focusKey: recipeRowFocusKey(recipe.id),
-    onEnterPress: () => onOpenRecipe(recipe, ctx),
-    onFocus: centerOnFocus,
-  });
-
-  return (
-    <li>
-      <button
-        ref={ref as React.RefObject<HTMLButtonElement>}
-        type="button"
-        data-focusable="true"
-        onClick={() => onOpenRecipe(recipe, ctx)}
-        className={`focus-ring w-full rounded-sm2 border p-2.5 text-left transition
-          ${focused ? 'border-info bg-surface-2 is-focused' : 'border-line bg-surface'}`}
-      >
-        <div className="flex items-baseline gap-2">
-          <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
-          <Badge>{recipe.category}</Badge>
-          {/* The risk badge is not decoration: a user is about to be shown a tool that works
-              around a copy-protection mechanism, and that should be legible before they open
-              it, not after. */}
-          {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
-          {applied?.installState === 'installed' ? <GameStateChip state="installed">Installed</GameStateChip> : null}
-          {applied?.removedSinceApplied ? <GameStateChip state="removed-since-applied">Removed since applied</GameStateChip> : null}
-          {applied?.installState === 'finishing' ? <GameStateChip state="finishing-fix">Finishing a fix you applied</GameStateChip> : null}
-          {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <GameStateChip state="partly-installed">Partly installed</GameStateChip> : null}
-          {applied?.installState === 'waiting-first-launch' ? <GameStateChip state="waiting-first-launch">Waiting for first launch</GameStateChip> : null}
-          {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <StatusChip tone={applyStatusTone('not-installed')}>Not installed</StatusChip> : null}
-        </div>
-        {/* A patch or mod has no `problem` — it is absent, not empty, so nothing renders. */}
-        {recipe.problem ? (
-          <div className="mt-1 text-[0.82em] text-muted">{recipe.problem}</div>
-        ) : null}
-        {applied?.updatedUpstream ? (
-          <div className={`mt-1 text-[0.78em] text-warn`}>Updated since you applied it.</div>
-        ) : null}
-      </button>
-    </li>
-  );
-}
-
-function Section({
-  title, recipes, ctx, onOpenRecipe, status,
-}: {
-  title: string; recipes: RecipeEntry[]; ctx: RecipeCtx;
-  onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
-  status: Record<string, RecipeApplyStatus>;
-}) {
-  if (recipes.length === 0) return null;
-  return (
-    <section className="mt-5">
-      <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">{title}</h2>
-      <ul className="mt-2 space-y-1.5">
-        {recipes.map((recipe) => (
-          <RecipeRow key={recipe.id} recipe={recipe} ctx={ctx} onOpenRecipe={onOpenRecipe}
-            applied={status[recipe.id]} />
-        ))}
-      </ul>
-    </section>
-  );
-}
+export type { RecipeCtx };
+export { recipeRowFocusKey };
 
 /** Everything Loadkit knows about ONE installed game: what can be fixed, patched or modded,
  *  and whether it has been applied.
@@ -176,6 +70,31 @@ function PlayButton({ onPress }: { onPress: () => void }) {
   );
 }
 
+/** "Running with <build> · N fixes on": opens the Settings tab. Its own component so nothing is
+ *  registered with Norigin unless it actually renders (no node-less focusable). */
+function RunningWithButton({ label, onPress }: { label: string; onPress: () => void }) {
+  return <FocusButton focusKey="game-details::running-with" variant="secondary" onPress={onPress}>Running with {label}</FocusButton>;
+}
+
+/** What the mods feature plugs into a game's page. Without one, the Mods tab and the Overview card
+ *  stay hidden. Half-Life gets a default one (`managedModsSeam`) for They Hunger. */
+export interface GameModsSeam {
+  /** How many mods the game has. The Mods tab shows only when this is above zero. */
+  count: number;
+  /** The Mods tab's panel. It also gets the catalog's `mod`-category recipes for this game (taken out of
+   *  Fixes while a seam is present), plus what it needs to show and open them like Fixes does. */
+  renderTab: (args: {
+    modRecipes: RecipeEntry[];
+    recipeCtx: RecipeCtx;
+    status: Record<string, RecipeApplyStatus>;
+    onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
+  }) => ReactNode;
+  /** Recipe ids to hide everywhere on this page, e.g. the old recipe of a mod Loadkit now manages itself. */
+  excludeRecipeIds?: string[];
+  /** The "Mods for this game" card on Overview. `seeMods` switches to the Mods tab. */
+  renderOverviewCard?: (seeMods: () => void) => ReactNode;
+}
+
 function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
   return (
     <FocusButton focusKey="game-details::automatic-fixes" variant="secondary" pressed={enabled} onPress={() => onChange(!enabled)}>
@@ -184,13 +103,7 @@ function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (n
   );
 }
 
-/** "Running with <build> · N fixes on": opens the Launch tab. Its own component so nothing is
- *  registered with Norigin unless it actually renders (no node-less focusable). */
-function RunningWithButton({ label, onPress }: { label: string; onPress: () => void }) {
-  return <FocusButton focusKey="game-details::running-with" variant="secondary" onPress={onPress}>Running with {label}</FocusButton>;
-}
-
-function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop' }: {
+function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop', tab: initialTab, mods }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void;
@@ -200,11 +113,14 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // and defaulting to 'desktop' so every EXISTING caller/test (none of which pass this) keeps
   // working unchanged.
   mode?: 'desktop' | 'big-picture';
+  /** Deep link: which tab to open on. A page visit always starts on Overview otherwise. */
+  tab?: GameTabId;
+  mods?: GameModsSeam;
 }) {
   const { installed, game } = entry;
-  // Which panel the strip is showing. 'fixes' always exists — it IS what this screen has always
-  // been — so it is the default and the fallback when a tab disappears.
-  const [tab, setTab] = useState<'fixes' | 'launch' | 'guides' | 'bench'>('fixes');
+  // Which panel is showing. Per page visit, never saved: opening a game starts on Overview
+  // unless a deep link names a tab.
+  const [tab, setTab] = useState<GameTabId>(initialTab ?? 'overview');
   /** Set by "Running with": LaunchSettings focuses its first control once loaded, then clears it.
    *  Any tab change clears it too, so a panel that never loaded can't steal focus later. */
   const [focusLaunchControl, setFocusLaunchControl] = useState(false);
@@ -214,17 +130,34 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const [epicChoosing, setEpicChoosing] = useState(false);
   const openPressPlay = useSetAtom(pressPlayAtom);
   const hasLaunch = installed.store === 'gog' || installed.store === 'epic';
-  const recipeCount = entry.applicableRecipes.length;
   const playtime = ownedPlaytime(entry.owned);
-  const fixesLabel = recipeCount > 0 ? `Fixes & mods · ${recipeCount}` : 'Fixes & mods';
-  // Guides and benchmarks need a catalog match. Without one, only Fixes & mods (and Launch)
-  // remain and TabStrip hides a single tab.
-  const tabs: TabDef[] = [
-    { id: 'fixes', label: fixesLabel },
-    ...(hasLaunch ? [{ id: 'launch', label: 'Launch' }] : []),
-    ...(game ? [{ id: 'bench', label: 'Benchmark' }, { id: 'guides', label: 'Guides' }] : []),
+  const hasModsTab = !!mods && mods.count > 0;
+  // With a Mods tab, `mod`-category recipes move there; without one they stay in Fixes exactly as before.
+  const excluded = new Set(mods?.excludeRecipeIds ?? []);
+  const recipes = entry.applicableRecipes.filter((r) => !excluded.has(r.id));
+  const modRecipes = hasModsTab ? recipes.filter((r) => sectionFor(r.category) === 'mods') : [];
+  const fixRecipes = hasModsTab ? recipes.filter((r) => sectionFor(r.category) !== 'mods') : recipes;
+  const recipeCount = fixRecipes.length;
+  // A tab with nothing in it is not shown. Overview is always there; Settings needs launch settings (GOG/Epic); Fixes needs
+  // fixes (or read-only guidance to show; catalog status notes then sit on Overview); Benchmark and Guides need a catalog match.
+  const hasFixesTab = fixRecipes.length > 0 || (game?.readOnlyCatalog?.recipes.length ?? 0) > 0;
+  const emptyMessage = recipes.length === 0 && !hasModsTab && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus)
+    ? `Loadkit has no fixes, patches or mods for ${installed.name} yet.` : undefined;
+  const tabs: GameTabDef[] = [
+    { id: 'overview', label: 'Overview' },
+    ...(hasFixesTab ? [{ id: 'fixes' as const, label: 'Fixes', count: recipeCount }] : []),
+    ...(hasModsTab ? [{ id: 'mods' as const, label: 'Mods', count: mods.count }] : []),
+    ...(game ? [{ id: 'benchmark' as const, label: 'Benchmark' }, { id: 'guides' as const, label: 'Guides' }] : []),
+    ...(hasLaunch ? [{ id: 'settings' as const, label: 'Settings' }] : []),
   ];
-  const showing = tabs.some((t) => t.id === tab) ? tab : 'fixes';
+  const showing: GameTabId = tabs.some((t) => t.id === tab) ? tab : 'overview';
+  // Switch panels and keep the controller on the tab row: whatever was focused in the old panel
+  // is about to unmount.
+  const selectTab = useCallback((id: GameTabId) => {
+    setFocusLaunchControl(false);
+    setTab(id);
+    setFocus(gameTabFocusKey(id));
+  }, []);
   // Re-read the build whenever the visible tab changes, so a pick made in Launch shows in the hero.
   const summary = useLaunchSummary(entry, showing);
   const ctx: RecipeCtx = {
@@ -234,17 +167,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     gameKey: `${installed.store}:${installed.appId}`,
   };
 
-  const recipes = entry.applicableRecipes;
-  const fixes = recipes.filter((r) => sectionFor(r.category) === 'fixes');
-  const hasManagedMods = ctx.gameKey === 'steam:70';
-  const mods = recipes.filter((r) => sectionFor(r.category) === 'mods' && (!hasManagedMods || r.id !== 'loadkit:they-hunger'));
-  const unknown = recipes.filter((r) => sectionFor(r.category) === 'unknown');
 
   // Applied state per recipe, read from the apply journal. Best-effort: a failed read leaves the
   // badge off rather than blanking the screen — the list of what's available is useful even
   // when we cannot say what has been applied.
   const [status, setStatus] = useState<Record<string, RecipeApplyStatus>>({});
-  const fixesOn = Object.values(status).filter((s) => s.applied).length;
+  const fixesOn = fixRecipes.filter((r) => status[r.id]?.applied).length;
   const [automaticFixes, setAutomaticFixesState] = useState(() => readAutoApply(ctx.gameKey));
   const changeAutomaticFixes = (enabled: boolean) => {
     setAutoApply(ctx.gameKey, enabled);
@@ -305,12 +233,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const { ref: rootRef, focusKey: rootKey } = useFocusable({
     focusKey: 'game-details-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
   });
-  // Mount focus targets a LEAF the user can act on, in the order they read the page: the first
-  // fix, else the first mod, else Play, else Back. Same reasoning as Library.tsx: a container
-  // only delegates if a child is registered at that instant, so aim at the child.
-  const initialFocusKey = fixes[0] ? recipeRowFocusKey(fixes[0].id)
-    : mods[0] ? recipeRowFocusKey(mods[0].id)
-      : onLaunch ? 'game-details::play' : 'game-details::back';
+  // Mount focus targets a LEAF the user can act on: on a deep-linked Fixes tab the first fix,
+  // otherwise Play, else Back. Same reasoning as Library.tsx: a container only delegates if a
+  // child is registered at that instant, so aim at the child.
+  const firstRecipe = fixRecipes.find((r) => sectionFor(r.category) === 'fixes') ?? fixRecipes.find((r) => sectionFor(r.category) === 'mods');
+  const initialFocusKey = showing === 'fixes' && firstRecipe ? recipeRowFocusKey(firstRecipe.id)
+    : onLaunch ? 'game-details::play' : 'game-details::back';
   useEffect(() => { setFocus(initialFocusKey); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (tipOpen) {
@@ -335,13 +263,13 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             {summary ? <RunningWithButton
               label={fixesOn > 0 ? `${summary.runnerLabel} · ${fixesOn} ${fixesOn === 1 ? 'fix' : 'fixes'} on` : summary.runnerLabel}
               onPress={() => {
-                setTab('launch');
+                setTab('settings');
                 // The tab holds focus while the panel loads (and if it fails to); the panel then
                 // moves it to its first control (spec §4).
-                setFocus('game-details::tab::launch');
+                setFocus(gameTabFocusKey('settings'));
                 setFocusLaunchControl(true);
               }} /> : null}
-            {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
+            {fixRecipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <FocusButton focusKey="game-details::tip" variant="secondary" testId="game-details-tip" onPress={() => setTipOpen(true)}>
               {TIP_PANEL_TITLE}
@@ -359,74 +287,50 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           </> : null}
         </GameHero>
 
-        <div className={game
-          ? 'mx-auto grid w-full max-w-[72rem] gap-6 px-5 pb-5 lg:grid-cols-[minmax(0,1fr)_21em] lg:gap-10'
-          : 'mx-auto w-full max-w-[52rem] px-5 pb-5'}>
-        {/* The readout comes first in the DOM so a stacked (handheld-width) layout shows "how does
-            it run here" straight under the hero; at lg it moves to the right-hand rail. */}
-        {game ? (
-          <div className="lg:col-start-2 lg:row-start-1 lg:pt-5">
-            {/* Press Play: one press to the confirm sheet, which then runs and reports back. */}
-            <RigReadout gameSlug={game.id} onRunBenchmark={os === 'macos' ? undefined
-              : () => openPressPlay({ kind: 'sheet', gameSlug: game.id, gameName: installed.name })} />
-          </div>
-        ) : null}
-        <div className={game ? 'min-w-0 lg:col-start-1 lg:row-start-1' : undefined}>
-        {os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} /> : null}
+        <div className={`mx-auto w-full px-5 pb-5 ${game ? 'max-w-[72rem]' : 'max-w-[52rem]'}`}>
+        <GameTabs tabs={tabs} active={showing} onChange={selectTab} />
 
-        {/* The header above is the page's IDENTITY and stays put; only the panel below swaps —
-            the same split Steam uses, where the hero and Play button sit above its own tabs. */}
-        <TabStrip tabs={tabs} active={showing} focusKeyPrefix="game-details::tab"
-          onSelect={(id) => { setFocusLaunchControl(false); setTab(id as 'fixes' | 'launch' | 'guides' | 'bench'); }} />
+        {showing === 'overview' ? (
+          <OverviewTab
+            deviceNotes={os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={installed.store} recipes={entry.game?.recipes} /> : null}
+            rigReadout={game ? (
+              /* Press Play: one press to the confirm sheet, which then runs and reports back. */
+              <RigReadout gameSlug={game.id} onRunBenchmark={os === 'macos' ? undefined
+                : () => openPressPlay({ kind: 'sheet', gameSlug: game.id, gameName: installed.name })} />
+            ) : null}
+            fixesApplied={fixesOn} fixesAvailable={recipeCount}
+            onSeeFixes={hasFixesTab ? () => selectTab('fixes') : undefined}
+            emptyMessage={emptyMessage}
+            recoveryNote={hasFixesTab && installed.store !== 'manual'
+              ? <RecoveryNote key={ctx.gameKey} gameKey={ctx.gameKey} onSee={() => selectTab('fixes')} /> : null}
+            catalogNotes={hasFixesTab ? null : (
+              <>
+                <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
+                {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
+              </>
+            )}
+            modsCard={hasModsTab ? mods.renderOverviewCard?.(() => selectTab('mods')) : null} />
+        ) : null}
+
+        {showing === 'fixes' ? (
+          <FixesTab entry={entry} recipes={fixRecipes} ctx={ctx} onOpenRecipe={onOpenRecipe} status={status} emptyMessage={emptyMessage} />
+        ) : null}
+
+        {showing === 'mods' && hasModsTab ? mods.renderTab({ modRecipes, recipeCtx: ctx, status, onOpenRecipe }) : null}
 
         {showing === 'guides' && game ? (
           <Guides embedded gameSlug={game.id} load={loadGuides}
             backLabel={`Back to ${installed.name}`} onBack={() => {
-              setTab('fixes');
-              setFocus('game-details::tab::guides');
+              setTab('overview');
+              setFocus(gameTabFocusKey('guides'));
               rootRef.current?.scrollIntoView?.({ block: 'start' });
             }} />
-        ) : null}
-
-        {showing === 'launch' && hasLaunch ? (
-          <div className="mt-5"><LaunchSettings key={ctx.gameKey} store={installed.store as 'gog' | 'epic'} gameId={installed.appId} installDir={installed.installDir}
-            focusFirstControlFrom={focusLaunchControl ? 'game-details::tab::launch' : undefined} onFocusedFirstControl={() => setFocusLaunchControl(false)} /></div>
-        ) : null}
-
-        {showing === 'fixes' ? (
-          <>
-            <ReadOnlyCatalogDetails catalog={game?.readOnlyCatalog} status={entry.catalogStatus} />
-            {installed.store !== 'manual' && <RecipeRecovery key={ctx.gameKey} gameKey={ctx.gameKey} />}
-            <Section title="Fixes and patches" recipes={fixes} ctx={ctx}
-              onOpenRecipe={onOpenRecipe} status={status} />
-            {hasManagedMods && <ManagedModPanel gameKey={ctx.gameKey} />}
-            <Section title={hasManagedMods ? "More mods" : "Mods"} recipes={mods} ctx={ctx}
-              onOpenRecipe={onOpenRecipe} status={status} />
-
-            {unknown.length > 0 ? (
-              <section className="mt-5">
-                <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Not supported by this version</h2>
-                <ul className="mt-2 space-y-1.5">
-                  {unknown.map((r) => <UnknownCategoryRow key={r.id} recipe={r} />)}
-                </ul>
-              </section>
-            ) : null}
-
-            {/* Zero recipes is a NORMAL state, not an error or a blank panel. Naming the game
-                makes it read as an answer to the question the user asked, rather than as a
-                failure to load something. */}
-            {recipes.length === 0 && !hasManagedMods && !game?.readOnlyCatalog && catalogSettled(entry.catalogStatus) ? (
-              <p className="mt-6 text-[0.88em] text-muted">
-                Loadkit has no fixes, patches or mods for {installed.name} yet.
-              </p>
-            ) : null}
-          </>
         ) : null}
 
         {/* `game` is non-null whenever this tab is reachable — the tabs array is built from it.
             Benchmarking an INSTALLED game is what this affordance is for; it has until now only
             been reachable from the catalog page, which cannot know whether you own the game. */}
-        {showing === 'bench' && game ? (
+        {showing === 'benchmark' && game ? (
           benchTarget ? (
             <Benchmark target={benchTarget} gameName={installed.name}
               onBack={() => setBenchTarget(null)} />
@@ -436,7 +340,15 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
             </div>
           )
         ) : null}
-        </div>
+
+        {showing === 'settings' && hasLaunch ? (
+          <SettingsTab key={ctx.gameKey}
+            launch={{
+              store: installed.store as 'gog' | 'epic', gameId: installed.appId, installDir: installed.installDir,
+              focusFirstControlFrom: focusLaunchControl ? gameTabFocusKey('settings') : undefined,
+              onFocusedFirstControl: () => setFocusLaunchControl(false),
+            }} />
+        ) : null}
         </div>
       </div>
     </FocusProvider>
@@ -641,7 +553,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   const store = entry.owned.store ?? 'steam';
   const storeName = store === 'gog' ? 'GOG' : store === 'epic' ? 'Epic' : 'Steam';
   const platform = useAtomValue(platformAtom);
-  const [tab, setTab] = useState('fixes');
+  const [tab, setTab] = useState<GameTabId>('fixes');
   const [hint, setHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
@@ -658,7 +570,6 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, forceFocus: true });
   const uninstalledRecipeCount = entry.applicableRecipes.length;
   const playtime = ownedPlaytime(entry.owned);
-  const uninstalledFixesLabel = uninstalledRecipeCount > 0 ? `Fixes & mods · ${uninstalledRecipeCount}` : 'Fixes & mods';
   const platforms = entry.storeMetadata?.platforms ?? [];
   const canInstallGog = store === 'gog' && ((platform.os === 'macos' && platforms.includes('macos'))
     || (platform.os === 'linux' && platforms.includes('windows')));
@@ -691,10 +602,10 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
 
         <div className="mx-auto w-full max-w-[52rem] px-5 pb-5">
         {platform.os === 'macos' ? <AppleSilicon records={entry.game?.appleSilicon} store={store} recipes={entry.game?.recipes} /> : null}
-        <TabStrip tabs={entry.game ? [{ id: 'fixes', label: uninstalledFixesLabel }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: uninstalledFixesLabel }]}
-          active={tab} focusKeyPrefix="game-details::tab" onSelect={setTab} />
+        <GameTabs tabs={entry.game ? [{ id: 'fixes', label: 'Fixes', count: uninstalledRecipeCount }, { id: 'guides', label: 'Guides' }] : [{ id: 'fixes', label: 'Fixes', count: uninstalledRecipeCount }]}
+          active={tab} onChange={(id) => { setTab(id); setFocus(gameTabFocusKey(id)); }} />
         {tab === 'guides' && entry.game ? <Guides embedded gameSlug={entry.game.id} load={loadGuides}
-          backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus('game-details::tab::guides'); }} /> : (
+          backLabel={`Back to ${entry.owned.name}`} onBack={() => { setTab('fixes'); setFocus(gameTabFocusKey('guides')); }} /> : (
           <section className="mt-5">
             <ReadOnlyCatalogDetails catalog={entry.game?.readOnlyCatalog} status={entry.catalogStatus} />
             {!entry.game?.readOnlyCatalog && entry.catalogStatus?.source !== 'unavailable' && <p className="text-muted">Install this game to apply fixes, patches or mods and run benchmarks.</p>}
@@ -719,6 +630,10 @@ const catalogSettled = (status?: { source: string } | null) => status?.source !=
 export function GameDetails(props: {
   entry: GameLibraryEntry; onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
   onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; mode?: 'desktop' | 'big-picture';
+  /** Deep link: open on this tab instead of Overview. */
+  tab?: GameTabId;
+  /** The mods feature's hook into the page. Defaults to `managedModsSeam` (Half-Life's They Hunger). */
+  mods?: GameModsSeam;
 }) {
   const [updated, setUpdated] = useState<{ source: GameLibraryEntry; entry: GameLibraryEntry } | null>(null);
   const entry = updated?.source === props.entry ? updated.entry : withoutCatalogGuidance(props.entry, true);
@@ -749,6 +664,6 @@ export function GameDetails(props: {
   const shownKey = libraryGameKey(entry);
   useEffect(() => { seenFixes.markSeen(shownKey, shownFixIds); }, [shownKey, shownFixIds]);
   return isInstalledLibraryGame(entry)
-    ? <InstalledGameDetails {...props} entry={entry} />
+    ? <InstalledGameDetails {...props} entry={entry} mods={props.mods ?? managedModsSeam(entry)} />
     : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

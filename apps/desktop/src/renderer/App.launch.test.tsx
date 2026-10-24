@@ -33,11 +33,19 @@ vi.mock('./screens/Library', () => ({
   ),
 }));
 vi.mock('./screens/GameDetails', () => ({
-  GameDetails: ({ entry, onLaunch }: { entry: LibraryGame; onLaunch: (g: LibraryGame) => Promise<unknown> }) => (
-    <button onClick={() => { h.results.push(onLaunch(entry)); }}>Play from details</button>
+  GameDetails: ({ entry, onLaunch, onOpenRecipe, tab }: { entry: LibraryGame; onLaunch: (g: LibraryGame) => Promise<unknown>;
+    onOpenRecipe: (r: unknown, ctx: { installDir: string; gameKey: string }) => void; tab?: string }) => (
+    <>
+      <button onClick={() => { h.results.push(onLaunch(entry)); }}>Play from details</button>
+      <button onClick={() => onOpenRecipe(entry.applicableRecipes[0], { installDir: '/games/ds2', gameKey: 'steam:47780' })}>Open recipe</button>
+      <p>Details tab: {tab ?? 'overview'}</p>
+    </>
   ),
 }));
-vi.mock('./screens/PreLaunch', () => ({ PreLaunch: () => <p>Pre-launch interstitial</p> }));
+vi.mock('./screens/RecipeView', () => ({ RecipeView: ({ onBack }: { onBack: () => void }) => <button onClick={onBack}>Back from recipe</button> }));
+vi.mock('./screens/PreLaunch', () => ({ PreLaunch: ({ onViewFixes }: { onViewFixes: () => void }) => (
+  <><p>Pre-launch interstitial</p><button onClick={onViewFixes}>View fixes</button></>
+) }));
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -88,6 +96,23 @@ describe('App launch requests', () => {
     await act(async () => { await h.results[0]; });
     expect(loadkit.launchGame).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Pre-launch interstitial')).toBeNull();
+  });
+
+  it('"View fixes" on the interstitial opens the game page on its Fixes tab', async () => {
+    const { loadkit } = setup();
+    loadkit.recipeApplyStatus.mockResolvedValue({ applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false });
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume manual' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'View fixes' }));
+    expect(await screen.findByText('Details tab: fixes')).toBeTruthy();
+  });
+
+  it('Back from a recipe returns to the game page on the Fixes tab', async () => {
+    setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Open game' }));
+    expect(await screen.findByText('Details tab: overview')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Open recipe' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Back from recipe' }));
+    expect(await screen.findByText('Details tab: fixes')).toBeTruthy();
   });
 
   it('Play from Home still opens the interstitial for a fix that needs a person', async () => {
