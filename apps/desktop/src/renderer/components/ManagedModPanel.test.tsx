@@ -139,3 +139,22 @@ it('shows only They Hunger here and says plainly when a download was refused', a
   await screen.findByText("The download changed or isn't available. Loadkit didn't install anything.");
   expect(screen.queryByText('Confirm removal')).not.toBeInTheDocument();
 });
+it('says plainly what differs when Play is offered on a setup that was not tested', async () => {
+  vi.mocked(api.list).mockResolvedValue([
+    { ...view, status: 'installed', canLaunch: true, canRemove: true, reason: undefined, tested: { tested: false, differs: ['Half-Life version', 'Proton version'] } },
+  ]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText('Not tested on your setup yet: Half-Life version, Proton version differ from what we tested. It may still work.')).toBeInTheDocument();
+  expect(screen.getByText('Play They Hunger')).toBeInTheDocument();
+});
+it('shows no note for a tested setup, or when Play is not offered', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'installed', canLaunch: true, canRemove: true, reason: undefined, tested: { tested: true } }]);
+  const first = render(<ManagedModPanel gameKey="steam:70" />);
+  await screen.findByText('Play They Hunger');
+  expect(screen.queryByText(/Not tested on your setup/)).not.toBeInTheDocument();
+  first.unmount();
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'installed', canLaunch: false, canRemove: true, tested: { tested: false, differs: ['mod files'] } }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  await screen.findByText('Remove mod');
+  expect(screen.queryByText(/Not tested on your setup/)).not.toBeInTheDocument();
+});

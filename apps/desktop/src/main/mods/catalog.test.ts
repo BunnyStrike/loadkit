@@ -41,7 +41,7 @@ const fakeMod: ModReleaseV1 = {
   unpack: { kind: 'nsis', installer: 'setup.exe', files: [{ path: 'fakemod/liblist.gam', size: 3, sha256: 'c'.repeat(64) }] },
   layout: { folder: 'fakemod', ignore: ['readme.txt'], maxFiles: 50, maxBytes: 1_000_000 },
   baseGame: { key: 'steam:70', engine: 'goldsrc', content: { os: 'windows', arch: 'x86' } },
-  launch: { args: ['-game', 'fakemod', '-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false } },
+  launch: { args: ['-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false } },
   input: 'gamepad',
   mutablePaths: ['config.cfg', 'SAVE/'],
   tested: [],
@@ -63,7 +63,7 @@ it('maps a signed release onto the engine release by name', () => {
     downloadUrl: 'https://files.example.com/fake-mod-setup.zip',
     root: 'fakemod',
     content: { os: 'windows', arch: 'x86' },
-    launchArgs: ['-game', 'fakemod', '-console'],
+    launchArgs: ['-console'],
     display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
     input: 'gamepad',
     mutablePaths: ['config.cfg', 'SAVE/'],
@@ -128,7 +128,7 @@ it('serves the adapted releases of an accepted signed catalog', async () => {
   expect(await catalog.current()).toEqual([]); // nothing accepted yet
   await catalog.refresh();
   const releases = await catalog.current();
-  expect(releases.map((r) => [r.modId, r.root, r.launchArgs])).toEqual([['fake-mod', 'fakemod', ['-game', 'fakemod', '-console']]]);
+  expect(releases.map((r) => [r.modId, r.root, r.launchArgs])).toEqual([['fake-mod', 'fakemod', ['-console']]]);
 });
 
 it('fails closed on an unreadable floor: an empty list and a reason, until it is reset', async () => {

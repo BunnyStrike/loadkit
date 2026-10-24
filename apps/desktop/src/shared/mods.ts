@@ -59,6 +59,9 @@ export interface ModView {
   /** Present while the platform route is waiting on Steam settings. */
   setup?: ModSetup;
   input?: 'gamepad' | 'keyboard-mouse';
+  /** Only while Play is offered. `tested: false` still plays; `differs` names what is not what the release was tested on
+   *  ('mod files' | 'Half-Life version' | 'Proton version'). It never blocks Play (`canLaunch` ignores it). */
+  tested?: { tested: boolean; differs?: string[] };
   /** `withdrawn`: installed on this device but no longer in the signed catalog. It can still be played and removed. */
   catalogState: 'listed' | 'withdrawn';
 }

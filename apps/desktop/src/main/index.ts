@@ -2,9 +2,10 @@ import { createRendererBoundary, rendererDocument, rendererPreferences } from '.
 import { createModLifetime } from './mods/lifetime';
 import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
+import type { ModRelease } from '../shared/mods';
 import { registerModsIpc } from './mods/ipc';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
-import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod, modDisplayMode } from './mods/launch';
+import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { downloadModArchive } from './mods/download';
@@ -14,7 +15,7 @@ import { createModsCacheStore } from './mods/catalog-store';
 import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
 import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
 import type { ModInstallation } from './mods/installation';
-import { QUALIFIED_PROTON, SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
+import { chooseProton, SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
 import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
@@ -1823,28 +1824,31 @@ else {
           : inspectModRoute(install, release);
       },
       ...(process.platform === 'linux' && process.arch === 'x64' ? {
-        setup: (install: ModInstallation) => {
+        setup: async (install: ModInstallation, release: ModRelease) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
-          return root ? inspectSteamSetup(install, QUALIFIED_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
-            : Promise.resolve(undefined);
+          const proton = root ? await chooseProton(release, root) : null;
+          return root && proton ? inspectSteamSetup(install, proton, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') }) : undefined;
         },
-        configureSteam: async () => {
+        configureSteam: async (_install: ModInstallation, release: ModRelease) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) throw new Error('Steam could not be found. Choose its folder.');
-          await configureSteamProton(QUALIFIED_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
+          const proton = await chooseProton(release, root);
+          if (!proton) throw new Error('Half-Life uses a Steam compatibility tool Loadkit does not recognize. In Steam, choose an official Proton for Half-Life.');
+          await configureSteamProton(proton, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
         },
       } : {}),
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
       beforeLaunch: async (install, route, release) => {
         // One mode per launch: the remembered `applied` must equal what -w/-h actually passes.
-        modLaunchMode = modDisplayMode(release, await primaryDisplayMode());
-        if (route.kind === 'steam-proton' && modLaunchMode && release.display?.restoreAfterExit) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
+        const plan = displayPlan(release, route.kind, await primaryDisplayMode());
+        modLaunchMode = plan.mode;
+        if (plan.mode && plan.restore && route.kind === 'steam-proton') await rememberVideoMode(modVideoRecord(install), route.observed.prefix, plan.mode);
       },
       afterExit: restoreModVideo,
       launch: async (install, route, release) => {
         if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
-        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode, launchArgs: release.launchArgs });
+        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode, root: release.root, launchArgs: release.launchArgs });
         if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;

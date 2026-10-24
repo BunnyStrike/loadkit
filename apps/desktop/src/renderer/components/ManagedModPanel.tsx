@@ -129,6 +129,11 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
               {view.status === 'installed' && <StatusChip tone="success">Installed</StatusChip>}
               {view.reason}
             </p>
+            {view.canLaunch && view.tested && !view.tested.tested && (
+              <p className="mb-2 text-[0.85em] text-muted">
+                Not tested on your setup yet: {(view.tested.differs ?? []).join(', ')} differ from what we tested. It may still work.
+              </p>
+            )}
             {view.setup && (
               <div className="mb-3">
                 <p className="text-[0.85em] text-fg">Set up Half-Life in Steam first:</p>

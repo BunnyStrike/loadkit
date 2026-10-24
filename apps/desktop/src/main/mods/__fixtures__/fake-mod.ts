@@ -24,7 +24,7 @@ export const FAKE_MOD: ModRelease = {
   downloadUrl: 'https://files.example.com/fake-mod-setup.zip',
   root: 'fakemod',
   content: { os: 'windows', arch: 'x86' },
-  launchArgs: ['-game', 'fakemod', '-console'],
+  launchArgs: ['-console'],
   display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
   input: 'gamepad',
   mutablePaths: ['config.cfg', 'SAVE/'],

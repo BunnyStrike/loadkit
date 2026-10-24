@@ -170,6 +170,8 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           canDownload: listed && route.supported && !!d.downloadArchive,
           canRemove: true,
           canLaunch: playable,
+          // Shown with Play only; it never decides whether Play is offered.
+          ...(route.supported && current ? { tested: route.tested.tested ? { tested: true } : { tested: false, differs: route.tested.differs } } : {}),
           reason: !listed
             ? route.supported
               ? WITHDRAWN

@@ -9,10 +9,20 @@ export interface ProtonBinding {
   name: string;
   appId: string;
 }
-/** The Proton that Loadkit sets up and qualifies for mods on SteamOS. Name and app ID come from Steam's own
- *  compatibility-tool manifest (app 891390, "Proton 11.0-2"), read on James's Steam Machine on 2026-10-22; never
- *  inferred from a folder name. Task 5 replaces this with each release's own `tested[].proton`. */
-export const QUALIFIED_PROTON: ProtonBinding = { name: 'proton_11', appId: '4628710' };
+/** Valve's own Proton tools, newest first: the name Steam stores in config.vdf and the Steam app that ships it.
+ *  Proton 11's pair was read from Steam's compatibility-tool manifest (app 891390) on James's Steam Machine on 2026-10-22.
+ *  The others are Valve's published app IDs and have not been read from a device. A wrong ID can only refuse: Steam must
+ *  hold an installed app with that ID whose manifest is a Proton layer. Never infer a pair from a folder name.
+ *  `automatic: false` tools (rolling builds) are never picked for the user, only honored when they chose them. */
+export const OFFICIAL_PROTON: readonly (ProtonBinding & { automatic: boolean })[] = [
+  { name: 'proton_11', appId: '4628710', automatic: true },
+  { name: 'proton_10', appId: '3658110', automatic: true },
+  { name: 'proton_9', appId: '2805730', automatic: true },
+  { name: 'proton_8', appId: '2348590', automatic: true },
+  { name: 'proton_7', appId: '1887720', automatic: true },
+  { name: 'proton_experimental', appId: '1493710', automatic: false },
+  { name: 'proton_hotfix', appId: '2180100', automatic: false },
+];
 export interface SteamProtonContext {
   steamRoot: string;
   nativeSteamRoot: string;
@@ -200,4 +210,49 @@ export async function observeSteamProton(
     gameDepotsSha256,
     configurationSha256: digest(Buffer.from(JSON.stringify([config, libraryText, settings]))),
   };
+}
+
+const bindingOf = ({ name, appId }: ProtonBinding): ProtonBinding => ({ name, appId });
+/** Steam app IDs that are installed in some Steam library (an appmanifest is there). Unreadable data counts as none. */
+async function installedApps(steamRoot: string): Promise<Set<string>> {
+  const found = new Set<string>();
+  const libraries = [steamRoot];
+  try {
+    const folders = configNode(strictSteamConfig(await text(join(steamRoot, 'steamapps/libraryfolders.vdf'))).libraryfolders);
+    for (const [key, node] of Object.entries(folders)) {
+      const path = /^\d+$/.test(key) ? configNode(node).path : undefined;
+      if (typeof path === 'string' && path.startsWith('/')) libraries.push(path);
+    }
+  } catch {
+    // Without a library list only Steam's own folder is checked.
+  }
+  for (const library of libraries.slice(0, 64))
+    for (const tool of OFFICIAL_PROTON)
+      try {
+        if ((await lstat(join(library, 'steamapps', `appmanifest_${tool.appId}.acf`))).isFile()) found.add(tool.appId);
+      } catch {
+        // Not installed in this library.
+      }
+  return found;
+}
+/**
+ * The Proton Loadkit runs a mod on: the newest tested setup's (a mod runs the way it was tested), otherwise the official
+ * Proton Half-Life already has selected, otherwise the newest official Proton that is installed (or, with none, the newest
+ * one, for Loadkit to ask Steam for). `null` when Half-Life has a tool selected that is not one of Valve's own.
+ */
+export async function chooseProton(release: { tested: readonly { proton: ProtonBinding }[] }, steamRoot: string): Promise<ProtonBinding | null> {
+  if (release.tested[0]) return bindingOf(release.tested[0].proton);
+  let selection: string | null = null;
+  try {
+    selection = selectedProton(await text(join(steamRoot, 'config/config.vdf')));
+  } catch {
+    // Nothing explicit is selected (or Steam's settings are unreadable, which route inspection reports on its own).
+  }
+  if (selection !== null) {
+    const chosen = OFFICIAL_PROTON.find((tool) => tool.name === selection);
+    return chosen ? bindingOf(chosen) : null;
+  }
+  const installed = await installedApps(steamRoot);
+  const automatic = OFFICIAL_PROTON.filter((tool) => tool.automatic);
+  return bindingOf(automatic.find((tool) => installed.has(tool.appId)) ?? automatic[0]);
 }

@@ -250,7 +250,7 @@ it('writes version 2 receipts from the first transaction that touches a version 
   );
   const saved = JSON.parse(await readFile(f.ledger.statePath, 'utf8')).receipt;
   expect(saved).toMatchObject({ schemaVersion: 2, modId: 'they-hunger', folder: 'Hunger', releaseId: 'newer' });
-  expect(saved.snapshot).toMatchObject({ title: 'They Hunger', launchArgs: ['-game', 'Hunger'], mutablePaths: [] });
+  expect(saved.snapshot).toMatchObject({ title: 'They Hunger', launchArgs: [], mutablePaths: [] });
 });
 it('recovers an interrupted transaction written by Loadkit 0.1.57', async () => {
   const f = await fixture();
@@ -360,7 +360,7 @@ describe('a second mod in its own folder, with files the game rewrites', () => {
     const f = await fixture();
     const l = await install(f, FAKE_MOD_FILES, 'fake-1');
     expect((await l.read()).receipt?.snapshot).toMatchObject({
-      title: 'Fake Mod', launchArgs: ['-game', 'fakemod', '-console'], mutablePaths: ['config.cfg', 'SAVE/'],
+      title: 'Fake Mod', launchArgs: ['-console'], mutablePaths: ['config.cfg', 'SAVE/'],
       input: 'gamepad', display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
     });
   });

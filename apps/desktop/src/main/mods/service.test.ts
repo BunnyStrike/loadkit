@@ -37,6 +37,7 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     libraryPath: root,
   });
   let supported = true,
+    tested: Extract<ModRouteStatus, { supported: true }>['tested'] = { tested: true, evidenceId: 'fixture-only' },
     time = 0,
     listed = releases;
   const stage = async (release: ModRelease, files = filesOf(release), token = 'stage') => {
@@ -59,7 +60,7 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
       supported
         ? {
             supported: true,
-            evidenceId: 'fixture-only',
+            tested,
             engineSha256: 'f'.repeat(64),
             kind: 'windows-goldsrc',
           }
@@ -103,6 +104,9 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     },
     unsupported: () => {
       supported = false;
+    },
+    setTested: (next: typeof tested) => {
+      tested = next;
     },
     expire: () => {
       time += 600001;
@@ -314,7 +318,7 @@ it('installs, launches, updates and removes two mods side by side, each in its o
     ['fake-mod', 'installed', true, true],
   ]);
   expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
-  expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ modId: 'fake-mod', launchArgs: ['-game', 'fakemod', '-console'] }));
+  expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ modId: 'fake-mod', launchArgs: ['-console'] }));
   // Update only the second mod.
   const v2: ModRelease = { ...FAKE_MOD, releaseId: 'fake-mod-2' };
   f.setCatalog([THEY_HUNGER, v2]);
@@ -411,7 +415,7 @@ it('still lists, plays and removes an installed mod the catalog no longer lists'
   // Play uses what the receipt remembers of the release.
   expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
   expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
-    modId: 'fake-mod', root: 'fakemod', launchArgs: ['-game', 'fakemod', '-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
+    modId: 'fake-mod', root: 'fakemod', launchArgs: ['-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
   }));
   expect(f.route).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ modId: 'fake-mod', archive: expect.objectContaining({ sha256: FAKE_MOD.archive.sha256 }) }));
   // The game's own files stay free to change even with no catalog to say which they are.
@@ -446,7 +450,8 @@ it('with no mods catalog at all, a They Hunger installed by Loadkit 0.1.57 still
   expect(view).toMatchObject({ modId: 'they-hunger', title: 'They Hunger', input: 'keyboard-mouse', catalogState: 'withdrawn', status: 'installed', canLaunch: true, canRemove: true });
   expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(true);
   expect(f.route).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
-    modId: 'they-hunger', root: 'Hunger', launchArgs: ['-game', 'Hunger'], archive: expect.objectContaining({ sha256: THEY_HUNGER.archive.sha256 }),
+    modId: 'they-hunger', root: 'Hunger', launchArgs: [], tested: [expect.objectContaining({ evidenceId: 'steamos-proton11-hl15961492-2026-10-22' })],
+    archive: expect.objectContaining({ sha256: THEY_HUNGER.archive.sha256 }),
     display: { aspect: '4:3', maxHeight: 1080, restoreAfterExit: true },
   }));
   const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
@@ -511,4 +516,46 @@ it('uses the installed receipt, not the newer catalog release, to decide what th
   await writeFile(join(f.game, 'fakemod/dlls/fake.dll'), FAKE_MOD_FILES['fakemod/dlls/fake.dll']);
   expect((await f.list())[0]).toMatchObject({ status: 'installed', canRemove: true });
   await expect(f.api.prepare(f.install.id, 'fake-mod', 'remove')).resolves.toMatchObject({ token: expect.any(String) });
+});
+
+// --- play rules and tested setups ------------------------------------------------------------------------
+
+it('says an exact tested setup is tested, with no note to show', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  expect((await f.list())[0]).toMatchObject({ canLaunch: true, tested: { tested: true } });
+});
+it('still offers Play on a setup that differs from what was tested, and names what differs', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  f.setTested({ tested: false, differs: ['Proton version'] });
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canLaunch: true, tested: { tested: false, differs: ['Proton version'] } });
+  expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
+  f.setTested({ tested: false, differs: ['mod files', 'Half-Life version', 'Proton version'] });
+  expect((await f.list())[0]).toMatchObject({ canLaunch: true, tested: { tested: false, differs: ['mod files', 'Half-Life version', 'Proton version'] } });
+});
+it('does not offer Play, or any tested note, when Loadkit’s own files changed or the route is unsupported', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  f.setTested({ tested: false, differs: ['Proton version'] });
+  await writeFile(join(f.game, 'fakemod/cl_dlls/client.dll'), 'tampered');
+  const [changed] = await f.list();
+  expect(changed).toMatchObject({ status: 'recovery-needed', canLaunch: false });
+  expect(changed.tested).toBeUndefined();
+  await expect(f.api.launch(f.install.id, 'fake-mod')).rejects.toThrow(/Owned file changed/);
+  await writeFile(join(f.game, 'fakemod/cl_dlls/client.dll'), 'client-dll-bytes');
+  f.unsupported();
+  const [unsupported] = await f.list();
+  expect(unsupported).toMatchObject({ canLaunch: false });
+  expect(unsupported.tested).toBeUndefined();
+});
+it('plays a mod saved by an earlier build with its arguments after -game, not repeating -game', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  const ledger = f.ledger('fake-mod');
+  const { receipt } = await ledger.read();
+  await ledger.save({ receipt: { ...receipt!, snapshot: { ...receipt!.snapshot!, launchArgs: ['-game', 'fakemod', '-console'] } }, intent: null });
+  f.setCatalog([]);
+  expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
+  expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ root: 'fakemod', launchArgs: ['-console'] }));
 });

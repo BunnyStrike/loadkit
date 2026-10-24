@@ -103,6 +103,7 @@ export const modReleaseSchema = z
       .strict(),
     launch: z
       .object({
+        // Extra arguments only: Loadkit adds `-game <folder>` (and Steam's `-applaunch 70`) itself, so leave both out.
         args: z.array(z.string().max(512)).max(64),
         display: z
           .object({
