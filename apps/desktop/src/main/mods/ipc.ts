@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
 import type { ModsApi } from '../../shared/mods';
 interface Event {
   sender: { id: number; mainFrame: unknown };
@@ -9,7 +10,7 @@ interface Ipc {
 }
 export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number) => boolean): void {
   const id = z.string().regex(/^[a-f0-9]{64}$/),
-    mod = z.literal('they-hunger'),
+    mod = z.string().regex(MOD_ID_PATTERN),
     token = z.string().uuid();
   function bind<T extends unknown[]>(name: string, schema: z.ZodType<T>, fn: (...args: T) => unknown) {
     ipc.handle(`loadkit:mods:${name}`, (event, ...args) => {
@@ -35,4 +36,6 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
   bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
   bind('cancelDownload', z.tuple([]), service.cancelDownload);
   bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
+  bind('catalogStatus', z.tuple([]), service.catalogStatus);
+  bind('resetCatalog', z.tuple([]), service.resetCatalog);
 }

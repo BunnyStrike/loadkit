@@ -46,3 +46,43 @@ it('accepts only the two known install sources and an exact Steam-setup request'
   expect(cancelDownload).toHaveBeenCalledOnce();
   expect(() => handlers.get('loadkit:mods:cancelDownload')!(event, 'x')).toThrow();
 });
+it('accepts any catalog mod id but never a path, a different case or an unlisted shape', () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const launch = vi.fn(), recover = vi.fn(), openSource = vi.fn(), prepare = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { launch, recover, openSource, prepare } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  const id = 'a'.repeat(64);
+  for (const good of ['they-hunger', 'fake-mod', 'poke646', 'afraid-of-monsters-dc', 'a1']) {
+    handlers.get('loadkit:mods:launch')!(event, id, good);
+    expect(launch).toHaveBeenLastCalledWith(id, good);
+  }
+  handlers.get('loadkit:mods:prepare')!(event, id, 'fake-mod', 'update', 'file');
+  expect(prepare).toHaveBeenLastCalledWith(id, 'fake-mod', 'update', 'file');
+  launch.mockClear();
+  for (const bad of ['../x', '../../etc/passwd', 'They-Hunger', 'they_hunger', '-leading', 'a', 'x'.repeat(50), 'two words', 'dir/mod', '', 7, null, { toString: () => 'they-hunger' }]) {
+    expect(() => handlers.get('loadkit:mods:launch')!(event, id, bad)).toThrow();
+    expect(() => handlers.get('loadkit:mods:recover')!(event, id, bad)).toThrow();
+  }
+  expect(() => handlers.get('loadkit:mods:openSource')!(event, '../x')).toThrow();
+  expect(() => handlers.get('loadkit:mods:openSource')!(event, 'They-Hunger')).toThrow();
+  handlers.get('loadkit:mods:openSource')!(event, 'poke646');
+  expect(openSource).toHaveBeenCalledWith('poke646');
+  expect(launch).not.toHaveBeenCalled();
+  expect(recover).not.toHaveBeenCalled();
+});
+it('exposes the mods catalog status and reset to trusted callers only, with no arguments', () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const catalogStatus = vi.fn(), resetCatalog = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { catalogStatus, resetCatalog } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  handlers.get('loadkit:mods:catalogStatus')!(event);
+  handlers.get('loadkit:mods:resetCatalog')!(event);
+  expect(catalogStatus).toHaveBeenCalledOnce();
+  expect(resetCatalog).toHaveBeenCalledOnce();
+  expect(() => handlers.get('loadkit:mods:resetCatalog')!(event, 'now')).toThrow();
+  expect(() => handlers.get('loadkit:mods:resetCatalog')!({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never)).toThrow();
+  expect(() => handlers.get('loadkit:mods:catalogStatus')!({ sender: { id: 1, mainFrame: main }, senderFrame: {} } as never)).toThrow();
+  expect(resetCatalog).toHaveBeenCalledOnce();
+});

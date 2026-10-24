@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, rmdir, statfs, unlink } from 'node:fs/promises';
+import { lstat, mkdir, readdir, rmdir, statfs, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { StagedMod } from '../mods/import';
+import { safeModPath, type StagedMod } from '../mods/import';
 import { checkedTarget, revalidateInstallation, type ModInstallation } from '../mods/installation';
 import { atomicBytes, digest, regularBytes, syncDirectory } from './mod-files';
 import { ModLedger, type FileImage, type ModIntent, type ModReceipt } from './mod-ledger';
-import { planModDelta, sameImage } from './mod-plan';
+import { mutableMatcher, planModDelta, receiptMutable, sameImage } from './mod-plan';
 async function diskImage(install: ModInstallation, path: string): Promise<FileImage> {
   const target = await checkedTarget(install, path);
   try {
@@ -24,6 +24,36 @@ async function assertImages(
     if (!sameImage(await diskImage(install, c.path), c.before))
       throw new Error(`Owned file changed: ${c.path}`);
 }
+/**
+ * What is in a mod's folder that Loadkit does not manage: files that are not the game's own (config, saves).
+ * Null when the folder does not exist. What a removed mod left behind on purpose does not count, so it can be
+ * installed again; anything else means the folder belongs to someone else.
+ */
+export async function foreignFiles(
+  install: ModInstallation,
+  folder: string,
+  mutablePaths: readonly string[],
+): Promise<string[] | null> {
+  const mutable = mutableMatcher(folder, mutablePaths);
+  const foreign: string[] = [];
+  async function walk(path: string): Promise<void> {
+    for (const name of await readdir(join(install.canonicalRoot, path))) {
+      const child = `${path}/${name}`;
+      const st = await lstat(join(install.canonicalRoot, child));
+      if (st.isDirectory() && !st.isSymbolicLink()) await walk(child);
+      else if (!st.isFile() || st.isSymbolicLink() || !mutable(child)) foreign.push(child);
+    }
+  }
+  try {
+    const top = await lstat(join(install.canonicalRoot, folder));
+    if (!top.isDirectory() || top.isSymbolicLink()) return [folder];
+    await walk(folder);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw e;
+  }
+  return foreign;
+}
 /** Preparation snapshots all inputs, but does not change game files. The intent is main-process only. */
 export async function prepareModTransaction(
   install: ModInstallation,
@@ -35,22 +65,22 @@ export async function prepareModTransaction(
   const state = await ledger.read();
   if (state.intent) throw new Error('An interrupted mod operation needs recovery');
   const prior = state.receipt;
-  if (!prior && staged) {
-    try {
-      await lstat(join(install.canonicalRoot, 'Hunger'));
-      throw new Error('Existing Hunger folder is unmanaged; move it aside first');
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
-    }
-  }
   if (!prior && !staged) throw new Error('No managed mod is installed');
+  const folder = (staged?.release.root ?? prior?.folder)!;
+  if (staged && prior && (prior.modId !== staged.release.modId || prior.folder !== folder))
+    throw new Error('The installed mod changed; refresh before continuing');
+  if (staged && (ledger.modId !== staged.release.modId || !staged.files.every((f) => safeModPath(f.path, folder))))
+    throw new Error('Staged files are not inside the mod folder');
+  if (!prior && staged && (await foreignFiles(install, folder, staged.release.mutablePaths))?.length)
+    throw new Error(`Existing ${folder} folder is unmanaged; move it aside first`);
+  const mutable = mutableMatcher(folder, [...(prior?.snapshot?.mutablePaths ?? []), ...(staged?.release.mutablePaths ?? [])]);
   const current = new Map<string, FileImage>();
   for (const path of new Set([
     ...(prior?.files.map((f) => f.path) ?? []),
     ...(staged?.files.map((f) => f.path) ?? []),
   ]))
     current.set(path, await diskImage(install, path));
-  const delta = planModDelta(prior, staged?.files ?? null, current, otherOwned);
+  const delta = planModDelta(prior, staged?.files ?? null, current, otherOwned, mutable);
   if (delta.conflicts.length)
     throw new Error(delta.conflicts.map((c) => `${c.reason}: ${c.path}`).join('\n'));
   await ledger.ensureCapacity(
@@ -92,9 +122,10 @@ export async function prepareModTransaction(
     }
   const next: ModReceipt | null = staged
     ? {
-        schemaVersion: 1,
+        schemaVersion: 2,
         installationId: install.id,
-        modId: 'they-hunger',
+        modId: staged.release.modId,
+        folder,
         releaseId: staged.release.releaseId,
         files: staged.files.map((f) => ({
           path: f.path,
@@ -102,6 +133,15 @@ export async function prepareModTransaction(
           installed: incoming.get(f.path)!,
         })),
         ownedDirectories: [...directories],
+        snapshot: {
+          title: staged.release.title,
+          archiveSha256: staged.release.archive.sha256,
+          sourceUrl: staged.release.sourceUrl,
+          launchArgs: staged.release.launchArgs,
+          ...(staged.release.display ? { display: staged.release.display } : {}),
+          ...(staged.release.input ? { input: staged.release.input } : {}),
+          mutablePaths: staged.release.mutablePaths,
+        },
       }
     : null;
   const needed = changes.reduce((sum, c) => sum + (c.after?.size ?? 0), 0) + 16 * 1024 * 1024;
@@ -150,12 +190,15 @@ export async function commitModTransaction(
     throw new Error('Mod state changed; prepare again');
   await assertIdle();
   await assertImages(install, intent.changes);
-  // Also protect unchanged owned files between preview and commit.
-  if (intent.prior)
+  // Also protect unchanged owned files between preview and commit. The game's own files (config, saves) are
+  // the person's to change and are never part of that check.
+  if (intent.prior) {
+    const mutable = receiptMutable(intent.prior, intent.next);
     await assertImages(
       install,
-      intent.prior.files.map((f) => ({ path: f.path, before: f.installed })),
+      intent.prior.files.filter((f) => !mutable(f.path)).map((f) => ({ path: f.path, before: f.installed })),
     );
+  }
   for (const c of intent.changes) {
     if (c.before) await ledger.bytes(c.before);
     if (c.after) await ledger.bytes(c.after);

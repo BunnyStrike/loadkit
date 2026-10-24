@@ -4,7 +4,7 @@ import {
   type SteamProtonContext,
   type SteamProtonObservation,
 } from './steam-proton';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
 import { digest, regularBytes } from '../apply/mod-files';
@@ -33,7 +33,7 @@ export interface WindowsModEvidence {
 }
 // Add entries only after the recorded gameplay, save/load, process and removal qualification gate.
 const WINDOWS_EVIDENCE: readonly WindowsModEvidence[] = [];
-/** Binds only what decides whether They Hunger runs: the archive, the x86 engine + Half-Life build
+/** Binds only what decides whether a mod runs: the archive, the x86 engine + Half-Life build
  *  (WindowsModEvidence) and the official Proton line. Steam client, launcher and Proton point-release
  *  details are recorded for reference but do not gate Play, so routine Steam updates keep it working. */
 export interface SteamModEvidence extends WindowsModEvidence {
@@ -90,7 +90,7 @@ export async function inspectSteamModRoute(
     if (!record)
       return {
         supported: false,
-        reason: 'This Steam, Proton and Half-Life combination has not been verified for They Hunger.',
+        reason: `This Steam, Proton and Half-Life combination has not been verified for ${release.title}.`,
       };
     return {
       supported: true,
@@ -159,7 +159,7 @@ export async function inspectModRoute(
         'SteamOS support is awaiting a verified Windows Half-Life installation and Steam compatibility setup.',
     };
   if (platform !== 'win32')
-    return { supported: false, reason: 'They Hunger is not supported on this system yet.' };
+    return { supported: false, reason: `${release.title} is not supported on this system yet.` };
   try {
     await revalidateInstallation(install);
     return windowsRoute(
@@ -172,18 +172,20 @@ export async function inspectModRoute(
     return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
   }
 }
-/** The release's 4:3 launch mode for this screen: the largest 4:3 that fits (portrait and
+const ASPECT = { '4:3': [4, 3], '16:10': [16, 10], '16:9': [16, 9] } as const;
+/** The release's launch mode for this screen: the largest of its aspect that fits (portrait and
  *  ultrawide included), at most `maxHeight` and at least 480 tall, even dimensions. An unknown
- *  screen gets 1066x800, which fits every supported device. */
+ *  screen gets 800 tall, which fits every supported device. */
 export function modDisplayMode(
-  release: ModRelease,
+  release: Pick<ModRelease, 'display'>,
   screen: { width: number; height: number } | null,
 ): { width: number; height: number } | undefined {
   if (!release.display) return undefined;
+  const [w, h] = ASPECT[release.display.aspect];
   const usable = screen && screen.width > 0 && screen.height > 0;
-  const fit = Math.max(480, Math.min(release.display.maxHeight, usable ? Math.min(screen.height, Math.floor((screen.width * 3) / 4)) : 800));
+  const fit = Math.max(480, Math.min(release.display.maxHeight, usable ? Math.min(screen.height, Math.floor((screen.width * h) / w)) : 800));
   const height = fit - (fit % 2);
-  return { width: Math.floor((height * 4) / 3 / 2) * 2, height };
+  return { width: Math.floor((height * w) / h / 2) * 2, height };
 }
 /** Only on the Steam/Proton route, where Loadkit also restores the base game's saved mode afterwards. */
 function displayArgs(mode: { width: number; height: number } | undefined): string[] {
@@ -200,9 +202,11 @@ export async function launchQualifiedMod(
       args: string[],
       options: { cwd: string; shell: false; stdio: 'ignore' },
     ) => ChildProcess;
+    /** The release's own launch arguments (the Steam route adds Steam's before them). */
+    launchArgs: readonly string[];
     /** Launch display mode (see modDisplayMode). */
     display?: { width: number; height: number };
-  } = { platform: process.platform, spawn },
+  },
 ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
   try {
     if (
@@ -213,7 +217,7 @@ export async function launchQualifiedMod(
     await revalidateInstallation(install);
     const executable = join(install.canonicalRoot, 'hl.exe');
     let command = executable;
-    let args = ['-game', 'Hunger'];
+    let args = [...deps.launchArgs];
     if (route.kind === 'steam-proton') {
       const current = await observeSteamProton(install, route.context, [
         { name: route.observed.selection, appId: route.observed.toolAppId },
@@ -225,7 +229,7 @@ export async function launchQualifiedMod(
           reason: 'Steam compatibility settings changed. Refresh before playing.',
         };
       command = current.launcherPath;
-      args = ['-applaunch', '70', '-game', 'Hunger', ...displayArgs(deps.display)];
+      args = ['-applaunch', '70', ...deps.launchArgs, ...displayArgs(deps.display)];
     }
     // Steam observation awaits disk reads; reject a game update that happened during them.
     await revalidateInstallation(install);
@@ -242,7 +246,7 @@ export async function launchQualifiedMod(
         stdio: 'ignore',
       });
       child.once('error', () =>
-        resolve({ ok: false, notStarted: true, reason: 'They Hunger could not start.' }),
+        resolve({ ok: false, notStarted: true, reason: 'The mod could not start.' }),
       );
       child.once('spawn', () => resolve({ ok: true }));
     });

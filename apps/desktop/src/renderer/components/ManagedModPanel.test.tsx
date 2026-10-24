@@ -19,6 +19,7 @@ const view: ModView = {
   canLaunch: false,
   canRemove: false,
   canRecover: false,
+  catalogState: 'listed',
 };
 beforeEach(() => {
   api = {
@@ -42,6 +43,8 @@ beforeEach(() => {
     chooseSteamRoot: vi.fn(),
     configureSteam: vi.fn().mockResolvedValue({ ok: true }),
     cancelDownload: vi.fn().mockResolvedValue(undefined),
+    catalogStatus: vi.fn().mockResolvedValue({ failing: false }),
+    resetCatalog: vi.fn().mockResolvedValue(undefined),
   };
   Object.defineProperty(window, 'loadkit', { configurable: true, value: { mods: api } });
 });
@@ -118,4 +121,21 @@ it('says when a mod plays with keyboard and mouse only', async () => {
   vi.mocked(api.list).mockResolvedValue([{ ...view, input: 'keyboard-mouse' }]);
   render(<ManagedModPanel gameKey="steam:70" />);
   expect(await screen.findByText(/Keyboard and mouse only/)).toBeInTheDocument();
+});
+it('shows only They Hunger here and says plainly when a download was refused', async () => {
+  vi.mocked(api.list).mockResolvedValue([
+    { ...view, status: 'absent', canImport: true, canDownload: true },
+    { ...view, modId: 'fake-mod', title: 'Fake Mod', status: 'absent', canImport: true },
+  ]);
+  vi.mocked(api.prepare).mockResolvedValue({
+    ok: false,
+    state: 'conflict',
+    reason: "The download changed or isn't available. Loadkit didn't install anything.",
+  });
+  render(<ManagedModPanel gameKey="steam:70" />);
+  await screen.findByText('Download and install');
+  expect(screen.queryByText(/Fake Mod/)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Download and install'));
+  await screen.findByText("The download changed or isn't available. Loadkit didn't install anything.");
+  expect(screen.queryByText('Confirm removal')).not.toBeInTheDocument();
 });

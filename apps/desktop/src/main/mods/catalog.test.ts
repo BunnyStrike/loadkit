@@ -1,0 +1,189 @@
+// @vitest-environment node
+import { createHash, randomUUID } from 'node:crypto';
+import { afterEach, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { CacheTrustV3 } from '@rig/catalog/cache-v3';
+import { modsCatalogSha256, parseModsCatalog, type ModReleaseV1 } from '@rig/catalog/mods-format';
+import {
+  buildModsManifest, MODS_MANIFEST_PATH, modsSnapshotPath, modsTrustSchema, signModsApproval,
+  type ModsApprovalPayload,
+} from '@rig/catalog/protocol-mods';
+import { encodeBase64UrlV3 } from '@rig/catalog/protocol-v3';
+import { adaptModRelease, createModsCatalog, MODS_MINIMUM_RELEASE_VERSION, modsTrust, scheduleModsCatalogRefresh } from './catalog';
+import { createModsCacheStore } from './catalog-store';
+
+const ORIGIN = 'https://dl.getloadkit.com';
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const pair = (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+const publicKey = encodeBase64UrlV3(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+const v3: CacheTrustV3 = {
+  protocolVersion: 3,
+  product: 'loadkit-readonly-catalog',
+  environment: 'production',
+  catalogOrigin: ORIGIN,
+  releaseKeys: { 'release-test': { role: 'release', publicKey } },
+  minimumReleaseVersion: 7,
+  minimumPolicyEpoch: 2,
+  legacyPredecessor: { version: 0, snapshotSha256: null },
+} as CacheTrustV3;
+
+const fakeMod: ModReleaseV1 = {
+  modId: 'fake-mod',
+  releaseId: 'fake-mod-1',
+  title: 'Fake Mod',
+  authors: ['A. Author'],
+  summary: 'A mod that exists only in tests.',
+  sourcePage: 'https://example.com/fake-mod/',
+  rights: { mode: 'link-only', note: 'Linked, never hosted.' },
+  download: { kind: 'origin', originUrl: 'https://files.example.com/fake-mod-setup.zip', sha256: 'b'.repeat(64), byteLength: 4096, format: 'zip' },
+  unpack: { kind: 'nsis', installer: 'setup.exe', files: [{ path: 'fakemod/liblist.gam', size: 3, sha256: 'c'.repeat(64) }] },
+  layout: { folder: 'fakemod', ignore: ['readme.txt'], maxFiles: 50, maxBytes: 1_000_000 },
+  baseGame: { key: 'steam:70', engine: 'goldsrc', content: { os: 'windows', arch: 'x86' } },
+  launch: { args: ['-game', 'fakemod', '-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false } },
+  input: 'gamepad',
+  mutablePaths: ['config.cfg', 'SAVE/'],
+  tested: [],
+  artwork: {},
+};
+
+const roots: string[] = [];
+afterEach(async () => {
+  for (const p of roots.splice(0)) await rm(p, { recursive: true, force: true });
+});
+
+it('maps a signed release onto the engine release by name', () => {
+  expect(adaptModRelease(fakeMod)).toEqual({
+    modId: 'fake-mod',
+    releaseId: 'fake-mod-1',
+    title: 'Fake Mod',
+    archive: { format: 'zip', bytes: 4096, sha256: 'b'.repeat(64) },
+    sourceUrl: 'https://example.com/fake-mod/',
+    downloadUrl: 'https://files.example.com/fake-mod-setup.zip',
+    root: 'fakemod',
+    content: { os: 'windows', arch: 'x86' },
+    launchArgs: ['-game', 'fakemod', '-console'],
+    display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
+    input: 'gamepad',
+    mutablePaths: ['config.cfg', 'SAVE/'],
+    ignore: ['readme.txt'],
+    maxFiles: 50,
+    maxBytes: 1_000_000,
+    unpack: fakeMod.unpack,
+    tested: [],
+    artwork: {},
+  });
+  const bare = adaptModRelease({ ...fakeMod, input: undefined, launch: { args: [] } });
+  expect('display' in bare && bare.display !== undefined).toBe(false);
+  expect(bare.input).toBeUndefined();
+});
+
+it('builds the mods trust from the v3 trust by name, never spreading it', () => {
+  const trust = modsTrust({ ...v3, extraFutureField: 'x' } as CacheTrustV3);
+  expect(modsTrustSchema.safeParse(trust).success).toBe(true);
+  expect(Object.keys(trust).sort()).toEqual(['catalogOrigin', 'environment', 'minimumModsReleaseVersion', 'releaseKeys']);
+  expect(trust.minimumModsReleaseVersion).toBe(MODS_MINIMUM_RELEASE_VERSION);
+  expect(MODS_MINIMUM_RELEASE_VERSION).toBe(1);
+  expect(trust.releaseKeys).toEqual(v3.releaseKeys);
+});
+
+async function signed(mods: ModReleaseV1[], version = 1) {
+  const catalog = parseModsCatalog({ schemaVersion: 1, mods });
+  const text = JSON.stringify(catalog);
+  const snapshot = sha(text);
+  const payload: ModsApprovalPayload = {
+    protocolVersion: 1, product: 'loadkit-mods-catalog', environment: 'production', catalogOrigin: ORIGIN, releaseId: randomUUID(), version,
+    predecessor: { version: 0, approvalSha256: null }, catalogSha256: await modsCatalogSha256(catalog),
+    snapshot: { path: modsSnapshotPath(snapshot), sha256: snapshot, size: text.length },
+  };
+  const manifest = buildModsManifest(payload, [await signModsApproval('release-test', payload, pair.privateKey)]);
+  return { [MODS_MANIFEST_PATH]: JSON.stringify(manifest), [modsSnapshotPath(snapshot)]: text };
+}
+function network(routes: Record<string, string | number>) {
+  return vi.fn(async (url: string) => {
+    const hit = routes[url.replace(ORIGIN, '')];
+    const response = typeof hit === 'string' ? new Response(hit, { status: 200 }) : new Response('no', { status: hit ?? 404, headers: { 'cache-control': 'no-store' } });
+    return Object.defineProperty(response, 'url', { value: url });
+  }) as unknown as typeof fetch;
+}
+async function catalogWith(routes: Record<string, string | number>) {
+  const userData = await mkdtemp(join(tmpdir(), 'mods-catalog-'));
+  roots.push(userData);
+  const store = createModsCacheStore(userData);
+  return { userData, store, catalog: createModsCatalog({ fetch: network(routes), store, trust: modsTrust(v3) }) };
+}
+
+it('treats a 404 manifest as an empty catalog without throwing', async () => {
+  const { catalog } = await catalogWith({});
+  await expect(catalog.refresh()).resolves.toBeUndefined();
+  expect(await catalog.current()).toEqual([]);
+  expect(await catalog.status()).toEqual({ failing: false });
+});
+
+it('serves the adapted releases of an accepted signed catalog', async () => {
+  const { catalog } = await catalogWith(await signed([fakeMod]));
+  expect(await catalog.current()).toEqual([]); // nothing accepted yet
+  await catalog.refresh();
+  const releases = await catalog.current();
+  expect(releases.map((r) => [r.modId, r.root, r.launchArgs])).toEqual([['fake-mod', 'fakemod', ['-game', 'fakemod', '-console']]]);
+});
+
+it('fails closed on an unreadable floor: an empty list and a reason, until it is reset', async () => {
+  const routes = await signed([fakeMod]);
+  const { catalog, userData } = await catalogWith(routes);
+  await catalog.refresh();
+  expect(await catalog.current()).toHaveLength(1);
+  await writeFile(join(userData, 'mods-catalog', 'floor.json'), 'garbage');
+  expect(await catalog.current()).toEqual([]);
+  const status = await catalog.status();
+  expect(status.failing).toBe(true);
+  expect(status.reason).toMatch(/mods catalog/i);
+  await expect(catalog.refresh()).resolves.toBeUndefined();
+  expect(await catalog.current()).toEqual([]); // a refresh never repairs it silently
+  await catalog.reset();
+  expect(await catalog.status()).toEqual({ failing: false });
+  await catalog.refresh();
+  expect(await catalog.current()).toHaveLength(1);
+});
+
+it('an unreadable saved catalog is not a reset case: it is empty and the next refresh replaces it', async () => {
+  const { catalog, userData } = await catalogWith(await signed([fakeMod]));
+  await catalog.refresh();
+  await writeFile(join(userData, 'mods-catalog', 'record.json'), '{');
+  expect(await catalog.current()).toEqual([]);
+  expect((await catalog.status()).failing).toBe(false);
+  await catalog.refresh();
+  expect(await catalog.current()).toHaveLength(1);
+});
+
+it('has no catalog when no trust is configured', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'mods-catalog-'));
+  roots.push(userData);
+  const fetchSpy = vi.fn();
+  const catalog = createModsCatalog({ fetch: fetchSpy as unknown as typeof fetch, store: createModsCacheStore(userData), trust: null });
+  await catalog.refresh();
+  expect(await catalog.current()).toEqual([]);
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('refreshes soon after startup and then about every six hours, until disposed', async () => {
+  vi.useFakeTimers();
+  try {
+    const refresh = vi.fn(async () => {});
+    const schedule = scheduleModsCatalogRefresh({ refresh }, { random: () => 0.5 });
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60 * 1000);
+    expect(refresh).toHaveBeenCalledTimes(1); // the 10% jitter has not elapsed yet
+    await vi.advanceTimersByTimeAsync(0.1 * 6 * 60 * 60 * 1000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    schedule.dispose();
+    await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -9,11 +9,12 @@ import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { downloadModArchive } from './mods/download';
 import { legacyModOwnership } from './mods/ownership';
-import { THEY_HUNGER, THEY_HUNGER_PROTON } from './mods/they-hunger';
+import { createModsCatalog, modsTrust, scheduleModsCatalogRefresh } from './mods/catalog';
+import { createModsCacheStore } from './mods/catalog-store';
 import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
 import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
 import type { ModInstallation } from './mods/installation';
-import { SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
+import { QUALIFIED_PROTON, SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
 import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
@@ -111,7 +112,7 @@ import { readManualGames, addManualGame as persistManualGame, removeManualGame a
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { resolveCatalogConfigPath } from './catalog-config';
-import { configuredCatalog, attachCatalogStatus, applyBlockedReason } from './signed-catalog';
+import { configuredCatalog, attachCatalogStatus, applyBlockedReason, readCatalogConfig } from './signed-catalog';
 import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary, preferManagedEpic } from './library-join';
@@ -1796,42 +1797,50 @@ else {
     const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
     const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
+    // The signed mods catalog shares the game catalog's keys, origin and environment but is its own cache, so a
+    // problem with one never touches the other. Nothing signed yet (a 404), or no trust configured, means no mods.
+    let modsCatalogTrust: ReturnType<typeof modsTrust> | null = null;
+    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch { /* no trust, no signed mods */ }
+    const modsCatalog = createModsCatalog({ fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')), trust: modsCatalogTrust });
+    const modsRefresh = scheduleModsCatalogRefresh(modsCatalog);
+    app.on('before-quit', () => modsRefresh.dispose());
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      catalog: modsCatalog,
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
-      route: install => {
+      route: (install, release) => {
         const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
         return process.platform === 'linux' && process.arch === 'x64' && root
-          ? inspectSteamModRoute(install, THEY_HUNGER, {
+          ? inspectSteamModRoute(install, release, {
               steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam',
               // Loadkit is usually started by Steam, so it sees the same extra custom-tool folders Steam does.
               systemCompatDirs: [...SYSTEM_COMPAT_DIRS, ...(process.env.STEAM_EXTRA_COMPAT_TOOLS_PATHS ?? '').split(':').filter(p => p.startsWith('/'))],
             })
-          : inspectModRoute(install, THEY_HUNGER);
+          : inspectModRoute(install, release);
       },
       ...(process.platform === 'linux' && process.arch === 'x64' ? {
         setup: (install: ModInstallation) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
-          return root ? inspectSteamSetup(install, THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
+          return root ? inspectSteamSetup(install, QUALIFIED_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
             : Promise.resolve(undefined);
         },
         configureSteam: async () => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) throw new Error('Steam could not be found. Choose its folder.');
-          await configureSteamProton(THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
+          await configureSteamProton(QUALIFIED_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
         },
       } : {}),
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
-      beforeLaunch: async (install, route) => {
+      beforeLaunch: async (install, route, release) => {
         // One mode per launch: the remembered `applied` must equal what -w/-h actually passes.
-        modLaunchMode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
-        if (route.kind === 'steam-proton' && modLaunchMode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
+        modLaunchMode = modDisplayMode(release, await primaryDisplayMode());
+        if (route.kind === 'steam-proton' && modLaunchMode && release.display?.restoreAfterExit) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
       },
       afterExit: restoreModVideo,
-      launch: async (install, route) => {
+      launch: async (install, route, release) => {
         if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
-        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode });
+        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode, launchArgs: release.launchArgs });
         if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
@@ -1847,23 +1856,23 @@ else {
         await atomicBytes(join(app.getPath('userData'), 'loadkit', 'steam-root.json'), Buffer.from(JSON.stringify({ root })));
         return true;
       },
-      downloadArchive: async () => {
+      downloadArchive: async (release) => {
         if (modDownload) throw new Error('A download is already running.');
         const controller = new AbortController();
         modDownload = controller;
         try {
-          const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
+          const file = await downloadModArchive(release, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
           try {
-            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, controller.signal,
+            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), release, controller.signal,
               app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
           } finally { await rm(file, { force: true }); }
         } finally { modDownload = null; }
       },
       cancelDownload: () => modDownload?.abort(),
-      pickArchive: async () => {
-        const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
+      pickArchive: async (release) => {
+        const result = await dialog.showOpenDialog({ title: `Choose your ${release.title} archive`, properties: ['openFile'], filters: [{ name: `${release.title} archive`, extensions: [release.archive.format] }] });
         if (result.canceled || !result.filePaths[0]) return null;
-        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
+        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), release, undefined,
           app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
       },
     });

@@ -4,11 +4,32 @@ export type DiskFiles = ReadonlyMap<string, FileImage>;
 export function sameImage(a: FileImage, b: FileImage): boolean {
   return a === null ? b === null : b !== null && a.sha256 === b.sha256 && a.size === b.size;
 }
+/** Files the game itself rewrites (config, saves): relative to the mod folder, a trailing `/` names a folder. */
+export function mutableMatcher(folder: string, patterns: readonly string[]): (path: string) => boolean {
+  const rules = patterns.map((p) => p.normalize('NFC').toLowerCase());
+  const prefix = `${folder.normalize('NFC').toLowerCase()}/`;
+  return (path) => {
+    const lower = path.normalize('NFC').toLowerCase();
+    if (!lower.startsWith(prefix)) return false;
+    const relative = lower.slice(prefix.length);
+    return rules.some((r) => (r.endsWith('/') ? relative.startsWith(r) : relative === r));
+  };
+}
+/** What counts as the game's own files for receipts, from what each remembers of its release. */
+export function receiptMutable(
+  ...receipts: (ModReceipt | null | undefined)[]
+): (path: string) => boolean {
+  const known = receipts.filter((r): r is ModReceipt => !!r);
+  if (!known.length) return () => false;
+  return mutableMatcher(known[0].folder, known.flatMap((r) => r.snapshot?.mutablePaths ?? []));
+}
 export function planModDelta(
   previous: ModReceipt | null,
   next: readonly ModFile[] | null,
   current: DiskFiles,
   otherOwned: ReadonlySet<string>,
+  /** Update and remove never overwrite or delete these: the game owns them once they exist. */
+  isMutable: (path: string) => boolean = () => false,
 ) {
   const old = new Map(previous?.files.map((f) => [f.path, f]) ?? []);
   const incoming = new Map(next?.map((f) => [f.path, f]) ?? []);
@@ -25,6 +46,11 @@ export function planModDelta(
     }
     if ([...otherOwned].some((p) => p.toLowerCase() === path.toLowerCase())) {
       conflicts.push({ path, reason: 'Another recipe owns this file' });
+      continue;
+    }
+    if (isMutable(path)) {
+      // Only a missing default is put back; whatever is on disk (edited, saved over) is the person's.
+      if (after && disk === null) writes.push({ path, source: 'staged' });
       continue;
     }
     if (before ? !sameImage(disk, before.installed) : disk !== null) {

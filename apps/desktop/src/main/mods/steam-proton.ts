@@ -9,6 +9,10 @@ export interface ProtonBinding {
   name: string;
   appId: string;
 }
+/** The Proton that Loadkit sets up and qualifies for mods on SteamOS. Name and app ID come from Steam's own
+ *  compatibility-tool manifest (app 891390, "Proton 11.0-2"), read on James's Steam Machine on 2026-10-22; never
+ *  inferred from a folder name. Task 5 replaces this with each release's own `tested[].proton`. */
+export const QUALIFIED_PROTON: ProtonBinding = { name: 'proton_11', appId: '4628710' };
 export interface SteamProtonContext {
   steamRoot: string;
   nativeSteamRoot: string;
@@ -107,7 +111,7 @@ export async function observeSteamProton(
   const selection = selectedProton(config);
   const matches = bindings.filter((b) => b.name === selection && /^[1-9][0-9]{0,9}$/.test(b.appId));
   if (matches.length !== 1)
-    throw new Error('The selected Steam compatibility tool has not been qualified for They Hunger.');
+    throw new Error('The selected Steam compatibility tool has not been qualified for this mod.');
   const binding = matches[0];
   await refuseShadowingTools(selection, [join(root, 'compatibilitytools.d'), ...(context.systemCompatDirs ?? SYSTEM_COMPAT_DIRS)]);
   const libraryText = await text(join(root, 'steamapps/libraryfolders.vdf'));

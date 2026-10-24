@@ -1,18 +1,24 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, mkdir, realpath, writeFile, readFile, rm, rename } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, writeFile, readFile, rm, rename, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import type { ModRelease, ModsCatalogStatus } from '../../shared/mods';
 import { inspectModInstallation } from './installation';
 import { createModService } from './service';
-import { THEY_HUNGER } from './they-hunger';
+import { THEY_HUNGER } from './__fixtures__/they-hunger';
+import { FAKE_MOD, FAKE_MOD_FILES } from './__fixtures__/fake-mod';
 import { digest } from '../apply/mod-files';
+import { ModLedger } from '../apply/mod-ledger';
+import { DOWNLOAD_REFUSAL, ModDownloadError } from './download';
 import type { ModRouteStatus } from './launch';
 const roots: string[] = [];
 afterEach(async () => {
   for (const p of roots.splice(0)) await rm(p, { recursive: true, force: true });
 });
-async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = {}) {
+const HUNGER_FILES = { 'Hunger/a': 'mod' };
+const filesOf = (release: ModRelease): Record<string, string> => (release.root === 'Hunger' ? HUNGER_FILES : FAKE_MOD_FILES);
+async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = {}, releases: ModRelease[] = [THEY_HUNGER]) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mod-service-')));
   roots.push(root);
   const game = join(root, 'steamapps/common/Half Life');
@@ -29,24 +35,25 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     libraryPath: root,
   });
   let supported = true,
-    time = 0;
-  const pickArchive = vi.fn(async () => {
-    const stage = await mkdtemp(join(root, 'stage-'));
-    await mkdir(join(stage, 'Hunger'));
-    await writeFile(join(stage, 'Hunger/a'), 'mod');
+    time = 0,
+    listed = releases;
+  const stage = async (release: ModRelease, files = filesOf(release), token = 'stage') => {
+    const dir = await mkdtemp(join(root, 'stage-'));
+    for (const [path, bytes] of Object.entries(files)) {
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), bytes);
+    }
     return {
-      token: 'stage',
-      release: THEY_HUNGER,
-      stagingRoot: stage,
-      files: [{ path: 'Hunger/a', size: 3, sha256: digest(Buffer.from('mod')) }],
+      token,
+      release,
+      stagingRoot: dir,
+      files: Object.entries(files).map(([path, bytes]) => ({ path, size: Buffer.byteLength(bytes), sha256: digest(Buffer.from(bytes)) })),
     };
-  });
-  const launch = vi.fn(async () => ({ ok: true }));
-  const api = createModService({
-    storage: join(root, 'ledger'),
-    scan: async () => [install],
-    pickArchive,
-    route: async (): Promise<ModRouteStatus> =>
+  };
+  const pickArchive = vi.fn(async (release: ModRelease) => stage(release));
+  const launch = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean }>>(async () => ({ ok: true }));
+  const route = vi.fn<(...args: [unknown, ModRelease]) => Promise<ModRouteStatus>>(
+    async () =>
       supported
         ? {
             supported: true,
@@ -55,6 +62,19 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
             kind: 'windows-goldsrc',
           }
         : { supported: false, reason: 'Unverified' },
+  );
+  const catalog = {
+    current: vi.fn(async () => listed),
+    status: vi.fn(async (): Promise<ModsCatalogStatus> => ({ failing: false })),
+    reset: vi.fn(async () => {}),
+    refresh: vi.fn(async () => {}),
+  };
+  const api = createModService({
+    storage: join(root, 'ledger'),
+    catalog,
+    scan: async () => [install],
+    pickArchive,
+    route,
     activity: async () => 'idle',
     launch,
     otherOwned: async () => new Set(),
@@ -63,6 +83,7 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     now: () => time,
     ...extra,
   });
+  const ledger = (modId: string) => new ModLedger(join(root, 'ledger'), install.id, modId);
   return {
     root,
     game,
@@ -70,6 +91,14 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     api,
     pickArchive,
     launch,
+    route,
+    catalog,
+    stage,
+    ledger,
+    list: () => api.list('steam:70'),
+    setCatalog: (next: ModRelease[]) => {
+      listed = next;
+    },
     unsupported: () => {
       supported = false;
     },
@@ -78,18 +107,30 @@ async function fixture(extra: Partial<Parameters<typeof createModService>[0]> = 
     },
   };
 }
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function installMod(f: Fixture, modId: string, source?: 'download' | 'file') {
+  const p = await f.api.prepare(f.install.id, modId, 'install', source);
+  expect(p).toMatchObject({ token: expect.any(String) });
+  const result = await f.api.commit((p as { token: string }).token);
+  expect(result.ok).toBe(true);
+}
+const preview = async (promise: ReturnType<Fixture['api']['prepare']>) => {
+  const value = await promise;
+  if (!value || 'ok' in value) throw new Error('Expected a preview');
+  return value;
+};
 it('keeps safe removal available after a game update invalidates launch qualification', async () => {
   const f = await fixture();
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
-  expect(p?.add).toBe(1);
-  expect((await f.api.commit(p!.token)).ok).toBe(true);
+  const p = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
+  expect(p.add).toBe(1);
+  expect((await f.api.commit(p.token)).ok).toBe(true);
   f.unsupported();
-  const [view] = await f.api.list('steam:70');
+  const [view] = await f.list();
   expect(view.canRemove).toBe(true);
   expect(view.canImport).toBe(false);
   expect(view.canLaunch).toBe(false);
-  const remove = await f.api.prepare(f.install.id, 'they-hunger', 'remove');
-  expect((await f.api.commit(remove!.token)).state).toBe('removed');
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect((await f.api.commit(remove.token)).state).toBe('removed');
 });
 it('refuses unsupported installs before opening a picker and rejects unknown IDs', async () => {
   const f = await fixture();
@@ -98,38 +139,58 @@ it('refuses unsupported installs before opening a picker and rejects unknown IDs
   expect(f.pickArchive).not.toHaveBeenCalled();
   await expect(f.api.prepare('b'.repeat(64), 'they-hunger', 'install')).rejects.toThrow();
 });
+it('rejects a mod that is neither in the catalog nor installed, for every action, and creates nothing for it', async () => {
+  const f = await fixture({ configureSteam: async () => {} });
+  for (const run of [
+    () => f.api.prepare(f.install.id, 'no-such-mod', 'install'),
+    () => f.api.prepare(f.install.id, 'no-such-mod', 'remove'),
+    () => f.api.launch(f.install.id, 'no-such-mod'),
+    () => f.api.recover(f.install.id, 'no-such-mod'),
+    () => f.api.configureSteam(f.install.id, 'no-such-mod'),
+    () => f.api.openSource('no-such-mod'),
+  ])
+    await expect(run()).rejects.toThrow('Unknown mod');
+  expect(f.pickArchive).not.toHaveBeenCalled();
+  expect(await ModLedger.modIds(join(f.root, 'ledger'), f.install.id)).toEqual([]);
+});
 it('expires previews, rejects reuse, and rechecks file conflicts after preview', async () => {
   const f = await fixture();
-  const expired = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  const expired = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
   f.expire();
-  await expect(f.api.commit(expired!.token)).rejects.toThrow(/expired/);
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  await expect(f.api.commit(expired.token)).rejects.toThrow(/expired/);
+  const p = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
   await mkdir(join(f.game, 'Hunger'));
   await writeFile(join(f.game, 'Hunger/a'), 'mine');
-  expect((await f.api.commit(p!.token)).ok).toBe(false);
+  expect((await f.api.commit(p.token)).ok).toBe(false);
   expect(await readFile(join(f.game, 'Hunger/a'), 'utf8')).toBe('mine');
-  await expect(f.api.commit(p!.token)).rejects.toThrow(/already used/);
+  await expect(f.api.commit(p.token)).rejects.toThrow(/already used/);
 });
 it('rejects replacement of the game folder between preview and commit', async () => {
   const f = await fixture();
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
+  const p = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
   await rename(f.game, f.game + '-old');
   await mkdir(f.game);
-  await expect(f.api.commit(p!.token)).rejects.toThrow(/changed/);
+  await expect(f.api.commit(p.token)).rejects.toThrow(/changed/);
 });
 it('prevents legacy recipes from writing while a managed mod is installed', async () => {
   const f = await fixture();
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
-  await f.api.commit(p!.token);
+  await installMod(f, 'they-hunger');
   const action = vi.fn();
   await expect(f.api.withGameMutation(action)).rejects.toThrow(/Remove or recover/);
   expect(action).not.toHaveBeenCalled();
 });
+it('prevents legacy recipes while any one of several managed mods is installed', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  const action = vi.fn(async () => 'ran');
+  expect(await f.api.withGameMutation(action)).toBe('ran');
+  await installMod(f, 'fake-mod');
+  await expect(f.api.withGameMutation(action)).rejects.toThrow(/Remove or recover/);
+  expect(action).toHaveBeenCalledOnce();
+});
 
 it('launches only verified installed bytes and refuses later edits', async () => {
   const f = await fixture();
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
-  await f.api.commit(p!.token);
+  await installMod(f, 'they-hunger');
   expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(true);
   expect(f.launch).toHaveBeenCalledOnce();
   await writeFile(join(f.game, 'Hunger/a'), 'mine');
@@ -138,37 +199,53 @@ it('launches only verified installed bytes and refuses later edits', async () =>
 });
 
 it('installs from the publisher download when offered, without opening a picker', async () => {
-  const downloadArchive = vi.fn(async () => {
-    const stage = await mkdtemp(join(tmpdir(), 'mod-download-stage-'));
-    roots.push(stage);
-    await mkdir(join(stage, 'Hunger'));
-    await writeFile(join(stage, 'Hunger/a'), 'mod');
-    return { token: 'dl', release: THEY_HUNGER, stagingRoot: stage, files: [{ path: 'Hunger/a', size: 3, sha256: digest(Buffer.from('mod')) }] };
-  });
+  const f0 = await fixture();
+  const downloadArchive = vi.fn(async (release: ModRelease) => f0.stage(release, HUNGER_FILES, 'dl'));
   const f = await fixture({ downloadArchive });
-  const [view] = await f.api.list('steam:70');
+  const [view] = await f.list();
   expect(view.canDownload).toBe(true);
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install', 'download');
-  expect(downloadArchive).toHaveBeenCalledOnce();
+  const p = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install', 'download'));
+  expect(downloadArchive).toHaveBeenCalledWith(expect.objectContaining({ modId: 'they-hunger' }));
   expect(f.pickArchive).not.toHaveBeenCalled();
-  expect((await f.api.commit(p!.token)).ok).toBe(true);
+  expect((await f.api.commit(p.token)).ok).toBe(true);
   expect(await readFile(join(f.game, 'Hunger/a'), 'utf8')).toBe('mod');
 });
 it('does not offer a download where none is configured, and refuses one', async () => {
   const f = await fixture();
-  expect((await f.api.list('steam:70'))[0].canDownload).toBe(false);
+  expect((await f.list())[0].canDownload).toBe(false);
   await expect(f.api.prepare(f.install.id, 'they-hunger', 'install', 'download')).rejects.toThrow(/not available/);
   await expect(f.api.prepare(f.install.id, 'they-hunger', 'install', 'web' as never)).rejects.toThrow(/Invalid mod source/);
+});
+it.each([
+  ['a missing file (404)', new ModDownloadError(DOWNLOAD_REFUSAL, 'unavailable')],
+  ['a file that is not the signed one (HTML, wrong size or wrong hash)', new ModDownloadError(DOWNLOAD_REFUSAL, 'changed')],
+])('says plainly that nothing was installed when the download is %s', async (_label, failure) => {
+  const downloadArchive = vi.fn(async () => {
+    throw failure;
+  });
+  const f = await fixture({ downloadArchive });
+  expect(await f.api.prepare(f.install.id, 'they-hunger', 'install', 'download')).toEqual({
+    ok: false,
+    state: 'conflict',
+    reason: "The download changed or isn't available. Loadkit didn't install anything.",
+  });
+  await expect(access(join(f.game, 'Hunger'))).rejects.toThrow();
+  expect(await ModLedger.modIds(join(f.root, 'ledger'), f.install.id)).toEqual([]);
+  expect(f.pickArchive).not.toHaveBeenCalled();
+});
+it('lets a canceled or failed download surface as itself, not as a refusal', async () => {
+  const f = await fixture({ downloadArchive: vi.fn(async () => { throw new ModDownloadError('Download canceled.', 'canceled'); }) });
+  await expect(f.api.prepare(f.install.id, 'they-hunger', 'install', 'download')).rejects.toThrow('Download canceled.');
 });
 it('shows outstanding Steam setup on an unready route and passes configuration through', async () => {
   const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton' }], canConfigure: true, steamRunning: false };
   const configureSteam = vi.fn(async () => {});
   const f = await fixture({ setup: async () => setup, configureSteam });
   f.unsupported();
-  const [view] = await f.api.list('steam:70');
+  const [view] = await f.list();
   expect(view.setup).toEqual(setup);
   expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: true });
-  expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }));
+  expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }), expect.objectContaining({ modId: 'they-hunger' }));
   configureSteam.mockRejectedValueOnce(new Error('Close Steam first'));
   expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: false, reason: 'Close Steam first' });
 });
@@ -176,14 +253,13 @@ it('hides setup once every step is done or the route is ready', async () => {
   const done = { steps: [{ id: 'proton' as const, done: true, label: 'x' }], canConfigure: false, steamRunning: true };
   const f = await fixture({ setup: async () => done });
   f.unsupported();
-  expect((await f.api.list('steam:70'))[0].setup).toBeUndefined();
+  expect((await f.list())[0].setup).toBeUndefined();
 });
 it('lets Play retry after a Steam handoff that never started, but keeps file changes blocked', async () => {
   let activity: 'idle' | 'running' | 'unknown' = 'idle';
   let processes: 'idle' | 'running' | 'unknown' = 'idle';
   const f = await fixture({ activity: async () => activity, processActivity: async () => processes });
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
-  await f.api.commit(p!.token);
+  await installMod(f, 'they-hunger');
   activity = 'unknown'; // remembered handoff from a launch canceled at a Steam prompt
   expect(await f.api.launch(f.install.id, 'they-hunger')).toEqual({ ok: true });
   expect(f.launch).toHaveBeenCalledOnce();
@@ -199,18 +275,199 @@ it('remembers display state before Play and restores it once Half-Life is idle',
   const beforeLaunch = vi.fn(async () => {}), afterExit = vi.fn(async () => {});
   let activity: 'idle' | 'running' = 'idle';
   const f = await fixture({ beforeLaunch, afterExit, activity: async () => activity });
-  const p = await f.api.prepare(f.install.id, 'they-hunger', 'install');
-  await f.api.commit(p!.token);
+  await installMod(f, 'they-hunger');
   await f.api.launch(f.install.id, 'they-hunger');
   expect(beforeLaunch).toHaveBeenCalledOnce();
+  expect(beforeLaunch).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ modId: 'they-hunger' }));
   expect(beforeLaunch.mock.invocationCallOrder[0]).toBeLessThan(f.launch.mock.invocationCallOrder[0]);
   activity = 'running';
   afterExit.mockClear();
-  await f.api.list('steam:70');
+  await f.list();
   expect(afterExit).not.toHaveBeenCalled();
   activity = 'idle';
-  await f.api.list('steam:70');
+  await f.list();
   expect(afterExit).toHaveBeenCalledOnce();
   await f.api.withBaseLaunch(f.install, async () => 'played');
   expect(afterExit).toHaveBeenCalledTimes(2);
+});
+
+// --- any mod from the catalog ---------------------------------------------------------------------------
+
+it('lists every catalogued mod for the installation, with its own title, input and listed state', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  const views = await f.list();
+  expect(views.map((v) => [v.modId, v.title, v.input, v.status, v.catalogState])).toEqual([
+    ['they-hunger', 'They Hunger', 'keyboard-mouse', 'absent', 'listed'],
+    ['fake-mod', 'Fake Mod', 'gamepad', 'absent', 'listed'],
+  ]);
+  expect(await f.api.list('steam:999')).toEqual([]);
+});
+it('installs, launches, updates and removes two mods side by side, each in its own folder', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  await installMod(f, 'fake-mod');
+  expect(await readFile(join(f.game, 'fakemod/cl_dlls/client.dll'), 'utf8')).toBe('client-dll-bytes');
+  expect((await f.list()).map((v) => [v.modId, v.status, v.canLaunch, v.canRemove])).toEqual([
+    ['they-hunger', 'installed', true, true],
+    ['fake-mod', 'installed', true, true],
+  ]);
+  expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
+  expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ modId: 'fake-mod', launchArgs: ['-game', 'fakemod', '-console'] }));
+  // Update only the second mod.
+  const v2: ModRelease = { ...FAKE_MOD, releaseId: 'fake-mod-2' };
+  f.setCatalog([THEY_HUNGER, v2]);
+  f.pickArchive.mockImplementationOnce(async (release) => f.stage(release, { ...FAKE_MOD_FILES, 'fakemod/cl_dlls/client.dll': 'client-v2' }));
+  const update = await preview(f.api.prepare(f.install.id, 'fake-mod', 'update'));
+  expect(update.replace).toBe(1);
+  expect((await f.api.commit(update.token)).ok).toBe(true);
+  expect(await readFile(join(f.game, 'fakemod/cl_dlls/client.dll'), 'utf8')).toBe('client-v2');
+  expect(await readFile(join(f.game, 'Hunger/a'), 'utf8')).toBe('mod');
+  // Remove the first; the second stays.
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect((await f.api.commit(remove.token)).state).toBe('removed');
+  await expect(access(join(f.game, 'Hunger'))).rejects.toThrow();
+  expect((await f.list()).map((v) => [v.modId, v.status])).toEqual([['they-hunger', 'absent'], ['fake-mod', 'installed']]);
+});
+it('recovers an interrupted change for the mod it belongs to and leaves the other mod alone', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  const l = f.ledger('fake-mod');
+  // Simulate power loss mid-install: the intent was saved and one file written.
+  const { prepareModTransaction, commitModTransaction } = await import('../apply/mod-transaction');
+  const staged = await f.stage(FAKE_MOD);
+  const intent = await prepareModTransaction(f.install, l, staged);
+  await expect(commitModTransaction(f.install, l, intent, async () => { throw new Error('power loss'); })).rejects.toThrow('power loss');
+  const views = await f.list();
+  expect(views.find((v) => v.modId === 'fake-mod')).toMatchObject({ status: 'recovery-needed', canRecover: true });
+  expect(views.find((v) => v.modId === 'they-hunger')).toMatchObject({ status: 'installed', canLaunch: true });
+  await expect(f.api.launch(f.install.id, 'fake-mod')).rejects.toThrow(/recovery/);
+  expect(await f.api.recover(f.install.id, 'fake-mod')).toEqual({ ok: true, state: 'removed' });
+  expect((await f.list()).find((v) => v.modId === 'fake-mod')?.status).toBe('absent');
+  await expect(f.api.withBaseLaunch(f.install, async () => 'played')).resolves.toBe('played');
+});
+it('asks for Repair, and refuses to play, when a file that is not the game\'s own changes; config and saves are free to change', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  await writeFile(join(f.game, 'fakemod/config.cfg'), 'sensitivity 9\n');
+  await mkdir(join(f.game, 'fakemod/SAVE'), { recursive: true });
+  await writeFile(join(f.game, 'fakemod/SAVE/x'), 'my save');
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canLaunch: true, canRemove: true });
+  expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
+  await writeFile(join(f.game, 'fakemod/cl_dlls/client.dll'), 'patched');
+  expect((await f.list())[0]).toMatchObject({ status: 'recovery-needed', canLaunch: false, reason: expect.stringMatching(/changed: fakemod\/cl_dlls\/client\.dll/) });
+  await expect(f.api.launch(f.install.id, 'fake-mod')).rejects.toThrow(/changed/);
+  await rm(join(f.game, 'fakemod/cl_dlls/client.dll'));
+  expect((await f.list())[0]).toMatchObject({ status: 'recovery-needed', reason: expect.stringMatching(/missing: fakemod\/cl_dlls\/client\.dll/) });
+  expect(f.launch).toHaveBeenCalledOnce();
+});
+it('keeps the game\'s config and saves through update and remove at the service level', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  await writeFile(join(f.game, 'fakemod/config.cfg'), 'mine\n');
+  await mkdir(join(f.game, 'fakemod/SAVE'));
+  await writeFile(join(f.game, 'fakemod/SAVE/x'), 'save');
+  f.setCatalog([{ ...FAKE_MOD, releaseId: 'fake-mod-2' }]);
+  f.pickArchive.mockImplementationOnce(async (release) => f.stage(release, { ...FAKE_MOD_FILES, 'fakemod/config.cfg': 'default v2\n' }));
+  const update = await preview(f.api.prepare(f.install.id, 'fake-mod', 'update'));
+  expect(update.paths).not.toContain('fakemod/config.cfg');
+  await f.api.commit(update.token);
+  const remove = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(remove.paths).not.toContain('fakemod/config.cfg');
+  await f.api.commit(remove.token);
+  expect(await readFile(join(f.game, 'fakemod/config.cfg'), 'utf8')).toBe('mine\n');
+  expect(await readFile(join(f.game, 'fakemod/SAVE/x'), 'utf8')).toBe('save');
+});
+it('treats a folder that only holds what a removed copy left for the game as free, and any other folder as not Loadkit\'s', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await mkdir(join(f.game, 'fakemod'));
+  await writeFile(join(f.game, 'fakemod/config.cfg'), 'left behind');
+  expect((await f.list())[0]).toMatchObject({ status: 'absent', canImport: true });
+  await writeFile(join(f.game, 'fakemod/other.dll'), 'someone else');
+  expect((await f.list())[0]).toMatchObject({ status: 'external', canImport: false, reason: expect.stringMatching(/existing fakemod folder/i) });
+});
+it('says a newer catalog version needs an update before it can be played', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  f.setCatalog([{ ...FAKE_MOD, releaseId: 'fake-mod-2' }]);
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canLaunch: false, canImport: true, reason: expect.stringMatching(/newer version of Fake Mod/) });
+  expect(await f.api.launch(f.install.id, 'fake-mod')).toEqual({ ok: false, reason: 'Update Fake Mod before playing.' });
+});
+
+// --- a mod the catalog no longer lists ------------------------------------------------------------------
+
+it('still lists, plays and removes an installed mod the catalog no longer lists', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  await installMod(f, 'fake-mod');
+  f.setCatalog([THEY_HUNGER]); // fake-mod withdrawn
+  const views = await f.list();
+  expect(views.map((v) => [v.modId, v.catalogState])).toEqual([['they-hunger', 'listed'], ['fake-mod', 'withdrawn']]);
+  expect(views[1]).toMatchObject({
+    title: 'Fake Mod', input: 'gamepad', status: 'installed', canLaunch: true, canRemove: true, canImport: false, canDownload: false,
+    reason: 'No longer in the catalog. You can still play or remove it.',
+  });
+  // Play uses what the receipt remembers of the release.
+  expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
+  expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+    modId: 'fake-mod', root: 'fakemod', launchArgs: ['-game', 'fakemod', '-console'], display: { aspect: '16:10', maxHeight: 900, restoreAfterExit: false },
+  }));
+  expect(f.route).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ modId: 'fake-mod', archive: expect.objectContaining({ sha256: FAKE_MOD.archive.sha256 }) }));
+  // The game's own files stay free to change even with no catalog to say which they are.
+  await writeFile(join(f.game, 'fakemod/config.cfg'), 'mine\n');
+  expect((await f.list())[1]).toMatchObject({ status: 'installed', canLaunch: true });
+  // It cannot be installed or updated, only removed.
+  await expect(f.api.prepare(f.install.id, 'fake-mod', 'update')).rejects.toThrow(/no longer in the catalog/);
+  const remove = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect((await f.api.commit(remove.token)).state).toBe('removed');
+  expect(await readFile(join(f.game, 'fakemod/config.cfg'), 'utf8')).toBe('mine\n');
+  expect((await f.list()).map((v) => v.modId)).toEqual(['they-hunger']); // once removed, nothing is left to list
+});
+it('says why when an installed mod that left the catalog cannot be played on this setup', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  f.setCatalog([]);
+  f.unsupported();
+  expect((await f.list())[0]).toMatchObject({ catalogState: 'withdrawn', canLaunch: false, canRemove: true, reason: 'No longer in the catalog. You can still play or remove it. Unverified' });
+});
+it('with no mods catalog at all, a They Hunger installed by Loadkit 0.1.57 still lists, plays and removes from its receipt', async () => {
+  const f = await fixture({}, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  // Put the history back the way 0.1.57 wrote it: a version 1 receipt that holds no details of the release.
+  const ledger = f.ledger('they-hunger');
+  const { receipt } = await ledger.read();
+  const legacy: Record<string, unknown> = { ...receipt, schemaVersion: 1 };
+  delete legacy.folder;
+  delete legacy.snapshot;
+  await ledger.save({ receipt: legacy as never, intent: null });
+  f.setCatalog([]);
+  const [view] = await f.list();
+  expect(view).toMatchObject({ modId: 'they-hunger', title: 'They Hunger', input: 'keyboard-mouse', catalogState: 'withdrawn', status: 'installed', canLaunch: true, canRemove: true });
+  expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(true);
+  expect(f.route).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+    modId: 'they-hunger', root: 'Hunger', launchArgs: ['-game', 'Hunger'], archive: expect.objectContaining({ sha256: THEY_HUNGER.archive.sha256 }),
+    display: { aspect: '4:3', maxHeight: 1080, restoreAfterExit: true },
+  }));
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect((await f.api.commit(remove.token)).state).toBe('removed');
+  await expect(access(join(f.game, 'Hunger'))).rejects.toThrow();
+});
+it('opens the source page of a mod from the catalog, or from the receipt once it has left', async () => {
+  const openSource = vi.fn(async () => {});
+  const f = await fixture({ openSource }, [FAKE_MOD]);
+  await f.api.openSource('fake-mod');
+  expect(openSource).toHaveBeenLastCalledWith('https://example.com/fake-mod/');
+  await installMod(f, 'fake-mod');
+  f.setCatalog([]);
+  await f.api.openSource('fake-mod');
+  expect(openSource).toHaveBeenCalledTimes(2);
+  expect(openSource).toHaveBeenLastCalledWith('https://example.com/fake-mod/');
+});
+it('reports and resets the mods catalog through the same service', async () => {
+  const f = await fixture();
+  f.catalog.status.mockResolvedValueOnce({ failing: true, reason: 'unreadable' });
+  expect(await f.api.catalogStatus()).toEqual({ failing: true, reason: 'unreadable' });
+  await f.api.resetCatalog();
+  expect(f.catalog.reset).toHaveBeenCalledOnce();
+  expect(f.catalog.refresh).toHaveBeenCalledOnce();
+  expect(f.catalog.reset.mock.invocationCallOrder[0]).toBeLessThan(f.catalog.refresh.mock.invocationCallOrder[0]);
 });

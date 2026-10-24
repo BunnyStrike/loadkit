@@ -40,7 +40,8 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     token = useRef<string | null>(null);
   const refresh = useCallback(async () => {
     const rows = await window.loadkit.mods.list(gameKey);
-    if (live.current) setViews(rows);
+    // This panel is still They Hunger's own; the mods shelf and mod pages (Task 10) show the rest of the catalog.
+    if (live.current) setViews(rows.filter((row) => row.modId === 'they-hunger'));
   }, [gameKey]);
   useEffect(() => {
     live.current = true;
@@ -79,6 +80,11 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
           if (live.current) setDownloading(false);
         });
       if (!value) return;
+      if ('ok' in value) {
+        // The download wasn't the pinned file, or wasn't there: nothing was installed.
+        setError(value.reason);
+        return;
+      }
       if (!live.current) {
         await window.loadkit.mods.cancel(value.token);
         return;

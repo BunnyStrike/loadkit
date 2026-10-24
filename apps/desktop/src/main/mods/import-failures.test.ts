@@ -5,7 +5,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stageModArchive } from './import';
-import { THEY_HUNGER } from './they-hunger';
+import { THEY_HUNGER } from './__fixtures__/they-hunger';
 
 interface SyntheticWorker {
   emit(event: string, message: unknown): boolean;

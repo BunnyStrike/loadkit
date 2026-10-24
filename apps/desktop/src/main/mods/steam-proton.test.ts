@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { inspectModInstallation } from './installation';
 import { observeSteamProton } from './steam-proton';
+const HUNGER_ARGS = ['-game', 'Hunger'];
 const roots: string[] = [];
 afterEach(async () => {
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
@@ -182,7 +183,7 @@ it('refuses a system-wide custom tool that claims the selected name', async () =
 
 async function qualifiedFixture() {
   const f = await steamFixture();
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const { digest } = await import('../apply/mod-files');
   const observed = await observeSteamProton(f.install, f.context, f.bindings);
   const record = {
@@ -203,7 +204,7 @@ async function qualifiedFixture() {
 it('requires exact runner and engine evidence, and rechecks selection before a fixed Steam handoff', async () => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute, launchQualifiedMod } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const { EventEmitter } = await import('node:events');
   expect((await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [])).supported).toBe(false);
   expect(
@@ -217,7 +218,7 @@ it('requires exact runner and engine evidence, and rechecks selection before a f
     queueMicrotask(() => child.emit('spawn'));
     return child as import('node:child_process').ChildProcess;
   });
-  expect(await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn })).toEqual({
+  expect(await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, launchArgs: HUNGER_ARGS })).toEqual({
     ok: true,
   });
   expect(spawn).toHaveBeenCalledWith(f.context.launcherPath, ['-applaunch', '70', '-game', 'Hunger'], {
@@ -226,14 +227,14 @@ it('requires exact runner and engine evidence, and rechecks selection before a f
     stdio: 'ignore',
   });
   expect(
-    await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'arm64', spawn }),
+    await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'arm64', spawn, launchArgs: HUNGER_ARGS }),
   ).toMatchObject({ ok: false, notStarted: true });
   expect(spawn).toHaveBeenCalledOnce();
   await f.put(
     f.configPath,
     (await readFile(f.configPath, 'utf8')).replace('proton_fixture', 'another_proton'),
   );
-  expect(await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn })).toMatchObject(
+  expect(await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, launchArgs: HUNGER_ARGS })).toMatchObject(
     {
       ok: false,
       notStarted: true,
@@ -257,7 +258,7 @@ it('requires installed depot records and detects their change independently of b
 it.each(['releaseSha256', 'engineSha256', 'buildId'] as const)('refuses mismatched qualification field %s', async (field) => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   expect(
     (await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, [field]: 'mismatch' }]))
       .supported,
@@ -266,14 +267,14 @@ it.each(['releaseSha256', 'engineSha256', 'buildId'] as const)('refuses mismatch
 it('refuses a different Proton line than the recorded one', async () => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [{ ...record, binding: { name: 'proton_other', appId: '999' } }]);
   expect(route.supported).toBe(false);
 });
 it('keeps Play qualified across Steam client and Proton point updates (James, 2026-10-22)', async () => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   await f.put(join(f.steam, 'package/steam_client_ubuntu12.installed'), 'newer-client');
   await f.put(f.context.launcherPath, 'newer-wrapper');
   await f.put(join(f.tool, 'version'), 'fixture-proton-2\n');
@@ -287,7 +288,7 @@ it.each(['engine', 'proton', 'client', 'version', 'options', 'depots'])(
   async (field) => {
     const { f, record } = await qualifiedFixture();
     const { inspectSteamModRoute, launchQualifiedMod } = await import('./launch');
-    const { THEY_HUNGER } = await import('./they-hunger');
+    const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
     const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record]);
     if (!route.supported) throw new Error(route.reason);
     if (field === 'engine') await f.put(join(f.game, 'hl.exe'), 'changed');
@@ -306,7 +307,7 @@ it.each(['engine', 'proton', 'client', 'version', 'options', 'depots'])(
       );
     const spawn = vi.fn();
     expect(
-      await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn }),
+      await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, launchArgs: HUNGER_ARGS }),
     ).toMatchObject({
       ok: false,
       notStarted: true,
@@ -317,7 +318,7 @@ it.each(['engine', 'proton', 'client', 'version', 'options', 'depots'])(
 it('does not qualify native Linux or 64-bit Windows engines for the x86 mod libraries', async () => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const { digest } = await import('../apply/mod-files');
   for (const bytes of [Buffer.from('\x7fELF native engine'), Buffer.from(f.engine)]) {
     if (bytes.length === f.engine.length) bytes.writeUInt16LE(0x8664, 68);
@@ -334,7 +335,7 @@ it('does not qualify native Linux or 64-bit Windows engines for the x86 mod libr
 it.each(['engine', 'build'])('refuses a late %s update during Steam re-observation', async (field) => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute, launchQualifiedMod } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const module = await import('./steam-proton');
   const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record]);
   if (!route.supported) throw new Error(route.reason);
@@ -352,7 +353,7 @@ it.each(['engine', 'build'])('refuses a late %s update during Steam re-observati
   const spawn = vi.fn();
   try {
     expect(
-      await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn }),
+      await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, launchArgs: HUNGER_ARGS }),
     ).toMatchObject({
       ok: false,
       notStarted: true,
@@ -374,7 +375,7 @@ it('observes SteamOS clients whose installed-client file has a branch-specific n
 it('launches with the release’s display mode on the Steam route', async () => {
   const { f, record } = await qualifiedFixture();
   const { inspectSteamModRoute, launchQualifiedMod } = await import('./launch');
-  const { THEY_HUNGER } = await import('./they-hunger');
+  const { THEY_HUNGER } = await import('./__fixtures__/they-hunger');
   const { EventEmitter } = await import('node:events');
   const route = await inspectSteamModRoute(f.install, THEY_HUNGER, f.context, [record]);
   if (!route.supported) throw new Error(route.reason);
@@ -384,6 +385,6 @@ it('launches with the release’s display mode on the Steam route', async () => 
     return child as import('node:child_process').ChildProcess;
   });
   const { modDisplayMode } = await import('./launch');
-  await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, display: modDisplayMode(THEY_HUNGER, { width: 3840, height: 2160 }) });
+  await launchQualifiedMod(f.install, route, { platform: 'linux', arch: 'x64', spawn, launchArgs: HUNGER_ARGS, display: modDisplayMode(THEY_HUNGER, { width: 3840, height: 2160 }) });
   expect(spawn).toHaveBeenCalledWith(f.context.launcherPath, ['-applaunch', '70', '-game', 'Hunger', '-w', '1440', '-h', '1080'], expect.anything());
 });
