@@ -73,7 +73,8 @@ export async function prepareModTransaction(
     throw new Error('Staged files are not inside the mod folder');
   if (!prior && staged && (await foreignFiles(install, folder, staged.release.mutablePaths))?.length)
     throw new Error(`Existing ${folder} folder is unmanaged; move it aside first`);
-  const mutable = mutableMatcher(folder, [...(prior?.snapshot?.mutablePaths ?? []), ...(staged?.release.mutablePaths ?? [])]);
+  // What is on disk was installed under the receipt's rules, so those decide; a fresh install has only the release's.
+  const mutable = mutableMatcher(folder, prior ? (prior.snapshot?.mutablePaths ?? []) : (staged?.release.mutablePaths ?? []));
   const current = new Map<string, FileImage>();
   for (const path of new Set([
     ...(prior?.files.map((f) => f.path) ?? []),
@@ -193,7 +194,7 @@ export async function commitModTransaction(
   // Also protect unchanged owned files between preview and commit. The game's own files (config, saves) are
   // the person's to change and are never part of that check.
   if (intent.prior) {
-    const mutable = receiptMutable(intent.prior, intent.next);
+    const mutable = receiptMutable(intent.prior);
     await assertImages(
       install,
       intent.prior.files.filter((f) => !mutable(f.path)).map((f) => ({ path: f.path, before: f.installed })),

@@ -1800,8 +1800,12 @@ else {
     // The signed mods catalog shares the game catalog's keys, origin and environment but is its own cache, so a
     // problem with one never touches the other. Nothing signed yet (a 404), or no trust configured, means no mods.
     let modsCatalogTrust: ReturnType<typeof modsTrust> | null = null;
-    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch { /* no trust, no signed mods */ }
-    const modsCatalog = createModsCatalog({ fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')), trust: modsCatalogTrust });
+    let modsTrustProblem: string | undefined;
+    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch (error) { modsTrustProblem = error instanceof Error ? error.message : 'unreadable'; }
+    const modsCatalog = createModsCatalog({
+      fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')),
+      trust: modsCatalogTrust, trustProblem: modsTrustProblem, warn: message => console.warn(`[loadkit] ${message}`),
+    });
     const modsRefresh = scheduleModsCatalogRefresh(modsCatalog);
     app.on('before-quit', () => modsRefresh.dispose());
     const mods = createModService({

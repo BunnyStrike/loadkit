@@ -109,7 +109,8 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     if (state.intent) throw new Error('An interrupted mod operation needs recovery');
     const receipt = state.receipt;
     if (receipt) {
-      const mutable = mutableMatcher(receipt.folder, [...(receipt.snapshot?.mutablePaths ?? []), ...release.mutablePaths]);
+      // The installed receipt decides, the same as remove does: a newer catalog release must not change what counts as the game's own files here.
+      const mutable = mutableMatcher(receipt.folder, receipt.snapshot?.mutablePaths ?? []);
       for (const f of receipt.files) {
         if (mutable(f.path)) continue;
         let bytes: Buffer;
@@ -446,6 +447,10 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     },
     catalogStatus: () => d.catalog.status(),
     async resetCatalog() {
+      // Clearing the floor throws away rollback protection, so only a catalog that is failing closed for a
+      // reason a reset can fix may be reset, whatever the renderer asks.
+      const status = await d.catalog.status();
+      if (!status.failing || status.resettable === false) return;
       await d.catalog.reset();
       await d.catalog.refresh?.();
     },

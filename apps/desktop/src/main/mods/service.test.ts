@@ -10,6 +10,8 @@ import { THEY_HUNGER } from './__fixtures__/they-hunger';
 import { FAKE_MOD, FAKE_MOD_FILES } from './__fixtures__/fake-mod';
 import { digest } from '../apply/mod-files';
 import { ModLedger } from '../apply/mod-ledger';
+import { createModsCatalog } from './catalog';
+import { createModsCacheStore } from './catalog-store';
 import { DOWNLOAD_REFUSAL, ModDownloadError } from './download';
 import type { ModRouteStatus } from './launch';
 const roots: string[] = [];
@@ -464,10 +466,49 @@ it('opens the source page of a mod from the catalog, or from the receipt once it
 });
 it('reports and resets the mods catalog through the same service', async () => {
   const f = await fixture();
-  f.catalog.status.mockResolvedValueOnce({ failing: true, reason: 'unreadable' });
-  expect(await f.api.catalogStatus()).toEqual({ failing: true, reason: 'unreadable' });
+  f.catalog.status.mockResolvedValue({ failing: true, reason: 'unreadable', resettable: true });
+  expect(await f.api.catalogStatus()).toEqual({ failing: true, reason: 'unreadable', resettable: true });
   await f.api.resetCatalog();
   expect(f.catalog.reset).toHaveBeenCalledOnce();
   expect(f.catalog.refresh).toHaveBeenCalledOnce();
   expect(f.catalog.reset.mock.invocationCallOrder[0]).toBeLessThan(f.catalog.refresh.mock.invocationCallOrder[0]);
+});
+it('only resets a catalog that is failing closed for a reason a reset can fix', async () => {
+  const f = await fixture();
+  await f.api.resetCatalog(); // healthy: nothing to reset
+  f.catalog.status.mockResolvedValue({ failing: true, reason: 'no trust', resettable: false });
+  await f.api.resetCatalog();
+  expect(f.catalog.reset).not.toHaveBeenCalled();
+  expect(f.catalog.refresh).not.toHaveBeenCalled();
+  f.catalog.status.mockResolvedValue({ failing: true, reason: 'unreadable', resettable: true });
+  await f.api.resetCatalog();
+  expect(f.catalog.reset).toHaveBeenCalledOnce();
+  expect(f.catalog.refresh).toHaveBeenCalledOnce();
+});
+it('leaves the rollback floor alone when the renderer asks to reset a healthy catalog', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'mods-reset-'));
+  roots.push(userData);
+  const store = createModsCacheStore(userData);
+  await store.writeFloor({ version: 7, approvalSha256: 'a'.repeat(64) });
+  const real = createModsCatalog({ fetch: (async () => new Response('no', { status: 404 })) as typeof fetch, store, trust: null });
+  const f = await fixture({ catalog: real });
+  await f.api.resetCatalog();
+  expect(JSON.parse(await readFile(join(userData, 'mods-catalog', 'floor.json'), 'utf8')).version).toBe(7);
+  // Once the floor is unreadable, the same call clears it.
+  await writeFile(join(userData, 'mods-catalog', 'floor.json'), 'garbage');
+  await f.api.resetCatalog();
+  expect(await store.readFloor()).toBeNull();
+});
+it('uses the installed receipt, not the newer catalog release, to decide what the game owns, for the health check and remove alike', async () => {
+  const f = await fixture({}, [FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  // The newer catalog release declares one more file as the game\'s own; the installed receipt does not.
+  f.setCatalog([{ ...FAKE_MOD, releaseId: 'fake-mod-2', mutablePaths: [...FAKE_MOD.mutablePaths, 'dlls/fake.dll'] }]);
+  await writeFile(join(f.game, 'fakemod/dlls/fake.dll'), 'edited by hand');
+  expect((await f.list())[0]).toMatchObject({ status: 'recovery-needed', canRemove: false, reason: expect.stringMatching(/changed: fakemod\/dlls\/fake\.dll/) });
+  await expect(f.api.prepare(f.install.id, 'fake-mod', 'remove')).rejects.toThrow(/changed: fakemod\/dlls\/fake\.dll/);
+  // Put it back and both agree it is healthy again.
+  await writeFile(join(f.game, 'fakemod/dlls/fake.dll'), FAKE_MOD_FILES['fakemod/dlls/fake.dll']);
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canRemove: true });
+  await expect(f.api.prepare(f.install.id, 'fake-mod', 'remove')).resolves.toMatchObject({ token: expect.any(String) });
 });

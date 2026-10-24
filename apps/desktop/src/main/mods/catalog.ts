@@ -1,4 +1,5 @@
 import { ModsCatalogCache } from '@rig/catalog/cache-mods';
+import { MODS_MANIFEST_PATH } from '@rig/catalog/protocol-mods';
 import type { CacheTrustV3 } from '@rig/catalog/cache-v3';
 import type { ModReleaseV1 } from '@rig/catalog/mods-format';
 import type { ModsTrust } from '@rig/catalog/protocol-mods';
@@ -48,7 +49,11 @@ export interface ModsCatalogDeps {
   store: ModsCatalogFiles;
   /** Null when the signed catalog is not configured (an unpackaged build without a trust file). */
   trust: ModsTrust | null;
+  /** Why there is no trust when one was expected (unreadable trust file). Reported by status(); a reset cannot fix it. */
+  trustProblem?: string;
   timeoutMs?: number;
+  /** Where failures are reported. Defaults to `console.warn`. */
+  warn?: (message: string) => void;
 }
 export interface ModsCatalog {
   /** The releases of the last catalog this device accepted. Empty before the first one, and when it cannot be read. */
@@ -62,24 +67,38 @@ export interface ModsCatalog {
 
 const UNREADABLE =
   "Loadkit can't read the saved mods catalog data on this device, so it shows no mods from the catalog. Mods you have installed are not affected.";
+const NO_TRUST =
+  "Loadkit can't verify the mods catalog on this device, so it shows no mods from the catalog. Mods you have installed are not affected.";
 
 export function createModsCatalog(deps: ModsCatalogDeps): ModsCatalog {
+  const warn = deps.warn ?? ((message: string) => console.warn(message));
   let cache: ModsCatalogCache | null = null;
+  let unavailable: string | null = deps.trustProblem ? NO_TRUST : null;
+  if (deps.trustProblem) warn(`Mods catalog is unavailable: ${deps.trustProblem}`);
+  // A 404 on the manifest is the expected "no mods catalog signed yet", not a failure worth reporting.
+  let manifestMissing = false;
+  const watched: typeof fetch = async (input, init) => {
+    const response = await deps.fetch(input, init);
+    if (response.status === 404 && String(input instanceof Request ? input.url : input).endsWith(MODS_MANIFEST_PATH)) manifestMissing = true;
+    return response;
+  };
   if (deps.trust) {
     try {
-      cache = new ModsCatalogCache({ fetch: deps.fetch, store: deps.store, trust: deps.trust, timeoutMs: deps.timeoutMs });
-    } catch {
-      cache = null;
+      cache = new ModsCatalogCache({ fetch: watched, store: deps.store, trust: deps.trust, timeoutMs: deps.timeoutMs });
+    } catch (error) {
+      unavailable = NO_TRUST;
+      warn(`Mods catalog is unavailable: its trust configuration was refused (${error instanceof Error ? error.message : 'unknown error'})`);
     }
   }
   // The rollback floor is what keeps an old catalog out. If it cannot be read the catalog fails closed
   // (shows nothing) until the person resets it, rather than guessing that no floor ever existed.
   async function status(): Promise<ModsCatalogStatus> {
+    if (unavailable) return { failing: true, reason: unavailable, resettable: false };
     try {
       await deps.store.readFloor();
       return { failing: false };
     } catch {
-      return { failing: true, reason: UNREADABLE };
+      return { failing: true, reason: UNREADABLE, resettable: true };
     }
   }
   return {
@@ -88,7 +107,10 @@ export function createModsCatalog(deps: ModsCatalogDeps): ModsCatalog {
       return ((await cache.current())?.mods ?? []).map(adaptModRelease);
     },
     async refresh() {
-      await cache?.refresh();
+      if (!cache) return;
+      manifestMissing = false;
+      const result = await cache.refresh();
+      if (!result.ok && !manifestMissing) warn(`Mods catalog refresh failed: ${result.reason ?? 'unknown reason'}. Keeping the last accepted catalog.`);
     },
     reset: () => deps.store.reset(),
     status,

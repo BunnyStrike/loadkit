@@ -90,6 +90,8 @@ export interface ModPrepareFailure {
 export interface ModsCatalogStatus {
   failing: boolean;
   reason?: string;
+  /** False when the catalog is unavailable for a reason a reset cannot fix (for example its trust is missing). */
+  resettable?: boolean;
 }
 export interface ModsApi {
   list(gameKey: string): Promise<ModView[]>;

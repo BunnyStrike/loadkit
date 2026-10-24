@@ -243,7 +243,7 @@ function ModsCatalogRow() {
       <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Mods catalog</h2>
       <p role="status" className="mt-2 text-[0.85em] text-muted">{status.reason}</p>
       {error && <p className="mt-2 text-[0.8em] text-danger">{error}</p>}
-      {confirming ? (
+      {status.resettable === false ? null : confirming ? (
         <div className="mt-4">
           <p className="text-[0.85em] text-fg">
             Reset the mods catalog? Loadkit clears its saved copy and fetches it again. Mods you have installed stay as they are.

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CacheTrustV3 } from '@rig/catalog/cache-v3';
@@ -107,16 +107,18 @@ function network(routes: Record<string, string | number>) {
     return Object.defineProperty(response, 'url', { value: url });
   }) as unknown as typeof fetch;
 }
-async function catalogWith(routes: Record<string, string | number>) {
-  const userData = await mkdtemp(join(tmpdir(), 'mods-catalog-'));
+async function catalogWith(routes: Record<string, string | number>, userData?: string) {
+  userData ??= await mkdtemp(join(tmpdir(), 'mods-catalog-'));
   roots.push(userData);
   const store = createModsCacheStore(userData);
-  return { userData, store, catalog: createModsCatalog({ fetch: network(routes), store, trust: modsTrust(v3) }) };
+  const warn = vi.fn<(message: string) => void>();
+  return { userData, store, warn, catalog: createModsCatalog({ fetch: network(routes), store, trust: modsTrust(v3), warn }) };
 }
 
-it('treats a 404 manifest as an empty catalog without throwing', async () => {
-  const { catalog } = await catalogWith({});
+it('treats a 404 manifest as an empty catalog without throwing, and without logging it', async () => {
+  const { catalog, warn } = await catalogWith({});
   await expect(catalog.refresh()).resolves.toBeUndefined();
+  expect(warn).not.toHaveBeenCalled();
   expect(await catalog.current()).toEqual([]);
   expect(await catalog.status()).toEqual({ failing: false });
 });
@@ -186,4 +188,53 @@ it('refreshes soon after startup and then about every six hours, until disposed'
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('logs a refused refresh once, with the reason, and keeps the previous catalog', async () => {
+  const first = await catalogWith(await signed([fakeMod], 5));
+  await first.catalog.refresh();
+  expect(first.warn).not.toHaveBeenCalled();
+  const older = await catalogWith(await signed([], 4), first.userData); // same saved catalog, an older release offered
+  await older.catalog.refresh();
+  expect(older.warn).toHaveBeenCalledTimes(1);
+  expect(older.warn.mock.calls[0][0]).toMatch(/refresh failed: rollback rejected/);
+  expect((await older.catalog.current()).map((r) => r.modId)).toEqual(['fake-mod']);
+  expect(await older.catalog.status()).toEqual({ failing: false });
+});
+it('logs a refresh that could not reach or verify the catalog, but never a plain 404', async () => {
+  const offline = await catalogWith({ [MODS_MANIFEST_PATH]: 500 });
+  await offline.catalog.refresh();
+  expect(offline.warn).toHaveBeenCalledTimes(1);
+  expect(offline.warn.mock.calls[0][0]).toMatch(/Mods catalog refresh failed/);
+  const forged = await catalogWith({ [MODS_MANIFEST_PATH]: '{"not":"a manifest"}' });
+  await forged.catalog.refresh();
+  expect(forged.warn).toHaveBeenCalledTimes(1);
+});
+it('logs missing trust and reports it as failing without offering a reset', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'mods-catalog-'));
+  roots.push(userData);
+  const warn = vi.fn<(message: string) => void>();
+  const fetchSpy = vi.fn();
+  const catalog = createModsCatalog({ fetch: fetchSpy as unknown as typeof fetch, store: createModsCacheStore(userData), trust: null, trustProblem: 'Invalid catalog configuration.', warn });
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0][0]).toMatch(/unavailable: Invalid catalog configuration/);
+  await catalog.refresh();
+  expect(fetchSpy).not.toHaveBeenCalled();
+  expect(await catalog.current()).toEqual([]);
+  expect(await catalog.status()).toEqual({ failing: true, reason: expect.stringMatching(/can't verify the mods catalog/), resettable: false });
+});
+it('logs a trust the catalog refuses and fails the same way', async () => {
+  const userData = await mkdtemp(join(tmpdir(), 'mods-catalog-'));
+  roots.push(userData);
+  const warn = vi.fn<(message: string) => void>();
+  const catalog = createModsCatalog({ fetch: network({}), store: createModsCacheStore(userData), trust: { environment: 'production' } as never, warn });
+  expect(warn).toHaveBeenCalledTimes(1);
+  expect(warn.mock.calls[0][0]).toMatch(/trust configuration was refused/);
+  expect(await catalog.status()).toMatchObject({ failing: true, resettable: false });
+});
+it('an unreadable floor is failing closed and resettable', async () => {
+  const { catalog, userData } = await catalogWith({});
+  await mkdir(join(userData, 'mods-catalog'), { recursive: true });
+  await writeFile(join(userData, 'mods-catalog', 'floor.json'), 'garbage');
+  expect(await catalog.status()).toMatchObject({ failing: true, resettable: true });
 });

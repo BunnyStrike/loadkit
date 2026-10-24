@@ -620,7 +620,7 @@ describe('Settings — Mods catalog', () => {
     (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
     vi.restoreAllMocks();
   });
-  function setup(statuses: Array<{ failing: boolean; reason?: string }>) {
+  function setup(statuses: Array<{ failing: boolean; reason?: string; resettable?: boolean }>) {
     const catalogStatus = vi.fn();
     for (const status of statuses) catalogStatus.mockResolvedValueOnce(status);
     catalogStatus.mockResolvedValue(statuses[statuses.length - 1]);
@@ -657,6 +657,13 @@ describe('Settings — Mods catalog', () => {
     // Fixed: the row goes away and focus moves on to the section list instead of vanishing with the button.
     await waitFor(() => expect(screen.queryByText('Mods catalog')).toBeNull());
     await waitFor(() => expect(document.querySelector('.is-focused[data-focusable="true"]')?.closest('nav')).toBeTruthy());
+  });
+
+  it('shows why but offers no reset when a reset cannot fix it', async () => {
+    const { catalogStatus } = setup([{ failing: true, reason: "Loadkit can't verify the mods catalog on this device.", resettable: false }]);
+    expect(await screen.findByText(/can't verify the mods catalog/)).toBeTruthy();
+    await waitFor(() => expect(catalogStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Reset mods catalog' })).toBeNull();
   });
 
   it('keeps the reset available and says so when it did not take', async () => {

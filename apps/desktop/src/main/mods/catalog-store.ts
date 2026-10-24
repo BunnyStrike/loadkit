@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { syncDirectory } from '../apply/mod-files';
 import type { ModsCacheRecord, ModsCacheStore, ModsFloor } from '@rig/catalog/cache-mods';
 
 const floorSchema = z
@@ -36,6 +37,7 @@ async function writeAtomic(directory: string, name: string, text: string): Promi
       await handle.close();
     }
     await rename(temp, join(directory, name));
+    await syncDirectory(directory); // the rename itself is only durable once its directory is
   } catch (error) {
     await rm(temp, { force: true });
     throw error;

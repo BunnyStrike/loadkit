@@ -1,9 +1,15 @@
 // @vitest-environment node
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createModsCacheStore } from './catalog-store';
+import { syncDirectory } from '../apply/mod-files';
+
+vi.mock('../apply/mod-files', async (original) => {
+  const files = await original<typeof import('../apply/mod-files')>();
+  return { ...files, syncDirectory: vi.fn(files.syncDirectory) };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -68,4 +74,14 @@ it('reset removes both files so the catalog starts clean', async () => {
   await f.store.reset(); // nothing left to remove is fine
   await f.store.writeFloor(floor(1));
   expect(await f.store.readFloor()).toEqual(floor(1));
+});
+it('syncs the folder after each rename so the floor and record survive a crash', async () => {
+  const f = await fixture();
+  vi.mocked(syncDirectory).mockClear();
+  await f.store.writeFloor(floor(1));
+  await f.store.write({ manifest: 1, snapshot: '' });
+  expect(vi.mocked(syncDirectory).mock.calls).toEqual([[f.dir], [f.dir]]);
+  // A floor that could not be made durable is an error, not a success.
+  vi.mocked(syncDirectory).mockRejectedValueOnce(new Error('EIO'));
+  await expect(f.store.writeFloor(floor(2))).rejects.toThrow('EIO');
 });
