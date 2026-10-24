@@ -1,0 +1,38 @@
+import { z } from 'zod';
+import type { ModsApi } from '../../shared/mods';
+interface Event {
+  sender: { id: number; mainFrame: unknown };
+  senderFrame: unknown;
+}
+interface Ipc {
+  handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): unknown;
+}
+export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number) => boolean): void {
+  const id = z.string().regex(/^[a-f0-9]{64}$/),
+    mod = z.literal('they-hunger'),
+    token = z.string().uuid();
+  function bind<T extends unknown[]>(name: string, schema: z.ZodType<T>, fn: (...args: T) => unknown) {
+    ipc.handle(`loadkit:mods:${name}`, (event, ...args) => {
+      if (!trusted(event.sender.id) || event.senderFrame !== event.sender.mainFrame)
+        throw new Error('Untrusted mod request');
+      return fn(...schema.parse(args));
+    });
+  }
+  bind('list', z.tuple([z.literal('steam:70')]), service.list);
+  bind(
+    'prepare',
+    z.union([
+      z.tuple([id, mod, z.enum(['install', 'update', 'remove'])]),
+      z.tuple([id, mod, z.enum(['install', 'update', 'remove']), z.enum(['download', 'file'])]),
+    ]),
+    service.prepare,
+  );
+  bind('commit', z.tuple([token]), service.commit);
+  bind('cancel', z.tuple([token]), service.cancel);
+  bind('recover', z.tuple([id, mod]), service.recover);
+  bind('launch', z.tuple([id, mod]), service.launch);
+  bind('openSource', z.tuple([mod]), service.openSource);
+  bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
+  bind('cancelDownload', z.tuple([]), service.cancelDownload);
+  bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
+}

@@ -1,0 +1,121 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+import { ManagedModPanel } from './ManagedModPanel';
+import type { ModsApi, ModView } from '@shared/mods';
+vi.mock('@noriginmedia/norigin-spatial-navigation', () => ({
+  useFocusable: () => ({ ref: { current: null }, focused: false, focusKey: 'test' }),
+  setFocus: vi.fn(),
+}));
+vi.mock('../lib/useFocusScroll', () => ({ useFocusScroll: () => vi.fn() }));
+vi.mock('../lib/useHoverFocus', () => ({ useHoverFocus: () => vi.fn() }));
+let api: ModsApi;
+const view: ModView = {
+  installationId: 'a'.repeat(64),
+  modId: 'they-hunger',
+  title: 'They Hunger',
+  status: 'unsupported',
+  reason: 'This release uses Windows game libraries.',
+  canImport: false,
+  canLaunch: false,
+  canRemove: false,
+  canRecover: false,
+};
+beforeEach(() => {
+  api = {
+    list: vi.fn().mockResolvedValue([view]),
+    openSource: vi.fn().mockResolvedValue(undefined),
+    prepare: vi
+      .fn()
+      .mockResolvedValue({
+        token: 'preview',
+        add: 0,
+        replace: 0,
+        remove: 1,
+        requiredBytes: 0,
+        paths: ['Hunger/a'],
+        conflicts: [],
+      }),
+    commit: vi.fn().mockResolvedValue({ ok: true, state: 'removed' }),
+    cancel: vi.fn().mockResolvedValue(undefined),
+    recover: vi.fn(),
+    launch: vi.fn(),
+    chooseSteamRoot: vi.fn(),
+    configureSteam: vi.fn().mockResolvedValue({ ok: true }),
+    cancelDownload: vi.fn().mockResolvedValue(undefined),
+  };
+  Object.defineProperty(window, 'loadkit', { configurable: true, value: { mods: api } });
+});
+it('shows an unsupported reason and a source link without install or Play controls', async () => {
+  render(<ManagedModPanel gameKey="steam:70" />);
+  await screen.findByText('This release uses Windows game libraries.');
+  expect(screen.queryByText('Import archive')).not.toBeInTheDocument();
+  expect(screen.queryByText('Play They Hunger')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Get mod archive'));
+  await waitFor(() => expect(api.openSource).toHaveBeenCalledWith('they-hunger'));
+});
+it('previews removal and consumes a confirmation only once even with repeated activation', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'installed', canRemove: true }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Remove mod'));
+  await screen.findByText('Confirm removal');
+  expect(api.commit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Confirm removal'));
+  await waitFor(() => expect(api.commit).toHaveBeenCalledTimes(1));
+  expect(api.commit).toHaveBeenCalledWith('preview');
+});
+it('cancels a preview when leaving the screen', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'installed', canRemove: true }]);
+  const mounted = render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Remove mod'));
+  await screen.findByText('Confirm removal');
+  mounted.unmount();
+  expect(api.cancel).toHaveBeenCalledWith('preview');
+});
+it('downloads from the publisher as the main install action', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'absent', canImport: true, canDownload: true }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Download and install'));
+  await waitFor(() => expect(api.prepare).toHaveBeenCalledWith(view.installationId, 'they-hunger', 'install', 'download'));
+  expect(screen.getByText('Use a file I downloaded')).toBeInTheDocument();
+});
+it('lists Steam setup steps and sets Steam up when Loadkit safely can', async () => {
+  const setup = {
+    steps: [
+      { id: 'proton' as const, done: false, label: 'Choose Proton 11.0' },
+      { id: 'launch-options' as const, done: true, label: 'Clear launch options' },
+    ],
+    canConfigure: true,
+    steamRunning: false,
+  };
+  vi.mocked(api.list).mockResolvedValue([{ ...view, setup }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText('Choose Proton 11.0')).toBeInTheDocument();
+  expect(screen.getByText('Done:')).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Set up Steam for me'));
+  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger'));
+});
+it('asks for the change in Steam while Steam is running', async () => {
+  const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton 11.0' }], canConfigure: false, steamRunning: true };
+  vi.mocked(api.list).mockResolvedValue([{ ...view, setup }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText(/Make these changes in Steam/)).toBeInTheDocument();
+  expect(screen.queryByText('Set up Steam for me')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText('Check again'));
+  await waitFor(() => expect(api.list).toHaveBeenCalledTimes(2));
+});
+it('offers to cancel while downloading', async () => {
+  let finish: (v: null) => void = () => {};
+  vi.mocked(api.prepare).mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'absent', canImport: true, canDownload: true }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Download and install'));
+  fireEvent.click(await screen.findByText('Cancel download'));
+  expect(api.cancelDownload).toHaveBeenCalledOnce();
+  finish(null);
+  await waitFor(() => expect(screen.queryByText('Cancel download')).not.toBeInTheDocument());
+});
+it('says when a mod plays with keyboard and mouse only', async () => {
+  vi.mocked(api.list).mockResolvedValue([{ ...view, input: 'keyboard-mouse' }]);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  expect(await screen.findByText(/Keyboard and mouse only/)).toBeInTheDocument();
+});

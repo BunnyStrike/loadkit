@@ -1,11 +1,18 @@
 import { resolve } from 'node:path';
+import { copyFileSync, mkdirSync } from 'node:fs';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig({
   main: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@novalite/log', '@rig/catalog', 'zod'] })],
+    plugins: [externalizeDepsPlugin({ exclude: ['@novalite/log', '@rig/catalog', 'zod'] }), {
+      name: 'mod-archive-worker',
+      closeBundle() {
+        mkdirSync('out/main', { recursive: true });
+        copyFileSync('src/main/mods/sevenzip-worker.mjs', 'out/main/sevenzip-worker.mjs');
+      },
+    }],
     // Native fixture acceptance uses the same dependency/bundle pipeline without booting
     // Steam discovery, artwork writes or account services. Normal releases omit this entry.
     ...(process.env.LOADKIT_CATALOG_SMOKE_BUILD === '1' ? {

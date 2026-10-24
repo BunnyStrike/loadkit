@@ -3,6 +3,8 @@ import {
   steamForceInputPlan,
   forceSteamInput,
   createFocusRefireThrottle,
+  createSteamInputArbiter,
+  otherSteamGameRunning,
   STEAM_FORCE_INPUT_RELEASE_URL,
 } from './force-input';
 
@@ -117,5 +119,134 @@ describe('createFocusRefireThrottle', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('otherSteamGameRunning', () => {
+  const reaper = (id: string) => ['/home/deck/.local/share/Steam/steamrt64/reaper', 'SteamLaunch', `AppId=${id}`, '--', '/x'];
+  it('ignores Loadkit itself and finds any other Steam game', () => {
+    expect(otherSteamGameRunning('3219050300', [reaper('3219050300'), ['bash']])).toBe(false);
+    expect(otherSteamGameRunning('3219050300', [reaper('3219050300'), reaper('70')])).toBe(true);
+    expect(otherSteamGameRunning('3219050300', [['steam-launch-wrapper', '--', 'reaper', 'SteamLaunch', 'AppId=70']])).toBe(true);
+    expect(otherSteamGameRunning('3219050300', [['grep', 'reaper SteamLaunch AppId=70']])).toBe(false);
+  });
+});
+
+describe('createSteamInputArbiter', () => {
+  function setup(game = false) {
+    let now = 0;
+    const calls: string[] = [];
+    let running = game;
+    const timers: (() => void)[] = [];
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'),
+      release: () => calls.push('release'),
+      otherGameRunning: async () => running,
+      now: () => now,
+      later: (fn) => timers.push(fn),
+    });
+    const tick = async () => { const fn = timers.shift(); fn?.(); await new Promise((r) => setTimeout(r, 0)); };
+    return { arbiter, calls, timers, tick, setGame: (v: boolean) => (running = v), advance: (ms: number) => (now += ms) };
+  }
+  it('does not re-pin in the seconds before Steam shows the launched game, then re-pins once it never did', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    t.arbiter.gameLaunching();
+    t.advance(100);
+    await t.arbiter.focused(); // e.g. a Steam prompt closing hands focus back
+    expect(t.calls).toEqual(['force', 'release']);
+    t.advance(30_000);
+    await t.tick();
+    expect(t.calls).toEqual(['force', 'release', 'force']);
+  });
+  it('takes the pad back at once when the launch failed', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    t.arbiter.gameLaunching();
+    await t.arbiter.launchFailed();
+    expect(t.calls).toEqual(['force', 'release', 'force']);
+  });
+  it('never grabs while another Steam game runs, and lets go if it was holding', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    t.setGame(true);
+    t.advance(10_000);
+    await t.arbiter.focused();
+    await t.arbiter.focused();
+    expect(t.calls).toEqual(['force', 'release']);
+    t.setGame(false);
+    await t.arbiter.focused();
+    expect(t.calls.at(-1)).toBe('force');
+  });
+  it('releases before Loadkit starts a game and sends nothing twice', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    t.arbiter.gameLaunching();
+    t.arbiter.gameLaunching();
+    expect(t.calls).toEqual(['force', 'release']);
+  });
+  it('refreshes a held pin on focus at most every 5 s', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    t.advance(1000);
+    await t.arbiter.focused();
+    t.advance(5000);
+    await t.arbiter.focused();
+    expect(t.calls).toEqual(['force', 'force']);
+  });
+  it('drops a focus whose process scan finished after a launch began', async () => {
+    let finish: (v: boolean) => void = () => {};
+    const calls: string[] = [];
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'),
+      release: () => calls.push('release'),
+      otherGameRunning: () => new Promise((r) => (finish = r)),
+    });
+    const pending = arbiter.focused();
+    arbiter.gameLaunching();
+    finish(false);
+    await pending;
+    expect(calls).toEqual([]);
+    expect(arbiter.holding()).toBe(false);
+  });
+});
+
+describe('createSteamInputArbiter after a game', () => {
+  it('takes the pad back once the other game has ended, without another focus event', async () => {
+    const calls: string[] = [];
+    let running = true;
+    const timers: (() => void)[] = [];
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'),
+      release: () => calls.push('release'),
+      otherGameRunning: async () => running,
+      later: (fn) => timers.push(fn),
+    });
+    await arbiter.focused();
+    expect(calls).toEqual([]);
+    timers.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual([]);
+    running = false;
+    timers.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual(['force']);
+    expect(timers).toHaveLength(0);
+  });
+  it('stops re-checking once a newer launch supersedes it', async () => {
+    const calls: string[] = [];
+    const timers: (() => void)[] = [];
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'),
+      release: () => calls.push('release'),
+      otherGameRunning: async () => true,
+      later: (fn) => timers.push(fn),
+    });
+    await arbiter.focused();
+    arbiter.gameLaunching();
+    timers.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(timers).toHaveLength(0);
+    expect(calls).toEqual([]);
   });
 });

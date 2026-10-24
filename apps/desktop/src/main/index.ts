@@ -1,4 +1,20 @@
 import { createRendererBoundary, rendererDocument, rendererPreferences } from './renderer-boundary';
+import { createModLifetime } from './mods/lifetime';
+import { inspectModInstallation } from './mods/installation';
+import { createModService } from './mods/service';
+import { registerModsIpc } from './mods/ipc';
+import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
+import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod, modDisplayMode } from './mods/launch';
+import { inspectGameActivity } from './mods/activity';
+import { stageModArchive } from './mods/import';
+import { downloadModArchive } from './mods/download';
+import { legacyModOwnership } from './mods/ownership';
+import { THEY_HUNGER, THEY_HUNGER_PROTON } from './mods/they-hunger';
+import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
+import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
+import type { ModInstallation } from './mods/installation';
+import { SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
+import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
 import { fingerprintExecutable } from './apply/fingerprint';
@@ -60,7 +76,7 @@ import {
   statSync,
   realpathSync,
 } from 'node:fs';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -78,7 +94,7 @@ import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import {
-  steamForceInputPlan, forceSteamInput, createFocusRefireThrottle, STEAM_FORCE_INPUT_RELEASE_URL,
+  steamForceInputPlan, forceSteamInput, createSteamInputArbiter, scanOtherSteamGame, STEAM_FORCE_INPUT_RELEASE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
@@ -207,10 +223,26 @@ async function fetchBuf(url: string): Promise<Buffer> {
   return readFileSync(rendererAssetPath(url));
 }
 
+/** The Steam folder chosen in the mod panel. Throws on a damaged file so the mod panel can ask for it again. */
+function selectedSteamRoot(): string | undefined {
+  const file = join(app.getPath('userData'), 'loadkit', 'steam-root.json');
+  if (!existsSync(file)) return undefined;
+  let value: unknown;
+  try { value = JSON.parse(readFileSync(file, 'utf8')); } catch { value = undefined; }
+  if (!value || typeof value !== 'object' || !('root' in value) || typeof value.root !== 'string')
+    throw new Error('The selected Steam folder could not be read. Choose it again.');
+  return value.root;
+}
+
+/** Library, art and recipe paths: a damaged choice falls back to the default Steam root instead of failing. */
+function preferredSteamRoot(): string | undefined {
+  try { return selectedSteamRoot(); } catch { return undefined; }
+}
+
 function buildSteamService() {
   const platform = process.platform;
   const home = os.homedir();
-  const root = getSteamRoot(platform, process.env, home, existsSync);
+  const root = getSteamRoot(platform, process.env, home, existsSync, preferredSteamRoot());
   const users = root
     ? listSteamUsers(root, {
         readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
@@ -399,7 +431,7 @@ function runDoctor(binaryPath: string): boolean | undefined {
  *  manifest. */
 function getInstalledBuildId(steamAppId: string | undefined): string | null {
   if (!steamAppId) return null;
-  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
   if (!root) return null;
   const installed = scanInstalledGames(root, {
     readFile: (p) => readFileSync(p, 'utf-8'),
@@ -462,7 +494,7 @@ function materializeRecipe(target: BenchmarkTarget): { recipesDir: string; route
  *  shortcuts.vdf reader). */
 function readGameResolutionGlobals(): string[] {
   try {
-    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
     if (!root) return [];
     const users = listSteamUsers(root, { readDirs: (p) => readdirSync(p), exists: existsSync });
     const found: string[] = [];
@@ -1010,7 +1042,11 @@ let steamForceInputState: {
 // Guards the startup timer against firing more than once across repeated createWindow() calls
 // (app.on('activate') can recreate the window later in the same process).
 let steamForceInputStartupTimer: ReturnType<typeof setTimeout> | null = null;
-const steamForceInputFocusThrottle = createFocusRefireThrottle();
+const steamInputArbiter = createSteamInputArbiter({
+  force: () => { if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue); },
+  release: () => { if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL }); },
+  otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
+});
 
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
@@ -1126,18 +1162,16 @@ function createWindow(): void {
     // `createWindow()` call in the same process doesn't schedule a second startup timer.
     if (steamForceInputPlanValue && !steamForceInputStartupTimer) {
       steamForceInputStartupTimer = setTimeout(() => {
-        if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue);
+        if (steamForceInputPlanValue) void steamInputArbiter.focused();
       }, 1500);
     }
   });
-  // Re-fire on focus, throttled to at most once per 5s (steamForceInputFocusThrottle):
-  // Steam re-evaluates the active controller layout on focus changes, e.g. after the user opens
-  // the Steam overlay/menu and returns to Loadkit — the layout it applied on the way out is not
-  // guaranteed to still be ours on the way back in.
+  // Re-fire on focus, at most once per 5s while already holding (steamInputArbiter): Steam
+  // re-evaluates the active controller layout on focus changes, e.g. after the user opens the
+  // Steam overlay/menu and returns to Loadkit. Never while another Steam game runs: that game owns
+  // the controller (a pin here left They Hunger without one, Steam Machine 2026-10-23).
   win.on('focus', () => {
-    if (steamForceInputPlanValue && steamForceInputFocusThrottle.tryFire()) {
-      fireSteamForceInput(steamForceInputPlanValue);
-    }
+    if (steamForceInputPlanValue) void steamInputArbiter.focused();
   });
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(appDocument);
@@ -1206,7 +1240,7 @@ else {
     // written to by anything yet — the community source is off — but allowlisted now so
     // turning it on later is additive, not another wiring task). Registered once, before the
     // window loads, per art/protocol.ts's own contract (must run after app-ready).
-    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+    const steamRootForArt = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
     registerArtProtocol([
       ...(steamRootForArt ? [join(steamRootForArt, 'appcache', 'librarycache')] : []),
       artCacheDir(),
@@ -1553,7 +1587,7 @@ else {
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
     // Managed Epic games are listed for the same owner their launch resolves (live session, or offline the stored account).
     const scanRecipeInstalls = (managedUserId?: string, epicOwnerId?: string) => {
-      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync);
+      const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
       const steamInstalled = root
         ? scanInstalledGames(root, {
             readFile: (p) => readFileSync(p, 'utf-8'),
@@ -1757,8 +1791,87 @@ else {
           writeArchiveManifestCache(change.artifact.sha256, change.targetPath, outputs, manifestCacheDeps());
       } catch { /* A cache miss only makes a later status less certain. */ }
     };
+    let modDownload: AbortController | null = null;
+    let modLaunchMode: { width: number; height: number } | undefined;
+    const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
+    const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
+    const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
+    const mods = createModService({
+      storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
+      route: install => {
+        const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+        return process.platform === 'linux' && process.arch === 'x64' && root
+          ? inspectSteamModRoute(install, THEY_HUNGER, {
+              steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam',
+              // Loadkit is usually started by Steam, so it sees the same extra custom-tool folders Steam does.
+              systemCompatDirs: [...SYSTEM_COMPAT_DIRS, ...(process.env.STEAM_EXTRA_COMPAT_TOOLS_PATHS ?? '').split(':').filter(p => p.startsWith('/'))],
+            })
+          : inspectModRoute(install, THEY_HUNGER);
+      },
+      ...(process.platform === 'linux' && process.arch === 'x64' ? {
+        setup: (install: ModInstallation) => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return root ? inspectSteamSetup(install, THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
+            : Promise.resolve(undefined);
+        },
+        configureSteam: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          if (!root) throw new Error('Steam could not be found. Choose its folder.');
+          await configureSteamProton(THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
+        },
+      } : {}),
+      activity: modLifetime.inspect,
+      processActivity: inspectGameActivity,
+      beforeLaunch: async (install, route) => {
+        // One mode per launch: the remembered `applied` must equal what -w/-h actually passes.
+        modLaunchMode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
+        if (route.kind === 'steam-proton' && modLaunchMode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
+      },
+      afterExit: restoreModVideo,
+      launch: async (install, route) => {
+        if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
+        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode });
+        if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
+        if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
+        return result;
+      },
+      markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
+      cancelLaunch: modLifetime.cancelLaunch,
+      otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
+      openSource: url => shell.openExternal(url),
+      chooseSteamRoot: async () => {
+        const result = await dialog.showOpenDialog({ title: 'Choose your Steam folder', properties: ['openDirectory'] });
+        if (result.canceled || !result.filePaths[0]) return false;
+        const root = await validateSteamRoot(result.filePaths[0]);
+        await atomicBytes(join(app.getPath('userData'), 'loadkit', 'steam-root.json'), Buffer.from(JSON.stringify({ root })));
+        return true;
+      },
+      downloadArchive: async () => {
+        if (modDownload) throw new Error('A download is already running.');
+        const controller = new AbortController();
+        modDownload = controller;
+        try {
+          const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
+          try {
+            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, controller.signal,
+              app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
+          } finally { await rm(file, { force: true }); }
+        } finally { modDownload = null; }
+      },
+      cancelDownload: () => modDownload?.abort(),
+      pickArchive: async () => {
+        const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
+        if (result.canceled || !result.filePaths[0]) return null;
+        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
+          app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
+      },
+    });
+    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id));
+    const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
+      ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({
-      runtimeFacts: managedAccess.runtimeFacts, withMutation: managedAccess.withMutation, journalKey: managedAccess.journalKey,
+      runtimeFacts: managedAccess.runtimeFacts, withMutation: withRecipeMutation, journalKey: managedAccess.journalKey,
       isManaged: install => install.managed === true,
       installed: async () => recipeInstalls(),
       alreadyApplied: async (recipe, install, gameKey) => (await recipeApplyStatus(recipe, applyStatusDeps(gameKey, install))).applied,
@@ -1831,7 +1944,7 @@ else {
     });
     ipcMain.handle('loadkit:revertRecipe', async (event, recipeId: string, gameKey: string) => {
       guardGameRequest(event);
-      try { return await managedAccess.withMutation(gameKey, async context => {
+      try { return await withRecipeMutation(gameKey, async context => {
         await context?.beforeWrite(); context?.assertCurrent();
         // No result was returned if withMutation, the access check or revertRecipe itself threw, so nothing is recorded; only a returned result is.
         const result = await revertRecipe(recipeId, applyRevertDeps(context?.journalKey ?? gameKey, context ? installationOfKey(context.journalKey) : undefined));
@@ -2341,7 +2454,10 @@ else {
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
       guardGameRequest(_e);
+      // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
+      if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
       const result = await launchInstalledGame(installed);
+      if (installed?.store === 'steam' && !result?.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
       // Home's "Continue playing" reads this. Only a launch that actually went out counts.
       if (result?.ok && installed?.store && installed?.appId) {
         recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
@@ -2399,6 +2515,14 @@ else {
           exists: existsSync,
           spawn,
         });
+      }
+      if (installed?.store === 'steam' && installed.appId === '70') {
+        try {
+          const current = scanRecipeInstalls().installed.find(game => game.store === 'steam' && game.appId === '70' && game.installDir === installed.installDir);
+          if (!current) return { ok: false, reason: 'This Half-Life installation is no longer available' };
+          return await mods.withBaseLaunch(await inspectModInstallation(current), () => launchGame(current, shell.openExternal));
+        }
+        catch (error) { return { ok: false, reason: error instanceof Error ? error.message : 'Half-Life is unavailable' }; }
       }
       return launchGame(installed, shell.openExternal);
     }

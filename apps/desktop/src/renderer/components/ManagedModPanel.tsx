@@ -1,0 +1,305 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { StatusChip } from '@novalite/rig-ui';
+import type { ButtonVariant } from '@novalite/rig-ui';
+import type { ModOperation, ModPreview, ModSource, ModView } from '@shared/mods';
+import { FocusButton } from './FocusButton';
+
+/** A busy action stays focusable (aria-disabled) so the D-pad never loses its place mid-operation. */
+function Action({
+  id,
+  children,
+  onClick,
+  disabled = false,
+  variant = 'secondary',
+}: {
+  id: string;
+  children: React.ReactNode;
+  onClick(): void;
+  disabled?: boolean;
+  variant?: ButtonVariant;
+}) {
+  return (
+    <FocusButton focusKey={id} variant={variant} scrollOnFocus hoverFocus ariaDisabled={disabled}
+      onPress={() => { if (!disabled) onClick(); }}>
+      {children}
+    </FocusButton>
+  );
+}
+export function ManagedModPanel({ gameKey }: { gameKey: string }) {
+  const [views, setViews] = useState<ModView[]>([]),
+    [error, setError] = useState(''),
+    [busy, setBusy] = useState(false),
+    [activity, setActivity] = useState('Working…'),
+    [downloading, setDownloading] = useState(false);
+  const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
+    null,
+  );
+  const working = useRef(false),
+    live = useRef(true),
+    token = useRef<string | null>(null);
+  const refresh = useCallback(async () => {
+    const rows = await window.loadkit.mods.list(gameKey);
+    if (live.current) setViews(rows);
+  }, [gameKey]);
+  useEffect(() => {
+    live.current = true;
+    void refresh().catch(() => {
+      if (live.current) setError('Mod information is unavailable. Choose your Steam folder or try again.');
+    });
+    return () => {
+      live.current = false;
+      if (token.current) void window.loadkit.mods.cancel(token.current);
+    };
+  }, [refresh]);
+  async function run(action: () => Promise<void>, label = 'Working…') {
+    if (working.current) return;
+    working.current = true;
+    setActivity(label);
+    setBusy(true);
+    setError('');
+    try {
+      await action();
+    } catch (e) {
+      if (live.current) setError(e instanceof Error ? e.message : 'The mod operation could not finish.');
+    } finally {
+      working.current = false;
+      if (live.current) setBusy(false);
+    }
+  }
+  async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
+    await run(async () => {
+      if (source === 'download') {
+        setDownloading(true);
+        setTimeout(() => setFocus('managed-mod-cancel-download'), 0);
+      }
+      const value = await window.loadkit.mods
+        .prepare(view.installationId, view.modId, operation, source)
+        .finally(() => {
+          if (live.current) setDownloading(false);
+        });
+      if (!value) return;
+      if (!live.current) {
+        await window.loadkit.mods.cancel(value.token);
+        return;
+      }
+      token.current = value.token;
+      setPreview({ value, operation, id: view.installationId });
+      setTimeout(() => setFocus('managed-mod-confirm'), 0);
+    }, source === 'download' ? 'Downloading They Hunger (47 MB) and checking it…' : 'Working…');
+  }
+  async function finish(commit: boolean) {
+    if (!preview) return;
+    await run(async () => {
+      const p = preview;
+      token.current = null;
+      setPreview(null);
+      if (commit) {
+        const result = await window.loadkit.mods.commit(p.value.token);
+        if (!result.ok) setError(result.reason ?? 'The change needs recovery.');
+      } else await window.loadkit.mods.cancel(p.value.token);
+      await refresh();
+      setTimeout(() => setFocus(`managed-mod-source-${p.id}`), 0);
+    });
+  }
+  return (
+    <section className="mt-5" aria-label="They Hunger mod">
+      <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Mods</h2>
+      <div className="mt-2 rounded-sm2 border border-line p-3">
+        <h3 className="font-display text-fg">They Hunger</h3>
+        <p className="mt-1 text-[0.85em] text-muted">
+          The Half-Life horror trilogy. Requires your own Half-Life. Loadkit downloads the mod from
+          runthinkshootlive.com and checks it before installing.
+        </p>
+        {views.map((view) => (
+          <div key={view.installationId} className="mt-3">
+            {views.length > 1 && <p className="break-all text-[0.8em] text-muted">{view.location}</p>}
+            {view.input === 'keyboard-mouse' && (
+              <p className="mb-2 text-[0.85em] text-muted">
+                Keyboard and mouse only: this 2006 mod doesn’t support a controller.
+              </p>
+            )}
+            <p role="status" className="mb-2 flex flex-wrap items-center gap-2 text-[0.85em] text-muted">
+              {view.status === 'installed' && <StatusChip tone="success">Installed</StatusChip>}
+              {view.reason}
+            </p>
+            {view.setup && (
+              <div className="mb-3">
+                <p className="text-[0.85em] text-fg">Set up Half-Life in Steam first:</p>
+                <ol className="mt-1 space-y-1 text-[0.85em]">
+                  {view.setup.steps.map((step) => (
+                    <li key={step.id} className={step.done ? 'text-muted line-through' : 'text-fg'}>
+                      <span aria-hidden="true">{step.done ? '✓ ' : '○ '}</span>
+                      <span className="sr-only">{step.done ? 'Done: ' : 'To do: '}</span>
+                      {step.label}
+                    </li>
+                  ))}
+                </ol>
+                {view.setup.steamRunning && !view.setup.canConfigure && (
+                  <p className="mt-1 text-[0.8em] text-muted">Make these changes in Steam, then choose Check again.</p>
+                )}
+                {view.setup.note && <p className="mt-1 text-[0.8em] text-muted">{view.setup.note}</p>}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {view.setup.canConfigure && (
+                    <Action
+                      id={`managed-mod-configure-${view.installationId}`}
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        void run(async () => {
+                          const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
+                          if (!result.ok) throw new Error(result.reason);
+                          await refresh();
+                          // The button disappears once Steam is set up; keep D-pad focus in the panel.
+                          setTimeout(() => setFocus(`managed-mod-source-${view.installationId}`), 0);
+                        })
+                      }
+                    >
+                      Set up Steam for me
+                    </Action>
+                  )}
+                  <Action id={`managed-mod-recheck-${view.installationId}`} disabled={busy} onClick={() => void run(refresh)}>
+                    Check again
+                  </Action>
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap gap-2">
+              {view.canDownload && view.status !== 'installed' && (
+                <Action
+                  id={`managed-mod-download-${view.installationId}`}
+                  variant="primary"
+                  disabled={busy || !!preview}
+                  onClick={() => void prepare(view, 'install', 'download')}
+                >
+                  Download and install
+                </Action>
+              )}
+              <Action
+                id={`managed-mod-source-${view.installationId}`}
+                disabled={busy}
+                onClick={() => void run(() => window.loadkit.mods.openSource(view.modId))}
+              >
+                Get mod archive
+              </Action>
+              {view.canImport && (
+                <Action
+                  id={`managed-mod-import-${view.installationId}`}
+                  disabled={busy || !!preview}
+                  onClick={() => void prepare(view, view.status === 'installed' ? 'update' : 'install')}
+                >
+                  {view.status === 'installed' ? 'Choose update archive' : 'Use a file I downloaded'}
+                </Action>
+              )}
+              {view.canLaunch && (
+                <Action
+                  id={`managed-mod-play-${view.installationId}`}
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      const result = await window.loadkit.mods.launch(view.installationId, view.modId);
+                      if (!result.ok) throw new Error(result.reason);
+                    })
+                  }
+                >
+                  Play They Hunger
+                </Action>
+              )}
+              {view.canRemove && (
+                <Action
+                  id={`managed-mod-remove-${view.installationId}`}
+                  disabled={busy || !!preview}
+                  onClick={() => void prepare(view, 'remove')}
+                >
+                  Remove mod
+                </Action>
+              )}
+              {view.canRecover && (
+                <Action
+                  id={`managed-mod-recover-${view.installationId}`}
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      const result = await window.loadkit.mods.recover(view.installationId, view.modId);
+                      if (!result.ok) throw new Error(result.reason);
+                      await refresh();
+                    })
+                  }
+                >
+                  Restore interrupted change
+                </Action>
+              )}
+            </div>
+          </div>
+        ))}
+        {!views.length && (
+          <Action
+            id="managed-mod-source"
+            disabled={busy}
+            onClick={() => void run(() => window.loadkit.mods.openSource('they-hunger'))}
+          >
+            Get mod archive
+          </Action>
+        )}
+        {preview && (
+          <div className="mt-3 rounded-sm2 border border-line p-3">
+            <p>
+              {preview.value.add} files added, {preview.value.replace} replaced, {preview.value.remove}{' '}
+              removed.
+            </p>
+            <details>
+              <summary>View affected files</summary>
+              <ul className="max-h-48 overflow-auto text-[0.8em]">
+                {preview.value.paths.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            </details>
+            <p className="my-2 text-[0.85em] text-muted">
+              Your saves and files outside this mod stay in place. Changed mod files will stop this operation.
+            </p>
+            <div className="flex gap-2">
+              <Action id="managed-mod-confirm" variant={preview.operation === 'remove' ? 'danger' : 'primary'} disabled={busy} onClick={() => void finish(true)}>
+                {preview.operation === 'remove' ? 'Confirm removal' : 'Confirm installation'}
+              </Action>
+              <Action id="managed-mod-cancel" variant="ghost" disabled={busy} onClick={() => void finish(false)}>
+                Cancel
+              </Action>
+            </div>
+          </div>
+        )}
+        <div className="mt-3">
+          <Action
+            id="managed-mod-steam-folder"
+            disabled={busy || !!preview}
+            onClick={() =>
+              void run(async () => {
+                if (await window.loadkit.mods.chooseSteamRoot()) await refresh();
+              })
+            }
+          >
+            Choose Steam folder
+          </Action>
+        </div>
+        {busy && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <p role="status" className="text-muted">
+              {activity}
+            </p>
+            {downloading && (
+              <Action id="managed-mod-cancel-download" variant="ghost" onClick={() => void window.loadkit.mods.cancelDownload()}>
+                Cancel download
+              </Action>
+            )}
+          </div>
+        )}
+        {error && (
+          <p role="alert" className="mt-2 text-[0.85em] text-danger">
+            {error}
+          </p>
+        )}
+      </div>
+    </section>
+  );
+}
