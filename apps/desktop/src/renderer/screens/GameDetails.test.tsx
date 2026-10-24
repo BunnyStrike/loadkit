@@ -7,6 +7,7 @@ import type { LibraryGame, RecipeEntry, ReadOnlyRecipe, GameCatalogStatus } from
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
 import { platformAtom } from '../input/inputMode';
+import { dispatchTab, pushTabHandler } from '../input/tabHandlers';
 
 // Real focus system, same as every other screen test in this suite — useFocusable() throws if
 // init() hasn't run.
@@ -59,7 +60,7 @@ describe('GameDetails', () => {
     const focusedEl = () => document.querySelector('.is-focused');
 
     it('focuses the first fix row on mount', async () => {
-      render(<GameDetails entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
       await waitFor(() => expect(focusedEl()).toBeTruthy());
       expect(focusedEl()!.textContent).toContain('Recipe a');
     });
@@ -91,7 +92,7 @@ describe('GameDetails', () => {
   });
 
   it('groups fixes and patches together, and mods separately', async () => {
-    render(<GameDetails
+    render(<GameDetails tab="fixes"
       entry={game([
         recipe({ id: 'a', category: 'fix', title: 'Stop the stutter', problem: 'stutters' }),
         recipe({ id: 'b', category: 'patch', title: 'MarkerPatch' }),
@@ -107,7 +108,7 @@ describe('GameDetails', () => {
   });
 
   it('omits a section that has nothing in it', () => {
-    render(<GameDetails entry={game([recipe({ id: 'a', category: 'fix', problem: 'p' })])}
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', category: 'fix', problem: 'p' })])}
       onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     expect(screen.getByText('Fixes and patches')).toBeTruthy();
     expect(screen.queryByText('Mods')).toBeNull();
@@ -124,14 +125,14 @@ describe('GameDetails', () => {
   // WILL reach an older binary. Dropping it would leave a user believing they had seen
   // everything that applies to their game.
   it('renders an unknown category as "needs a newer version" instead of dropping it', () => {
-    render(<GameDetails entry={game([recipe({ id: 'x', category: 'shader-pack', title: 'Ray tracing' })])}
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'x', category: 'shader-pack', title: 'Ray tracing' })])}
       onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     expect(screen.getByText('Ray tracing')).toBeTruthy();
     expect(screen.getByText(/needs a newer version of Loadkit \(shader-pack\)/i)).toBeTruthy();
   });
 
   it('badges a drm-adjacent recipe so the risk is legible before it is opened', () => {
-    render(<GameDetails entry={game([recipe({ id: 'x', category: 'patch', riskClass: 'drm-adjacent' })])}
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'x', category: 'patch', riskClass: 'drm-adjacent' })])}
       onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     expect(screen.getByText('DRM')).toBeTruthy();
   });
@@ -144,7 +145,7 @@ describe('GameDetails', () => {
 
   it('opens a recipe with the installDir and gameKey the apply engine needs', () => {
     const onOpenRecipe = vi.fn();
-    render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', problem: 'p' })])}
       onOpenRecipe={onOpenRecipe} onBack={vi.fn()} />);
     fireEvent.click(screen.getByText('Recipe a').closest('button')!);
     expect(onOpenRecipe).toHaveBeenCalledWith(
@@ -160,7 +161,7 @@ describe('GameDetails', () => {
   });
 
   it('renders a fix\'s problem line and omits it for a mod that has none', () => {
-    render(<GameDetails
+    render(<GameDetails tab="fixes"
       entry={game([
         recipe({ id: 'a', category: 'fix', problem: 'Corpses fly across the room' }),
         recipe({ id: 'b', category: 'mod', title: 'Texture pack' }),
@@ -176,7 +177,7 @@ describe('GameDetails', () => {
     it('badges a recipe the journal reports as applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
         vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: false }));
-      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(await screen.findByText('Installed')).toBeTruthy();
     });
@@ -184,7 +185,7 @@ describe('GameDetails', () => {
     it('warns when the recipe changed upstream after it was applied', async () => {
       (window as any).loadkit.recipeApplyStatus =
         vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: true }));
-      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(await screen.findByText(/Updated since you applied it/i)).toBeTruthy();
     });
@@ -193,7 +194,7 @@ describe('GameDetails', () => {
     // A failed journal read must cost the badge, not the screen.
     it('still lists recipes when the journal read rejects', async () => {
       (window as any).loadkit.recipeApplyStatus = vi.fn(async () => { throw new Error('nope'); });
-      render(<GameDetails entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(screen.getByText('Still here')).toBeTruthy();
       await waitFor(() => expect(screen.queryByText('Applied')).toBeNull());
@@ -201,7 +202,7 @@ describe('GameDetails', () => {
 
     it('still lists recipes when the IPC is missing entirely (older main process)', () => {
       (window as any).loadkit = {};
-      render(<GameDetails entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', title: 'Still here', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(screen.getByText('Still here')).toBeTruthy();
     });
@@ -214,14 +215,14 @@ describe('GameDetails', () => {
       (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({
         applied: false, installState, removedSinceApplied, updatedUpstream: false,
       }));
-      render(<GameDetails entry={game([recipe({ id: 'a', problem: 'p' })])}
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a', problem: 'p' })])}
         onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
       expect(await screen.findByText(label)).toBeTruthy();
     });
   });
 
   it('shows per-game automatic fixes on by default and persists turning it off', () => {
-    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    render(<GameDetails tab="settings" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     const toggle = screen.getByRole('button', { name: /automatic fixes: on/i });
     fireEvent.click(toggle);
     expect(screen.getByRole('button', { name: /automatic fixes: off/i })).toBeTruthy();
@@ -304,14 +305,14 @@ describe('GameDetails tabs', () => {
       slug: 'ds2-setup', title: 'Get Dead Space 2 running', summary: 'Setup', body: 'Guide body', gameId: '7', gameSlug: 'ds2',
     }] }));
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guides' }));
     fireEvent.click(await screen.findByText('Get Dead Space 2 running'));
     expect(screen.getByText('Guide body')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
     expect(screen.getByRole('heading', { name: 'Dead Space 2' })).toBeInTheDocument();
-    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
     expect(screen.queryByText('Guide body')).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Guides' })).toHaveClass('is-focused'));
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 
@@ -319,32 +320,113 @@ describe('GameDetails tabs', () => {
   // one-tab strip is a label pretending to be a control. This is the common case for anything
   // Loadkit has not catalogued, so it is the default, not an edge case.
   const uncatalogued = (recipes: RecipeEntry[]): LibraryGame => ({ ...game(recipes), game: null });
+  const tabLabels = () => Array.from(document.querySelectorAll('nav[aria-label="Game sections"] button')).map((b) => b.textContent);
 
-  it('shows no tab strip for a game Loadkit has no catalog entry for', () => {
-    render(<GameDetails entry={uncatalogued([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(screen.queryByRole('tablist')).toBeNull();
-    // ...and its fixes are still on screen, not hidden behind a tab that does not exist.
+  it('shows only Overview and Settings for a game with no fixes and no catalog entry', () => {
+    render(<GameDetails entry={uncatalogued([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(tabLabels()).toEqual(['Overview', 'Settings']);
+  });
+
+  it('offers Overview, Fixes, Benchmark, Guides and Settings, with the fix count beside Fixes', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Benchmark', 'Guides', 'Settings']);
+    expect(screen.getByTestId('game-tab-count-fixes')).toHaveTextContent('1');
+    expect(screen.queryByRole('button', { name: 'Mods' })).toBeNull();
+  });
+
+  it('opens on Overview every time', () => {
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.queryByText('Recipe a')).toBeNull();
+    expect(screen.getByText('Installed and ready to play.')).toBeInTheDocument();
+  });
+
+  it('a deep link opens on the Fixes tab', () => {
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByRole('button', { name: /^Fixes/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
   });
 
-  it('offers Fixes & mods and Benchmark once there IS a catalog entry', () => {
-    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(screen.getAllByRole('tab').map((t) => t.textContent)).toEqual(['Fixes & mods · 1', 'Benchmark', 'Guides']);
-    expect(screen.getByRole('tab', { name: /^Fixes & mods/ })).toHaveAttribute('aria-selected', 'true');
+  it('a deep link to a tab the game does not have falls back to Overview', () => {
+    render(<GameDetails tab="mods" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page');
   });
 
-  it('opens on the fixes panel, because that is what this screen has always been', () => {
+  it('shows the Mods tab, with its count, only when the mods feature provides mods', () => {
+    const mods = { count: 3, renderTab: () => <p>Mods panel</p>, renderOverviewCard: () => <section>Mods for this game</section> };
+    render(<GameDetails mods={mods} entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Mods3', 'Benchmark', 'Guides', 'Settings']);
+    expect(screen.getByText('Mods for this game')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^Mods/ }));
+    expect(screen.getByText('Mods panel')).toBeInTheDocument();
+  });
+
+  it('the Overview fix summary says how many fixes are applied and "See Fixes" switches tabs', async () => {
+    (window as any).loadkit.recipeApplyStatus = vi.fn(async () => ({ applied: true, installState: 'installed', removedSinceApplied: false, updatedUpstream: false }));
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(await screen.findByText(/1 fix applied/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'See Fixes' }));
+    expect(screen.getByRole('button', { name: /^Fixes/ })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::fixes'));
+  });
+
+  it('L1/R1 move between the game tabs, wrapping around, and hand the bumpers back on leaving', () => {
+    const { unmount } = render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    const current = () => document.querySelector('[aria-current="page"]')?.textContent;
+    act(() => dispatchTab(1));
+    expect(current()).toBe('Fixes1');
+    act(() => dispatchTab(-1)); act(() => dispatchTab(-1));
+    expect(current()).toBe('Settings');
+    act(() => dispatchTab(1));
+    expect(current()).toBe('Overview');
+    const top = vi.fn();
+    pushTabHandler(top, { base: true });
+    unmount();
+    dispatchTab(1);
+    expect(top).toHaveBeenCalledWith(1);
+  });
+
+  it('the D-pad goes from the hero to the tab row and down into the tab content', async () => {
+    // jsdom has no layout, so give each control a place: hero actions above the tab row, the
+    // first fix row below it. Norigin then resolves Down by geometry, as it does on a device.
+    const rows: Record<string, [number, number]> = { Back: [0, 0], Play: [0, 100], Overview: [0, 200], Fixes1: [150, 200],
+      Benchmark: [300, 200], Guides: [450, 200], Settings: [600, 200] };
+    const at = (el: HTMLElement) => {
+      const text = el.textContent ?? '';
+      return rows[text] ?? (text.startsWith('Recipe a') ? [0, 300] : [800, 100]);
+    };
+    const props = { offsetLeft: (el: HTMLElement) => at(el)[0], offsetTop: (el: HTMLElement) => at(el)[1],
+      offsetWidth: () => 100, offsetHeight: () => 40 };
+    const saved = Object.entries(props).map(([name, get]) => {
+      const before = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);
+      Object.defineProperty(HTMLElement.prototype, name, { configurable: true, get() { return get(this as HTMLElement); } });
+      return [name, before] as const;
+    });
+    const spy = { mockRestore: () => saved.forEach(([name, before]) => {
+      if (before) Object.defineProperty(HTMLElement.prototype, name, before); else delete (HTMLElement.prototype as any)[name];
+    }) };
+    try {
+      render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
+      setFocus('game-details::play');
+      await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::play'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::overview'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::fixes'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+      await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::recipe::a'));
+      expect(nodelessFocusableKeys()).toEqual([]);
+    } finally { spy.mockRestore(); }
   });
 
   it('swaps the panel when another tab is chosen, and swaps back', () => {
-    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark' }));
     expect(screen.queryByText('Recipe a')).toBeNull();
-    expect(screen.getByRole('tab', { name: 'Benchmark' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: 'Benchmark' })).toHaveAttribute('aria-current', 'page');
 
-    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Fixes/ }));
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
   });
 
@@ -352,7 +434,7 @@ describe('GameDetails tabs', () => {
   // Steam keeps the hero and Play button above its own tabs.
   it('keeps the game header and Play button across tab changes', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark' }));
     expect(screen.getByText('Dead Space 2')).toBeInTheDocument();
     expect(screen.getByText('Play')).toBeInTheDocument();
   });
@@ -361,27 +443,26 @@ describe('GameDetails tabs', () => {
   // a focusable behind, or the D-pad dies on exactly the screen the operator tests.
   it('leaves no node-less focusable behind after switching tabs', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Benchmark' }));
-    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Benchmark' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Fixes/ }));
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 
-  it('tabs read "Fixes & mods · N", then Launch for Epic/GOG, Benchmark, Guides', async () => {
+  it('tabs read Overview, Fixes with its count, Benchmark, Guides, Settings (Epic/GOG launch settings live in Settings)', async () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
-    const tabs = await screen.findAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Fixes & mods · 2', 'Launch', 'Benchmark', 'Guides']);
+    await screen.findByRole('button', { name: /running with/i });
+    expect(tabLabels()).toEqual(['Overview', 'Fixes2', 'Benchmark', 'Guides', 'Settings']);
   });
 
-  it('a Steam game has no Launch tab, and "Fixes & mods" has no count at 0', async () => {
+  it('a game with no fixes has no Fixes tab', async () => {
     render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
-    const tabs = await screen.findAllByRole('tab');
-    expect(tabs.map((t) => t.textContent)).toEqual(['Fixes & mods', 'Benchmark', 'Guides']);
+    expect(tabLabels()).toEqual(['Overview', 'Benchmark', 'Guides', 'Settings']);
   });
 
-  it('launch settings live under Launch, not under Fixes', async () => {
+  it('launch settings live under Settings, not under Fixes', async () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
     expect(screen.queryByRole('heading', { name: 'Proton build' })).toBeNull();
-    fireEvent.click(await screen.findByRole('tab', { name: 'Launch' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
     expect(await screen.findByRole('heading', { name: 'Proton build' })).toBeInTheDocument();
   });
 
@@ -409,7 +490,7 @@ describe('GameDetails tabs', () => {
     const loaded = await (window as any).loadkit.launchProfile.view();
     (window as any).loadkit.launchProfile.view = vi.fn(() => new Promise((r) => { waiting.push(r); }));
     fireEvent.click(btn);
-    await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::launch'));
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::tab::settings'));
     setFocus('game-details::back');
     await act(async () => { waiting.forEach((r) => r(loaded)); });
     await screen.findByRole('heading', { name: 'Proton build' });
@@ -420,30 +501,30 @@ describe('GameDetails tabs', () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
     fireEvent.click(await screen.findByRole('button', { name: /running with/i }));
     await waitFor(() => expect(getCurrentFocusKey()).toBe('launch-settings::runner::ge'));
-    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
-    setFocus('game-details::tab::launch');
-    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Fixes/ }));
+    setFocus('game-details::tab::settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     await screen.findByRole('heading', { name: 'Proton build' });
-    expect(getCurrentFocusKey()).toBe('game-details::tab::launch');
+    expect(getCurrentFocusKey()).toBe('game-details::tab::settings');
   });
 
   it('picking the Launch tab itself leaves focus on the tab', async () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
     await screen.findByRole('button', { name: /running with/i });
-    setFocus('game-details::tab::launch');
-    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    setFocus('game-details::tab::settings');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     await screen.findByRole('heading', { name: 'Proton build' });
-    expect(getCurrentFocusKey()).toBe('game-details::tab::launch');
+    expect(getCurrentFocusKey()).toBe('game-details::tab::settings');
   });
 
   it('"Running with" follows a build picked in Launch once the player leaves that tab', async () => {
     render(<GameDetails entry={epicGame([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
     expect((await screen.findByRole('button', { name: /running with/i })).textContent).toContain('GE-Proton10-4');
-    fireEvent.click(screen.getByRole('tab', { name: 'Launch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
     await screen.findByRole('heading', { name: 'Proton build' });
     (window as any).loadkit.launchProfile.view = vi.fn(async () => ({ installationId: 'i', effective: {}, userLayer: null, toggles: [], editable: true,
       runners: [{ id: 'p9', label: 'Proton 9', capabilities: [], interim: false, current: true, downgrade: false }] }));
-    fireEvent.click(screen.getByRole('tab', { name: /^Fixes & mods/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Fixes/ }));
     await waitFor(() => expect(screen.getByRole('button', { name: /running with/i }).textContent).toContain('Proton 9'));
   });
 
@@ -476,7 +557,7 @@ describe('Owned game details', () => {
     expect(screen.getByText('Recipe a')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Recipe a/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('tab', { name: 'Benchmark' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Benchmark' })).not.toBeInTheDocument();
     expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
     expect(nodelessFocusableKeys()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Install in Steam' }));
@@ -491,22 +572,22 @@ describe('Owned game details', () => {
       slug: 'ds2-setup', title: 'Owned game guide', summary: 'Setup', body: 'Read before installing', gameId: '7', gameSlug: 'ds2',
     }] }));
     render(<GameDetails entry={owned()} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    fireEvent.click(screen.getByRole('tab', { name: 'Guides' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guides' }));
     fireEvent.click(await screen.findByText('Owned game guide'));
     expect(screen.getByText('Read before installing')).toBeInTheDocument();
     expect(nodelessFocusableKeys()).toEqual([]);
     fireEvent.click(screen.getByRole('button', { name: 'Back to Dead Space 2' }));
-    await waitFor(() => expect(screen.getByRole('tab', { name: 'Guides' })).toHaveClass('is-focused'));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Guides' })).toHaveClass('is-focused'));
     expect(nodelessFocusableKeys()).toEqual([]);
     expect(window.loadkit.recipeApplyStatus).not.toHaveBeenCalled();
   });
 });
 
 
-it('an uninstalled game\'s tab uses the same "Fixes & mods · N" label as the installed variant', () => {
+it('an uninstalled game\'s Fixes tab shows its count like the installed variant', () => {
   const entry = { ...game([recipe({ id: 'a' }), recipe({ id: 'b' })]), installed: null, owned: { appId: '47780', name: 'Dead Space 2' } };
   render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-  expect(screen.getByRole('tab', { name: /^Fixes & mods/ })).toHaveTextContent('Fixes & mods · 2');
+  expect(screen.getByRole('button', { name: /^Fixes/ })).toHaveTextContent('Fixes2');
 });
 
 it('labels a saved owned game with the last refresh and failed check state', () => {
@@ -523,7 +604,7 @@ it('keeps owned GOG details and guides available without offering Steam installa
   render(<GameDetails entry={{ ...game([]), installed: null, owned: { store: 'gog', appId: '123', name: 'GOG Fixture', source: 'cache', status: 'expired' } }} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
   expect(screen.queryByRole('button', { name: 'Install in Steam' })).not.toBeInTheDocument();
   expect(screen.getByText(/GOG · Saved ownership/)).toBeInTheDocument();
-  expect(screen.getByRole('tab', { name: 'Guides' })).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Guides' })).toBeInTheDocument();
   await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toHaveClass('is-focused'));
   expect(install).not.toHaveBeenCalled();
 });
@@ -605,7 +686,7 @@ it('shows read-only signed guidance with full instructions, plain sources and no
       steps: [{ kind: 'manual', manualText: 'Open the in-game menu' }], provenance: [{ url: 'https://example.test/evidence', supports: 'Tested' }] })] };
   const open = vi.fn();
   window.loadkit.getGameLibrary = vi.fn(async () => [entry]);
-  render(<GameDetails entry={entry} onOpenRecipe={open} onBack={vi.fn()} />);
+  render(<GameDetails tab="fixes" entry={entry} onOpenRecipe={open} onBack={vi.fn()} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Read-only guide · fix' }));
   expect(screen.getByText('Open the in-game menu')).toBeTruthy();
   expect(screen.getByText('Own this copy')).toBeTruthy();
@@ -633,7 +714,7 @@ it('updates an open game details page after background revocation instead of ret
   let notify = () => {};
   window.loadkit.onGameCatalogChanged = listener => { notify = listener; return () => {}; };
   window.loadkit.getGameLibrary = vi.fn().mockResolvedValueOnce([entry]).mockResolvedValue([{ ...entry, game: null, catalogStatus: signedStatus() }]);
-  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  render(<GameDetails tab="fixes" entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
   expect(await screen.findByText('Withdrawn guide · fix')).toBeTruthy();
   await act(async () => { notify(); });
   expect(screen.queryByText('Withdrawn guide · fix')).toBeNull();
@@ -880,7 +961,7 @@ describe('Epic managed install controls', () => {
 
 describe('GameDetails launch settings', () => {
   const managedView = { installationId: 'i', effective: { runner: null, env: {}, addArgs: [], removeArgs: [], toggles: {}, ignored: [] }, userLayer: null, runners: [], toggles: [], editable: true };
-  const openLaunch = async () => { fireEvent.click(await screen.findByRole('tab', { name: 'Launch' })); };
+  const openLaunch = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Settings' })); };
   it('shows Launch settings for a managed GOG install, not for a Steam game', async () => {
     const view = vi.fn(async () => managedView);
     (window as any).loadkit.launchProfile = { view, setUser: vi.fn() };

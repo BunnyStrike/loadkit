@@ -33,6 +33,7 @@ import { Account } from './screens/Account';
 import { Games } from './screens/Games';
 import { RecipeView } from './screens/RecipeView';
 import { GameDetails } from './screens/GameDetails';
+import type { GameTabId } from './components/GameTabs';
 import { PreLaunch } from './screens/PreLaunch';
 import { UsageReport } from './screens/UsageReport';
 import { runLaunchPolicy } from './lib/prelaunch';
@@ -123,7 +124,7 @@ type Route =
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
-  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route }
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' }
@@ -595,7 +596,7 @@ export function App() {
                 onBack={() => setRoute({ name: 'library' })} />
             )}
             {route.name === 'game-details' && (
-              <GameDetails entry={route.entry}
+              <GameDetails entry={route.entry} tab={route.tab}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from }); }}
                 // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
                 // interstitial exists to say "you might not know these fixes exist", and this screen

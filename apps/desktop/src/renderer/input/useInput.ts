@@ -27,7 +27,7 @@ export function useInput(
   useEffect(() => {
     const bridge = new InputBridge(window);
     bridge.onMenu(onMenu);
-    if (onTab) bridge.onTab(onTab);
+    if (onTab) bridge.onTab(onTab, { base: true });
     if (onSearch) bridge.onSearch(onSearch);
     const poller = new GamepadPoller();
     const lastFired = new Map<NavIntent, number>();
@@ -69,7 +69,14 @@ export function useInput(
     // Real hardware key presses have isTrusted === true. Without this guard, every gamepad nav
     // would immediately flip modality back to 'keyboard', breaking glyphs/mode resolution — and
     // would falsely mark a gamepad-only session as having seen non-gamepad input.
-    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; bridge.cancelPending(); setModality('keyboard'); setSawNonGamepadInput(true); };
+    // `[` and `]` are the keyboard's L1/R1: same path, so a screen that owns the bumpers owns these.
+    const onBracket = (e: KeyboardEvent) => {
+      if (!e.isTrusted || e.ctrlKey || e.metaKey || e.altKey || (e.key !== '[' && e.key !== ']')) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+      bridge.handleIntent(e.key === ']' ? 'tabNext' : 'tabPrev');
+    };
+    const onKey = (e: KeyboardEvent) => { if (!e.isTrusted) return; onBracket(e); bridge.cancelPending(); setModality('keyboard'); setSawNonGamepadInput(true); };
     window.addEventListener('gamepadconnected', onConnect);
     window.addEventListener('mousemove', onMove, { passive: true, capture: true });
     window.addEventListener('mousedown', onMouse, { passive: true, capture: true });

@@ -3,6 +3,7 @@ import type { NavIntent } from '@shared/types';
 import { getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import { fallbackScroll, scrollForIntent, type ScrollIntent } from './controllerScroll';
 import { FOCUS_SETTLE_MS } from './navTrace';
+import { dispatchTab, pushTabHandler, type TabHandler } from './tabHandlers';
 
 const KEY_FOR: Partial<Record<NavIntent, string>> = {
   up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
@@ -13,7 +14,7 @@ export class InputBridge {
   private target: EventTarget;
   private menuCb?: () => void;
   private searchCb?: () => void;
-  private tabCb?: (dir: -1 | 1) => void;
+  private tabOffs: (() => void)[] = [];
   private pending: {
     intent: 'up' | 'down' | 'left' | 'right';
     focusKey: string;
@@ -36,7 +37,8 @@ export class InputBridge {
 
   onMenu(cb: () => void) { this.menuCb = cb; }
   onSearch(cb: () => void) { this.searchCb = cb; }
-  onTab(cb: (dir: -1 | 1) => void) { this.tabCb = cb; }
+  /** Joins the shared bumper handler stack (see tabHandlers.ts); undone by `dispose`. */
+  onTab(cb: TabHandler, opts: { base?: boolean } = {}) { this.tabOffs.push(pushTabHandler(cb, opts)); }
 
   cancelPending(): void {
     if (!this.pending) return;
@@ -56,6 +58,7 @@ export class InputBridge {
 
   dispose(): void {
     this.cancelPending();
+    for (const off of this.tabOffs.splice(0)) off();
   }
 
   handleIntent(intent: NavIntent): void {
@@ -65,8 +68,8 @@ export class InputBridge {
     if (direction) this.settlePending(); else this.cancelPending();
     if (intent === 'menu') return void this.menuCb?.();
     if (intent === 'search') return void this.searchCb?.();
-    if (intent === 'tabNext') return void this.tabCb?.(1);
-    if (intent === 'tabPrev') return void this.tabCb?.(-1);
+    if (intent === 'tabNext') return void dispatchTab(1);
+    if (intent === 'tabPrev') return void dispatchTab(-1);
     if (intent.startsWith('scroll') || intent === 'pageUp' || intent === 'pageDown') {
       if (!this.deps.modalOpen()) scrollForIntent(intent as ScrollIntent);
       return;

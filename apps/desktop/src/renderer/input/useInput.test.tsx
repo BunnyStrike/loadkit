@@ -135,3 +135,19 @@ describe('useInput — bumpers reach onTab', () => {
   });
 });
 
+
+describe('useInput — keyboard [ and ] are the bumpers', () => {
+  it('sends ] as +1 and [ as -1 through onTab, ignoring untrusted presses and text fields', () => {
+    const onTab = vi.fn();
+    const store = createStore();
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn(), onTab), { wrapper: wrap(store) });
+    const keydown = addSpy.mock.calls.find(([type]) => type === 'keydown')?.[1] as (e: unknown) => void;
+    keydown({ isTrusted: true, key: ']' });
+    keydown({ isTrusted: true, key: '[' });
+    keydown({ isTrusted: false, key: ']' });
+    keydown({ isTrusted: true, key: ']', target: document.createElement('input') });
+    expect(onTab.mock.calls).toEqual([[1], [-1]]);
+    unmount();
+  });
+});
