@@ -222,7 +222,7 @@ describe('GameDetails', () => {
   });
 
   it('shows per-game automatic fixes on by default and persists turning it off', () => {
-    render(<GameDetails tab="settings" entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
     const toggle = screen.getByRole('button', { name: /automatic fixes: on/i });
     fireEvent.click(toggle);
     expect(screen.getByRole('button', { name: /automatic fixes: off/i })).toBeTruthy();
@@ -322,14 +322,22 @@ describe('GameDetails tabs', () => {
   const uncatalogued = (recipes: RecipeEntry[]): LibraryGame => ({ ...game(recipes), game: null });
   const tabLabels = () => Array.from(document.querySelectorAll('nav[aria-label="Game sections"] button')).map((b) => b.textContent);
 
-  it('shows only Overview and Settings for a game with no fixes and no catalog entry', () => {
+  it('shows no tab row for a game with no fixes and no catalog entry (only Overview has anything)', () => {
     render(<GameDetails entry={uncatalogued([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(tabLabels()).toEqual(['Overview', 'Settings']);
+    expect(tabLabels()).toEqual([]);
+    expect(screen.getByText('Installed and ready to play.')).toBeInTheDocument();
   });
 
-  it('offers Overview, Fixes, Benchmark, Guides and Settings, with the fix count beside Fixes', () => {
+  it('an uncatalogued game that has recipes gets a Fixes tab, and a deep link makes it current', () => {
+    render(<GameDetails tab="fixes" entry={uncatalogued([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+    expect(tabLabels()).toEqual(['Overview', 'Fixes1']);
+    expect(screen.getByRole('button', { name: /^Fixes/ })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByText('Recipe a')).toBeInTheDocument();
+  });
+
+  it('offers Overview, Fixes, Benchmark and Guides, with the fix count beside Fixes (no Settings without launch settings)', () => {
     render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Benchmark', 'Guides', 'Settings']);
+    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Benchmark', 'Guides']);
     expect(screen.getByTestId('game-tab-count-fixes')).toHaveTextContent('1');
     expect(screen.queryByRole('button', { name: 'Mods' })).toBeNull();
   });
@@ -355,7 +363,7 @@ describe('GameDetails tabs', () => {
   it('shows the Mods tab, with its count, only when the mods feature provides mods', () => {
     const mods = { count: 3, renderTab: () => <p>Mods panel</p>, renderOverviewCard: () => <section>Mods for this game</section> };
     render(<GameDetails mods={mods} entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
-    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Mods3', 'Benchmark', 'Guides', 'Settings']);
+    expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Mods3', 'Benchmark', 'Guides']);
     expect(screen.getByText('Mods for this game')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /^Mods/ }));
     expect(screen.getByText('Mods panel')).toBeInTheDocument();
@@ -377,7 +385,7 @@ describe('GameDetails tabs', () => {
     act(() => dispatchTab(1));
     expect(current()).toBe('Fixes1');
     act(() => dispatchTab(-1)); act(() => dispatchTab(-1));
-    expect(current()).toBe('Settings');
+    expect(current()).toBe('Guides');
     act(() => dispatchTab(1));
     expect(current()).toBe('Overview');
     const top = vi.fn();
@@ -456,7 +464,8 @@ describe('GameDetails tabs', () => {
 
   it('a game with no fixes has no Fixes tab', async () => {
     render(<GameDetails entry={game([])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
-    expect(tabLabels()).toEqual(['Overview', 'Benchmark', 'Guides', 'Settings']);
+    expect(tabLabels()).toEqual(['Overview', 'Benchmark', 'Guides']);
+    expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull();
   });
 
   it('launch settings live under Settings, not under Fixes', async () => {

@@ -121,7 +121,7 @@ type Route =
   // and send Back to a stale screen.
   // `gameFrom` is that game-details screen's own origin, so backing out twice still ends where
   // the player started.
-  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; returnTo?: Route }
+  | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; gameTab?: GameTabId; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
   | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId }
@@ -443,7 +443,7 @@ export function App() {
       setRoute((r) => {
         // Preserve the originating game when leaving a recipe, then return to Games on
         // the next Back. Child panels consume Escape before it reaches this handler.
-        if (r.name === 'recipe') return r.returnTo ?? backFromRecipe(r.fromGame, r.gameFrom);
+        if (r.name === 'recipe') return r.returnTo ?? backFromRecipe(r.fromGame, r.gameFrom, r.gameTab);
         if (r.name === 'game-details') return r.returnTo ?? originRoute(r.from);
         if (r.name === 'pre-launch') return originRoute(r.from);
         if (r.name === 'detail') return { name: 'apps' };
@@ -597,7 +597,7 @@ export function App() {
             )}
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry} tab={route.tab}
-                onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from }); }}
+                onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from, gameTab: 'fixes' }); }}
                 // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
                 // interstitial exists to say "you might not know these fixes exist", and this screen
                 // lists them. Prompting here would be nagging, not helping (its "View fixes" would
@@ -619,14 +619,14 @@ export function App() {
                 onLaunch={() => { void doLaunch(route.entry); }}
                 onPlay={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
                 onDismissed={() => { const e = route.entry; setRoute(originRoute(route.from)); void doLaunch(e); }}
-                onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from })} />
+                onViewFixes={() => setRoute({ name: 'game-details', entry: route.entry, from: route.from, tab: 'fixes' })} />
             )}
             {route.name === 'recipe' && (
               // Back returns where the user actually came from. Always routing to `games` would
               // silently discard the game-details screen they opened this recipe from, which reads
               // as the app losing their place.
               <RecipeView recipe={route.recipe} installDir={route.installDir} gameKey={route.gameKey}
-                onBack={() => setRoute(route.returnTo ?? backFromRecipe(route.fromGame, route.gameFrom))} />
+                onBack={() => setRoute(route.returnTo ?? backFromRecipe(route.fromGame, route.gameFrom, route.gameTab))} />
             )}
             {route.name === 'downloads' && (
               <Downloads onBack={() => setRoute(route.from ?? { name: 'library' })}

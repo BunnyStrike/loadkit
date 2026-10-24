@@ -19,11 +19,12 @@ export const gameTabFocusKey = (id: string): string => `game-details::tab::${id}
 export function GameTabs({ tabs, active, onChange }: {
   tabs: GameTabDef[]; active: GameTabId; onChange: (id: GameTabId) => void;
 }) {
+  // Only own the bumpers when there is a row to move along; a single-tab page leaves L1/R1 and
+  // `[` `]` to the top-level tabs.
   useTabHandler((dir) => {
-    if (tabs.length < 2) return;
     const at = Math.max(0, tabs.findIndex((t) => t.id === active));
     onChange(tabs[(at + dir + tabs.length) % tabs.length].id);
-  });
+  }, tabs.length > 1);
   if (tabs.length < 2) return null;
   return (
     <nav aria-label="Game sections" className="mt-5 flex flex-wrap gap-1 border-b border-line">

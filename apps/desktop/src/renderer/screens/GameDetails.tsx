@@ -85,6 +85,14 @@ export interface GameModsSeam {
   renderOverviewCard?: (seeMods: () => void) => ReactNode;
 }
 
+function AutoFixesButton({ enabled, onChange }: { enabled: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <FocusButton focusKey="game-details::automatic-fixes" variant="secondary" pressed={enabled} onPress={() => onChange(!enabled)}>
+      Automatic fixes: {enabled ? 'On' : 'Off'}
+    </FocusButton>
+  );
+}
+
 function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'desktop', tab: initialTab, mods }: {
   entry: LibraryGame;
   onOpenRecipe: (recipe: RecipeEntry, ctx: RecipeCtx) => void;
@@ -115,7 +123,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   const recipeCount = entry.applicableRecipes.length;
   const playtime = ownedPlaytime(entry.owned);
   const recipes = entry.applicableRecipes;
-  // A tab with nothing in it is not shown. Overview and Settings are always there; Fixes needs
+  // A tab with nothing in it is not shown. Overview is always there; Settings needs launch settings (GOG/Epic); Fixes needs
   // fixes (or read-only guidance to show; catalog status notes then sit on Overview); Benchmark and Guides need a catalog match.
   const hasFixesTab = recipes.length > 0 || (game?.readOnlyCatalog?.recipes.length ?? 0) > 0;
   const hasModsTab = !!mods && mods.count > 0;
@@ -126,7 +134,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     ...(hasFixesTab ? [{ id: 'fixes' as const, label: 'Fixes', count: recipeCount }] : []),
     ...(hasModsTab ? [{ id: 'mods' as const, label: 'Mods', count: mods.count }] : []),
     ...(game ? [{ id: 'benchmark' as const, label: 'Benchmark' }, { id: 'guides' as const, label: 'Guides' }] : []),
-    { id: 'settings', label: 'Settings' },
+    ...(hasLaunch ? [{ id: 'settings' as const, label: 'Settings' }] : []),
   ];
   const showing: GameTabId = tabs.some((t) => t.id === tab) ? tab : 'overview';
   // Switch panels and keep the controller on the tab row: whatever was focused in the old panel
@@ -247,6 +255,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
                 setFocus(gameTabFocusKey('settings'));
                 setFocusLaunchControl(true);
               }} /> : null}
+            {recipes.length > 0 ? <AutoFixesButton enabled={automaticFixes} onChange={changeAutomaticFixes} /> : null}
             {/* Rendered regardless of recipe count - see the note above `tipOpen`. */}
             <FocusButton focusKey="game-details::tip" variant="secondary" testId="game-details-tip" onPress={() => setTipOpen(true)}>
               {TIP_PANEL_TITLE}
@@ -316,14 +325,13 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
           )
         ) : null}
 
-        {showing === 'settings' ? (
-          <SettingsTab
-            automaticFixes={recipes.length > 0 ? { enabled: automaticFixes, onChange: changeAutomaticFixes } : undefined}
-            launch={hasLaunch ? {
+        {showing === 'settings' && hasLaunch ? (
+          <SettingsTab key={ctx.gameKey}
+            launch={{
               store: installed.store as 'gog' | 'epic', gameId: installed.appId, installDir: installed.installDir,
               focusFirstControlFrom: focusLaunchControl ? gameTabFocusKey('settings') : undefined,
               onFocusedFirstControl: () => setFocusLaunchControl(false),
-            } : undefined} />
+            }} />
         ) : null}
         </div>
       </div>

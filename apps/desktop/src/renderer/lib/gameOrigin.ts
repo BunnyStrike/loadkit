@@ -9,8 +9,9 @@ export function originRoute(from: GameOrigin | undefined): { name: 'library' } |
 }
 
 /** Back from a recipe: to the game page it was opened from (keeping that page's own origin, so a
- *  second Back still ends where the player started), else to the Games tab. */
-export function backFromRecipe<G>(fromGame: G | undefined, gameFrom: GameOrigin | undefined):
-  { name: 'game-details'; entry: G; from?: GameOrigin } | { name: 'games' } {
-  return fromGame ? { name: 'game-details', entry: fromGame, from: gameFrom } : { name: 'games' };
+ *  second Back still ends where the player started, and the tab the recipe was opened from), else
+ *  to the Games tab. */
+export function backFromRecipe<G, T extends string = string>(fromGame: G | undefined, gameFrom: GameOrigin | undefined, tab?: T):
+  { name: 'game-details'; entry: G; from?: GameOrigin; tab?: T } | { name: 'games' } {
+  return fromGame ? { name: 'game-details', entry: fromGame, from: gameFrom, ...(tab ? { tab } : {}) } : { name: 'games' };
 }

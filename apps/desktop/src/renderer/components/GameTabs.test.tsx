@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { GameTabs, type GameTabDef } from './GameTabs';
-import { dispatchTab } from '../input/tabHandlers';
+import { dispatchTab, pushTabHandler } from '../input/tabHandlers';
 
 init({ debug: false, visualDebug: false });
 
@@ -23,6 +23,16 @@ describe('GameTabs', () => {
   it('shows nothing for a single tab', () => {
     const { container } = render(<GameTabs tabs={[tabs[0]]} active="overview" onChange={vi.fn()} />);
     expect(container).toBeEmptyDOMElement();
+  });
+
+  it('a single-tab page leaves the bumpers to the top-level handler', () => {
+    const top = vi.fn(); const onChange = vi.fn();
+    const off = pushTabHandler(top, { base: true });
+    render(<GameTabs tabs={[tabs[0]]} active="overview" onChange={onChange} />);
+    dispatchTab(1);
+    expect(top).toHaveBeenCalledWith(1);
+    expect(onChange).not.toHaveBeenCalled();
+    off();
   });
 
   it('presses switch tabs', () => {

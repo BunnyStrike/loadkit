@@ -14,4 +14,8 @@ describe('game flow origin', () => {
     expect(backFromRecipe('hades', 'library')).toEqual({ name: 'game-details', entry: 'hades', from: 'library' });
     expect(backFromRecipe(undefined, 'library')).toEqual({ name: 'games' });
   });
+
+  it('returns to the tab the recipe was opened from', () => {
+    expect(backFromRecipe('hades', 'games', 'fixes')).toEqual({ name: 'game-details', entry: 'hades', from: 'games', tab: 'fixes' });
+  });
 });
