@@ -68,8 +68,9 @@ export class InputBridge {
     if (direction) this.settlePending(); else this.cancelPending();
     if (intent === 'menu') return void this.menuCb?.();
     if (intent === 'search') return void this.searchCb?.();
-    if (intent === 'tabNext') return void dispatchTab(1);
-    if (intent === 'tabPrev') return void dispatchTab(-1);
+    // Bumpers switch tabs behind the page, never behind an open dialog or menu.
+    if (intent === 'tabNext') return void (this.deps.modalOpen() || dispatchTab(1));
+    if (intent === 'tabPrev') return void (this.deps.modalOpen() || dispatchTab(-1));
     if (intent.startsWith('scroll') || intent === 'pageUp' || intent === 'pageDown') {
       if (!this.deps.modalOpen()) scrollForIntent(intent as ScrollIntent);
       return;

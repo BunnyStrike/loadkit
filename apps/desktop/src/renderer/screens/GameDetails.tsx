@@ -171,7 +171,7 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
   // badge off rather than blanking the screen — the list of what's available is useful even
   // when we cannot say what has been applied.
   const [status, setStatus] = useState<Record<string, RecipeApplyStatus>>({});
-  const fixesOn = Object.values(status).filter((s) => s.applied).length;
+  const fixesOn = fixRecipes.filter((r) => status[r.id]?.applied).length;
   const [automaticFixes, setAutomaticFixesState] = useState(() => readAutoApply(ctx.gameKey));
   const changeAutomaticFixes = (enabled: boolean) => {
     setAutoApply(ctx.gameKey, enabled);
