@@ -75,8 +75,8 @@ function harness(opts: { token?: string | null; owners?: Record<string, string |
       if (w.installedError) throw w.installedError;
       return w.installed;
     },
-    readBackfilled: () => w.backfilled,
-    writeBackfilled: (owners) => void (w.backfilled = owners),
+    backfillDone: (owner) => w.backfilled.includes(owner),
+    markBackfilled: (owner) => void w.backfilled.push(owner),
     reportDelayMs: 1000,
     warn: (m) => w.warnings.push(m),
   };
@@ -227,6 +227,18 @@ it('sends a held add to its own account once that session\'s owner resolves', as
   expect(posts(w)).toEqual([{ modId: 'mod-b', on: true }, { modId: 'mod-a', on: false }]);
   expect(w.queue).toEqual([]);
   expect(w.servers.userB.mods).toEqual([]);
+});
+
+it('the newest press wins over one still held: a held add is not sent after a later removal', async () => {
+  const { w, sync } = harness({ owners: { tokA: null } });
+  await sync.addModToLibrary('mod-x'); // held: the account is not known yet
+  w.owners.tokA = 'userA';
+  await sync.removeModFromLibrary('mod-x'); // the account is known now, and this is the newer press
+  expect(w.queue).toEqual([]);
+  await sync.flushQueue();
+  expect(posts(w)).toEqual([{ modId: 'mod-x', on: false }]);
+  expect(w.servers.userA.mods).toEqual([]);
+  expect(await sync.libraryMods()).toEqual([]);
 });
 
 it('drops a held add, with a warning, when that session ends: the next account never gets it', async () => {

@@ -11,9 +11,16 @@ export async function validateSteamRoot(root: string): Promise<string> {
     throw new Error('Choose the Steam folder containing its library list');
   return canonical;
 }
+/** There is no Steam on this device, so there is no Half-Life to manage (as opposed to Steam being there but unreadable). */
+export class SteamNotFoundError extends Error {
+  constructor() {
+    super('Steam could not be found. Choose its folder.');
+    this.name = 'SteamNotFoundError';
+  }
+}
 /** Unlike the display scanner, unreadable libraries are not silently skipped for mutations. */
 export async function discoverModInstallations(root: string | null): Promise<ModInstallation[]> {
-  if (!root) throw new Error('Steam could not be found. Choose its folder.');
+  if (!root) throw new SteamNotFoundError();
   const canonical = await validateSteamRoot(root),
     libraries = parseLibraryFolders(await readFile(join(canonical, 'steamapps/libraryfolders.vdf'), 'utf8'));
   const found = new Map<string, ModInstallation>();

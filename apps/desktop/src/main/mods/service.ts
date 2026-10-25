@@ -22,6 +22,7 @@ import { mutableMatcher } from '../apply/mod-plan';
 import { prepareModTransaction, commitModTransaction, foreignFiles, recoverModTransaction } from '../apply/mod-transaction';
 import { checkedTarget, revalidateInstallation, type ModInstallation } from './installation';
 import { digest, regularBytes } from '../apply/mod-files';
+import { SteamNotFoundError } from './discovery';
 import { type StagedMod } from './import';
 import { DOWNLOAD_REFUSAL, ModDownloadError } from './download';
 import { releaseFromReceipt } from './receipt-release';
@@ -310,10 +311,18 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       mutation,
     );
   }
-  /** Rejects when the installations or a ledger cannot be read: "nothing installed" must never be mistaken for the real answer. */
+  /** Rejects when the installations or a ledger cannot be read: "nothing installed" must never be mistaken for the real answer.
+   *  The one exception is a device with no Steam at all, where nothing is installed. */
   async function installedMods(): Promise<InstalledMod[]> {
     const found = new Map<ModId, string>();
-    for (const i of await d.scan())
+    let installations: ModInstallation[];
+    try {
+      installations = await d.scan();
+    } catch (e) {
+      if (e instanceof SteamNotFoundError) return [];
+      throw e;
+    }
+    for (const i of installations)
       for (const modId of await ModLedger.modIds(d.storage, i.id)) {
         const releaseId = (await ledger(i, modId).read()).receipt?.releaseId;
         // Only what the account accepts: one odd receipt must not stop the whole report.

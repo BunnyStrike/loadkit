@@ -158,6 +158,7 @@ import { createLibraryService } from './library';
 import { createPinnedGamesService, readLocalPins, writeLocalPins } from './pinned-games';
 import { createModLibrarySync, type QueuedModWrite } from './mods/library-sync';
 import { getLibraryDeviceId, libraryDeviceName } from './mods/library-device';
+import { createBackfillMarker } from './mods/backfill-marker';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
 import { createGogAccountService } from './gog/account';
@@ -1510,9 +1511,9 @@ if (!gotLock) {
     const modLibraryFs = { readFileSync, writeFileSync, existsSync, rmSync };
     const modLibraryCache = createJsonFileStore<{ owner: string; mods: string[] }>({ path: join(modLibraryDir, 'mod-library-cache.json'), fs: modLibraryFs });
     const modLibraryQueue = createJsonFileStore<QueuedModWrite[]>({ path: join(modLibraryDir, 'mod-library-queue.json'), fs: modLibraryFs });
-    const modLibraryBackfilled = createJsonFileStore<string[]>({ path: join(modLibraryDir, 'mod-library-backfilled.json'), fs: modLibraryFs });
     const modLibraryPath = join(modLibraryDir, 'mod-library.json');
     const warnModLibrary = (message: string) => console.warn(`[loadkit] ${message}`);
+    const modLibraryBackfilled = createBackfillMarker(join(modLibraryDir, 'mod-library-backfilled.json'), warnModLibrary);
     let libraryDevice: { id: string; name: string } | undefined;
     const modLibrary = createModLibrarySync({
       getToken: auth.getToken, getOwner: ownerOf,
@@ -1521,7 +1522,7 @@ if (!gotLock) {
       readQueue: () => modLibraryQueue.read() ?? [], writeQueue: modLibraryQueue.write,
       readCache: modLibraryCache.read, writeCache: modLibraryCache.write,
       installedModIds: async () => (await mods.installedMods()).map(m => m.modId),
-      readBackfilled: () => modLibraryBackfilled.read() ?? [], writeBackfilled: modLibraryBackfilled.write,
+      backfillDone: modLibraryBackfilled.done, markBackfilled: modLibraryBackfilled.mark,
       warn: warnModLibrary,
     });
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {

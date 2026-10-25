@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import type { ModRelease, ModsCatalogStatus, SteamTileResult } from '../../shared/mods';
 import { inspectModInstallation } from './installation';
 import { createModService } from './service';
+import { discoverModInstallations } from './discovery';
 import { THEY_HUNGER } from './__fixtures__/they-hunger';
 import { FAKE_MOD, FAKE_MOD_FILES } from './__fixtures__/fake-mod';
 import { digest } from '../apply/mod-files';
@@ -824,6 +825,12 @@ it('adds the mod to the library when recovery carries a fresh install through, b
     recovery.carryThrough = false;
   }
   expect(library.added.mock.calls).toEqual([['fake-mod']]);
+});
+it('a device with no Steam has nothing installed, but any other failure to read is not "nothing"', async () => {
+  const noSteam = await fixture({ scan: async () => discoverModInstallations(null) });
+  expect(await noSteam.api.installedMods()).toEqual([]);
+  const unreadable = await fixture({ scan: async () => { throw new Error('Steam could not be found. Choose its folder.'); } });
+  await expect(unreadable.api.installedMods()).rejects.toThrow('Steam could not be found');
 });
 it('does not say "nothing installed" when the installations or a ledger cannot be read', async () => {
   const broken = await fixture({ scan: async () => { throw new Error('disk unreadable'); } });

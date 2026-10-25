@@ -37,9 +37,9 @@ export interface ModLibrarySyncDeps {
   writeCache(c: { owner: string; mods: ModId[] }): void;
   /** The mods installed on this device (rejects when that cannot be read). Absent: no backfill. */
   installedModIds?(): Promise<ModId[]>;
-  /** Owners whose installed mods were already added to their library, so a removal made later is never undone. */
-  readBackfilled(): string[];
-  writeBackfilled(owners: string[]): void;
+  /** Whether this owner's installed mods were already added to their library, so a removal made later is never undone. */
+  backfillDone(owner: string): boolean;
+  markBackfilled(owner: string): void;
   fetchImpl?: typeof fetch;
   base?: string;
   reportDelayMs?: number;
@@ -134,7 +134,9 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
   function write(token: string, owner: string, modId: ModId, on: boolean): Promise<Written> {
     changeCache(owner, modId, on);
     return serial(owner, async () => {
-      deps.writeQueue(deps.readQueue().filter(w => !(w.owner === owner && w.modId === modId)));
+      // This press is the newest for the mod: older ones for it, including any held for this session, are void.
+      const tag = sessionTag(token);
+      deps.writeQueue(deps.readQueue().filter(w => !((w.owner === owner || w.owner === tag) && w.modId === modId)));
       const { status } = await request(token, 'POST', 'library-mods', { modId, on });
       if (ok(status)) return 'sent';
       if (status === 400 || status === 409) {
@@ -237,7 +239,7 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
     const token = deps.getToken();
     if (!token || !deps.installedModIds) return;
     const owner = await deps.getOwner(token);
-    if (!owner || deps.getToken() !== token || deps.readBackfilled().includes(owner)) return;
+    if (!owner || deps.getToken() !== token || deps.backfillDone(owner)) return;
     const running = backfilling.get(owner);
     if (running) return running;
     const read = deps.installedModIds;
@@ -250,8 +252,7 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
         return;
       }
       for (const modId of installed.filter(m => MOD_ID_PATTERN.test(m))) await write(token, owner, modId, true);
-      const owners = deps.readBackfilled();
-      if (!owners.includes(owner)) deps.writeBackfilled([...owners, owner]);
+      deps.markBackfilled(owner);
     })().finally(() => { backfilling.delete(owner); });
     backfilling.set(owner, run);
     return run;
