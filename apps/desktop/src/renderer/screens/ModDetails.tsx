@@ -77,7 +77,8 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
     focusWhenReady(next ? keys(primaryControl(next), next) : BACK_KEY);
   }, [mods, modId, keys]);
   const library = (
-    <LibraryButton modId={modId} title={title} inLibrary={inLibrary} installedHere={!!installed} focusKey="mod-details::library" onChanged={libraryChanged} />
+    <LibraryButton modId={modId} title={title} inLibrary={inLibrary} installedHere={!!installed} focusKey="mod-details::library" onChanged={libraryChanged}
+      onUninstall={supported && installed && view?.canRemove ? () => ops.prepare(view, 'remove') : undefined} uninstallBusy={ops.busy || !!ops.preview} />
   );
   const selectTab = (id: GameTabId) => { setTab(id); setFocus(gameTabFocusKey(id)); };
   const openSource = () => void ops.run(() => window.loadkit.mods.openSource(modId));

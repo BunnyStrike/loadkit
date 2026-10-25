@@ -211,12 +211,39 @@ describe('an installed mod and the library', () => {
     const { onBack } = mount(installedEntry());
     const hero = within(screen.getByTestId('game-hero'));
     fireEvent.click(await hero.findByRole('button', { name: 'In library ✓' }));
-    expect(screen.getByText('Remove They Hunger from your library? It stays installed on this device.')).toBeInTheDocument();
+    expect(screen.getByText('Remove They Hunger from your library? You can keep it installed on this device, or uninstall it here too.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Remove from library' }));
     await waitFor(() => expect(hero.getByRole('button', { name: 'Add to library' })).toBeInTheDocument());
     expect(onBack).not.toHaveBeenCalled();
     expect(hero.queryByText('In your library')).toBeNull();
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mod-details::library'));
+  });
+});
+
+describe('removing an installed mod from the library and from this device', () => {
+  it('offers Remove and uninstall here beside Remove from library and Cancel (focused first), and it opens the usual removal question', async () => {
+    const { onBack } = mount(installedEntry());
+    const hero = within(screen.getByTestId('game-hero'));
+    fireEvent.click(await hero.findByRole('button', { name: 'In library ✓' }));
+    const question = within(screen.getByRole('group', { name: 'Remove from your library' }));
+    expect(question.getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from library', 'Remove and uninstall here', 'Cancel']);
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('mod-details::library::cancel'));
+    fireEvent.click(question.getByRole('button', { name: 'Remove and uninstall here' }));
+    await waitFor(() => expect(api.removeFromLibrary).toHaveBeenCalledWith('they-hunger'));
+    await waitFor(() => expect(api.prepare).toHaveBeenCalledWith(INSTALL, 'they-hunger', 'remove', undefined));
+    expect(await hero.findByRole('button', { name: 'Confirm removal' })).toBeInTheDocument();
+    expect(hero.getByText('Your saves and files outside this mod stay in place. Changed mod files will stop this operation.')).toBeInTheDocument();
+    expect(api.commit).not.toHaveBeenCalled();
+    expect(onBack).not.toHaveBeenCalled(); // still installed here until the removal is confirmed
+  });
+
+  it('keeps the two-choice question when the mod cannot be removed here right now', async () => {
+    views = [view({ canRemove: false })];
+    mount(installedEntry());
+    const hero = within(screen.getByTestId('game-hero'));
+    fireEvent.click(await hero.findByRole('button', { name: 'In library ✓' }));
+    expect(screen.getByText('Remove They Hunger from your library? It stays installed on this device.')).toBeInTheDocument();
+    expect(within(screen.getByRole('group', { name: 'Remove from your library' })).getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from library', 'Cancel']);
   });
 });
 

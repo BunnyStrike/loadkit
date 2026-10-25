@@ -184,11 +184,16 @@ describe('the library button', () => {
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::poke646::library'));
   });
 
-  it('asks before removing an installed mod from the library, says it stays installed, and starts on Cancel', async () => {
+  it('asks before removing an installed mod from the library: keep it installed, uninstall it here too, or Cancel (focused first)', async () => {
     await mount();
     fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'In library ✓' }));
-    expect(screen.getByText('Remove They Hunger from your library? It stays installed on this device.')).toBeInTheDocument();
+    expect(screen.getByText('Remove They Hunger from your library? You can keep it installed on this device, or uninstall it here too.')).toBeInTheDocument();
+    expect(removeFromLibraryQuestion('They Hunger', true, true)).toBe('Remove They Hunger from your library? You can keep it installed on this device, or uninstall it here too.');
     expect(removeFromLibraryQuestion('They Hunger', true)).toBe('Remove They Hunger from your library? It stays installed on this device.');
+    const question = within(screen.getByRole('group', { name: 'Remove from your library' }));
+    expect(question.getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from library', 'Remove and uninstall here', 'Cancel']);
+    for (const button of question.getAllByRole('button')) expect(button.getAttribute('data-focusable'), button.textContent ?? '').toBe('true');
+    expect(unreachableKeys()).toEqual([]);
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::library::cancel'));
     expect(api.removeFromLibrary).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -209,12 +214,53 @@ describe('the library button', () => {
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::library'));
   });
 
-  it('words the question without the install sentence for a mod that is not installed', async () => {
+  it('Remove and uninstall here: out of the library, then the usual removal question (saves kept), and nothing is removed before Confirm', async () => {
+    await mount();
+    fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'In library ✓' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove and uninstall here' }));
+    await waitFor(() => expect(api.removeFromLibrary).toHaveBeenCalledWith('they-hunger'));
+    await waitFor(() => expect(api.prepare).toHaveBeenCalledWith(INSTALL, 'they-hunger', 'remove', undefined));
+    expect(api.removeFromLibrary.mock.invocationCallOrder[0]).toBeLessThan(api.prepare.mock.invocationCallOrder[0]);
+    const card = within(row('They Hunger'));
+    expect(await card.findByRole('button', { name: 'Confirm removal' })).toBeInTheDocument();
+    expect(card.getByText('Your saves and files outside this mod stay in place. Changed mod files will stop this operation.')).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Remove from your library' })).toBeNull();
+    // The question went away under the controller: it lands on the removal question's Confirm, not on nothing.
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::confirm'));
+    expect(api.commit).not.toHaveBeenCalled();
+    fireEvent.click(card.getByRole('button', { name: 'Confirm removal' }));
+    await waitFor(() => expect(api.commit).toHaveBeenCalledWith('tok', false));
+  });
+
+  it('Remove and uninstall here says Steam restarts, and starts on Cancel, when the removal needs that', async () => {
+    api.prepare.mockResolvedValueOnce(preview({ restartsSteam: true, removesSteamTile: true }));
+    await mount();
+    fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'In library ✓' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove and uninstall here' }));
+    const card = within(row('They Hunger'));
+    expect(await card.findByText(STEAM_CHANGE_COPY.confirm)).toBeInTheDocument();
+    expect(card.getByText('Its Steam tile will be removed too.')).toBeInTheDocument();
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::cancel'));
+    expect(api.commit).not.toHaveBeenCalled();
+  });
+
+  it('when the removal cannot be prepared, says why and hands the controller back to the library button', async () => {
+    api.prepare.mockRejectedValueOnce(new Error('Owned file changed: Hunger/a'));
+    await mount();
+    fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'In library ✓' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove and uninstall here' }));
+    expect(await within(row('They Hunger')).findByText('Owned file changed: Hunger/a')).toBeInTheDocument();
+    await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::library'));
+  });
+
+  it('words the question without the install sentence for a mod that is not installed, with just Remove and Cancel', async () => {
     views = [AVAILABLE()];
     library = ['poke646'];
     await mount();
     fireEvent.click(within(row('Poke646')).getByRole('button', { name: 'In library ✓' }));
     expect(screen.getByText('Remove Poke646 from your library?')).toBeInTheDocument();
+    const question = within(screen.getByRole('group', { name: 'Remove from your library' }));
+    expect(question.getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from library', 'Cancel']);
   });
 
   it('says so in plain words, and logs the real reason, when the change could not be made', async () => {

@@ -116,7 +116,8 @@ export function ModRow({ views, inLibrary, baseArt, onOpenMod, refresh, onLibrar
             Restore interrupted change
           </ModAction>
         )}
-        <LibraryButton modId={view.modId} title={view.title} inLibrary={inLibrary} installedHere={installed} focusKey={keys('library')} onChanged={onLibraryChanged} />
+        <LibraryButton modId={view.modId} title={view.title} inLibrary={inLibrary} installedHere={installed} focusKey={keys('library')} onChanged={onLibraryChanged}
+          onUninstall={supported && installed && view.canRemove ? () => ops.prepare(view, 'remove') : undefined} uninstallBusy={ops.busy || !!ops.preview} />
         {supported && installed && <ActionMenu focusKey={keys('menu')} items={menu} />}
       </div>
       <TileRestartConfirm view={view} ops={ops} keys={keys} />
