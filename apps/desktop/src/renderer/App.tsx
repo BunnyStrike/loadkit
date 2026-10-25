@@ -1,5 +1,5 @@
 import { initNavigation, isEditing } from './input/navigation';
-import { isInstalledLibraryGame } from '@shared/types';
+import { isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
@@ -19,7 +19,7 @@ import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
-import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from './lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from './lib/focusKeys';
 import { nextTab, routeForTab } from './lib/tabs';
 import { canSearch, onBackWithSearch } from './lib/searchKeys';
 import { useInput } from './input/useInput';
@@ -48,6 +48,9 @@ import { TopBar } from './components/TopBar';
 import { Downloads } from './screens/Downloads';
 import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
+import { SteamChangeNotice } from './components/SteamChangeNotice';
+import { ModPlayNotice } from './components/ModPlayNotice';
+import { usePlayRequests } from './lib/modPlay';
 
 initNavigation();
 
@@ -179,6 +182,8 @@ export function App() {
     sessionRevision.current += 1;
     setSession(next);
   }, [setSession]);
+  // A Steam tile for a mod asks to play it: open Half-Life's Mods tab, unless that page is already open (it then shows the tab itself).
+  usePlayRequests((entry) => setRoute((r) => (r.name === 'game-details' && libraryGameKey(r.entry) === libraryGameKey(entry) ? r : { name: 'game-details', entry, tab: 'mods' })));
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
   // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
@@ -559,6 +564,9 @@ export function App() {
             downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
           />
+          {/* What the last Steam restart left behind; on every route, since Loadkit reopens on Home. */}
+          <SteamChangeNotice onDismissed={() => setFocus(TOPBAR_SETTINGS_FOCUS_KEY)} />
+          <ModPlayNotice onDismissed={() => setFocus(TOPBAR_SETTINGS_FOCUS_KEY)} />
           <NoControllerHint />
           <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
             {/* Guides are fetched, never bundled — see main/guides.ts. `getGuides` never

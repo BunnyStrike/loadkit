@@ -6,7 +6,7 @@ import {
   possibleGameProcess,
 } from './activity';
 import { inspectModRoute } from './launch';
-import { THEY_HUNGER } from './they-hunger';
+import { THEY_HUNGER } from './__fixtures__/they-hunger';
 import type { ModInstallation } from './installation';
 const install = { id: 'test', canonicalRoot: '/games/Half Life' } as ModInstallation;
 it('matches the actual installation, not just a process name', () => {

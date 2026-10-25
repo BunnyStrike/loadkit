@@ -1,56 +1,134 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, rm } from 'node:fs/promises';
-import { join } from 'node:path';
-import type { ModsApi, ModId, ModPreview, ModSetup, ModSource, ModView } from '../../shared/mods';
-import { ModLedger, type ModIntent } from '../apply/mod-ledger';
-import { prepareModTransaction, commitModTransaction, recoverModTransaction } from '../apply/mod-transaction';
+import { rm } from 'node:fs/promises';
+import type {
+  ModId,
+  ModPreview,
+  ModPrepareFailure,
+  ModRelease,
+  ModSetup,
+  ModSource,
+  ModsMainApi,
+  ModsCatalogStatus,
+  ModView,
+  SteamChangeResult,
+  SteamTileResult,
+} from '../../shared/mods';
+import { STEAM_CHANGE_COPY } from '../../shared/mods';
+import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
+import { mutableMatcher } from '../apply/mod-plan';
+import { prepareModTransaction, commitModTransaction, foreignFiles, recoverModTransaction } from '../apply/mod-transaction';
 import { checkedTarget, revalidateInstallation, type ModInstallation } from './installation';
 import { digest, regularBytes } from '../apply/mod-files';
 import { type StagedMod } from './import';
-import { THEY_HUNGER } from './they-hunger';
+import { DOWNLOAD_REFUSAL, ModDownloadError } from './download';
+import { releaseFromReceipt } from './receipt-release';
 import type { ModRouteStatus } from './launch';
 import { createModLease, type Activity } from './activity';
+const WITHDRAWN = 'No longer in the catalog. You can still play or remove it.';
 export interface ModServiceDependencies {
   storage: string;
+  /** The signed mods catalog. Anything not listed here can only be played or removed, from its receipt. */
+  catalog: {
+    current(): Promise<ModRelease[]>;
+    status(): Promise<ModsCatalogStatus>;
+    reset(): Promise<void>;
+    refresh?(): Promise<void>;
+  };
   scan(): Promise<ModInstallation[]>;
-  pickArchive(): Promise<StagedMod | null>;
+  pickArchive(release: ModRelease): Promise<StagedMod | null>;
   /** Fetch the release from its publisher and stage it; absent where downloading is not offered. */
-  downloadArchive?(): Promise<StagedMod>;
+  downloadArchive?(release: ModRelease): Promise<StagedMod>;
   cancelDownload?(): void;
-  route(install: ModInstallation): Promise<ModRouteStatus>;
+  route(install: ModInstallation, release: ModRelease): Promise<ModRouteStatus>;
   activity(install: ModInstallation): Promise<Activity>;
   /** A plain process scan, without the remembered launch handoff that `activity` also considers. */
   processActivity?(install: ModInstallation): Promise<Activity>;
   launch(
     install: ModInstallation,
     route: Extract<ModRouteStatus, { supported: true }>,
+    release: ModRelease,
   ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }>;
   otherOwned(install: ModInstallation): Promise<ReadonlySet<string>>;
   openSource(url: string): Promise<void>;
   chooseSteamRoot(): Promise<boolean>;
   /** Outstanding Steam settings for a route that is not ready yet; undefined where none apply. */
-  setup?(install: ModInstallation): Promise<ModSetup | undefined>;
-  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). */
-  configureSteam?(install: ModInstallation): Promise<void>;
+  setup?(install: ModInstallation, release: ModRelease): Promise<ModSetup | undefined>;
+  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). `restarting`: Steam is being restarted to do
+   *  it. With Steam running and no `allowRestart` it does nothing and says `needsRestart`. */
+  configureSteam?(install: ModInstallation, release: ModRelease, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** Removing the last mod has a Steam setting of ours to put back (it is still what Loadkit set). Only used to word a failure; absent means "assume so". */
+  restoresSteamSetting?(install: ModInstallation): Promise<boolean>;
+  /** Removing the last mod would restart Steam right now (Steam is running and has a setting of ours to put back). Checked in main at call time. */
+  restoreWouldRestartSteam?(install: ModInstallation): Promise<boolean>;
+  /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it, and take the removed
+   *  mod's tile out in the same batch (one Steam restart). Failures become a notice. */
+  afterLastModRemoved?(install: ModInstallation, allowRestart: boolean, removedModId: ModId): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** The mods' own Steam tiles (SteamOS only). */
+  steamTiles?: {
+    /** The mods that have a tile. Empty where none can be read. */
+    present(): Promise<ReadonlySet<ModId>>;
+    add(release: ModRelease, allowRestart: boolean): Promise<SteamTileResult>;
+    remove(modId: ModId, allowRestart: boolean): Promise<SteamTileResult>;
+    /** Taking this mod's tile out would restart Steam right now (it runs, and a restart can work). Checked in main at call time. */
+    removalRestartsSteam(modId: ModId): Promise<boolean>;
+  };
+  /** The outcome of a Steam change that finished while Loadkit restarted, until it has been shown once. */
+  steamChange?: { result(): Promise<SteamChangeResult | null>; dismiss(): Promise<void> };
   now?(): number;
   markLaunch?(install: ModInstallation): Promise<string>;
   /** Just before the mod starts (e.g. remember the base game's display mode). */
-  beforeLaunch?(install: ModInstallation, route: Extract<ModRouteStatus, { supported: true }>): Promise<void>;
+  beforeLaunch?(
+    install: ModInstallation,
+    route: Extract<ModRouteStatus, { supported: true }>,
+    release: ModRelease,
+  ): Promise<void>;
   /** When the game is known to be closed (e.g. put that display mode back). Failures are ignored. */
   afterExit?(install: ModInstallation): Promise<void>;
   cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
 }
-export function createModService(d: ModServiceDependencies): ModsApi & {
+export function createModService(d: ModServiceDependencies): ModsMainApi & {
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
   withBaseLaunch<T>(install: ModInstallation, operation: () => Promise<T>): Promise<T>;
 } {
   const now = d.now ?? Date.now,
     lease = createModLease(d.activity);
-  const pending = new Map<string, { install: ModInstallation; intent: ModIntent; expires: number }>();
-  const ledger = (i: ModInstallation) => new ModLedger(d.storage, i.id);
-  const validMod = (id: ModId) => {
-    if (id !== 'they-hunger') throw new Error('Unknown mod');
-  };
+  const pending = new Map<
+    string,
+    { install: ModInstallation; modId: ModId; release: ModRelease; intent: ModIntent; expires: number }
+  >();
+  const ledger = (i: ModInstallation, modId: ModId) => new ModLedger(d.storage, i.id, modId);
+  const catalogReleases = () => d.catalog.current().catch(() => [] as ModRelease[]);
+  /** A mod's history is only read where a ledger folder exists, so asking about a mod never creates one. */
+  async function history(i: ModInstallation, modId: ModId, known?: ReadonlySet<string>): Promise<ModState> {
+    const ids = known ?? new Set(await ModLedger.modIds(d.storage, i.id));
+    return ids.has(modId) ? ledger(i, modId).read() : { receipt: null, intent: null };
+  }
+  /** What an installed copy's receipt says the release is, for a mod the catalog does not list (or at all). On `only`, that installation
+   *  alone and a failure to read it is an error; otherwise every installation, skipping any that cannot be read. */
+  async function receiptRelease(modId: ModId, only?: ModInstallation): Promise<ModRelease | undefined> {
+    for (const i of only ? [only] : await d.scan().catch(() => [] as ModInstallation[])) {
+      const state = only ? await history(i, modId) : await history(i, modId).catch(() => null);
+      const receipt = state?.receipt ?? state?.intent?.prior ?? state?.intent?.next;
+      if (receipt) return releaseFromReceipt(receipt);
+    }
+    return undefined;
+  }
+  /** The release for a mod by id alone: the catalog's, or what an installed copy's receipt says. */
+  async function anyRelease(modId: ModId): Promise<ModRelease> {
+    const release = (await catalogReleases()).find((r) => r.modId === modId) ?? (await receiptRelease(modId));
+    if (!release) throw new Error('Unknown mod');
+    return release;
+  }
+  /** The release to act on: the catalog's, or for an installed mod that has left it, what its receipt says. */
+  async function releaseFor(i: ModInstallation, modId: ModId): Promise<{ release: ModRelease; listed: boolean }> {
+    const listed = (await catalogReleases()).find((r) => r.modId === modId);
+    if (listed) return { release: listed, listed: true };
+    const release = await receiptRelease(modId, i);
+    if (!release) throw new Error('Unknown mod');
+    return { release, listed: false };
+  }
+  /** Which mods have a Steam tile now; none when tiles are not offered or cannot be read. */
+  const tileIds = async (): Promise<ReadonlySet<ModId>> => (await d.steamTiles?.present().catch(() => undefined)) ?? new Set<ModId>();
   async function resolve(id: string) {
     const i = (await d.scan()).find((i) => i.id === id);
     if (!i) throw new Error('This Half-Life installation is no longer available');
@@ -64,16 +142,130 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
   function purge() {
     for (const [token, p] of pending) if (p.expires <= now()) pending.delete(token);
   }
-  async function inspectFiles(i: ModInstallation) {
-    const state = await ledger(i).read();
+  /** Every installed file must still be the one Loadkit wrote, except the ones the game itself rewrites. */
+  async function inspectFiles(i: ModInstallation, release: ModRelease, given?: ModState) {
+    const state = given ?? (await ledger(i, release.modId).read());
     if (state.intent) throw new Error('An interrupted mod operation needs recovery');
-    if (state.receipt)
-      for (const f of state.receipt.files) {
-        const bytes = await regularBytes(await checkedTarget(i, f.path));
+    const receipt = state.receipt;
+    if (receipt) {
+      // The installed receipt decides, the same as remove does: a newer catalog release must not change what counts as the game's own files here.
+      const mutable = mutableMatcher(receipt.folder, receipt.snapshot?.mutablePaths ?? []);
+      for (const f of receipt.files) {
+        if (mutable(f.path)) continue;
+        let bytes: Buffer;
+        try {
+          bytes = await regularBytes(await checkedTarget(i, f.path));
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Owned file missing: ${f.path}`);
+          throw e;
+        }
         if (bytes.length !== f.installed.size || digest(bytes) !== f.installed.sha256)
           throw new Error(`Owned file changed: ${f.path}`);
       }
+    }
     return state;
+  }
+  async function describe(
+    i: ModInstallation,
+    release: ModRelease,
+    catalogState: ModView['catalogState'],
+    known: ReadonlySet<string>,
+    given?: ModState,
+  ): Promise<ModView> {
+    const view: ModView = {
+      installationId: i.id,
+      modId: release.modId,
+      title: release.title,
+      ...(release.input ? { input: release.input } : {}),
+      location: i.canonicalRoot,
+      status: 'absent',
+      canImport: false,
+      canLaunch: false,
+      canRemove: false,
+      canRecover: false,
+      inSteam: false,
+      catalogState,
+    };
+    try {
+      const state = given ?? (await history(i, release.modId, known));
+      if (state.intent)
+        return {
+          ...view,
+          status: 'recovery-needed' as const,
+          reason: 'An interrupted change needs to be restored.',
+          canRecover: true,
+        };
+      const route = await d.route(i, release);
+      const setup = route.supported ? undefined : await d.setup?.(i, release).catch(() => undefined);
+      if (setup && !setup.steps.every((step) => step.done)) view.setup = setup;
+      if (state.receipt) {
+        await inspectFiles(i, release, state);
+        const listed = catalogState === 'listed';
+        const current = state.receipt.releaseId === release.releaseId;
+        const playable = route.supported && current;
+        return {
+          ...view,
+          status: 'installed' as const,
+          canImport: listed && route.supported,
+          canDownload: listed && route.supported && !!d.downloadArchive,
+          canRemove: true,
+          canLaunch: playable,
+          // Shown with Play only; it never decides whether Play is offered.
+          ...(route.supported && current ? { tested: route.tested.tested ? { tested: true } : { tested: false, differs: route.tested.differs } } : {}),
+          reason: !listed
+            ? route.supported
+              ? WITHDRAWN
+              : `${WITHDRAWN} ${route.reason}`
+            : !route.supported
+              ? route.reason
+              : current
+                ? undefined
+                : `A newer version of ${release.title} is available. Update it before playing.`,
+        };
+      }
+      // A folder holding only what a removed copy of this mod left for the game (config, saves) is free to install over.
+      if ((await foreignFiles(i, release.root, release.mutablePaths))?.length)
+        return {
+          ...view,
+          status: 'external' as const,
+          reason: `An existing ${release.root} folder is not managed by Loadkit. Move it aside before importing.`,
+        };
+      return {
+        ...view,
+        status: route.supported ? ('absent' as const) : ('unsupported' as const),
+        canImport: route.supported,
+        canDownload: route.supported && !!d.downloadArchive,
+        reason: route.supported ? undefined : route.reason,
+      };
+    } catch (e) {
+      return {
+        ...view,
+        status: 'recovery-needed' as const,
+        reason: e instanceof Error ? e.message : 'Mod information is unavailable',
+      };
+    }
+  }
+  /** Mods with history on this installation, and the first state that stops other Half-Life changes. */
+  async function managedState(i: ModInstallation) {
+    let managed = false,
+      interrupted = false;
+    for (const modId of await ModLedger.modIds(d.storage, i.id)) {
+      const state = await ledger(i, modId).read();
+      if (state.receipt || state.intent) managed = true;
+      if (state.intent) interrupted = true;
+    }
+    return { managed, interrupted };
+  }
+  /** Removing `modId` would restart a running Steam: its tile has to go, or it was the last mod and Steam's setting has to go back. */
+  async function removalRestartsSteam(i: ModInstallation, modId: ModId): Promise<boolean> {
+    if (await d.steamTiles?.removalRestartsSteam(modId).catch(() => false)) return true;
+    if (!d.restoreWouldRestartSteam) return false;
+    for (const other of await ModLedger.modIds(d.storage, i.id)) {
+      if (other === modId) continue;
+      const state = await ledger(i, other).read();
+      if (state.receipt || state.intent) return false;
+    }
+    return d.restoreWouldRestartSteam(i);
   }
   async function withGame<T>(op: () => Promise<T>, mutation: boolean): Promise<T> {
     const installations = await d.scan();
@@ -84,12 +276,12 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       i,
       async () => {
         await revalidateInstallation(i);
-        const state = await ledger(i).read();
+        const { managed, interrupted } = await managedState(i);
         // Legacy recipe writes are excluded while a managed mod owns this install, avoiding
         // a second journal overwriting files without participating in mod ownership.
-        if (mutation && (state.receipt || state.intent))
-          throw new Error('Remove or recover They Hunger before applying other Half-Life recipes');
-        if (state.intent) throw new Error('Recover the interrupted mod operation before launching Half-Life');
+        if (mutation && managed)
+          throw new Error('Remove or recover your Half-Life mods before applying other Half-Life recipes');
+        if (interrupted) throw new Error('Recover the interrupted mod operation before launching Half-Life');
         return op();
       },
       mutation,
@@ -102,7 +294,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         i,
         async () => {
           await revalidateInstallation(i);
-          if ((await ledger(i).read()).intent)
+          if ((await managedState(i)).interrupted)
             throw new Error('Recover the interrupted mod change before launching Half-Life');
           await d.afterExit?.(i).catch(() => undefined);
           await d.markLaunch?.(i);
@@ -113,102 +305,81 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     chooseSteamRoot: d.chooseSteamRoot,
     async list(gameKey) {
       if (gameKey !== 'steam:70') return [];
-      const installations = await d.scan();
-      return Promise.all(
+      const [installations, releases] = await Promise.all([d.scan(), catalogReleases()]);
+      const tiles = await tileIds();
+      const views = await Promise.all(
         installations.map(async (i) => {
           // Under the lease, so it can't run between a Play's beforeLaunch and the game starting.
           if (d.afterExit && (await d.activity(i).catch(() => 'unknown')) === 'idle')
             await lease(i, () => d.afterExit!(i), false).catch(() => undefined);
-          const view: ModView = {
-            installationId: i.id,
-            modId: 'they-hunger',
-            title: 'They Hunger',
-            ...(THEY_HUNGER.input ? { input: THEY_HUNGER.input } : {}),
-            location: i.canonicalRoot,
-            status: 'absent',
-            canImport: false,
-            canLaunch: false,
-            canRemove: false,
-            canRecover: false,
-          };
-          try {
-            const state = await ledger(i).read();
-            if (state.intent)
-              return {
-                ...view,
-                status: 'recovery-needed' as const,
-                reason: 'An interrupted change needs to be restored.',
-                canRecover: true,
-              };
-            const route = await d.route(i);
-            const setup = route.supported ? undefined : await d.setup?.(i).catch(() => undefined);
-            if (setup && !setup.steps.every((step) => step.done)) view.setup = setup;
-            if (state.receipt) {
-              await inspectFiles(i);
-              return {
-                ...view,
-                status: 'installed' as const,
-                canImport: route.supported,
-                canDownload: route.supported && !!d.downloadArchive,
-                canRemove: true,
-                canLaunch: route.supported,
-                reason: route.supported ? undefined : route.reason,
-              };
-            }
+          const known = new Set(await ModLedger.modIds(d.storage, i.id).catch(() => [] as string[]));
+          const rows = await Promise.all(releases.map((release) => describe(i, release, 'listed', known)));
+          // Installed here but no longer in the catalog: still listed, so it can be played and removed.
+          for (const modId of [...known].sort()) {
+            if (releases.some((r) => r.modId === modId)) continue;
+            let state: ModState;
             try {
-              await lstat(join(i.canonicalRoot, 'Hunger'));
-              return {
-                ...view,
-                status: 'external' as const,
-                reason:
-                  'An existing Hunger folder is not managed by Loadkit. Move it aside before importing.',
-              };
+              state = await ledger(i, modId).read();
             } catch (e) {
-              if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+              rows.push({
+                installationId: i.id,
+                modId,
+                title: modId,
+                location: i.canonicalRoot,
+                status: 'recovery-needed',
+                reason: e instanceof Error ? e.message : 'Mod information is unavailable',
+                canImport: false,
+                canLaunch: false,
+                canRemove: false,
+                canRecover: false,
+                inSteam: false,
+                catalogState: 'withdrawn',
+              });
+              continue;
             }
-            return {
-              ...view,
-              status: route.supported ? ('absent' as const) : ('unsupported' as const),
-              canImport: route.supported,
-              canDownload: route.supported && !!d.downloadArchive,
-              reason: route.supported ? undefined : route.reason,
-            };
-          } catch (e) {
-            return {
-              ...view,
-              status: 'recovery-needed' as const,
-              reason: e instanceof Error ? e.message : 'Mod information is unavailable',
-            };
+            const receipt = state.receipt ?? state.intent?.prior ?? state.intent?.next;
+            if (receipt) rows.push(await describe(i, releaseFromReceipt(receipt), 'withdrawn', known, state));
           }
+          return rows.map((row) => (tiles.has(row.modId) ? { ...row, inSteam: true } : row));
         }),
       );
+      return views.flat();
     },
-    async prepare(id, modId, operation, source: ModSource = 'file') {
-      validMod(modId);
+    async prepare(id, modId, operation, source: ModSource = 'file'): Promise<ModPreview | ModPrepareFailure | null> {
       if (!['install', 'update', 'remove'].includes(operation)) throw new Error('Invalid mod operation');
       if (source !== 'file' && source !== 'download') throw new Error('Invalid mod source');
       purge();
       if (pending.size >= 8) throw new Error('Finish or cancel the existing mod previews first');
       const i = await resolve(id);
+      const { release, listed } = await releaseFor(i, modId);
+      if (operation !== 'remove' && !listed)
+        throw new Error(`${release.title} is no longer in the catalog, so it can't be installed or updated. You can still play or remove it.`);
       let staged: StagedMod | null = null;
       try {
         if (operation !== 'remove') {
-          const route = await d.route(i);
+          const route = await d.route(i, release);
           if (!route.supported) throw new Error(route.reason);
           if (source === 'download') {
             if (!d.downloadArchive) throw new Error('Downloading this mod is not available here');
-            staged = await d.downloadArchive();
-          } else staged = await d.pickArchive();
+            try {
+              staged = await d.downloadArchive(release);
+            } catch (e) {
+              // A file that isn't the signed one, or isn't there, is a refusal to install, not a crash.
+              if (e instanceof ModDownloadError && (e.kind === 'changed' || e.kind === 'unavailable'))
+                return { ok: false, state: 'conflict', reason: DOWNLOAD_REFUSAL };
+              throw e;
+            }
+          } else staged = await d.pickArchive(release);
           if (!staged) return null;
         }
         return await lease(i, async () => {
-          const l = ledger(i),
+          const l = ledger(i, modId),
             state = await l.read();
           if ((operation === 'install') === !!state.receipt)
             throw new Error('The installed mod changed; refresh before continuing');
           const intent = await prepareModTransaction(i, l, staged, await d.otherOwned(i));
           const token = randomUUID();
-          pending.set(token, { install: i, intent, expires: now() + 10 * 60 * 1000 });
+          pending.set(token, { install: i, modId, release, intent, expires: now() + 10 * 60 * 1000 });
           const preview: ModPreview = {
             token,
             add: 0,
@@ -225,27 +396,62 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
             else if (!c.after) preview.remove++;
             else preview.replace++;
           }
+          if (operation === 'remove') {
+            if ((await tileIds()).has(modId)) preview.removesSteamTile = true;
+            if (await removalRestartsSteam(i, modId).catch(() => false)) preview.restartsSteam = true;
+          }
           return preview;
         });
       } finally {
         if (staged) await rm(staged.stagingRoot, { recursive: true, force: true });
       }
     },
-    async commit(token) {
+    async commit(token, allowRestart = false) {
       purge();
       const p = pending.get(token);
+      // Consent is checked here, in main, against Steam as it is now: a stale or hostile caller cannot restart Steam by asking.
+      if (p && !p.intent.next && !allowRestart && (await removalRestartsSteam(await resolve(p.install.id), p.modId).catch(() => false)))
+        return { ok: false, state: 'conflict' as const, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
       pending.delete(token);
       if (!p) throw new Error('This preview expired or was already used. Prepare it again.');
       const i = await resolve(p.install.id);
       try {
         return await lease(i, async () => {
           if (p.intent.next) {
-            const route = await d.route(i);
+            const route = await d.route(i, p.release);
             if (!route.supported) throw new Error(route.reason);
           }
           if ((await d.otherOwned(i)).size) throw new Error('Other recipe ownership changed; prepare again');
-          await commitModTransaction(i, ledger(i), p.intent, undefined, () => idle(i));
-          return { ok: true, state: p.intent.next ? ('installed' as const) : ('removed' as const) };
+          await commitModTransaction(i, ledger(i, p.modId), p.intent, undefined, () => idle(i));
+          if (p.intent.next) return { ok: true, state: 'installed' as const };
+          const last = !(await managedState(i)).managed;
+          if (last && d.afterLastModRemoved) {
+            // What goes in the one batch, so a failure can say what is still there.
+            const tile = (await tileIds()).has(p.modId);
+            const compat = (await d.restoresSteamSetting?.(i).catch(() => true)) ?? true;
+            try {
+              const restore = await d.afterLastModRemoved(i, allowRestart, p.modId);
+              if (restore?.needsRestart) throw new Error('Steam started in the meantime and needs a restart to change it.');
+              return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
+            } catch (e) {
+              const why = e instanceof Error ? e.message : 'Steam could not be changed.';
+              const still = compat && tile ? 'Half-Life is still set to use Proton in Steam, and its Steam tile is still there'
+                : tile && !compat ? 'Its Steam tile is still there' : 'Half-Life is still set to use Proton in Steam';
+              return { ok: true, state: 'removed' as const, notice: `${still}: ${why}` };
+            }
+          }
+          // Another mod stays (or there is no setting to put back): only this mod's tile, if it has one, needs to go.
+          if (d.steamTiles && (await tileIds()).has(p.modId)) {
+            try {
+              const done = await d.steamTiles.remove(p.modId, allowRestart);
+              if ('needsRestart' in done) throw new Error('Steam started in the meantime and needs a restart to change it.');
+              if (!done.ok) throw new Error(done.reason);
+              return { ok: true, state: 'removed' as const, ...(done.restarting ? { restarting: true } : {}) };
+            } catch (e) {
+              return { ok: true, state: 'removed' as const, notice: `Its Steam tile is still there: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+            }
+          }
+          return { ok: true, state: 'removed' as const };
         });
       } catch (e) {
         return {
@@ -256,14 +462,15 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       }
     },
     async recover(id, modId) {
-      validMod(modId);
       const i = await resolve(id);
+      await releaseFor(i, modId);
       return lease(i, async () => {
+        const l = ledger(i, modId);
         try {
-          await recoverModTransaction(i, ledger(i), () => idle(i));
+          await recoverModTransaction(i, l, () => idle(i));
           return {
             ok: true,
-            state: (await ledger(i).read()).receipt ? ('installed' as const) : ('removed' as const),
+            state: (await l.read()).receipt ? ('installed' as const) : ('removed' as const),
           };
         } catch (e) {
           return {
@@ -278,24 +485,25 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       pending.delete(token);
     },
     async launch(id, modId) {
-      validMod(modId);
       const i = await resolve(id);
+      const { release } = await releaseFor(i, modId);
       return lease(i, async () => {
         // An earlier Steam handoff that never produced a game (e.g. the user canceled a Steam prompt)
         // stays "unknown" so files are never changed under it. Starting the game again writes nothing
         // and Steam ignores a duplicate launch, so only a game that is actually running blocks Play.
         const activity = await d.activity(i);
-        if (activity === 'running') return { ok: false, reason: 'They Hunger or Half-Life is already running.' };
+        if (activity === 'running') return { ok: false, reason: `${release.title} or Half-Life is already running.` };
         if (activity !== 'idle' && (await (d.processActivity ?? d.activity)(i)) !== 'idle')
           return { ok: false, reason: 'Cannot confirm Half-Life is closed.' };
-        const state = await inspectFiles(i);
-        if (!state.receipt || state.receipt.releaseId !== THEY_HUNGER.releaseId)
-          return { ok: false, reason: 'Import a verified They Hunger release before playing.' };
-        const route = await d.route(i);
+        const state = await inspectFiles(i, release);
+        if (!state.receipt) return { ok: false, reason: `Install ${release.title} before playing.` };
+        if (state.receipt.releaseId !== release.releaseId)
+          return { ok: false, reason: `Update ${release.title} before playing.` };
+        const route = await d.route(i, release);
         if (!route.supported) return { ok: false, reason: route.reason };
-        await d.beforeLaunch?.(i, route);
+        await d.beforeLaunch?.(i, route, release);
         const attempt = await d.markLaunch?.(i);
-        const result = await d.launch(i, route);
+        const result = await d.launch(i, route, release);
         if (!result.ok && result.notStarted && attempt) await d.cancelLaunch?.(i, attempt);
         return { ok: result.ok, reason: result.reason };
       }, false);
@@ -303,20 +511,50 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     async cancelDownload() {
       d.cancelDownload?.();
     },
-    async configureSteam(id, modId) {
-      validMod(modId);
+    async configureSteam(id, modId, allowRestart = false) {
       if (!d.configureSteam) return { ok: false, reason: 'Loadkit cannot change Steam settings on this system.' };
       const i = await resolve(id);
+      const { release } = await releaseFor(i, modId);
       try {
-        await d.configureSteam(i);
-        return { ok: true };
+        const done = await d.configureSteam(i, release, allowRestart);
+        if (done?.needsRestart) return { ok: false, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
+        return { ok: true, ...(done?.restarting ? { restarting: true } : {}) };
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : 'Steam settings could not be changed.' };
       }
     },
+    async addToSteam(modId, options) {
+      if (!d.steamTiles) return { ok: false, reason: 'Steam tiles for mods are only available on SteamOS.' };
+      try {
+        return await d.steamTiles.add(await anyRelease(modId), options?.allowRestart ?? false);
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : 'The tile could not be added to Steam.' };
+      }
+    },
+    async removeFromSteam(modId, options) {
+      if (!d.steamTiles) return { ok: false, reason: 'Steam tiles for mods are only available on SteamOS.' };
+      try {
+        return await d.steamTiles.remove(modId, options?.allowRestart ?? false);
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : 'The tile could not be removed from Steam.' };
+      }
+    },
+    steamChangeResult: async () => (await d.steamChange?.result()) ?? null,
+    dismissSteamChangeResult: async () => d.steamChange?.dismiss(),
     async openSource(modId) {
-      validMod(modId);
-      await d.openSource(THEY_HUNGER.sourceUrl);
+      const url = (await catalogReleases()).find((r) => r.modId === modId)?.sourceUrl ?? (await receiptRelease(modId))?.sourceUrl;
+      if (!url) throw new Error('Unknown mod');
+      if (!/^https:\/\//.test(url)) throw new Error('This mod has no web page to open.');
+      await d.openSource(url);
+    },
+    catalogStatus: () => d.catalog.status(),
+    async resetCatalog() {
+      // Clearing the floor throws away rollback protection, so only a catalog that is failing closed for a
+      // reason a reset can fix may be reset, whatever the renderer asks.
+      const status = await d.catalog.status();
+      if (!status.failing || status.resettable === false) return;
+      await d.catalog.reset();
+      await d.catalog.refresh?.();
     },
   };
 }

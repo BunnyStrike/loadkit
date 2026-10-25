@@ -607,3 +607,71 @@ describe('Settings developer unlock', () => {
     expect(setAccess).toHaveBeenCalledWith(false);
   });
 });
+
+describe('Settings — Mods catalog', () => {
+  const platform: PlatformInfo = {
+    os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false,
+    deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
+  };
+  const REASON = "Loadkit can't read the saved mods catalog data on this device, so it shows no mods from the catalog.";
+  const originalLoadkit = (window as { loadkit?: LoadkitApi }).loadkit;
+  afterEach(async () => {
+    await new Promise((r) => setTimeout(r, 0));
+    (window as { loadkit?: LoadkitApi }).loadkit = originalLoadkit;
+    vi.restoreAllMocks();
+  });
+  function setup(statuses: Array<{ failing: boolean; reason?: string; resettable?: boolean }>) {
+    const catalogStatus = vi.fn();
+    for (const status of statuses) catalogStatus.mockResolvedValueOnce(status);
+    catalogStatus.mockResolvedValue(statuses[statuses.length - 1]);
+    const resetCatalog = vi.fn().mockResolvedValue(undefined);
+    const store = createStore();
+    store.set(platformAtom, platform);
+    (window as unknown as { loadkit: unknown }).loadkit = { mods: { catalogStatus, resetCatalog } };
+    render(<Provider store={store}><Settings /></Provider>);
+    openSection('updates');
+    return { catalogStatus, resetCatalog };
+  }
+  const focusedText = () => document.querySelector('.is-focused[data-focusable="true"]')?.textContent;
+
+  it('is not shown while the mods catalog is working', async () => {
+    const { catalogStatus } = setup([{ failing: false }]);
+    await waitFor(() => expect(catalogStatus).toHaveBeenCalled());
+    await act(async () => {});
+    expect(screen.queryByText('Mods catalog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reset mods catalog' })).toBeNull();
+  });
+
+  it('shows why, and resets only after a confirm that starts on Cancel', async () => {
+    const { resetCatalog } = setup([{ failing: true, reason: REASON }, { failing: false }]);
+    expect(await screen.findByText(REASON)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset mods catalog' }));
+    await waitFor(() => expect(focusedText()).toBe('Cancel'));
+    expect(resetCatalog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(focusedText()).toBe('Reset mods catalog'));
+    expect(resetCatalog).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset mods catalog' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset' }));
+    await waitFor(() => expect(resetCatalog).toHaveBeenCalledOnce());
+    // Fixed: the row goes away and focus moves on to the section list instead of vanishing with the button.
+    await waitFor(() => expect(screen.queryByText('Mods catalog')).toBeNull());
+    await waitFor(() => expect(document.querySelector('.is-focused[data-focusable="true"]')?.closest('nav')).toBeTruthy());
+  });
+
+  it('shows why but offers no reset when a reset cannot fix it', async () => {
+    const { catalogStatus } = setup([{ failing: true, reason: "Loadkit can't verify the mods catalog on this device.", resettable: false }]);
+    expect(await screen.findByText(/can't verify the mods catalog/)).toBeTruthy();
+    await waitFor(() => expect(catalogStatus).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Reset mods catalog' })).toBeNull();
+  });
+
+  it('keeps the reset available and says so when it did not take', async () => {
+    const { resetCatalog } = setup([{ failing: true, reason: REASON }]);
+    resetCatalog.mockRejectedValueOnce(new Error('EPERM'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset mods catalog' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset' }));
+    expect(await screen.findByText(/could not be reset/i)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+  });
+});

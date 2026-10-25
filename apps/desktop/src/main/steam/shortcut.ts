@@ -1,3 +1,5 @@
+import { dirname } from 'node:path';
+import type { ModRelease } from '../../shared/mods';
 import type { AppEntry } from '../../shared/types';
 import type { ShortcutEntry } from './vdf';
 import { shortcutId } from './appid';
@@ -18,14 +20,10 @@ import { steamLaunchSpec } from './launch';
 // emulated `Microsoft X-Box 360 pad` devices (confirmed: zero button/HAT events captured at the
 // kernel level during a full d-pad/A/LB/RB sequence).
 //
-// HOWEVER: as of this fix there is no code path where Loadkit writes its own shortcut entry.
-// `self.ts`'s `findSelfShortcuts` only READS shortcuts.vdf (for refreshSelfArtwork's icon/grid-art
-// backfill); RUNBOOK.md's "Loadkit's own Steam tile" section has the operator add it manually as a
-// non-Steam game through Steam's own UI, which is how AllowDesktopConfig actually gets set for
-// that entry today. So there is nothing here to flip to `false` — if a future change adds a
-// genuine "add Loadkit to Steam" write path, it MUST set `AllowDesktopConfig: false` there (do NOT
-// route it through buildShortcutEntry/buildTileShortcutEntry, whose `true` is correct for their
-// existing callers and would silently reintroduce this exact bug for Loadkit's own tile).
+// Loadkit now writes entries that run ITSELF in exactly one place: buildModTileEntry (below), a mod's own tile, which sets
+// `AllowDesktopConfig: false` for the reason above. Do NOT route such an entry through buildShortcutEntry/buildTileShortcutEntry,
+// whose `true` is correct for their callers and would silently reintroduce this exact bug. (Loadkit's own tile for Loadkit
+// itself is still added by hand in Steam; `self.ts`'s `findSelfShortcuts` only READS shortcuts.vdf.)
 
 export function buildShortcutEntry(
   entry: AppEntry,
@@ -93,5 +91,29 @@ export function buildTileShortcutEntry(
     Devkit: false,
     DevkitOverrideAppID: false,
     LastPlayTime: opts.lastPlayTime ?? new Date(0),
+  };
+}
+
+/**
+ * A mod's own Steam tile: it runs Loadkit itself (the stable AppImage) with `--play-mod=<id>`, which opens the mod's page and
+ * presses Play. `AllowDesktopConfig` is FALSE here, unlike the tiles above: Loadkit is the thing the controller must drive (see
+ * the note at the top of this file), so Steam's desktop layout must not stay on. Closed-changes refuses any tile that gets this wrong.
+ * `Exe` is written as the plain path, as for Loadkit's other entries, and `appImagePath` must be the stable name.
+ */
+export function buildModTileEntry(release: ModRelease, appImagePath: string): ShortcutEntry {
+  return {
+    AppName: release.title,
+    Exe: appImagePath,
+    StartDir: `${dirname(appImagePath)}/`,
+    LaunchOptions: `--play-mod=${release.modId}`,
+    appid: shortcutId(appImagePath, release.title),
+    icon: '',
+    IsHidden: false,
+    AllowDesktopConfig: false,
+    AllowOverlay: true,
+    OpenVR: false,
+    Devkit: false,
+    DevkitOverrideAppID: false,
+    LastPlayTime: new Date(0),
   };
 }

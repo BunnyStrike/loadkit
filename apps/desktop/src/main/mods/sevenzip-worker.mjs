@@ -22,6 +22,8 @@ const next = () => new Promise((resolve) => parentPort.once('message', resolve))
   const entries = listing
     .trim()
     .split(/\n\s*\n/)
+    // A block without a Path is listing noise (a zip listing ends with one), not a member.
+    .filter((block) => /^Path = /m.test(block))
     .map((block) => {
       const fields = Object.fromEntries(
         block.split('\n').map((line) => {

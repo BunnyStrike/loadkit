@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildShortcutEntry } from './shortcut';
+import { buildModTileEntry, buildShortcutEntry } from './shortcut';
+import { FAKE_MOD } from '../mods/__fixtures__/fake-mod';
 import { shortcutId } from './appid';
 
 const entry = { id: 'netflix', name: 'Netflix', url: 'https://netflix.com', art: { 'cover-2:3': { url: 'c' } }, category: 'E' };
@@ -24,5 +25,25 @@ describe('buildShortcutEntry', () => {
     expect(e.Exe).toBe('/home/deck/Applications/Some Thing.AppImage');
     expect(e.StartDir).toBe('/home/deck/Applications/');
     expect(e.appid).toBe(shortcutId('/home/deck/Applications/Some Thing.AppImage', 'Some Thing'));
+  });
+});
+
+describe('buildModTileEntry', () => {
+  const release = { ...FAKE_MOD, title: 'They Hunger', modId: 'they-hunger' };
+  const APP = '/home/deck/Applications/Loadkit-x86_64.AppImage';
+
+  it('has exactly the fields a mod tile needs, with desktop configuration off', () => {
+    const e = buildModTileEntry(release, APP);
+    expect(e).toMatchObject({
+      AppName: 'They Hunger',
+      Exe: APP,
+      LaunchOptions: '--play-mod=they-hunger',
+      StartDir: '/home/deck/Applications/',
+      AllowDesktopConfig: false,
+      AllowOverlay: true,
+      IsHidden: false,
+      icon: '',
+      appid: shortcutId(APP, 'They Hunger'),
+    });
   });
 });

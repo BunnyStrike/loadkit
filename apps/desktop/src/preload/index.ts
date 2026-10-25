@@ -45,14 +45,27 @@ const baseApi: LoadkitApi = {
   mods: {
     list: key => ipcRenderer.invoke('loadkit:mods:list', key),
     prepare: (id, mod, operation, source) => ipcRenderer.invoke('loadkit:mods:prepare', id, mod, operation, ...(source ? [source] : [])),
-    commit: token => ipcRenderer.invoke('loadkit:mods:commit', token),
+    commit: (token, allowRestart) => ipcRenderer.invoke('loadkit:mods:commit', token, ...(allowRestart === undefined ? [] : [allowRestart])),
     cancel: token => ipcRenderer.invoke('loadkit:mods:cancel', token),
     recover: (id, mod) => ipcRenderer.invoke('loadkit:mods:recover', id, mod),
     launch: (id, mod) => ipcRenderer.invoke('loadkit:mods:launch', id, mod),
     openSource: mod => ipcRenderer.invoke('loadkit:mods:openSource', mod),
     chooseSteamRoot: () => ipcRenderer.invoke('loadkit:mods:chooseSteamRoot'),
-    configureSteam: (id, mod) => ipcRenderer.invoke('loadkit:mods:configureSteam', id, mod),
+    configureSteam: (id, mod, allowRestart) => ipcRenderer.invoke('loadkit:mods:configureSteam', id, mod, ...(allowRestart === undefined ? [] : [allowRestart])),
+    addToSteam: (mod, options) => ipcRenderer.invoke('loadkit:mods:addToSteam', mod, ...(options ? [options] : [])),
+    removeFromSteam: (mod, options) => ipcRenderer.invoke('loadkit:mods:removeFromSteam', mod, ...(options ? [options] : [])),
+    onPlayRequest: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, modId: string) => cb(modId);
+      ipcRenderer.on('loadkit:mods:play-request', listener);
+      // Main holds requests until told the listener is attached, so one made while Loadkit was starting is not lost.
+      void ipcRenderer.invoke('loadkit:mods:playRequestsReady').catch(() => undefined);
+      return () => ipcRenderer.removeListener('loadkit:mods:play-request', listener);
+    },
+    steamChangeResult: () => ipcRenderer.invoke('loadkit:mods:steamChangeResult'),
+    dismissSteamChangeResult: () => ipcRenderer.invoke('loadkit:mods:dismissSteamChangeResult'),
     cancelDownload: () => ipcRenderer.invoke('loadkit:mods:cancelDownload'),
+    catalogStatus: () => ipcRenderer.invoke('loadkit:mods:catalogStatus'),
+    resetCatalog: () => ipcRenderer.invoke('loadkit:mods:resetCatalog'),
   },
   gameStorage: {
     get: () => ipcRenderer.invoke('loadkit:gameStorage:get'),

@@ -6,6 +6,7 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import { useFocusScroll } from '../lib/useFocusScroll';
 import { FocusButton } from '../components/FocusButton';
 import type { AppInfo, DeveloperStatus, DisplayMode } from '@shared/types';
+import type { ModsCatalogStatus } from '@shared/mods';
 import { FLAGS } from '@shared/flags';
 import type { FlagSpec } from '@shared/flags';
 import { HEARTBEAT_FIELDS, NEVER_SENT, OUTCOME_FIELDS } from '@shared/telemetry';
@@ -202,6 +203,69 @@ function About({ info, unavailable, install, onInstallStart, onVersionPress }: {
   );
 }
 
+/** Shown only while the mods catalog on this device is failing closed: its saved data can't be read, so no
+ *  catalog mods are listed. Resetting clears that data and fetches the catalog again; installed mods stay. */
+function ModsCatalogRow() {
+  const [status, setStatus] = useState<ModsCatalogStatus | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [working, setWorking] = useState(false);
+  useEffect(() => {
+    let live = true;
+    const api = window.loadkit?.mods?.catalogStatus;
+    if (!api) return;
+    api().then((v) => { if (live) setStatus(v); }).catch(() => { /* Unknown is not failing: stay hidden. */ });
+    return () => { live = false; };
+  }, []);
+  if (!status?.failing) return null;
+  const ask = () => { setConfirming(true); setTimeout(() => setFocus(MODS_CATALOG_CANCEL_KEY), 0); };
+  const cancel = () => { setConfirming(false); setTimeout(() => setFocus(MODS_CATALOG_RESET_KEY), 0); };
+  const reset = async () => {
+    setWorking(true);
+    setError(null);
+    try {
+      await window.loadkit.mods.resetCatalog();
+      const next = await window.loadkit.mods.catalogStatus();
+      setStatus(next);
+      setConfirming(false);
+      // The row goes away once it works again, taking the focused button with it: hand focus to the nav.
+      if (!next.failing) setFocus(settingsNavItemKey('updates'));
+      else setTimeout(() => setFocus(MODS_CATALOG_RESET_KEY), 0);
+    } catch {
+      setError('The mods catalog could not be reset. Try again.');
+      setTimeout(() => setFocus(MODS_CATALOG_CANCEL_KEY), 0);
+    } finally {
+      setWorking(false);
+    }
+  };
+  return (
+    <section aria-label="Mods catalog" className="mt-4 rounded-tile border border-line bg-surface/80 p-5">
+      <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Mods catalog</h2>
+      <p role="status" className="mt-2 text-[0.85em] text-muted">{status.reason}</p>
+      {error && <p className="mt-2 text-[0.8em] text-danger">{error}</p>}
+      {status.resettable === false ? null : confirming ? (
+        <div className="mt-4">
+          <p className="text-[0.85em] text-fg">
+            Reset the mods catalog? Loadkit clears its saved copy and fetches it again. Mods you have installed stay as they are.
+          </p>
+          <div className="mt-3 flex flex-wrap gap-3">
+            <FocusButton focusKey={MODS_CATALOG_CANCEL_KEY} scrollOnFocus onPress={cancel}>Cancel</FocusButton>
+            <FocusButton focusKey={MODS_CATALOG_CONFIRM_KEY} scrollOnFocus variant="danger" ariaDisabled={working}
+              onPress={() => { if (!working) void reset(); }}>Reset</FocusButton>
+          </div>
+        </div>
+      ) : (
+        <div className="mt-4">
+          <FocusButton focusKey={MODS_CATALOG_RESET_KEY} scrollOnFocus variant="danger" onPress={ask}>Reset mods catalog</FocusButton>
+        </div>
+      )}
+    </section>
+  );
+}
+const MODS_CATALOG_RESET_KEY = 'settings-mods-catalog-reset';
+const MODS_CATALOG_CANCEL_KEY = 'settings-mods-catalog-cancel';
+const MODS_CATALOG_CONFIRM_KEY = 'settings-mods-catalog-confirm';
+
 export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: () => void; onInstallStart?: (version: string) => void; initialSection?: SettingsSectionId } = {}) {
   const { ref, focusKey } = useFocusable({
     focusKey: 'settings-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true,
@@ -395,8 +459,13 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
 
             {section === 'storage' && <GameStorage />}
 
-            {section === 'updates' && <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart}
-              onVersionPress={developerApi ? unlockPress.press : undefined} />}
+            {section === 'updates' && (
+              <>
+                <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart}
+                  onVersionPress={developerApi ? unlockPress.press : undefined} />
+                <ModsCatalogRow />
+              </>
+            )}
 
             {section === 'developer' && developerShown && developerApi && <DeveloperSection status={developer} api={developerApi} onHide={onHideDeveloper} />}
 

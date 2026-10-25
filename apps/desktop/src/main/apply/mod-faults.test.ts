@@ -4,7 +4,7 @@ import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } fr
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { inspectModInstallation } from '../mods/installation';
-import { THEY_HUNGER } from '../mods/they-hunger';
+import { THEY_HUNGER } from '../mods/__fixtures__/they-hunger';
 import { digest } from './mod-files';
 import { ModLedger } from './mod-ledger';
 import { commitModTransaction, prepareModTransaction, recoverModTransaction } from './mod-transaction';
@@ -78,7 +78,7 @@ async function fixture() {
     installDir: game,
     libraryPath: root,
   });
-  const fresh = () => new ModLedger(storage, install.id),
+  const fresh = () => new ModLedger(storage, install.id, 'they-hunger'),
     ledger = fresh();
   async function staged(files: Record<string, string>, releaseId: string) {
     const stagingRoot = join(root, releaseId);

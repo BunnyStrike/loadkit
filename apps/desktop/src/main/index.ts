@@ -2,18 +2,26 @@ import { createRendererBoundary, rendererDocument, rendererPreferences } from '.
 import { createModLifetime } from './mods/lifetime';
 import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
+import type { ModRelease } from '../shared/mods';
 import { registerModsIpc } from './mods/ipc';
+import { attachSecondInstance, createPlayRequestRouter, parseLaunchArgs } from './launch-args';
+import { addModTile, removalChanges, removeModTile, tilesPresent, type TileContext } from './mods/steam-tile';
+import { prefetchTileArt, readBoundedImage, readTileArt } from './mods/tile-art';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
-import { inspectModRoute, inspectSteamModRoute, launchQualifiedMod, modDisplayMode } from './mods/launch';
+import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
 import { stageModArchive } from './mods/import';
 import { downloadModArchive } from './mods/download';
 import { legacyModOwnership } from './mods/ownership';
-import { THEY_HUNGER, THEY_HUNGER_PROTON } from './mods/they-hunger';
-import { configureSteamProton, inspectSteamSetup } from './mods/steam-setup';
+import { createModsCatalog, modsTrust, scheduleModsCatalogRefresh } from './mods/catalog';
+import { createModsCacheStore } from './mods/catalog-store';
+import { configureSteamProton, inspectSteamSetup, restoreNeedsSteamChange, restoreSteamProton, steamClientRunning } from './mods/steam-setup';
+import { dismissSteamChangeResult, parseSteamChangesArgv, readSteamChangeResult, type ClosedChangeContext } from './steam/closed-changes';
+import { findSteamOnPath, processRunDeps, runSteamChangesCli } from './steam/closed-changes-run';
+import { queueSteamChanges, restartBlockedReason, type QueueContext } from './steam/closed-changes-queue';
 import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
 import type { ModInstallation } from './mods/installation';
-import { SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
+import { chooseProton, SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
 import { atomicBytes } from './apply/mod-files';
 import { readJournal } from './apply/journal';
 import { createQualifiedRecipeService } from './apply/qualified-service';
@@ -111,7 +119,7 @@ import { readManualGames, addManualGame as persistManualGame, removeManualGame a
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { resolveCatalogConfigPath } from './catalog-config';
-import { configuredCatalog, attachCatalogStatus, applyBlockedReason } from './signed-catalog';
+import { configuredCatalog, attachCatalogStatus, applyBlockedReason, readCatalogConfig } from './signed-catalog';
 import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
 import { joinLibrary, preferManagedEpic } from './library-join';
@@ -237,6 +245,64 @@ function selectedSteamRoot(): string | undefined {
 /** Library, art and recipe paths: a damaged choice falls back to the default Steam root instead of failing. */
 function preferredSteamRoot(): string | undefined {
   try { return selectedSteamRoot(); } catch { return undefined; }
+}
+
+/** Where Steam's own files are changed from: the Steam folder Loadkit resolves, Loadkit's data folder and the artwork writers. */
+function closedChangeContext(): ClosedChangeContext {
+  let steamRoot: string | null = null;
+  try { steamRoot = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot()); } catch { /* a damaged folder choice means no Steam change */ }
+  return {
+    userData: app.getPath('userData'), steamRoot, appImage: process.env.APPIMAGE,
+    art: {
+      // Steam is down while this runs: artwork comes only from files Loadkit saved earlier (mods/tile-art.ts), never the network.
+      fetchBuf: readTileArt(artCacheDir()), toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90), toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
+      write: (p, b) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, b); },
+      exists: existsSync, remove: (p) => { if (existsSync(p)) rmSync(p); },
+    },
+  };
+}
+function steamQueueContext(allowRestart: boolean): QueueContext {
+  return { ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: process.env.SteamAppId, pid: process.pid, env: process.env, allowRestart };
+}
+/** The resident process's deps, from the environment the helper unit was started with. */
+function steamChangesRunDeps(pid: number) {
+  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: process.env.SteamAppId, env: process.env }, (m) => console.warn(m));
+}
+/** Steam is being restarted to change its settings: leave, so the helper can start. Late enough for the reply to reach the window. */
+function quitForSteamChange() { setTimeout(() => app.quit(), 800); }
+
+/** Adding and removing a mod's Steam tile (mods/steam-tile.ts): the Steam folder, Loadkit's stable AppImage and the Steam-closed flow. */
+function modTileContext(): TileContext {
+  return {
+    platform: process.platform, steamRoot: closedChangeContext().steamRoot, appImage: process.env.APPIMAGE,
+    queue: async (changes, allowRestart) => {
+      const result = await queueSteamChanges(changes, steamQueueContext(allowRestart));
+      if (result.ok && result.restarting) quitForSteamChange();
+      return result;
+    },
+    artwork: (release) => prefetchTileArt(release.artwork, {
+      cacheDir: artCacheDir(),
+      // https only (bounded redirects), and the body is cut off past the size cap as it streams.
+      fetchBytes: async (url) => readBoundedImage(await fetchHttpsOnly(url, 15000)),
+    }),
+  };
+}
+
+/** Where a Steam tile's `--play-mod=<id>` goes. Requests wait for the window's renderer to listen, and are delivered once. */
+const playRequests = createPlayRequestRouter({
+  send: (modId) => mainLoadkitWindow()?.webContents.send('loadkit:mods:play-request', modId),
+  focus: () => {
+    const win = mainLoadkitWindow();
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.focus();
+  },
+});
+/** Loadkit has the one window (see activeWebContents); play requests go to it alone. */
+function mainLoadkitWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && loadkitWindows.has(w.webContents.id));
 }
 
 function buildSteamService() {
@@ -1090,6 +1156,7 @@ function createWindow(): void {
   const mode = resolveWindowMode({ env: process.env, platform, override, savedSize });
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
+  playRequests.rendererGone(); // this window's renderer is not listening yet
   const win = new BrowserWindow({
     show: false,
     ...mode,
@@ -1101,6 +1168,9 @@ function createWindow(): void {
   });
   rendererBoundary.register(win);
   const wc = win.webContents;
+  // A reloaded or crashed renderer is not listening until it says so again (preload's onPlayRequest); requests wait for that.
+  wc.on('did-start-loading', () => playRequests.rendererGone());
+  wc.on('render-process-gone', () => playRequests.rendererGone());
   const windowId = wc.id;
   loadkitWindows.add(windowId);
   win.once('closed', () => loadkitWindows.delete(windowId));
@@ -1208,9 +1278,18 @@ registerArtProtocolScheme();
 let developerStartFile: ReturnType<typeof readDeveloperFileSync> | undefined;
 let developerDevtoolsLive = false;
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.quit();
-else {
+// `--steam-changes=run` is the resident process that restarts Steam to change its settings (steam/closed-changes-run.ts). It does
+// its work and exits: no single-instance lock (Loadkit has already quit), no window, tray, updater or catalog.
+const steamChangesCli = parseSteamChangesArgv(process.argv);
+if (steamChangesCli) void app.whenReady().then(() => runSteamChangesCli(steamChangesCli, closedChangeContext(), steamChangesRunDeps(steamChangesCli.mode === 'run' ? steamChangesCli.pid : 0))).then((code) => app.exit(code), () => app.exit(1));
+const gotLock = steamChangesCli ? false : app.requestSingleInstanceLock();
+if (!gotLock) {
+  if (!steamChangesCli) app.quit();
+} else {
+  // A Steam tile for a mod runs `Loadkit --play-mod=<id>`: this start, or a second one that hands over to this one and quits.
+  const startupLaunch = parseLaunchArgs(process.argv);
+  if (startupLaunch.playMod) playRequests.request(startupLaunch.playMod);
+  attachSecondInstance(app, playRequests);
   // Only the instance holding the lock may touch developer.json (a second instance must not).
   if (process.platform === 'linux') {
     const userData = app.getPath('userData');
@@ -1796,42 +1875,94 @@ else {
     const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
     const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
+    // The signed mods catalog shares the game catalog's keys, origin and environment but is its own cache, so a
+    // problem with one never touches the other. Nothing signed yet (a 404), or no trust configured, means no mods.
+    let modsCatalogTrust: ReturnType<typeof modsTrust> | null = null;
+    let modsTrustProblem: string | undefined;
+    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch (error) { modsTrustProblem = error instanceof Error ? error.message : 'unreadable'; }
+    const modsCatalog = createModsCatalog({
+      fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')),
+      trust: modsCatalogTrust, trustProblem: modsTrustProblem, warn: message => console.warn(`[loadkit] ${message}`),
+    });
+    const modsRefresh = scheduleModsCatalogRefresh(modsCatalog);
+    app.on('before-quit', () => modsRefresh.dispose());
+    // Read once at startup: what the helper left after the last Steam restart, until it has been shown.
+    let startupSteamChangeResult = readSteamChangeResult(closedChangeContext()).catch(() => null);
+    const steamChangeSetup = (steamRoot: string, allowRestart: boolean) => ({
+      steamRoot, previousFile: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-compat-previous.json'),
+      queue: (changes: Parameters<typeof queueSteamChanges>[0]) => queueSteamChanges(changes, steamQueueContext(allowRestart)),
+    });
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      catalog: modsCatalog,
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
-      route: install => {
+      route: (install, release) => {
         const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
         return process.platform === 'linux' && process.arch === 'x64' && root
-          ? inspectSteamModRoute(install, THEY_HUNGER, {
+          ? inspectSteamModRoute(install, release, {
               steamRoot: root, nativeSteamRoot: join(os.homedir(), '.steam/root'), launcherPath: '/usr/bin/steam',
               // Loadkit is usually started by Steam, so it sees the same extra custom-tool folders Steam does.
               systemCompatDirs: [...SYSTEM_COMPAT_DIRS, ...(process.env.STEAM_EXTRA_COMPAT_TOOLS_PATHS ?? '').split(':').filter(p => p.startsWith('/'))],
             })
-          : inspectModRoute(install, THEY_HUNGER);
+          : inspectModRoute(install, release);
       },
       ...(process.platform === 'linux' && process.arch === 'x64' ? {
-        setup: (install: ModInstallation) => {
+        setup: async (install: ModInstallation, release: ModRelease) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
-          return root ? inspectSteamSetup(install, THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') })
-            : Promise.resolve(undefined);
+          const proton = root ? await chooseProton(release, root) : null;
+          return root && proton ? inspectSteamSetup(install, proton, { steamRoot: root, restartBlocked: restartBlockedReason(steamQueueContext(false)) }) : undefined;
         },
-        configureSteam: async () => {
+        configureSteam: async (_install: ModInstallation, release: ModRelease, allowRestart: boolean) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) throw new Error('Steam could not be found. Choose its folder.');
-          await configureSteamProton(THEY_HUNGER_PROTON, { steamRoot: root, backupDir: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-config-backups') });
+          const proton = await chooseProton(release, root);
+          if (!proton) throw new Error('Half-Life uses a Steam compatibility tool Loadkit does not recognize. In Steam, choose an official Proton for Half-Life.');
+          const done = await configureSteamProton(proton, steamChangeSetup(root, allowRestart));
+          if (done.restarting) quitForSteamChange();
+          return done;
+        },
+        restoresSteamSetting: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return !!root && restoreNeedsSteamChange(steamChangeSetup(root, false));
+        },
+        restoreWouldRestartSteam: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return !!root && (await steamClientRunning()) && !restartBlockedReason(steamQueueContext(false)) && restoreNeedsSteamChange(steamChangeSetup(root, false));
+        },
+        afterLastModRemoved: async (_install: ModInstallation, allowRestart: boolean, removedModId: string) => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          if (!root) return;
+          // The removed mod's tile goes in the same batch as Half-Life's setting: one Steam restart, one confirm.
+          const done = await restoreSteamProton(steamChangeSetup(root, allowRestart), await removalChanges(removedModId, modTileContext()));
+          if (done.restarting) quitForSteamChange();
+          return done;
         },
       } : {}),
+      ...(process.platform === 'linux' ? {
+        steamTiles: {
+          present: async () => new Set((await tilesPresent(modTileContext())).keys()),
+          add: (release: ModRelease, allowRestart: boolean) => addModTile(release, modTileContext(), allowRestart),
+          remove: (modId: string, allowRestart: boolean) => removeModTile(modId, modTileContext(), allowRestart),
+          removalRestartsSteam: async (modId: string) =>
+            (await steamClientRunning()) && !restartBlockedReason(steamQueueContext(false)) && (await tilesPresent(modTileContext())).has(modId),
+        },
+      } : {}),
+      steamChange: {
+        result: () => startupSteamChangeResult,
+        dismiss: async () => { startupSteamChangeResult = Promise.resolve(null); await dismissSteamChangeResult(closedChangeContext()).catch(() => undefined); },
+      },
       activity: modLifetime.inspect,
       processActivity: inspectGameActivity,
-      beforeLaunch: async (install, route) => {
+      beforeLaunch: async (install, route, release) => {
         // One mode per launch: the remembered `applied` must equal what -w/-h actually passes.
-        modLaunchMode = modDisplayMode(THEY_HUNGER, await primaryDisplayMode());
-        if (route.kind === 'steam-proton' && modLaunchMode) await rememberVideoMode(modVideoRecord(install), route.observed.prefix, modLaunchMode);
+        const plan = displayPlan(release, route.kind, await primaryDisplayMode());
+        modLaunchMode = plan.mode;
+        if (plan.mode && plan.restore && route.kind === 'steam-proton') await rememberVideoMode(modVideoRecord(install), route.observed.prefix, plan.mode);
       },
       afterExit: restoreModVideo,
-      launch: async (install, route) => {
+      launch: async (install, route, release) => {
         if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
-        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode });
+        const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode, root: release.root, launchArgs: release.launchArgs });
         if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
@@ -1847,27 +1978,27 @@ else {
         await atomicBytes(join(app.getPath('userData'), 'loadkit', 'steam-root.json'), Buffer.from(JSON.stringify({ root })));
         return true;
       },
-      downloadArchive: async () => {
+      downloadArchive: async (release) => {
         if (modDownload) throw new Error('A download is already running.');
         const controller = new AbortController();
         modDownload = controller;
         try {
-          const file = await downloadModArchive(THEY_HUNGER, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
+          const file = await downloadModArchive(release, join(app.getPath('userData'), 'loadkit', 'mod-downloads'), { signal: controller.signal });
           try {
-            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, controller.signal,
+            return await stageModArchive(file, join(app.getPath('userData'), 'loadkit', 'mod-imports'), release, controller.signal,
               app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
           } finally { await rm(file, { force: true }); }
         } finally { modDownload = null; }
       },
       cancelDownload: () => modDownload?.abort(),
-      pickArchive: async () => {
-        const result = await dialog.showOpenDialog({ title: 'Choose your They Hunger archive', properties: ['openFile'], filters: [{ name: 'They Hunger archive', extensions: ['7z'] }] });
+      pickArchive: async (release) => {
+        const result = await dialog.showOpenDialog({ title: `Choose your ${release.title} archive`, properties: ['openFile'], filters: [{ name: `${release.title} archive`, extensions: [release.archive.format] }] });
         if (result.canceled || !result.filePaths[0]) return null;
-        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), THEY_HUNGER, undefined,
+        return stageModArchive(result.filePaths[0], join(app.getPath('userData'), 'loadkit', 'mod-imports'), release, undefined,
           app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
       },
     });
-    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id));
+    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id), playRequests);
     const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
       ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({

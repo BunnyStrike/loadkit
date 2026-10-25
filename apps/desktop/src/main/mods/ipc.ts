@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import type { ModsApi } from '../../shared/mods';
+import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
+import type { ModsMainApi } from '../../shared/mods';
 interface Event {
   sender: { id: number; mainFrame: unknown };
   senderFrame: unknown;
@@ -7,9 +8,9 @@ interface Event {
 interface Ipc {
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): unknown;
 }
-export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number) => boolean): void {
+export function registerModsIpc(ipc: Ipc, service: ModsMainApi, trusted: (id: number) => boolean, playRequests?: { rendererReady(): void }): void {
   const id = z.string().regex(/^[a-f0-9]{64}$/),
-    mod = z.literal('they-hunger'),
+    mod = z.string().regex(MOD_ID_PATTERN),
     token = z.string().uuid();
   function bind<T extends unknown[]>(name: string, schema: z.ZodType<T>, fn: (...args: T) => unknown) {
     ipc.handle(`loadkit:mods:${name}`, (event, ...args) => {
@@ -27,12 +28,20 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
     ]),
     service.prepare,
   );
-  bind('commit', z.tuple([token]), service.commit);
+  bind('commit', z.union([z.tuple([token]), z.tuple([token, z.boolean()])]), service.commit);
   bind('cancel', z.tuple([token]), service.cancel);
   bind('recover', z.tuple([id, mod]), service.recover);
   bind('launch', z.tuple([id, mod]), service.launch);
   bind('openSource', z.tuple([mod]), service.openSource);
-  bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
+  bind('configureSteam', z.union([z.tuple([id, mod]), z.tuple([id, mod, z.boolean()])]), service.configureSteam);
+  const tileOptions = z.object({ allowRestart: z.boolean().optional() }).strict();
+  bind('addToSteam', z.union([z.tuple([mod]), z.tuple([mod, tileOptions])]), service.addToSteam);
+  bind('removeFromSteam', z.union([z.tuple([mod]), z.tuple([mod, tileOptions])]), service.removeFromSteam);
+  if (playRequests) bind('playRequestsReady', z.tuple([]), () => playRequests.rendererReady());
+  bind('steamChangeResult', z.tuple([]), service.steamChangeResult);
+  bind('dismissSteamChangeResult', z.tuple([]), service.dismissSteamChangeResult);
   bind('cancelDownload', z.tuple([]), service.cancelDownload);
   bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
+  bind('catalogStatus', z.tuple([]), service.catalogStatus);
+  bind('resetCatalog', z.tuple([]), service.resetCatalog);
 }

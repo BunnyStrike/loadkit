@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { regularBytes } from '../apply/mod-files';
+import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+import { regularBytes, syncDirectory } from '../apply/mod-files';
+import type { QueueResult, SteamChange } from '../steam/closed-changes';
 import type { ModSetup } from '../../shared/mods';
 import type { ProtonBinding } from './steam-proton';
 import { configNode, selectedProton, strictSteamConfig, type SteamConfig } from './steam-config';
@@ -118,6 +120,16 @@ export function withoutProtonSelection(text: string, binding: ProtonBinding): st
   return next;
 }
 
+/** The compatibility tool Steam has for Half-Life, or null when it has none. Throws on a file that is not plain. */
+export function currentTool(text: string): string | null {
+  strictSteamConfig(text);
+  try {
+    return selectedProton(text);
+  } catch {
+    return null;
+  }
+}
+
 /** Linux: a running Steam client keeps its settings in memory and rewrites config.vdf on exit. */
 export async function steamClientRunning(proc = '/proc'): Promise<boolean> {
   for (const pid of await readdir(proc)) {
@@ -132,18 +144,19 @@ export async function steamClientRunning(proc = '/proc'): Promise<boolean> {
   return false;
 }
 
-async function replaceFile(path: string, text: string): Promise<void> {
-  const mode = (await stat(path)).mode & 0o777;
-  const temp = `${path}.loadkit-${randomUUID()}.tmp`;
+async function writeJsonDurably(path: string, value: unknown): Promise<void> {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
   try {
-    const handle = await open(temp, 'wx', mode);
+    const handle = await open(temp, 'wx', 0o600);
     try {
-      await handle.writeFile(text);
+      await handle.writeFile(JSON.stringify(value));
       await handle.sync();
     } finally {
       await handle.close();
     }
     await rename(temp, path);
+    await syncDirectory(dirname(path));
   } catch (error) {
     await rm(temp, { force: true });
     throw error;
@@ -163,9 +176,14 @@ async function readSteamConfig(steamRoot: string): Promise<{ path: string; bytes
 
 export interface SteamSetupContext {
   steamRoot: string;
-  /** Loadkit's private folder for the pre-change copy of config.vdf. */
-  backupDir: string;
   running?: () => Promise<boolean>;
+  /** Plain words for why Steam cannot be restarted to make the change (see restartBlockedReason); set means "not while Steam is running". */
+  restartBlocked?: string | null;
+}
+/** What changing Half-Life's selection needs: where to remember the tool it had before, and the way to change Steam's files. */
+export interface SteamChangeContext extends SteamSetupContext {
+  previousFile: string;
+  queue: (changes: SteamChange[]) => Promise<QueueResult>;
 }
 
 /** Steps the user (or Loadkit) must complete before the Steam/Proton route can qualify. */
@@ -240,31 +258,71 @@ export async function inspectSteamSetup(
             : 'Clear Half-Life’s Launch Options in Steam (Properties → General).',
       },
     ],
-    // Writing is only safe while Steam is closed (it rewrites config.vdf from memory on exit).
-    canConfigure: !running && editable,
+    // With Steam open the change restarts Steam briefly (see steam/closed-changes-queue.ts): offered only where that can work.
+    canConfigure: editable && !(running && context.restartBlocked),
     steamRunning: running,
-    ...(note ? { note } : {}),
+    ...(note ? { note } : running && context.restartBlocked && editable ? { note: context.restartBlocked } : {}),
   };
 }
 
-/** Selects the qualified Proton for Half-Life in config.vdf. Steam must be closed; the exact original
- *  bytes are kept in Loadkit's folder and the change is re-verified after writing. */
-export async function configureSteamProton(binding: ProtonBinding, context: SteamSetupContext): Promise<void> {
-  if (await (context.running ?? steamClientRunning)())
-    throw new Error('Close Steam first; it rewrites its settings when it exits.');
-  const { path, bytes, text } = await readSteamConfig(context.steamRoot);
-  const next = withProtonSelection(text, binding);
-  await mkdir(context.backupDir, { recursive: true, mode: 0o700 });
-  await writeFile(join(context.backupDir, `config.vdf.${Date.now()}.before-they-hunger`), bytes, { flag: 'wx', mode: 0o600 });
-  await replaceFile(path, next);
-  if (selectedProton((await readSteamConfig(context.steamRoot)).text) !== binding.name)
-    throw new Error('Steam’s settings did not keep the change.');
+const previousSchema = z
+  .object({ version: z.literal(1), previous: z.object({ name: z.string() }).strict().nullable(), set: z.string() })
+  .strict();
+async function readPrevious(file: string) {
+  try {
+    return previousSchema.parse(JSON.parse(await readFile(file, 'utf8')));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw new Error('Loadkit’s note of Half-Life’s earlier compatibility tool could not be read.');
+  }
 }
 
-/** Undoes configureSteamProton while Steam is closed, if the user has not since changed the selection. */
-export async function unconfigureSteamProton(binding: ProtonBinding, context: SteamSetupContext): Promise<void> {
-  if (await (context.running ?? steamClientRunning)())
-    throw new Error('Close Steam first; it rewrites its settings when it exits.');
-  const { path, text } = await readSteamConfig(context.steamRoot);
-  await replaceFile(path, withoutProtonSelection(text, binding));
+/** Selects the qualified Proton for Half-Life in config.vdf, restarting Steam briefly when it is open. The tool Steam had
+ *  before is noted first (once) so removing the last mod can put it back. */
+export async function configureSteamProton(binding: ProtonBinding, context: SteamChangeContext): Promise<{ restarting: boolean; needsRestart?: true }> {
+  const { text } = await readSteamConfig(context.steamRoot);
+  withProtonSelection(text, binding); // the exact edit must be possible before anything is noted or queued
+  const existing = await readPrevious(context.previousFile);
+  const now = currentTool(text);
+  const previous = existing ? existing.previous : now === null ? null : { name: now };
+  await writeJsonDurably(context.previousFile, { version: 1, previous, set: binding.name });
+  const result = await context.queue([{ kind: 'compat', appId: '70', tool: { name: binding.name } }]);
+  if (!result.ok) {
+    if (!existing) await rm(context.previousFile, { force: true });
+    if (result.needsRestart) return { restarting: false, needsRestart: true };
+    throw new Error(result.reason);
+  }
+  return { restarting: result.restarting };
+}
+
+/** Puts Half-Life's compatibility tool back to what it was before Loadkit set it, if it is still what Loadkit set. `alongside`:
+ *  other Steam changes that belong to the same removal (the mod's tile), made in the same batch so Steam restarts once. */
+export async function restoreSteamProton(context: SteamChangeContext, alongside: SteamChange[] = []): Promise<{ restarting: boolean; needsRestart?: true }> {
+  const record = await readPrevious(context.previousFile);
+  let compat: SteamChange[] = [];
+  if (record) {
+    const { text } = await readSteamConfig(context.steamRoot);
+    if (currentTool(text) === record.set) compat = [{ kind: 'compat', appId: '70', tool: record.previous }];
+    else await rm(context.previousFile, { force: true }); // the person changed it since: leave their choice alone
+  }
+  const changes = [...compat, ...alongside];
+  if (!changes.length) return { restarting: false };
+  const result = await context.queue(changes);
+  if (!result.ok) {
+    if (result.needsRestart) return { restarting: false, needsRestart: true };
+    throw new Error(result.reason);
+  }
+  // With a restart the record stays until the next call finds the tool no longer matches it.
+  if (!result.restarting && compat.length) await rm(context.previousFile, { force: true });
+  return { restarting: result.restarting };
+}
+
+/** Whether removing the last mod has a Steam setting to put back (it is still what Loadkit set). Reads only. */
+export async function restoreNeedsSteamChange(context: SteamChangeContext): Promise<boolean> {
+  try {
+    const record = await readPrevious(context.previousFile);
+    return !!record && currentTool((await readSteamConfig(context.steamRoot)).text) === record.set;
+  } catch {
+    return false;
+  }
 }

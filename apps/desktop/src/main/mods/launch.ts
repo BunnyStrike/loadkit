@@ -1,102 +1,92 @@
 import {
+  chooseProton,
   observeSteamProton,
   type ProtonBinding,
   type SteamProtonContext,
   type SteamProtonObservation,
 } from './steam-proton';
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
 import { digest, regularBytes } from '../apply/mod-files';
 import { revalidateInstallation, type ModInstallation } from './installation';
+/** Whether this exact setup is one the release was tested on, and if not, what differs from the closest tested one. */
+export type TestedSetup =
+  | { tested: true; evidenceId: string }
+  | { tested: false; differs: ('mod files' | 'Half-Life version' | 'Proton version')[] };
 export type ModRouteStatus =
   | { supported: false; reason: string }
   | {
       supported: true;
-      evidenceId: string;
+      tested: TestedSetup;
       engineSha256: string;
       kind: 'windows-goldsrc';
     }
   | {
       supported: true;
-      evidenceId: string;
+      tested: TestedSetup;
       engineSha256: string;
       kind: 'steam-proton';
       context: SteamProtonContext;
       observed: SteamProtonObservation;
     };
-export interface WindowsModEvidence {
-  releaseSha256: string;
+/** What the setup on this device is made of, in the terms a release's `tested` entries record. */
+export interface ObservedSetup {
+  archiveSha256: string;
   engineSha256: string;
-  buildId: string;
-  evidenceId: string;
+  baseBuildId: string;
+  proton: ProtonBinding;
 }
-// Add entries only after the recorded gameplay, save/load, process and removal qualification gate.
-const WINDOWS_EVIDENCE: readonly WindowsModEvidence[] = [];
-/** Binds only what decides whether They Hunger runs: the archive, the x86 engine + Half-Life build
- *  (WindowsModEvidence) and the official Proton line. Steam client, launcher and Proton point-release
- *  details are recorded for reference but do not gate Play, so routine Steam updates keep it working. */
-export interface SteamModEvidence extends WindowsModEvidence {
-  binding: ProtonBinding;
-  recorded?: Partial<
-    Pick<
-      SteamProtonObservation,
-      'toolBuildId' | 'toolVersion' | 'protonSha256' | 'toolManifestSha256' | 'launcherSha256' | 'clientManifestSha256' | 'gameDepotsSha256'
-    >
-  > & { observedAt?: string; device?: string; notes?: string };
+/** Tested never gates Play (a different Proton or Half-Life build may well work); it decides only the note shown with it. */
+export function matchTestedSetup(release: Pick<ModRelease, 'tested'>, observed: ObservedSetup): TestedSetup {
+  let closest: Extract<TestedSetup, { tested: false }>['differs'] | null = null;
+  for (const t of release.tested) {
+    const differs: Extract<TestedSetup, { tested: false }>['differs'] = [];
+    if (t.archiveSha256 !== observed.archiveSha256) differs.push('mod files');
+    if (t.engineSha256 !== observed.engineSha256 || t.baseBuildId !== observed.baseBuildId) differs.push('Half-Life version');
+    if (t.proton.name !== observed.proton.name || t.proton.appId !== observed.proton.appId) differs.push('Proton version');
+    if (!differs.length) return { tested: true, evidenceId: t.evidenceId };
+    if (!closest || differs.length < closest.length) closest = differs;
+  }
+  return { tested: false, differs: closest ?? ['mod files', 'Half-Life version', 'Proton version'] };
 }
-// Entries are added only after a recorded in-game run on that device.
-const STEAM_EVIDENCE: readonly SteamModEvidence[] = [
-  {
-    // James's Steam Machine, 2026-10-22: Loadkit installed the RTSL release and launched
-    // `steam -applaunch 70 -game Hunger`; Proton ran `hl.exe -steam -game Hunger` with
-    // Hunger/cl_dlls/client.dll loaded, and James saw They Hunger's own menu on the TV.
-    evidenceId: 'steamos-proton11-hl15961492-2026-10-22',
-    releaseSha256: '1a3e45ba0d3e4fa764885ac2e1440d46df78352867bc736686a220dc2ef7b2b1',
-    engineSha256: 'be7c061a2d36a3517c98412a06642f98985ab746e3d65c8d105d25b6ac77369c',
-    buildId: '15961492',
-    binding: { name: 'proton_11', appId: '4628710' },
-    recorded: {
-      observedAt: '2026-10-22',
-      device: 'Steam Machine, SteamOS 3.9.2 (20260925.101), Game Mode',
-      toolBuildId: '25833067',
-      toolVersion: '1791559474 proton-11.0-2e-x86_64',
-      protonSha256: 'a4f94c208355639c87877ba63e8faf1f26d8c0731db04f722dee66cdfcfbf478',
-      toolManifestSha256: 'bb81d44a687cc6f4ea7ae05fa9f0502f35c48e462051809dce3b2a58492e3498',
-      launcherSha256: '8a6fc7b5f7c4dd5d761dfbdf746164804dcdfa0b88ba74d0f0f3ebad17fe207c',
-      clientManifestSha256: '780528a1216bcb7c951e8da473e8447c076a66abc5c1d60ce225f5675dd916ca',
-      gameDepotsSha256: '9f7773c213e399a84710f329a1a437c8acbceb0832290a005b4ae38ac55a4320',
-      notes:
-        'Menu, new game, save, load and exit all worked (2026-10-23). Launched at 1440x1080 because the 4:3 menu is cropped at 16:9. Keyboard and mouse only: no controller movement in this mod. Steam Deck shares this route but has not been tried.',
-    },
-  },
-];
+/** Only a 32-bit Windows engine can load the mod's x86 game libraries. */
+function isX86Engine(engine: Buffer): boolean {
+  const pe = engine.length >= 64 ? engine.readUInt32LE(0x3c) : 0;
+  return (
+    engine.length >= pe + 24 &&
+    engine.toString('ascii', 0, 2) === 'MZ' &&
+    engine.toString('ascii', pe, pe + 4) === 'PE\0\0' &&
+    engine.readUInt16LE(pe + 4) === 0x14c
+  );
+}
+const NOT_X86 = 'Half-Life’s Windows engine could not be verified. Let Steam finish downloading the Windows version of Half-Life.';
 export async function inspectSteamModRoute(
   install: ModInstallation,
   release: ModRelease,
   context: SteamProtonContext,
-  evidence: readonly SteamModEvidence[] = STEAM_EVIDENCE,
 ): Promise<ModRouteStatus> {
   try {
-    const bindings = [...new Map(evidence.map((e) => [JSON.stringify(e.binding), e.binding])).values()];
-    const observed = await observeSteamProton(install, context, bindings);
-    const engine = await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024);
-    const record = evidence.find(
-      (e) =>
-        e.binding.name === observed.selection &&
-        e.binding.appId === observed.toolAppId &&
-        windowsRoute(install, release, engine, [e]).supported,
-    );
-    if (!record)
+    const proton = await chooseProton(release, context.steamRoot);
+    if (!proton)
       return {
         supported: false,
-        reason: 'This Steam, Proton and Half-Life combination has not been verified for They Hunger.',
+        reason: 'Half-Life uses a Steam compatibility tool Loadkit does not recognize. In Steam, choose an official Proton for Half-Life.',
       };
+    const observed = await observeSteamProton(install, context, [proton]);
+    const engine = await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024);
+    if (!isX86Engine(engine)) return { supported: false, reason: NOT_X86 };
+    const engineSha256 = digest(engine);
     return {
       supported: true,
       kind: 'steam-proton',
-      evidenceId: record.evidenceId,
-      engineSha256: record.engineSha256,
+      tested: matchTestedSetup(release, {
+        archiveSha256: release.archive.sha256,
+        engineSha256,
+        baseBuildId: install.buildId ?? '',
+        proton: { name: observed.selection, appId: observed.toolAppId },
+      }),
+      engineSha256,
       context,
       observed,
     };
@@ -111,39 +101,9 @@ export async function inspectSteamModRoute(
   }
 }
 
-export function windowsRoute(
-  install: ModInstallation,
-  release: ModRelease,
-  engine: Buffer,
-  evidence: readonly WindowsModEvidence[],
-): ModRouteStatus {
-  const pe = engine.length >= 64 ? engine.readUInt32LE(0x3c) : 0;
-  const x86 =
-    engine.length >= pe + 24 &&
-    engine.toString('ascii', 0, 2) === 'MZ' &&
-    engine.toString('ascii', pe, pe + 4) === 'PE\0\0' &&
-    engine.readUInt16LE(pe + 4) === 0x14c;
-  const engineSha256 = digest(engine);
-  const verified =
-    x86 &&
-    evidence.find(
-      (e) =>
-        e.releaseSha256 === release.archive.sha256 &&
-        e.engineSha256 === engineSha256 &&
-        e.buildId === install.buildId &&
-        e.evidenceId,
-    );
-  return verified
-    ? { supported: true, kind: 'windows-goldsrc', engineSha256, evidenceId: verified.evidenceId }
-    : {
-        supported: false,
-        reason:
-          'Windows support is awaiting gameplay and safe launch verification for this Half-Life version.',
-      };
-}
-/** Host bitness cannot prove that an engine accepts this release's x86 game DLLs. */
+/** The routes other than Steam/Proton on SteamOS, which are all unsupported. */
 export async function inspectModRoute(
-  install: ModInstallation,
+  _install: ModInstallation,
   release: ModRelease,
   platform: NodeJS.Platform = process.platform,
 ): Promise<ModRouteStatus> {
@@ -158,36 +118,37 @@ export async function inspectModRoute(
       reason:
         'SteamOS support is awaiting a verified Windows Half-Life installation and Steam compatibility setup.',
     };
-  if (platform !== 'win32')
-    return { supported: false, reason: 'They Hunger is not supported on this system yet.' };
-  try {
-    await revalidateInstallation(install);
-    return windowsRoute(
-      install,
-      release,
-      await regularBytes(join(install.canonicalRoot, 'hl.exe'), 128 * 1024 * 1024),
-      WINDOWS_EVIDENCE,
-    );
-  } catch {
-    return { supported: false, reason: 'The Windows Half-Life engine could not be verified.' };
-  }
+  // Only SteamOS (the Steam route) runs mods; a Windows route is not offered.
+  return { supported: false, reason: `${release.title} is not supported on this system yet.` };
 }
-/** The release's 4:3 launch mode for this screen: the largest 4:3 that fits (portrait and
+const ASPECT = { '4:3': [4, 3], '16:10': [16, 10], '16:9': [16, 9] } as const;
+/** The release's launch mode for this screen: the largest of its aspect that fits (portrait and
  *  ultrawide included), at most `maxHeight` and at least 480 tall, even dimensions. An unknown
- *  screen gets 1066x800, which fits every supported device. */
+ *  screen gets 800 tall, which fits every supported device. */
 export function modDisplayMode(
-  release: ModRelease,
+  release: Pick<ModRelease, 'display'>,
   screen: { width: number; height: number } | null,
 ): { width: number; height: number } | undefined {
   if (!release.display) return undefined;
+  const [w, h] = ASPECT[release.display.aspect];
   const usable = screen && screen.width > 0 && screen.height > 0;
-  const fit = Math.max(480, Math.min(release.display.maxHeight, usable ? Math.min(screen.height, Math.floor((screen.width * 3) / 4)) : 800));
+  const fit = Math.max(480, Math.min(release.display.maxHeight, usable ? Math.min(screen.height, Math.floor((screen.width * h) / w)) : 800));
   const height = fit - (fit % 2);
-  return { width: Math.floor((height * 4) / 3 / 2) * 2, height };
+  return { width: Math.floor((height * w) / h / 2) * 2, height };
 }
 /** Only on the Steam/Proton route, where Loadkit also restores the base game's saved mode afterwards. */
 function displayArgs(mode: { width: number; height: number } | undefined): string[] {
   return mode ? ['-w', String(mode.width), '-h', String(mode.height)] : [];
+}
+/** The mode to launch in, and whether to put the base game's saved mode back afterwards (see `display.restoreAfterExit`).
+ *  Only the Steam route passes a mode, so only it has anything to restore. */
+export function displayPlan(
+  release: Pick<ModRelease, 'display'>,
+  kind: 'windows-goldsrc' | 'steam-proton',
+  screen: { width: number; height: number } | null,
+): { mode: { width: number; height: number } | undefined; restore: boolean } {
+  const mode = modDisplayMode(release, screen);
+  return { mode, restore: !!mode && kind === 'steam-proton' && !!release.display?.restoreAfterExit };
 }
 export async function launchQualifiedMod(
   install: ModInstallation,
@@ -200,9 +161,13 @@ export async function launchQualifiedMod(
       args: string[],
       options: { cwd: string; shell: false; stdio: 'ignore' },
     ) => ChildProcess;
+    /** The release's mod folder; Loadkit passes it as `-game <root>`. */
+    root: string;
+    /** The release's extra launch arguments, after `-game <root>` (the Steam route adds Steam's before them). */
+    launchArgs: readonly string[];
     /** Launch display mode (see modDisplayMode). */
     display?: { width: number; height: number };
-  } = { platform: process.platform, spawn },
+  },
 ): Promise<{ ok: boolean; reason?: string; notStarted?: boolean }> {
   try {
     if (
@@ -213,7 +178,7 @@ export async function launchQualifiedMod(
     await revalidateInstallation(install);
     const executable = join(install.canonicalRoot, 'hl.exe');
     let command = executable;
-    let args = ['-game', 'Hunger'];
+    let args = ['-game', deps.root, ...deps.launchArgs];
     if (route.kind === 'steam-proton') {
       const current = await observeSteamProton(install, route.context, [
         { name: route.observed.selection, appId: route.observed.toolAppId },
@@ -225,7 +190,7 @@ export async function launchQualifiedMod(
           reason: 'Steam compatibility settings changed. Refresh before playing.',
         };
       command = current.launcherPath;
-      args = ['-applaunch', '70', '-game', 'Hunger', ...displayArgs(deps.display)];
+      args = ['-applaunch', '70', ...args, ...displayArgs(deps.display)];
     }
     // Steam observation awaits disk reads; reject a game update that happened during them.
     await revalidateInstallation(install);
@@ -242,7 +207,7 @@ export async function launchQualifiedMod(
         stdio: 'ignore',
       });
       child.once('error', () =>
-        resolve({ ok: false, notStarted: true, reason: 'They Hunger could not start.' }),
+        resolve({ ok: false, notStarted: true, reason: 'The mod could not start.' }),
       );
       child.once('spawn', () => resolve({ ok: true }));
     });

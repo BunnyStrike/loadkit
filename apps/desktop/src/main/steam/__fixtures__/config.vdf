@@ -1,0 +1,29 @@
+"InstallConfigStore"
+{
+	"Software"
+	{
+		"Valve"
+		{
+			"Steam"
+			{
+				"AutoUpdateWindowEnabled"		"0"
+				"CompatToolMapping"
+				{
+					"2215430"
+					{
+						"name"		"proton_experimental"
+						"config"		""
+						"priority"		"250"
+					}
+					"620"
+					{
+						"name"		"steamlinuxruntime"
+						"config"		""
+						"priority"		"250"
+					}
+				}
+				"ConnectCache"		"keep-me"
+			}
+		}
+	}
+}
