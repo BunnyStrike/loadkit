@@ -719,3 +719,27 @@ it('does not touch Steam when a removed mod had no tile', async () => {
   expect(await f.api.commit(remove.token)).toEqual({ ok: true, state: 'removed' });
   expect(t.remove).not.toHaveBeenCalled();
 });
+it('words a failed Steam batch by what was in it: the setting, the tile, or both', async () => {
+  const gone = (tile: boolean, compat?: boolean) => async () => {
+    const t = tiles({ present: vi.fn(async () => new Set(tile ? ['they-hunger'] : [])) });
+    const afterLastModRemoved = vi.fn<(i: unknown, allow: boolean, id: string) => Promise<void>>(async () => { throw new Error('Loadkit could not find the steam command.'); });
+    const f = await fixture({ steamTiles: t, afterLastModRemoved, ...(compat === undefined ? {} : { restoresSteamSetting: async () => compat }) }, [THEY_HUNGER]);
+    await installMod(f, 'they-hunger');
+    const result = await f.api.commit((await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'))).token);
+    return (result as { notice?: string }).notice;
+  };
+  expect(await gone(false, true)()).toBe('Half-Life is still set to use Proton in Steam: Loadkit could not find the steam command.');
+  expect(await gone(true, false)()).toBe('Its Steam tile is still there: Loadkit could not find the steam command.');
+  expect(await gone(true, true)()).toBe('Half-Life is still set to use Proton in Steam, and its Steam tile is still there: Loadkit could not find the steam command.');
+  expect(await gone(false)()).toContain('Half-Life is still set to use Proton'); // nothing says otherwise: the setting
+});
+it('reads a withdrawn mod’s release from its receipt for tiles, its page and its actions alike', async () => {
+  const t = tiles();
+  const f = await fixture({ steamTiles: t, openSource: vi.fn(async () => {}) }, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  f.setCatalog([]);
+  expect(await f.api.addToSteam('they-hunger')).toEqual({ ok: true, restarting: false });
+  expect(t.add).toHaveBeenCalledWith(expect.objectContaining({ modId: 'they-hunger', title: 'They Hunger' }), false);
+  await f.api.openSource('they-hunger');
+  await expect(f.api.openSource('nothing-here')).rejects.toThrow('Unknown mod');
+});

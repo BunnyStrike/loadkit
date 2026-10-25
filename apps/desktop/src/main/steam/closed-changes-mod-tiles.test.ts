@@ -8,6 +8,7 @@ import { queueSteamChanges, restartBlockedReason } from './closed-changes-queue'
 import { queueContext } from './closed-changes-fixture';
 import { buildModTileEntry } from './shortcut';
 import { addEntry, emptyShortcuts, findByName, parse, serialize } from './vdf';
+import { tileNameClashCopy } from '../../shared/mods';
 
 afterEach(cleanupFixtures);
 
@@ -15,7 +16,7 @@ const APP = '/home/deck/Loadkit-x86_64.AppImage';
 const hunger = { ...FAKE_MOD, modId: 'they-hunger', title: 'They Hunger' };
 const modTile = (over: Partial<ReturnType<typeof buildModTileEntry>> = {}) => ({ ...buildModTileEntry(hunger, APP), ...over });
 const add = (entry = modTile()): SteamChange => ({ kind: 'shortcut-add', entry, artwork: {} });
-const remove: SteamChange = { kind: 'shortcut-remove', appName: 'They Hunger', launchOptions: '--play-mod=they-hunger' };
+const remove: SteamChange = { kind: 'shortcut-remove', appName: 'They Hunger', launchOptions: '--play-mod=they-hunger', exe: APP };
 
 async function inFixture() {
   const f = await fixture();
@@ -102,5 +103,43 @@ describe('mod tiles in one batch', () => {
     const q = queueContext(f.ctx, { appImage: APP });
     expect(await queueSteamChanges([remove], q.ctx)).toEqual({ ok: true, restarting: true });
     expect(JSON.parse(await readFile(f.changeFile, 'utf8')).changes).toEqual([remove]);
+  });
+
+  it('leaves a lookalike with the same name and launch option but another Exe alone', async () => {
+    const { f, ctx } = await inFixture();
+    const lookalike = modTile({ Exe: '/home/deck/other-launcher' });
+    for (const user of ['42', '77']) await writeFile(f.shortcutsOf(user), serialize({ shortcuts: [existing, lookalike] }));
+    const before = await f.originals();
+    await applyAll(await loadPlan(await f.writeChangeFile([remove]), f.ctx), ctx);
+    expect(await f.originals()).toEqual(before);
+  });
+});
+
+describe('a name that is already taken', () => {
+  const theirs = { ...existing, AppName: 'They Hunger', Exe: '/usr/bin/other', LaunchOptions: '-fullscreen', appid: 9 };
+
+  it('is refused by the change itself as a backstop, with the plain copy, writing nothing', async () => {
+    const { f, ctx } = await inFixture();
+    await writeFile(f.shortcutsOf('77'), serialize({ shortcuts: [existing, theirs] }));
+    const before = await f.originals();
+    await expect(applyAll(await loadPlan(await f.writeChangeFile([add()]), f.ctx), ctx)).rejects.toThrow(tileNameClashCopy('They Hunger'));
+    expect(await f.originals()).toEqual(before);
+  });
+
+  it('is also refused while Steam runs, before anyone is asked to restart it', async () => {
+    const f = await fixture({ running: async () => true });
+    await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [existing, theirs] }));
+    const q = queueContext(f.ctx, { appImage: APP, allowRestart: false });
+    expect(await queueSteamChanges([add()], q.ctx)).toEqual({ ok: false, reason: tileNameClashCopy('They Hunger') });
+    expect(q.spawn).not.toHaveBeenCalled();
+  });
+
+  it('does not count as added when only a foreign tile of that name exists', async () => {
+    const { f, ctx } = await inFixture();
+    const plan = await loadPlan(await f.writeChangeFile([add()]), f.ctx);
+    for (const user of ['42', '77']) await writeFile(f.shortcutsOf(user), serialize({ shortcuts: [existing, theirs] }));
+    expect(await problemWith(plan, ctx)).toMatch(/They Hunger is missing/);
+    for (const user of ['42', '77']) await writeFile(f.shortcutsOf(user), serialize({ shortcuts: [existing, modTile()] }));
+    expect(await problemWith(plan, ctx)).toBeNull();
   });
 });

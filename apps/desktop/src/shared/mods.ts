@@ -122,6 +122,8 @@ export const STEAM_CHANGE_COPY = {
   unfinished: (backupDir: string) =>
     `Loadkit couldn't finish changing Steam's settings. If anything changed, your original settings are saved in ${backupDir}.`,
 } as const;
+/** A shortcut the person already has under the name a mod's tile would take. It is never renamed, replaced or removed. */
+export const tileNameClashCopy = (title: string) => `You already have a Steam tile called ${title}. Rename or remove it in Steam, then try again.`;
 /** How adding or removing a mod's Steam tile went. `needsRestart`: Steam is running and the person has not agreed to restart it, so nothing was done. */
 export type SteamTileResult =
   | { ok: true; restarting: boolean; note?: string }

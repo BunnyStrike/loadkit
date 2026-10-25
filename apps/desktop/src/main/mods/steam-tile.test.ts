@@ -20,7 +20,7 @@ const APP = '/home/deck/Loadkit-x86_64.AppImage';
 const hunger = { ...FAKE_MOD, modId: 'they-hunger', title: 'They Hunger' };
 const poke = { ...FAKE_MOD, modId: 'poke646', title: 'Poke 646' };
 
-async function setup(over: { running?: boolean; allowRestartDefault?: boolean } = {}) {
+async function setup(over: { running?: boolean } = {}) {
   const f = await fixture({ running: async () => over.running ?? false });
   const queued: SteamChange[][] = [];
   const artwork = vi.fn(async () => ({ 'capsule-wide': { url: '/cache/tiles/a.img' } }));
@@ -43,7 +43,7 @@ describe('which mods have a Steam tile', () => {
     const { f, ctx } = await setup();
     const mine = buildModTileEntry(hunger, APP);
     const nameOnly = { ...existing, AppName: 'Poke 646', Exe: '/usr/bin/other', LaunchOptions: '-x' };
-    const moved = { ...buildModTileEntry(poke, '/home/deck/Loadkit-x86_64.AppImage.old'), AppName: 'Poke 646 old' };
+    const moved = { ...buildModTileEntry(poke, APP), Exe: '/home/deck/Loadkit-x86_64.AppImage.old' }; // differs from a real tile only by its Exe
     await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [existing, mine, nameOnly, moved] }));
     const found = await tilesPresent(ctx());
     expect([...found.keys()]).toEqual(['they-hunger']);
@@ -133,6 +133,34 @@ describe('Add to Steam', () => {
   });
 });
 
+describe('a tile name that is already taken', () => {
+  const clash = 'You already have a Steam tile called They Hunger. Rename or remove it in Steam, then try again.';
+  const theirs = { ...existing, AppName: 'They Hunger', Exe: '/usr/bin/other', LaunchOptions: '-fullscreen', appid: 9 };
+  it.each([
+    ['one the person made', theirs],
+    ['an old Loadkit tile whose path no longer matches', { ...buildModTileEntry(hunger, '/home/deck/Loadkit-x86_64.AppImage.old') }],
+    ['a tile with the same Exe but another launch option', { ...buildModTileEntry(hunger, APP), LaunchOptions: '--play-mod=poke646' }],
+  ])('refuses, with plain words, when an account has %s, and queues, writes and restarts nothing', async (_name, foreign) => {
+    const { f, queued, artwork, ctx, spawned } = await setup({ running: true });
+    await writeFile(f.shortcutsOf('77'), serialize({ shortcuts: [existing, foreign] }));
+    const before = await f.originals();
+    expect(await addModTile(hunger, ctx(), true)).toEqual({ ok: false, reason: clash });
+    expect(queued).toEqual([]);
+    expect(artwork).not.toHaveBeenCalled();
+    expect(spawned()).not.toHaveBeenCalled();
+    expect(await f.originals()).toEqual(before);
+    expect(await steamChangesFiles(f.ctx)).toEqual([]);
+  });
+
+  it('still treats a proper tile as already added, even when another account has a foreign one', async () => {
+    const { f, queued, ctx } = await setup();
+    await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [buildModTileEntry(hunger, APP)] }));
+    await writeFile(f.shortcutsOf('77'), serialize({ shortcuts: [theirs] }));
+    expect(await addModTile(hunger, ctx(), false)).toEqual({ ok: true, restarting: false });
+    expect(queued).toEqual([]);
+  });
+});
+
 describe('Remove from Steam', () => {
   it('removes the mod’s tile and nothing else, including a same-named tile the person made', async () => {
     const { f, ctx } = await setup();
@@ -140,6 +168,16 @@ describe('Remove from Steam', () => {
     await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [existing, theirs, buildModTileEntry(hunger, APP), buildModTileEntry(poke, APP)] }));
     expect(await removeModTile('they-hunger', ctx(), false)).toEqual({ ok: true, restarting: false });
     expect((await shortcuts(f)).shortcuts.map((e) => e.LaunchOptions)).toEqual([existing.LaunchOptions, '-fullscreen', '--play-mod=poke646']);
+  });
+
+  it('never removes a tile of the person’s that looks the same but points elsewhere', async () => {
+    const { f, ctx } = await setup();
+    const lookalike = { ...buildModTileEntry(hunger, APP), Exe: '/home/deck/other-launcher' };
+    await writeFile(f.shortcutsOf('77'), serialize({ shortcuts: [existing, lookalike] }));
+    await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [existing, buildModTileEntry(hunger, APP)] }));
+    expect(await removeModTile('they-hunger', ctx(), false)).toEqual({ ok: true, restarting: false });
+    expect((await shortcuts(f)).shortcuts).toHaveLength(1);
+    expect((await shortcuts(f, '77')).shortcuts.map((e) => e.Exe)).toEqual([existing.Exe, '/home/deck/other-launcher']);
   });
 
   it('does nothing when the mod has no tile', async () => {
@@ -160,8 +198,8 @@ describe('Remove from Steam', () => {
     await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [buildModTileEntry(hunger, APP)] }));
     await writeFile(f.shortcutsOf('77'), serialize({ shortcuts: [{ ...buildModTileEntry(hunger, APP), AppName: 'They Hunger (old)' }] }));
     expect(await removalChanges('they-hunger', ctx())).toEqual([
-      { kind: 'shortcut-remove', appName: 'They Hunger', launchOptions: '--play-mod=they-hunger' },
-      { kind: 'shortcut-remove', appName: 'They Hunger (old)', launchOptions: '--play-mod=they-hunger' },
+      { kind: 'shortcut-remove', appName: 'They Hunger', launchOptions: '--play-mod=they-hunger', exe: APP },
+      { kind: 'shortcut-remove', appName: 'They Hunger (old)', launchOptions: '--play-mod=they-hunger', exe: APP },
     ]);
   });
 });

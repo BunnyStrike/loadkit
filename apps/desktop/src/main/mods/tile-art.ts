@@ -29,34 +29,68 @@ export interface TileArtDeps {
   fetchBytes(url: string): Promise<Buffer>;
 }
 
-/** Local copies of the release's artwork, as an art map for the Steam writer. An image that cannot be fetched, is not the
- *  pinned bytes or cannot be saved is left out; this never throws, because a tile without artwork is still a tile. */
-export async function prefetchTileArt(artwork: ModRelease['artwork'], deps: TileArtDeps): Promise<ArtMap> {
-  const art: ArtMap = {};
-  const dir = join(deps.cacheDir, TILE_ART_DIR);
-  let ready = false;
-  for (const [name, kind] of SLOTS) {
-    const entry = artwork[name];
-    if (!entry) continue;
-    const path = join(dir, `${entry.sha256}.img`);
-    try {
-      let have = await regularBytes(path, MAX_IMAGE_BYTES).then((b) => digest(b) === entry.sha256, () => false);
-      if (!have) {
-        const bytes = await deps.fetchBytes(entry.url);
-        if (bytes.length > MAX_IMAGE_BYTES || digest(bytes) !== entry.sha256) continue;
-        if (!ready) {
-          await mkdir(deps.cacheDir, { recursive: true });
-          await safeDirectory(dir);
-          ready = true;
-        }
-        await atomicBytes(path, bytes);
-        have = true;
-      }
-      art[kind] = { url: path, source: entry.source };
-    } catch {
-      /* this image is skipped */
-    }
+/** The body of an image response, at most `max` bytes: refused up front by Content-Length, and cut off once the bytes seen pass it. */
+export async function readBoundedImage(response: Response, max = MAX_IMAGE_BYTES): Promise<Buffer> {
+  if (!response.ok) throw new Error(`fetch failed: ${response.status}`);
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > max) {
+    await response.body?.cancel();
+    throw new Error('image is too large');
   }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error('image has no body');
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > max) {
+      await reader.cancel();
+      throw new Error('image is too large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Local copies of the release's artwork, as an art map for the Steam writer. The images are fetched side by side (one fetch per
+ *  distinct image and address). One that cannot be fetched, is not the pinned bytes or cannot be saved is left out; this never throws, because a
+ *  tile without artwork is still a tile. */
+export async function prefetchTileArt(artwork: ModRelease['artwork'], deps: TileArtDeps): Promise<ArtMap> {
+  const dir = join(deps.cacheDir, TILE_ART_DIR);
+  let ready: Promise<void> | undefined;
+  const prepare = () => (ready ??= mkdir(deps.cacheDir, { recursive: true }).then(() => safeDirectory(dir)));
+  const saved = new Map<string, Promise<boolean>>();
+  const save = (sha256: string, url: string): Promise<boolean> => {
+    const key = `${sha256} ${url}`;
+    let done = saved.get(key);
+    if (!done) {
+      const path = join(dir, `${sha256}.img`);
+      done = (async () => {
+        try {
+          if (await regularBytes(path, MAX_IMAGE_BYTES).then((b) => digest(b) === sha256, () => false)) return true;
+          const bytes = await deps.fetchBytes(url);
+          if (bytes.length > MAX_IMAGE_BYTES || digest(bytes) !== sha256) return false;
+          await prepare();
+          await atomicBytes(path, bytes);
+          return true;
+        } catch {
+          return false; // this image is skipped
+        }
+      })();
+      saved.set(key, done);
+    }
+    return done;
+  };
+  const found = await Promise.all(
+    SLOTS.map(async ([name, kind]) => {
+      const entry = artwork[name];
+      return entry && (await save(entry.sha256, entry.url)) ? ([kind, { url: join(dir, `${entry.sha256}.img`), source: entry.source }] as const) : null;
+    }),
+  );
+  const art: ArtMap = {};
+  for (const hit of found) if (hit) art[hit[0]] = hit[1];
   return art;
 }
 

@@ -1,5 +1,5 @@
 import { initNavigation, isEditing } from './input/navigation';
-import { isInstalledLibraryGame } from '@shared/types';
+import { isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAtom, useAtomValue } from 'jotai';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
@@ -127,7 +127,7 @@ type Route =
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; gameTab?: GameTabId; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
-  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId; nonce?: number }
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' }
@@ -182,8 +182,8 @@ export function App() {
     sessionRevision.current += 1;
     setSession(next);
   }, [setSession]);
-  // A Steam tile for a mod asks to play it: open Half-Life's Mods tab (afresh each time, so its panel sees the request).
-  usePlayRequests((entry) => setRoute((r) => ({ name: 'game-details', entry, tab: 'mods', nonce: r.name === 'game-details' ? (r.nonce ?? 0) + 1 : 1 })));
+  // A Steam tile for a mod asks to play it: open Half-Life's Mods tab, unless that page is already open (it then shows the tab itself).
+  usePlayRequests((entry) => setRoute((r) => (r.name === 'game-details' && libraryGameKey(r.entry) === libraryGameKey(entry) ? r : { name: 'game-details', entry, tab: 'mods' })));
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
   // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
@@ -604,7 +604,7 @@ export function App() {
                 onBack={() => setRoute({ name: 'library' })} />
             )}
             {route.name === 'game-details' && (
-              <GameDetails key={route.nonce ?? 0} entry={route.entry} tab={route.tab}
+              <GameDetails entry={route.entry} tab={route.tab}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from, gameTab: 'fixes' }); }}
                 // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
                 // interstitial exists to say "you might not know these fixes exist", and this screen

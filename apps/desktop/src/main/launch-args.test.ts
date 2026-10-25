@@ -43,14 +43,28 @@ describe('the play-request router', () => {
     expect(focus).toHaveBeenCalledOnce();
   });
 
-  it('forgets readiness when a new window is made, so its first request waits for that window', () => {
+  it('forgets readiness when the renderer goes (new window, reload, crash), so a request waits for it to be ready again', () => {
     const { send, router } = make();
     router.rendererReady();
-    router.windowCreated();
+    router.rendererGone();
     router.request('poke646');
     expect(send).not.toHaveBeenCalled();
     router.rendererReady();
     expect(send.mock.calls).toEqual([['poke646']]);
+  });
+
+  it('delivers a request made during a reload once, after the reloaded renderer signals ready, and not again on later reloads', () => {
+    const { send, router } = make();
+    router.rendererReady();
+    router.rendererGone(); // did-start-loading
+    router.request('they-hunger');
+    router.rendererGone(); // render-process-gone while still waiting
+    expect(send).not.toHaveBeenCalled();
+    router.rendererReady();
+    expect(send.mock.calls).toEqual([['they-hunger']]);
+    router.rendererGone();
+    router.rendererReady();
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it('keeps several early requests in order, each delivered once', () => {

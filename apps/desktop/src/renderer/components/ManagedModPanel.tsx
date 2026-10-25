@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
-import { useAtomValue, useStore } from 'jotai';
+import { useAtomValue } from 'jotai';
 import { StatusChip } from '@novalite/rig-ui';
 import type { ButtonVariant } from '@novalite/rig-ui';
 import { STEAM_CHANGE_COPY } from '@shared/mods';
 import type { ModOperation, ModPreview, ModSource, ModView } from '@shared/mods';
 import { platformAtom } from '../input/inputMode';
-import { NOT_INSTALLED_NOTICE, PLAY_REQUEST_LIFETIME_MS, pendingModPlayAtom } from '../lib/modPlay';
+import { useModPlayRequest } from '../lib/useModPlayRequest';
 import { FocusButton } from './FocusButton';
 
 /** A busy action stays focusable (aria-disabled) so the D-pad never loses its place mid-operation. */
@@ -43,42 +43,29 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     [notice, setNotice] = useState('');
   // A Steam tile for a mod only exists on SteamOS (Linux); elsewhere the button is not offered at all.
   const tilesOffered = useAtomValue(platformAtom).os === 'linux';
-  // A Steam tile asked for a mod to be played: taken once the mods are loaded (see takeRequest below).
-  const store = useStore();
   const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
     null,
   );
   const working = useRef(false),
     live = useRef(true),
-    token = useRef<string | null>(null),
-    // What the latest load showed, and whether there was one: a play request is answered from these.
-    shown = useRef<{ loaded: boolean; views: ModView[] }>({ loaded: false, views: [] }),
-    onRequest = useRef<(request: { modId: string; at: number }, rows: ModView[]) => void>(() => {});
-  /** Answers a pending request to play a mod, at most once: the atom is emptied before anything is done with it. */
-  const takeRequest = useCallback(() => {
-    const request = store.get(pendingModPlayAtom);
-    if (!request || !shown.current.loaded) return;
-    store.set(pendingModPlayAtom, null);
-    onRequest.current(request, shown.current.views);
-  }, [store]);
+    token = useRef<string | null>(null);
+  // A Steam tile asked for a mod to be played (lib/useModPlayRequest.ts); `play` is declared below, the Play button's own handler.
+  const request = useModPlayRequest({ play: (view) => play(view), notify: setNotice });
   const refresh = useCallback(async () => {
     const rows = await window.loadkit.mods.list(gameKey);
     // This panel is still They Hunger's own; the mods shelf and mod pages (Task 10) show the rest of the catalog.
     if (live.current) {
       const mine = rows.filter((row) => row.modId === 'they-hunger');
-      shown.current = { loaded: true, views: mine };
       setViews(mine);
-      takeRequest();
+      request.settled(mine);
     }
-  }, [gameKey, takeRequest]);
-  // A request that arrives after the mods are already on screen.
-  useEffect(() => store.sub(pendingModPlayAtom, takeRequest), [store, takeRequest]);
+  }, [gameKey, request]);
   useEffect(() => {
     live.current = true;
     void refresh().catch(() => {
       if (live.current) {
         setError('Mod information is unavailable. Choose your Steam folder or try again.');
-        store.set(pendingModPlayAtom, null); // the error says what is wrong; there is nothing to play
+        request.failed();
       }
     });
     return () => {
@@ -162,35 +149,6 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     setConfirmTile(null);
     setTimeout(() => setFocus(`managed-mod-tile-${view.installationId}`), 0);
   }
-  // A request to play a mod (from its Steam tile): Play goes through the Play button's own handler, and when Play is not allowed
-  // the control that fixes that is where the controller lands.
-  useEffect(() => {
-    onRequest.current = (request, rows) => {
-      if (Date.now() - request.at > PLAY_REQUEST_LIFETIME_MS) return;
-      const view = rows.find((row) => row.modId === request.modId);
-      const focusOn = (key: string) => setTimeout(() => setFocus(key), 0);
-      if (!view) {
-        setNotice(NOT_INSTALLED_NOTICE);
-        focusOn('managed-mod-steam-folder');
-        return;
-      }
-      const id = view.installationId;
-      if (view.status === 'installed' && view.canLaunch) {
-        void play(view);
-        focusOn(`managed-mod-play-${id}`);
-      } else if (view.status === 'installed' || view.status === 'recovery-needed') {
-        focusOn(
-          view.setup ? (view.setup.canConfigure ? `managed-mod-configure-${id}` : `managed-mod-recheck-${id}`)
-            : view.canRecover ? `managed-mod-recover-${id}`
-            : view.canImport ? `managed-mod-import-${id}`
-            : `managed-mod-source-${id}`,
-        );
-      } else {
-        setNotice(NOT_INSTALLED_NOTICE);
-        focusOn(view.canDownload ? `managed-mod-download-${id}` : `managed-mod-source-${id}`);
-      }
-    };
-  });
   async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
     await run(async () => {
       if (source === 'download') {

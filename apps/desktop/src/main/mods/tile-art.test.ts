@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { digest } from '../apply/mod-files';
-import { prefetchTileArt, readTileArt } from './tile-art';
+import { prefetchTileArt, readBoundedImage, readTileArt } from './tile-art';
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -76,5 +76,35 @@ describe('reading that artwork while Steam is closed', () => {
     await writeFile(join(dir, '..', 'outside'), 'secret');
     await symlink(join(dir, '..', 'outside'), join(dir, 'tiles', 'x.img'));
     await expect(readTileArt(dir)(join(dir, 'tiles', 'x.img'))).rejects.toThrow();
+  });
+});
+
+describe('fetching the images', () => {
+  it('fetches the different images side by side, not one after another', async () => {
+    const dir = await cache();
+    const other = Buffer.from('other-bytes');
+    let running = 0, peak = 0;
+    const fetchBytes = vi.fn(async (url: string) => {
+      peak = Math.max(peak, ++running);
+      await new Promise((r) => setTimeout(r, 10));
+      running--;
+      return url.endsWith('other.png') ? other : bytes;
+    });
+    const art = await prefetchTileArt({ cover: entry(), hero: entry(other, 'https://cdn.example.com/other.png'), icon: entry() }, { cacheDir: dir, fetchBytes });
+    expect(peak).toBe(2);
+    expect(fetchBytes).toHaveBeenCalledTimes(2); // the repeated image is fetched once
+    expect(Object.keys(art)).toEqual(['cover-2:3', 'hero-wide', 'icon']);
+  });
+
+  const body = (chunks: string[], headers: Record<string, string> = {}) =>
+    new Response(new ReadableStream({ start(c) { for (const x of chunks) c.enqueue(Buffer.from(x)); c.close(); } }), { headers });
+  it('reads a body within the cap, and refuses one that declares or turns out to be bigger', async () => {
+    expect((await readBoundedImage(body(['ab', 'cd']), 10)).toString()).toBe('abcd');
+    await expect(readBoundedImage(body(['ab'], { 'content-length': '11' }), 10)).rejects.toThrow(/too large/);
+    const cancelled = vi.fn();
+    const endless = new Response(new ReadableStream({ pull(c) { c.enqueue(Buffer.alloc(4)); }, cancel: cancelled }));
+    await expect(readBoundedImage(endless, 10)).rejects.toThrow(/too large/);
+    expect(cancelled).toHaveBeenCalled();
+    await expect(readBoundedImage(new Response('nope', { status: 404 }), 10)).rejects.toThrow(/404/);
   });
 });

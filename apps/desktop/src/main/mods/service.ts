@@ -56,6 +56,8 @@ export interface ModServiceDependencies {
   /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). `restarting`: Steam is being restarted to do
    *  it. With Steam running and no `allowRestart` it does nothing and says `needsRestart`. */
   configureSteam?(install: ModInstallation, release: ModRelease, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** Removing the last mod has a Steam setting of ours to put back (it is still what Loadkit set). Only used to word a failure; absent means "assume so". */
+  restoresSteamSetting?(install: ModInstallation): Promise<boolean>;
   /** Removing the last mod would restart Steam right now (Steam is running and has a setting of ours to put back). Checked in main at call time. */
   restoreWouldRestartSteam?(install: ModInstallation): Promise<boolean>;
   /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it, and take the removed
@@ -101,28 +103,32 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     const ids = known ?? new Set(await ModLedger.modIds(d.storage, i.id));
     return ids.has(modId) ? ledger(i, modId).read() : { receipt: null, intent: null };
   }
+  /** What an installed copy's receipt says the release is, for a mod the catalog does not list (or at all). On `only`, that installation
+   *  alone and a failure to read it is an error; otherwise every installation, skipping any that cannot be read. */
+  async function receiptRelease(modId: ModId, only?: ModInstallation): Promise<ModRelease | undefined> {
+    for (const i of only ? [only] : await d.scan().catch(() => [] as ModInstallation[])) {
+      const state = only ? await history(i, modId) : await history(i, modId).catch(() => null);
+      const receipt = state?.receipt ?? state?.intent?.prior ?? state?.intent?.next;
+      if (receipt) return releaseFromReceipt(receipt);
+    }
+    return undefined;
+  }
+  /** The release for a mod by id alone: the catalog's, or what an installed copy's receipt says. */
+  async function anyRelease(modId: ModId): Promise<ModRelease> {
+    const release = (await catalogReleases()).find((r) => r.modId === modId) ?? (await receiptRelease(modId));
+    if (!release) throw new Error('Unknown mod');
+    return release;
+  }
   /** The release to act on: the catalog's, or for an installed mod that has left it, what its receipt says. */
   async function releaseFor(i: ModInstallation, modId: ModId): Promise<{ release: ModRelease; listed: boolean }> {
     const listed = (await catalogReleases()).find((r) => r.modId === modId);
     if (listed) return { release: listed, listed: true };
-    const state = await history(i, modId);
-    const receipt = state.receipt ?? state.intent?.prior ?? state.intent?.next;
-    if (!receipt) throw new Error('Unknown mod');
-    return { release: releaseFromReceipt(receipt), listed: false };
+    const release = await receiptRelease(modId, i);
+    if (!release) throw new Error('Unknown mod');
+    return { release, listed: false };
   }
   /** Which mods have a Steam tile now; none when tiles are not offered or cannot be read. */
   const tileIds = async (): Promise<ReadonlySet<ModId>> => (await d.steamTiles?.present().catch(() => undefined)) ?? new Set<ModId>();
-  /** The release for a mod by id alone: the catalog's, or what an installed copy's receipt says. */
-  async function anyRelease(modId: ModId): Promise<ModRelease> {
-    const listed = (await catalogReleases()).find((r) => r.modId === modId);
-    if (listed) return listed;
-    for (const i of await d.scan().catch(() => [] as ModInstallation[])) {
-      const state = await history(i, modId).catch(() => null);
-      const receipt = state?.receipt ?? state?.intent?.prior ?? state?.intent?.next;
-      if (receipt) return releaseFromReceipt(receipt);
-    }
-    throw new Error('Unknown mod');
-  }
   async function resolve(id: string) {
     const i = (await d.scan()).find((i) => i.id === id);
     if (!i) throw new Error('This Half-Life installation is no longer available');
@@ -420,12 +426,18 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
           if (p.intent.next) return { ok: true, state: 'installed' as const };
           const last = !(await managedState(i)).managed;
           if (last && d.afterLastModRemoved) {
+            // What goes in the one batch, so a failure can say what is still there.
+            const tile = (await tileIds()).has(p.modId);
+            const compat = (await d.restoresSteamSetting?.(i).catch(() => true)) ?? true;
             try {
               const restore = await d.afterLastModRemoved(i, allowRestart, p.modId);
               if (restore?.needsRestart) throw new Error('Steam started in the meantime and needs a restart to change it.');
               return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
             } catch (e) {
-              return { ok: true, state: 'removed' as const, notice: `Half-Life is still set to use Proton in Steam: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+              const why = e instanceof Error ? e.message : 'Steam could not be changed.';
+              const still = compat && tile ? 'Half-Life is still set to use Proton in Steam, and its Steam tile is still there'
+                : tile && !compat ? 'Its Steam tile is still there' : 'Half-Life is still set to use Proton in Steam';
+              return { ok: true, state: 'removed' as const, notice: `${still}: ${why}` };
             }
           }
           // Another mod stays (or there is no setting to put back): only this mod's tile, if it has one, needs to go.
@@ -530,14 +542,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     steamChangeResult: async () => (await d.steamChange?.result()) ?? null,
     dismissSteamChangeResult: async () => d.steamChange?.dismiss(),
     async openSource(modId) {
-      let url = (await catalogReleases()).find((r) => r.modId === modId)?.sourceUrl;
-      if (!url)
-        for (const i of await d.scan().catch(() => [] as ModInstallation[])) {
-          const state = await history(i, modId).catch(() => null);
-          const receipt = state?.receipt ?? state?.intent?.prior ?? state?.intent?.next;
-          if (receipt) url = releaseFromReceipt(receipt).sourceUrl;
-          if (url) break;
-        }
+      const url = (await catalogReleases()).find((r) => r.modId === modId)?.sourceUrl ?? (await receiptRelease(modId))?.sourceUrl;
       if (!url) throw new Error('Unknown mod');
       if (!/^https:\/\//.test(url)) throw new Error('This mod has no web page to open.');
       await d.openSource(url);

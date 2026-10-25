@@ -11,7 +11,8 @@ import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue, useSetAtom, useStore } from 'jotai';
+import { pendingModPlayAtom } from '../lib/modPlay';
 import { pressPlayAtom } from '../lib/pressPlay';
 import { platformAtom } from '../input/inputMode';
 import type { BenchmarkTarget } from '@shared/bench-types';
@@ -158,6 +159,12 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     setTab(id);
     setFocus(gameTabFocusKey(id));
   }, []);
+  // A Steam tile asked to play a mod while this page is open: show the Mods tab, whose panel takes the request (lib/useModPlayRequest.ts).
+  const store = useStore();
+  useEffect(() => {
+    if (!hasModsTab) return;
+    return store.sub(pendingModPlayAtom, () => { if (store.get(pendingModPlayAtom)) selectTab('mods'); });
+  }, [store, hasModsTab, selectTab]);
   // Re-read the build whenever the visible tab changes, so a pick made in Launch shows in the hero.
   const summary = useLaunchSummary(entry, showing);
   const ctx: RecipeCtx = {

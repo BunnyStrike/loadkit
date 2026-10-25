@@ -6,7 +6,7 @@ import type { ModRelease } from '../shared/mods';
 import { registerModsIpc } from './mods/ipc';
 import { attachSecondInstance, createPlayRequestRouter, parseLaunchArgs } from './launch-args';
 import { addModTile, removalChanges, removeModTile, tilesPresent, type TileContext } from './mods/steam-tile';
-import { prefetchTileArt, readTileArt } from './mods/tile-art';
+import { prefetchTileArt, readBoundedImage, readTileArt } from './mods/tile-art';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
 import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
@@ -282,20 +282,17 @@ function modTileContext(): TileContext {
     },
     artwork: (release) => prefetchTileArt(release.artwork, {
       cacheDir: artCacheDir(),
-      fetchBytes: async (url) => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
-        if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
-        return Buffer.from(await res.arrayBuffer());
-      },
+      // https only (bounded redirects), and the body is cut off past the size cap as it streams.
+      fetchBytes: async (url) => readBoundedImage(await fetchHttpsOnly(url, 15000)),
     }),
   };
 }
 
 /** Where a Steam tile's `--play-mod=<id>` goes. Requests wait for the window's renderer to listen, and are delivered once. */
 const playRequests = createPlayRequestRouter({
-  send: (modId) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && loadkitWindows.has(w.webContents.id)) w.webContents.send('loadkit:mods:play-request', modId); },
+  send: (modId) => mainLoadkitWindow()?.webContents.send('loadkit:mods:play-request', modId),
   focus: () => {
-    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && loadkitWindows.has(w.webContents.id));
+    const win = mainLoadkitWindow();
     if (!win) return;
     if (win.isMinimized()) win.restore();
     win.show();
@@ -303,6 +300,10 @@ const playRequests = createPlayRequestRouter({
     win.webContents.focus();
   },
 });
+/** Loadkit has the one window (see activeWebContents); play requests go to it alone. */
+function mainLoadkitWindow(): BrowserWindow | undefined {
+  return BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && loadkitWindows.has(w.webContents.id));
+}
 
 function buildSteamService() {
   const platform = process.platform;
@@ -1155,7 +1156,7 @@ function createWindow(): void {
   const mode = resolveWindowMode({ env: process.env, platform, override, savedSize });
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
-  playRequests.windowCreated(); // this window's renderer is not listening yet
+  playRequests.rendererGone(); // this window's renderer is not listening yet
   const win = new BrowserWindow({
     show: false,
     ...mode,
@@ -1167,6 +1168,9 @@ function createWindow(): void {
   });
   rendererBoundary.register(win);
   const wc = win.webContents;
+  // A reloaded or crashed renderer is not listening until it says so again (preload's onPlayRequest); requests wait for that.
+  wc.on('did-start-loading', () => playRequests.rendererGone());
+  wc.on('render-process-gone', () => playRequests.rendererGone());
   const windowId = wc.id;
   loadkitWindows.add(windowId);
   win.once('closed', () => loadkitWindows.delete(windowId));
@@ -1916,6 +1920,10 @@ if (!gotLock) {
           const done = await configureSteamProton(proton, steamChangeSetup(root, allowRestart));
           if (done.restarting) quitForSteamChange();
           return done;
+        },
+        restoresSteamSetting: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return !!root && restoreNeedsSteamChange(steamChangeSetup(root, false));
         },
         restoreWouldRestartSteam: async () => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());

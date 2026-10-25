@@ -3,7 +3,7 @@ import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { regularBytes, syncDirectory } from '../apply/mod-files';
-import { STEAM_CHANGE_COPY, VERSIONED_APPIMAGE_TILE_COPY, type SteamChangeResult } from '../../shared/mods';
+import { STEAM_CHANGE_COPY, VERSIONED_APPIMAGE_TILE_COPY, tileNameClashCopy, type SteamChangeResult } from '../../shared/mods';
 import { currentTool, steamClientRunning, withProtonSelection, withoutProtonSelection } from '../mods/steam-setup';
 import { bigPictureAppId, gridAppId } from './appid';
 import { iconGridPath, pushArtwork, removeArtwork, type ArtMap, type ArtworkDeps } from './artwork';
@@ -34,7 +34,7 @@ export const changeSchema = z.discriminatedUnion('kind', [
     entry: z.object({ AppName: z.string().min(1).max(256), Exe: z.string().min(1).max(4096), LaunchOptions: z.string().max(8192) }).catchall(ENTRY_VALUE),
     artwork: z.record(z.string(), z.object({ url: z.string().optional(), ref: z.string().optional(), source: z.string().optional(), anchor: z.string().optional(), motionUrl: z.string().optional() }).strict()),
   }).strict(),
-  z.object({ kind: z.literal('shortcut-remove'), appName: z.string().min(1).max(256), launchOptions: z.string().max(8192).optional() }).strict(),
+  z.object({ kind: z.literal('shortcut-remove'), appName: z.string().min(1).max(256), launchOptions: z.string().max(8192).optional(), exe: z.string().min(1).max(4096).optional() }).strict(),
 ]);
 const changeFileSchema = z.object({ version: z.literal(1), id: z.string().uuid(), steamRoot: z.string().min(1), changes: z.array(changeSchema).min(1).max(32) }).strict();
 const resultSchema = z.object({ ok: z.boolean(), reason: z.string().optional() }).strict();
@@ -43,8 +43,8 @@ const manifestSchema = z.object({ version: z.literal(1), files: z.array(z.object
 export type SteamChange =
   | { kind: 'compat'; appId: string; tool: { name: string } | null }
   | { kind: 'shortcut-add'; entry: ShortcutEntry; artwork: ArtMap }
-  /** `launchOptions`: remove only a tile with this name AND these launch options, so a same-named tile the person made is left alone. */
-  | { kind: 'shortcut-remove'; appName: string; launchOptions?: string };
+  /** `launchOptions` and `exe`: remove only a tile with this name AND these launch options AND this Exe, so a tile the person made is left alone. */
+  | { kind: 'shortcut-remove'; appName: string; launchOptions?: string; exe?: string };
 /** `needsRestart`: nothing was done because Steam is running and the person has not agreed to a restart. */
 export type QueueResult = { ok: true; restarting: boolean } | { ok: false; reason: string; needsRestart?: true };
 /** `refused`: the change was turned down at the last moment with nothing written; it carries its own reason. */
@@ -121,6 +121,9 @@ const keyPath = (root: string, key: string) =>
   key === CONFIG_KEY ? join(root, 'config/config.vdf') : join(root, 'userdata', key.slice('shortcuts:'.length), 'config/shortcuts.vdf');
 const backupName = (key: string) => (key === CONFIG_KEY ? 'config.vdf' : `shortcuts-${key.slice('shortcuts:'.length)}.vdf`);
 
+/** What makes an entry this tile and not another that shares its name. */
+const tileOf = (entry: ShortcutEntry) => ({ exe: strCI(entry, 'Exe'), launchOptions: strCI(entry, 'LaunchOptions') });
+
 export function revive(change: z.infer<typeof changeSchema>): SteamChange {
   if (change.kind !== 'shortcut-add') return change;
   const entry: ShortcutEntry = { ...change.entry };
@@ -191,9 +194,13 @@ export async function stage(plan: Plan, ctx: ClosedChangeContext): Promise<Stage
         throw new Refusal(`Steam account ${id}’s shortcuts file is damaged, so Loadkit will not change it.`);
       }
       if (!isValid(obj)) throw new Refusal(`Steam account ${id}’s shortcuts file is damaged, so Loadkit will not change it.`);
-      for (const c of plan.changes)
-        if (c.kind === 'shortcut-add' && findByName(obj, c.entry.AppName) !== -1)
-          throw new Refusal(`${c.entry.AppName} is already in Steam account ${id}’s shortcuts, so Loadkit will not add it again.`);
+      for (const c of plan.changes) {
+        if (c.kind !== 'shortcut-add' || findByName(obj, c.entry.AppName) === -1) continue;
+        // The very tile is already there: not added again. Anything else under that name is somebody's own tile, which stays.
+        throw new Refusal(findByName(obj, c.entry.AppName, tileOf(c.entry)) !== -1
+          ? `${c.entry.AppName} is already in Steam account ${id}’s shortcuts, so Loadkit will not add it again.`
+          : tileNameClashCopy(c.entry.AppName));
+      }
       users.push({ id, key: `shortcuts:${id}`, obj });
     }
   }
@@ -226,13 +233,13 @@ async function shortcutBytes(plan: Plan, user: Staged['users'][number], ctx: Clo
       }
       obj = addEntry(obj, entry);
     } else if (change.kind === 'shortcut-remove') {
-      const index = findByName(obj, change.appName, change.launchOptions);
+      const index = findByName(obj, change.appName, change);
       if (index === -1) continue;
       if (ctx.art) {
         const { Exe } = obj.shortcuts[index];
         removeArtwork(gridDir, gridAppId(Exe, change.appName), bigPictureAppId(Exe, change.appName), ctx.art);
       }
-      obj = removeEntry(obj, change.appName, change.launchOptions);
+      obj = removeEntry(obj, change.appName, change);
     }
   }
   return obj === user.obj ? null : serialize(obj);
@@ -268,8 +275,8 @@ export async function problemWith(plan: Plan, ctx: ClosedChangeContext): Promise
         const obj = bytes ? parse(bytes) : emptyShortcuts();
         if (!isValid(obj)) return `account ${id}'s shortcuts file is damaged`;
         for (const c of plan.changes) {
-          if (c.kind === 'shortcut-add' && findByName(obj, c.entry.AppName) === -1) return `${c.entry.AppName} is missing`;
-          if (c.kind === 'shortcut-remove' && findByName(obj, c.appName, c.launchOptions) !== -1) return `${c.appName} is still there`;
+          if (c.kind === 'shortcut-add' && findByName(obj, c.entry.AppName, tileOf(c.entry)) === -1) return `${c.entry.AppName} is missing`;
+          if (c.kind === 'shortcut-remove' && findByName(obj, c.appName, c) !== -1) return `${c.appName} is still there`;
         }
       }
     }

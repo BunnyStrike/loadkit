@@ -52,15 +52,25 @@ export function strCI(obj: Record<string, unknown>, key: string): string {
   const v = getCI(obj, key);
   return v == null ? '' : String(v);
 }
-/** The first entry with this name; with `launchOptions`, only one that also has exactly those launch options. */
-export function findByName(obj: ShortcutsObject, name: string, launchOptions?: string): number {
-  return obj.shortcuts.findIndex((e) => e.AppName === name && (launchOptions === undefined || strCI(e, 'LaunchOptions') === launchOptions));
+/** What else must match besides the name for an entry to be the one meant: its launch options and/or its Exe (quotes ignored). */
+export interface TileMatch {
+  launchOptions?: string;
+  exe?: string;
+}
+const unquoted = (exe: string) => exe.trim().replace(/^"([\s\S]*)"$/, '$1');
+const matches = (e: ShortcutEntry, name: string, m?: TileMatch) =>
+  e.AppName === name &&
+  (m?.launchOptions === undefined || strCI(e, 'LaunchOptions') === m.launchOptions) &&
+  (m?.exe === undefined || unquoted(strCI(e, 'Exe')) === unquoted(m.exe));
+/** The first entry with this name; with `match`, only one that also matches it. */
+export function findByName(obj: ShortcutsObject, name: string, match?: TileMatch): number {
+  return obj.shortcuts.findIndex((e) => matches(e, name, match));
 }
 export function addEntry(obj: ShortcutsObject, entry: ShortcutEntry): ShortcutsObject {
   if (findByName(obj, entry.AppName) !== -1) return obj;
   return { shortcuts: [...obj.shortcuts, entry] };
 }
-/** Every entry with this name goes; with `launchOptions`, only those that also have exactly those launch options. */
-export function removeEntry(obj: ShortcutsObject, name: string, launchOptions?: string): ShortcutsObject {
-  return { shortcuts: obj.shortcuts.filter((e) => !(e.AppName === name && (launchOptions === undefined || strCI(e, 'LaunchOptions') === launchOptions))) };
+/** Every entry with this name goes; with `match`, only those that also match it. */
+export function removeEntry(obj: ShortcutsObject, name: string, match?: TileMatch): ShortcutsObject {
+  return { shortcuts: obj.shortcuts.filter((e) => !matches(e, name, match)) };
 }

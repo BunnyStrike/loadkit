@@ -1,9 +1,9 @@
 import { join } from 'node:path';
-import { VERSIONED_APPIMAGE_TILE_COPY, type ModId, type ModRelease, type SteamTileResult } from '../../shared/mods';
+import { VERSIONED_APPIMAGE_TILE_COPY, tileNameClashCopy, type ModId, type ModRelease, type SteamTileResult } from '../../shared/mods';
 import { isVersionedAppImage, nodeFs, type ChangeFs, type QueueResult, type SteamChange } from '../steam/closed-changes';
 import type { ArtMap } from '../steam/artwork';
 import { buildModTileEntry } from '../steam/shortcut';
-import { isValid, parse, strCI } from '../steam/vdf';
+import { isValid, parse, strCI, type ShortcutEntry, type ShortcutsObject } from '../steam/vdf';
 import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
 
 /**
@@ -29,31 +29,42 @@ export interface TileContext {
 const PLAY_MOD = /^--play-mod=(.+)$/;
 const unquoted = (exe: string) => exe.trim().replace(/^"([\s\S]*)"$/, '$1');
 
-/** Each mod that has a tile, with the names that tile has (it may differ between Steam accounts). Empty where tiles do not apply
- *  or shortcuts cannot be read: a file that cannot be read is not evidence of a tile. */
-export async function tilesPresent(ctx: TileContext): Promise<Map<ModId, string[]>> {
-  const found = new Map<ModId, string[]>();
-  const stable = ctx.appImage?.trim();
-  if (ctx.platform !== 'linux' || !ctx.steamRoot || !stable) return found;
+/** Every Steam account's valid shortcuts. Empty where tiles do not apply or nothing can be read: an unreadable file is not evidence of anything. */
+async function readAccounts(ctx: TileContext): Promise<ShortcutsObject[]> {
+  const accounts: ShortcutsObject[] = [];
+  if (ctx.platform !== 'linux' || !ctx.steamRoot || !ctx.appImage?.trim()) return accounts;
   const fs = ctx.fs ?? nodeFs;
-  const accounts = (await fs.list(join(ctx.steamRoot, 'userdata')).catch(() => [])).filter((id) => /^[1-9][0-9]*$/.test(id)).sort();
-  for (const id of accounts) {
+  const ids = (await fs.list(join(ctx.steamRoot, 'userdata')).catch(() => [])).filter((id) => /^[1-9][0-9]*$/.test(id)).sort();
+  for (const id of ids) {
     try {
       const bytes = await fs.read(join(ctx.steamRoot, 'userdata', id, 'config/shortcuts.vdf'));
-      if (!bytes) continue;
-      const obj = parse(bytes);
-      if (!isValid(obj)) continue;
-      for (const entry of obj.shortcuts) {
-        const modId = PLAY_MOD.exec(strCI(entry, 'LaunchOptions'))?.[1];
-        if (!modId || !MOD_ID_PATTERN.test(modId) || unquoted(strCI(entry, 'Exe')) !== stable) continue;
-        const names = found.get(modId) ?? [];
-        if (!names.includes(entry.AppName)) names.push(entry.AppName);
-        found.set(modId, names);
-      }
+      const obj = bytes ? parse(bytes) : null;
+      if (obj && isValid(obj)) accounts.push(obj);
     } catch {
       /* an account whose shortcuts cannot be read says nothing */
     }
   }
+  return accounts;
+}
+/** The mod this entry is the tile of: its launch option names the mod and its Exe is Loadkit's stable path. */
+function tileOfMod(entry: ShortcutEntry, stable: string): ModId | undefined {
+  const modId = PLAY_MOD.exec(strCI(entry, 'LaunchOptions'))?.[1];
+  return modId && MOD_ID_PATTERN.test(modId) && unquoted(strCI(entry, 'Exe')) === stable ? modId : undefined;
+}
+
+/** Each mod that has a tile, with the names that tile has (it may differ between Steam accounts). */
+export async function tilesPresent(ctx: TileContext): Promise<Map<ModId, string[]>> {
+  const found = new Map<ModId, string[]>();
+  const stable = ctx.appImage?.trim();
+  if (!stable) return found;
+  for (const obj of await readAccounts(ctx))
+    for (const entry of obj.shortcuts) {
+      const modId = tileOfMod(entry, stable);
+      if (!modId) continue;
+      const names = found.get(modId) ?? [];
+      if (!names.includes(entry.AppName)) names.push(entry.AppName);
+      found.set(modId, names);
+    }
   return found;
 }
 
@@ -68,7 +79,8 @@ const unsupported = (ctx: TileContext): string | null =>
 /** The Steam changes that take a mod's tile away, for a caller that batches them with other changes. Empty when it has none. */
 export async function removalChanges(modId: ModId, ctx: TileContext): Promise<SteamChange[]> {
   const names = (await tilesPresent(ctx)).get(modId) ?? [];
-  return names.map((appName) => ({ kind: 'shortcut-remove', appName, launchOptions: `--play-mod=${modId}` }));
+  const exe = ctx.appImage!.trim(); // there are names only when this is set
+  return names.map((appName) => ({ kind: 'shortcut-remove', appName, launchOptions: `--play-mod=${modId}`, exe }));
 }
 
 export async function addModTile(release: ModRelease, ctx: TileContext, allowRestart: boolean): Promise<SteamTileResult> {
@@ -79,6 +91,9 @@ export async function addModTile(release: ModRelease, ctx: TileContext, allowRes
   if (isVersionedAppImage(appImage)) return { ok: false, reason: VERSIONED_APPIMAGE_TILE_COPY };
   if (!ctx.steamRoot) return { ok: false, reason: 'Steam could not be found. Choose its folder.' };
   if ((await tilesPresent(ctx)).has(release.modId)) return { ok: true, restarting: false }; // already there: never remove and add again
+  // A shortcut of the person's (or an old Loadkit one that points elsewhere) already has this name: it stays, and nothing is queued.
+  for (const obj of await readAccounts(ctx))
+    if (obj.shortcuts.some((e) => e.AppName === release.title && tileOfMod(e, appImage) !== release.modId)) return { ok: false, reason: tileNameClashCopy(release.title) };
   let artwork: ArtMap = {};
   try {
     artwork = await ctx.artwork(release);

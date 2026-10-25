@@ -20,8 +20,8 @@ export interface PlayRequestRouter {
   request(modId: string): void;
   /** The renderer is listening (it says so after subscribing, so nothing sent before is lost). */
   rendererReady(): void;
-  /** A new window was made: its renderer is not listening yet. */
-  windowCreated(): void;
+  /** The renderer is not listening (a new window, a reload, or a crashed renderer): hold requests until it says it is ready again. */
+  rendererGone(): void;
   /** Bring the existing window forward without asking for anything. */
   focus(): void;
 }
@@ -41,7 +41,7 @@ export function createPlayRequestRouter(deps: { send(modId: string): void; focus
       queued = [];
       for (const id of waiting) deps.send(id);
     },
-    windowCreated() {
+    rendererGone() {
       ready = false;
     },
     focus: () => deps.focus(),
