@@ -78,8 +78,9 @@ const unsupported = (ctx: TileContext): string | null =>
 
 /** The Steam changes that take a mod's tile away, for a caller that batches them with other changes. Empty when it has none. */
 export async function removalChanges(modId: ModId, ctx: TileContext): Promise<SteamChange[]> {
+  const exe = ctx.appImage?.trim();
+  if (!exe) return []; // not running as the AppImage: no tile can be ours
   const names = (await tilesPresent(ctx)).get(modId) ?? [];
-  const exe = ctx.appImage!.trim(); // there are names only when this is set
   return names.map((appName) => ({ kind: 'shortcut-remove', appName, launchOptions: `--play-mod=${modId}`, exe }));
 }
 

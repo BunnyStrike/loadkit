@@ -202,6 +202,12 @@ describe('Remove from Steam', () => {
       { kind: 'shortcut-remove', appName: 'They Hunger (old)', launchOptions: '--play-mod=they-hunger', exe: APP },
     ]);
   });
+
+  it('lists nothing, without throwing, when Loadkit is not running as its AppImage', async () => {
+    const { f, ctx } = await setup();
+    await writeFile(f.shortcutsOf('42'), serialize({ shortcuts: [buildModTileEntry(hunger, APP)] }));
+    expect(await removalChanges('they-hunger', ctx({ appImage: undefined }))).toEqual([]);
+  });
 });
 
 describe('artwork reaches Steam’s grid from files saved beforehand, with Steam down and no network', () => {
