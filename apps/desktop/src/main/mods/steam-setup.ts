@@ -295,22 +295,25 @@ export async function configureSteamProton(binding: ProtonBinding, context: Stea
   return { restarting: result.restarting };
 }
 
-/** Puts Half-Life's compatibility tool back to what it was before Loadkit set it, if it is still what Loadkit set. */
-export async function restoreSteamProton(context: SteamChangeContext): Promise<{ restarting: boolean; needsRestart?: true }> {
+/** Puts Half-Life's compatibility tool back to what it was before Loadkit set it, if it is still what Loadkit set. `alongside`:
+ *  other Steam changes that belong to the same removal (the mod's tile), made in the same batch so Steam restarts once. */
+export async function restoreSteamProton(context: SteamChangeContext, alongside: SteamChange[] = []): Promise<{ restarting: boolean; needsRestart?: true }> {
   const record = await readPrevious(context.previousFile);
-  if (!record) return { restarting: false };
-  const { text } = await readSteamConfig(context.steamRoot);
-  if (currentTool(text) !== record.set) {
-    await rm(context.previousFile, { force: true }); // the person changed it since: leave their choice alone
-    return { restarting: false };
+  let compat: SteamChange[] = [];
+  if (record) {
+    const { text } = await readSteamConfig(context.steamRoot);
+    if (currentTool(text) === record.set) compat = [{ kind: 'compat', appId: '70', tool: record.previous }];
+    else await rm(context.previousFile, { force: true }); // the person changed it since: leave their choice alone
   }
-  const result = await context.queue([{ kind: 'compat', appId: '70', tool: record.previous }]);
+  const changes = [...compat, ...alongside];
+  if (!changes.length) return { restarting: false };
+  const result = await context.queue(changes);
   if (!result.ok) {
     if (result.needsRestart) return { restarting: false, needsRestart: true };
     throw new Error(result.reason);
   }
   // With a restart the record stays until the next call finds the tool no longer matches it.
-  if (!result.restarting) await rm(context.previousFile, { force: true });
+  if (!result.restarting && compat.length) await rm(context.previousFile, { force: true });
   return { restarting: result.restarting };
 }
 

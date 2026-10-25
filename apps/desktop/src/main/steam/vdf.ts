@@ -52,13 +52,15 @@ export function strCI(obj: Record<string, unknown>, key: string): string {
   const v = getCI(obj, key);
   return v == null ? '' : String(v);
 }
-export function findByName(obj: ShortcutsObject, name: string): number {
-  return obj.shortcuts.findIndex((e) => e.AppName === name);
+/** The first entry with this name; with `launchOptions`, only one that also has exactly those launch options. */
+export function findByName(obj: ShortcutsObject, name: string, launchOptions?: string): number {
+  return obj.shortcuts.findIndex((e) => e.AppName === name && (launchOptions === undefined || strCI(e, 'LaunchOptions') === launchOptions));
 }
 export function addEntry(obj: ShortcutsObject, entry: ShortcutEntry): ShortcutsObject {
   if (findByName(obj, entry.AppName) !== -1) return obj;
   return { shortcuts: [...obj.shortcuts, entry] };
 }
-export function removeEntry(obj: ShortcutsObject, name: string): ShortcutsObject {
-  return { shortcuts: obj.shortcuts.filter((e) => e.AppName !== name) };
+/** Every entry with this name goes; with `launchOptions`, only those that also have exactly those launch options. */
+export function removeEntry(obj: ShortcutsObject, name: string, launchOptions?: string): ShortcutsObject {
+  return { shortcuts: obj.shortcuts.filter((e) => !(e.AppName === name && (launchOptions === undefined || strCI(e, 'LaunchOptions') === launchOptions))) };
 }

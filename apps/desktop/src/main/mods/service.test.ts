@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, realpath, writeFile, readFile, rm, rename, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import type { ModRelease, ModsCatalogStatus } from '../../shared/mods';
+import type { ModRelease, ModsCatalogStatus, SteamTileResult } from '../../shared/mods';
 import { inspectModInstallation } from './installation';
 import { createModService } from './service';
 import { THEY_HUNGER } from './__fixtures__/they-hunger';
@@ -272,7 +272,7 @@ it('puts Steam’s setting back only when the last mod is removed, and says so w
   afterLastModRemoved.mockResolvedValueOnce({ restarting: true });
   const last = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
   expect(await f.api.commit(last.token, true)).toEqual({ ok: true, state: 'removed', restarting: true });
-  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true);
+  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true, 'fake-mod'); // told whose removal it is, so the mod's tile goes in the same batch
   await installMod(f, 'fake-mod');
   afterLastModRemoved.mockRejectedValueOnce(new Error('Loadkit could not find the steam command.'));
   const again = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
@@ -299,7 +299,7 @@ it('asks before a removal restarts Steam, and removes nothing until the person h
   expect(afterLastModRemoved).not.toHaveBeenCalled();
   expect((await f.list()).find((v) => v.modId === 'fake-mod')?.status).toBe('installed');
   expect(await f.api.commit(last.token, true)).toEqual({ ok: true, state: 'removed', restarting: true });
-  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true);
+  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true, 'fake-mod');
 });
 it('does not ask when Steam is closed (the restore is made in place), and never for an install or update', async () => {
   const restoreWouldRestartSteam = vi.fn(async () => false);
@@ -622,4 +622,100 @@ it('plays a mod saved by an earlier build with its extra arguments only, whateve
   f.setCatalog([]);
   expect((await f.api.launch(f.install.id, 'fake-mod')).ok).toBe(true);
   expect(f.launch).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), expect.objectContaining({ root: 'fakemod', launchArgs: ['-console'] }));
+});
+
+type Tiles = NonNullable<Parameters<typeof createModService>[0]['steamTiles']>;
+const tiles = (over: Partial<{ [K in keyof Tiles]: ReturnType<typeof vi.fn<Tiles[K]>> }> = {}) => ({
+  present: vi.fn<Tiles['present']>(async () => new Set<string>()),
+  add: vi.fn<Tiles['add']>(async () => ({ ok: true, restarting: false })),
+  remove: vi.fn<Tiles['remove']>(async () => ({ ok: true, restarting: false })),
+  removalRestartsSteam: vi.fn<Tiles['removalRestartsSteam']>(async () => false),
+  ...over,
+});
+it('says which mods have a Steam tile, and false for all of them where tiles are not offered', async () => {
+  const withTile = tiles({ present: vi.fn(async () => new Set(['fake-mod'])) });
+  const f = await fixture({ steamTiles: withTile }, [THEY_HUNGER, FAKE_MOD]);
+  expect((await f.list()).map((v) => [v.modId, v.inSteam]).sort()).toEqual([['fake-mod', true], ['they-hunger', false]]);
+  const plain = await fixture({}, [THEY_HUNGER]);
+  expect((await plain.list()).map((v) => v.inSteam)).toEqual([false]);
+  const broken = await fixture({ steamTiles: tiles({ present: vi.fn(async () => { throw new Error('unreadable'); }) }) });
+  expect((await broken.list()).map((v) => v.inSteam)).toEqual([false]);
+});
+it('adds and removes a Steam tile through the tile service, never assuming the person agreed to a restart', async () => {
+  const t = tiles();
+  const f = await fixture({ steamTiles: t }, [THEY_HUNGER]);
+  expect(await f.api.addToSteam('they-hunger')).toEqual({ ok: true, restarting: false });
+  expect(t.add).toHaveBeenLastCalledWith(expect.objectContaining({ modId: 'they-hunger', title: THEY_HUNGER.title }), false);
+  t.add.mockResolvedValueOnce({ needsRestart: true });
+  expect(await f.api.addToSteam('they-hunger', { allowRestart: false })).toEqual({ needsRestart: true });
+  t.add.mockResolvedValueOnce({ ok: true, restarting: true });
+  expect(await f.api.addToSteam('they-hunger', { allowRestart: true })).toEqual({ ok: true, restarting: true });
+  expect(t.add).toHaveBeenLastCalledWith(expect.anything(), true);
+  expect(await f.api.removeFromSteam('they-hunger')).toEqual({ ok: true, restarting: false });
+  expect(t.remove).toHaveBeenLastCalledWith('they-hunger', false);
+  t.remove.mockResolvedValueOnce({ needsRestart: true });
+  expect(await f.api.removeFromSteam('they-hunger', { allowRestart: false })).toEqual({ needsRestart: true });
+});
+it('refuses to add a tile for a mod it has never heard of, or where tiles are not offered', async () => {
+  const t = tiles();
+  const f = await fixture({ steamTiles: t }, [THEY_HUNGER]);
+  expect(await f.api.addToSteam('unknown-mod')).toMatchObject({ ok: false });
+  expect(t.add).not.toHaveBeenCalled();
+  const plain = await fixture({}, [THEY_HUNGER]);
+  expect(await plain.api.addToSteam('they-hunger')).toMatchObject({ ok: false, reason: expect.stringContaining('SteamOS') });
+  expect(await plain.api.removeFromSteam('they-hunger')).toMatchObject({ ok: false });
+  t.add.mockRejectedValueOnce(new Error('boom'));
+  expect(await f.api.addToSteam('they-hunger')).toEqual({ ok: false, reason: 'boom' });
+});
+it('names the tile in the removal preview, and asks before a removal that only removes a tile restarts Steam', async () => {
+  const t = tiles({ present: vi.fn(async () => new Set(['they-hunger'])), removalRestartsSteam: vi.fn(async () => true) });
+  const afterLastModRemoved = vi.fn(async () => ({ restarting: true }));
+  const f = await fixture({ steamTiles: t, afterLastModRemoved }, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  await installMod(f, 'fake-mod');
+  const notLast = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(notLast.removesSteamTile).toBe(true);
+  expect(notLast.restartsSteam).toBe(true); // another mod stays, but the tile's removal restarts Steam all the same
+  expect(await f.api.commit(notLast.token)).toEqual({ ok: false, state: 'conflict', needsRestart: true, reason: 'Steam will restart for a few seconds to finish this.' });
+  expect(t.remove).not.toHaveBeenCalled();
+  t.remove.mockResolvedValueOnce({ ok: true, restarting: true });
+  expect(await f.api.commit(notLast.token, true)).toEqual({ ok: true, state: 'removed', restarting: true });
+  expect(t.remove).toHaveBeenCalledWith('they-hunger', true);
+  expect(afterLastModRemoved).not.toHaveBeenCalled();
+  const other = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(other.removesSteamTile).toBeFalsy();
+});
+it('leaves a removed mod’s tile to the same batch that puts Steam’s setting back, when it was the last mod', async () => {
+  const t = tiles({ present: vi.fn(async () => new Set(['they-hunger'])) });
+  const afterLastModRemoved = vi.fn(async () => undefined);
+  const f = await fixture({ steamTiles: t, afterLastModRemoved }, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  const last = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(await f.api.commit(last.token)).toEqual({ ok: true, state: 'removed' });
+  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), false, 'they-hunger');
+  expect(t.remove).not.toHaveBeenCalled(); // one batch, one restart
+});
+it('removes the tile alone when the last mod goes and Loadkit has no Steam setting to put back', async () => {
+  const t = tiles({ present: vi.fn(async () => new Set(['they-hunger'])) });
+  const f = await fixture({ steamTiles: t }, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  expect(await f.api.commit((await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'))).token)).toEqual({ ok: true, state: 'removed' });
+  expect(t.remove).toHaveBeenCalledWith('they-hunger', false);
+});
+it('removes the mod even when its tile cannot be removed, and says so', async () => {
+  const t = tiles({ present: vi.fn(async () => new Set(['they-hunger'])), remove: vi.fn(async (): Promise<SteamTileResult> => ({ ok: false, reason: 'Steam’s shortcuts file is damaged.' })) });
+  const f = await fixture({ steamTiles: t }, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  const result = await f.api.commit((await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'))).token);
+  expect(result).toMatchObject({ ok: true, state: 'removed', notice: expect.stringContaining('damaged') });
+  expect((await f.list())[0].status).toBe('absent');
+});
+it('does not touch Steam when a removed mod had no tile', async () => {
+  const t = tiles();
+  const f = await fixture({ steamTiles: t }, [THEY_HUNGER]);
+  await installMod(f, 'they-hunger');
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(remove.removesSteamTile).toBeFalsy();
+  expect(await f.api.commit(remove.token)).toEqual({ ok: true, state: 'removed' });
+  expect(t.remove).not.toHaveBeenCalled();
 });

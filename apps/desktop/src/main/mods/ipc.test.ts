@@ -109,3 +109,31 @@ it('takes the consent to restart Steam only as a boolean, with the preview token
   expect(commit).toHaveBeenLastCalledWith(token, true);
   expect(() => handlers.get('loadkit:mods:commit')!(event, token, 'yes')).toThrow();
 });
+it('takes a tile request as a mod id and, optionally, the consent to restart Steam as a plain object', () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const addToSteam = vi.fn(), removeFromSteam = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { addToSteam, removeFromSteam } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  handlers.get('loadkit:mods:addToSteam')!(event, 'they-hunger');
+  expect(addToSteam).toHaveBeenLastCalledWith('they-hunger');
+  handlers.get('loadkit:mods:addToSteam')!(event, 'they-hunger', { allowRestart: true });
+  expect(addToSteam).toHaveBeenLastCalledWith('they-hunger', { allowRestart: true });
+  handlers.get('loadkit:mods:removeFromSteam')!(event, 'poke646', { allowRestart: false });
+  expect(removeFromSteam).toHaveBeenLastCalledWith('poke646', { allowRestart: false });
+  for (const bad of [['../x'], ['they-hunger', true], ['they-hunger', { allowRestart: 'yes' }], ['they-hunger', { allowRestart: true, path: '/' }], ['they-hunger', { allowRestart: true }, 'x'], []])
+    expect(() => handlers.get('loadkit:mods:addToSteam')!(event, ...bad), JSON.stringify(bad)).toThrow();
+  expect(() => handlers.get('loadkit:mods:removeFromSteam')!({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never, 'they-hunger')).toThrow();
+  expect(addToSteam).toHaveBeenCalledTimes(2);
+});
+it('lets only a trusted window say it is ready for play requests', () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const rendererReady = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, {} as unknown as ModsApi, (id) => id === 1, { rendererReady });
+  const main = {};
+  handlers.get('loadkit:mods:playRequestsReady')!({ sender: { id: 1, mainFrame: main }, senderFrame: main } as never);
+  expect(rendererReady).toHaveBeenCalledOnce();
+  expect(() => handlers.get('loadkit:mods:playRequestsReady')!({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never)).toThrow();
+  expect(() => handlers.get('loadkit:mods:playRequestsReady')!({ sender: { id: 1, mainFrame: main }, senderFrame: main } as never, 'x')).toThrow();
+  expect(rendererReady).toHaveBeenCalledOnce();
+});

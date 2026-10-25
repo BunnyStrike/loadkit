@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { useAtomValue, useStore } from 'jotai';
 import { StatusChip } from '@novalite/rig-ui';
 import type { ButtonVariant } from '@novalite/rig-ui';
 import { STEAM_CHANGE_COPY } from '@shared/mods';
 import type { ModOperation, ModPreview, ModSource, ModView } from '@shared/mods';
+import { platformAtom } from '../input/inputMode';
+import { NOT_INSTALLED_NOTICE, PLAY_REQUEST_LIFETIME_MS, pendingModPlayAtom } from '../lib/modPlay';
 import { FocusButton } from './FocusButton';
 
 /** A busy action stays focusable (aria-disabled) so the D-pad never loses its place mid-operation. */
@@ -35,22 +38,48 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     [downloading, setDownloading] = useState(false),
     // The view whose "Set up Steam for me" is waiting on the person's go-ahead to restart Steam.
     [confirmSteam, setConfirmSteam] = useState<ModView | null>(null),
+    // The view whose Steam tile is waiting on the same go-ahead.
+    [confirmTile, setConfirmTile] = useState<ModView | null>(null),
     [notice, setNotice] = useState('');
+  // A Steam tile for a mod only exists on SteamOS (Linux); elsewhere the button is not offered at all.
+  const tilesOffered = useAtomValue(platformAtom).os === 'linux';
+  // A Steam tile asked for a mod to be played: taken once the mods are loaded (see takeRequest below).
+  const store = useStore();
   const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
     null,
   );
   const working = useRef(false),
     live = useRef(true),
-    token = useRef<string | null>(null);
+    token = useRef<string | null>(null),
+    // What the latest load showed, and whether there was one: a play request is answered from these.
+    shown = useRef<{ loaded: boolean; views: ModView[] }>({ loaded: false, views: [] }),
+    onRequest = useRef<(request: { modId: string; at: number }, rows: ModView[]) => void>(() => {});
+  /** Answers a pending request to play a mod, at most once: the atom is emptied before anything is done with it. */
+  const takeRequest = useCallback(() => {
+    const request = store.get(pendingModPlayAtom);
+    if (!request || !shown.current.loaded) return;
+    store.set(pendingModPlayAtom, null);
+    onRequest.current(request, shown.current.views);
+  }, [store]);
   const refresh = useCallback(async () => {
     const rows = await window.loadkit.mods.list(gameKey);
     // This panel is still They Hunger's own; the mods shelf and mod pages (Task 10) show the rest of the catalog.
-    if (live.current) setViews(rows.filter((row) => row.modId === 'they-hunger'));
-  }, [gameKey]);
+    if (live.current) {
+      const mine = rows.filter((row) => row.modId === 'they-hunger');
+      shown.current = { loaded: true, views: mine };
+      setViews(mine);
+      takeRequest();
+    }
+  }, [gameKey, takeRequest]);
+  // A request that arrives after the mods are already on screen.
+  useEffect(() => store.sub(pendingModPlayAtom, takeRequest), [store, takeRequest]);
   useEffect(() => {
     live.current = true;
     void refresh().catch(() => {
-      if (live.current) setError('Mod information is unavailable. Choose your Steam folder or try again.');
+      if (live.current) {
+        setError('Mod information is unavailable. Choose your Steam folder or try again.');
+        store.set(pendingModPlayAtom, null); // the error says what is wrong; there is nothing to play
+      }
     });
     return () => {
       live.current = false;
@@ -97,6 +126,71 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     setConfirmSteam(null);
     setTimeout(() => setFocus(`managed-mod-configure-${view.installationId}`), 0);
   }
+  /** Play, as the Play button and a Steam tile's request both do it: main re-checks everything before it starts the game. */
+  function play(view: ModView) {
+    return run(async () => {
+      const result = await window.loadkit.mods.launch(view.installationId, view.modId);
+      if (!result.ok) throw new Error(result.reason);
+    });
+  }
+  /** Adds or removes the mod's Steam tile. Main answers `needsRestart` when Steam is running and the person has not agreed. */
+  function changeTile(view: ModView, allowRestart: boolean) {
+    const adding = !view.inSteam;
+    return run(async () => {
+      setNotice('');
+      const options = { allowRestart };
+      const result = adding
+        ? await window.loadkit.mods.addToSteam(view.modId, options)
+        : await window.loadkit.mods.removeFromSteam(view.modId, options);
+      if ('needsRestart' in result) {
+        setConfirmTile(view);
+        // Cancel first: restarting Steam is the choice that must be made on purpose.
+        setTimeout(() => setFocus('managed-mod-tile-cancel'), 0);
+        return;
+      }
+      if (!result.ok) throw new Error(result.reason);
+      if (result.restarting) {
+        setNotice('Restarting Steam. Loadkit reopens when it is done.');
+        return;
+      }
+      setNotice(adding ? `Added to Steam.${result.note ? ` ${result.note}` : ''}` : 'Removed from Steam.');
+      await refresh();
+      setTimeout(() => setFocus(`managed-mod-tile-${view.installationId}`), 0);
+    }, adding ? 'Adding to Steam…' : 'Removing from Steam…');
+  }
+  function closeTileConfirm(view: ModView) {
+    setConfirmTile(null);
+    setTimeout(() => setFocus(`managed-mod-tile-${view.installationId}`), 0);
+  }
+  // A request to play a mod (from its Steam tile): Play goes through the Play button's own handler, and when Play is not allowed
+  // the control that fixes that is where the controller lands.
+  useEffect(() => {
+    onRequest.current = (request, rows) => {
+      if (Date.now() - request.at > PLAY_REQUEST_LIFETIME_MS) return;
+      const view = rows.find((row) => row.modId === request.modId);
+      const focusOn = (key: string) => setTimeout(() => setFocus(key), 0);
+      if (!view) {
+        setNotice(NOT_INSTALLED_NOTICE);
+        focusOn('managed-mod-steam-folder');
+        return;
+      }
+      const id = view.installationId;
+      if (view.status === 'installed' && view.canLaunch) {
+        void play(view);
+        focusOn(`managed-mod-play-${id}`);
+      } else if (view.status === 'installed' || view.status === 'recovery-needed') {
+        focusOn(
+          view.setup ? (view.setup.canConfigure ? `managed-mod-configure-${id}` : `managed-mod-recheck-${id}`)
+            : view.canRecover ? `managed-mod-recover-${id}`
+            : view.canImport ? `managed-mod-import-${id}`
+            : `managed-mod-source-${id}`,
+        );
+      } else {
+        setNotice(NOT_INSTALLED_NOTICE);
+        focusOn(view.canDownload ? `managed-mod-download-${id}` : `managed-mod-source-${id}`);
+      }
+    };
+  });
   async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
     await run(async () => {
       if (source === 'download') {
@@ -140,7 +234,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
         }
         setPreview(null);
         if (!result.ok) setError(result.reason ?? 'The change needs recovery.');
-        else if (result.restarting) setNotice('Restarting Steam to put Half-Life’s setting back. Loadkit reopens when it is done.');
+        else if (result.restarting) setNotice('Restarting Steam to finish this. Loadkit reopens when it is done.');
         else if (result.notice) setNotice(result.notice);
       } else {
         setPreview(null);
@@ -255,12 +349,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                   id={`managed-mod-play-${view.installationId}`}
                   variant="primary"
                   disabled={busy}
-                  onClick={() =>
-                    void run(async () => {
-                      const result = await window.loadkit.mods.launch(view.installationId, view.modId);
-                      if (!result.ok) throw new Error(result.reason);
-                    })
-                  }
+                  onClick={() => void play(view)}
                 >
                   Play They Hunger
                 </Action>
@@ -272,6 +361,15 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                   onClick={() => void prepare(view, 'remove')}
                 >
                   Remove mod
+                </Action>
+              )}
+              {tilesOffered && view.status === 'installed' && (
+                <Action
+                  id={`managed-mod-tile-${view.installationId}`}
+                  disabled={busy || !!preview}
+                  onClick={() => void changeTile(view, false)}
+                >
+                  {view.inSteam ? 'Remove from Steam' : 'Add to Steam'}
                 </Action>
               )}
               {view.canRecover && (
@@ -290,6 +388,20 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                 </Action>
               )}
             </div>
+            {confirmTile?.installationId === view.installationId && (
+              <div role="group" aria-label="Restart Steam to change the tile" className="mt-2 rounded-sm2 border border-line p-3">
+                <p>{STEAM_CHANGE_COPY.confirm}</p>
+                <div className="mt-2 flex gap-2">
+                  <Action id="managed-mod-tile-restart" variant="primary" disabled={busy}
+                    onClick={() => { closeTileConfirm(view); void changeTile(confirmTile, true); }}>
+                    Restart
+                  </Action>
+                  <Action id="managed-mod-tile-cancel" variant="ghost" disabled={busy} onClick={() => closeTileConfirm(view)}>
+                    Cancel
+                  </Action>
+                </div>
+              </div>
+            )}
           </div>
         ))}
         {!views.length && (
@@ -318,6 +430,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
             <p className="my-2 text-[0.85em] text-muted">
               Your saves and files outside this mod stay in place. Changed mod files will stop this operation.
             </p>
+            {preview.value.removesSteamTile && <p className="my-2 text-[0.85em] text-muted">Its Steam tile will be removed too.</p>}
             {preview.value.restartsSteam && <p className="my-2">{STEAM_CHANGE_COPY.confirm}</p>}
             <div className="flex gap-2">
               <Action id="managed-mod-confirm" variant={preview.operation === 'remove' ? 'danger' : 'primary'} disabled={busy} onClick={() => void finish(true)}>

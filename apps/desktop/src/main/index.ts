@@ -4,6 +4,9 @@ import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
 import type { ModRelease } from '../shared/mods';
 import { registerModsIpc } from './mods/ipc';
+import { attachSecondInstance, createPlayRequestRouter, parseLaunchArgs } from './launch-args';
+import { addModTile, removalChanges, removeModTile, tilesPresent, type TileContext } from './mods/steam-tile';
+import { prefetchTileArt, readTileArt } from './mods/tile-art';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
 import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
@@ -251,7 +254,8 @@ function closedChangeContext(): ClosedChangeContext {
   return {
     userData: app.getPath('userData'), steamRoot, appImage: process.env.APPIMAGE,
     art: {
-      fetchBuf, toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90), toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
+      // Steam is down while this runs: artwork comes only from files Loadkit saved earlier (mods/tile-art.ts), never the network.
+      fetchBuf: readTileArt(artCacheDir()), toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90), toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
       write: (p, b) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, b); },
       exists: existsSync, remove: (p) => { if (existsSync(p)) rmSync(p); },
     },
@@ -266,6 +270,39 @@ function steamChangesRunDeps(pid: number) {
 }
 /** Steam is being restarted to change its settings: leave, so the helper can start. Late enough for the reply to reach the window. */
 function quitForSteamChange() { setTimeout(() => app.quit(), 800); }
+
+/** Adding and removing a mod's Steam tile (mods/steam-tile.ts): the Steam folder, Loadkit's stable AppImage and the Steam-closed flow. */
+function modTileContext(): TileContext {
+  return {
+    platform: process.platform, steamRoot: closedChangeContext().steamRoot, appImage: process.env.APPIMAGE,
+    queue: async (changes, allowRestart) => {
+      const result = await queueSteamChanges(changes, steamQueueContext(allowRestart));
+      if (result.ok && result.restarting) quitForSteamChange();
+      return result;
+    },
+    artwork: (release) => prefetchTileArt(release.artwork, {
+      cacheDir: artCacheDir(),
+      fetchBytes: async (url) => {
+        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) throw new Error(`fetch failed: ${res.status}`);
+        return Buffer.from(await res.arrayBuffer());
+      },
+    }),
+  };
+}
+
+/** Where a Steam tile's `--play-mod=<id>` goes. Requests wait for the window's renderer to listen, and are delivered once. */
+const playRequests = createPlayRequestRouter({
+  send: (modId) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && loadkitWindows.has(w.webContents.id)) w.webContents.send('loadkit:mods:play-request', modId); },
+  focus: () => {
+    const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && loadkitWindows.has(w.webContents.id));
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.focus();
+  },
+});
 
 function buildSteamService() {
   const platform = process.platform;
@@ -1118,6 +1155,7 @@ function createWindow(): void {
   const mode = resolveWindowMode({ env: process.env, platform, override, savedSize });
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
+  playRequests.windowCreated(); // this window's renderer is not listening yet
   const win = new BrowserWindow({
     show: false,
     ...mode,
@@ -1244,6 +1282,10 @@ const gotLock = steamChangesCli ? false : app.requestSingleInstanceLock();
 if (!gotLock) {
   if (!steamChangesCli) app.quit();
 } else {
+  // A Steam tile for a mod runs `Loadkit --play-mod=<id>`: this start, or a second one that hands over to this one and quits.
+  const startupLaunch = parseLaunchArgs(process.argv);
+  if (startupLaunch.playMod) playRequests.request(startupLaunch.playMod);
+  attachSecondInstance(app, playRequests);
   // Only the instance holding the lock may touch developer.json (a second instance must not).
   if (process.platform === 'linux') {
     const userData = app.getPath('userData');
@@ -1879,12 +1921,22 @@ if (!gotLock) {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           return !!root && (await steamClientRunning()) && !restartBlockedReason(steamQueueContext(false)) && restoreNeedsSteamChange(steamChangeSetup(root, false));
         },
-        afterLastModRemoved: async (_install: ModInstallation, allowRestart: boolean) => {
+        afterLastModRemoved: async (_install: ModInstallation, allowRestart: boolean, removedModId: string) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) return;
-          const done = await restoreSteamProton(steamChangeSetup(root, allowRestart));
+          // The removed mod's tile goes in the same batch as Half-Life's setting: one Steam restart, one confirm.
+          const done = await restoreSteamProton(steamChangeSetup(root, allowRestart), await removalChanges(removedModId, modTileContext()));
           if (done.restarting) quitForSteamChange();
           return done;
+        },
+      } : {}),
+      ...(process.platform === 'linux' ? {
+        steamTiles: {
+          present: async () => new Set((await tilesPresent(modTileContext())).keys()),
+          add: (release: ModRelease, allowRestart: boolean) => addModTile(release, modTileContext(), allowRestart),
+          remove: (modId: string, allowRestart: boolean) => removeModTile(modId, modTileContext(), allowRestart),
+          removalRestartsSteam: async (modId: string) =>
+            (await steamClientRunning()) && !restartBlockedReason(steamQueueContext(false)) && (await tilesPresent(modTileContext())).has(modId),
         },
       } : {}),
       steamChange: {
@@ -1938,7 +1990,7 @@ if (!gotLock) {
           app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
       },
     });
-    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id));
+    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id), playRequests);
     const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
       ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({

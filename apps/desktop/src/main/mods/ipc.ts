@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
-import type { ModsApi } from '../../shared/mods';
+import type { ModsMainApi } from '../../shared/mods';
 interface Event {
   sender: { id: number; mainFrame: unknown };
   senderFrame: unknown;
@@ -8,7 +8,7 @@ interface Event {
 interface Ipc {
   handle(channel: string, handler: (event: Event, ...args: unknown[]) => unknown): unknown;
 }
-export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number) => boolean): void {
+export function registerModsIpc(ipc: Ipc, service: ModsMainApi, trusted: (id: number) => boolean, playRequests?: { rendererReady(): void }): void {
   const id = z.string().regex(/^[a-f0-9]{64}$/),
     mod = z.string().regex(MOD_ID_PATTERN),
     token = z.string().uuid();
@@ -34,6 +34,10 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
   bind('launch', z.tuple([id, mod]), service.launch);
   bind('openSource', z.tuple([mod]), service.openSource);
   bind('configureSteam', z.union([z.tuple([id, mod]), z.tuple([id, mod, z.boolean()])]), service.configureSteam);
+  const tileOptions = z.object({ allowRestart: z.boolean().optional() }).strict();
+  bind('addToSteam', z.union([z.tuple([mod]), z.tuple([mod, tileOptions])]), service.addToSteam);
+  bind('removeFromSteam', z.union([z.tuple([mod]), z.tuple([mod, tileOptions])]), service.removeFromSteam);
+  if (playRequests) bind('playRequestsReady', z.tuple([]), () => playRequests.rendererReady());
   bind('steamChangeResult', z.tuple([]), service.steamChangeResult);
   bind('dismissSteamChangeResult', z.tuple([]), service.dismissSteamChangeResult);
   bind('cancelDownload', z.tuple([]), service.cancelDownload);

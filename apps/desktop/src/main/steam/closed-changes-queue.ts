@@ -36,7 +36,7 @@ export function restartBlockedReason(c: { platform: NodeJS.Platform; appImage: s
   const appImage = c.appImage?.trim();
   if (!appImage) return 'Loadkit can only restart Steam for this when it runs as its AppImage. Close Steam and try again.';
   if (isVersionedAppImage(appImage))
-    return 'Loadkit is running from a file named with its version, so it cannot start itself again after Steam restarts. Rename the file to Loadkit.AppImage, or close Steam and try again.';
+    return 'Loadkit is running from a file named with its version, so it cannot start itself again after Steam restarts. Rename the file to Loadkit-x86_64.AppImage, or close Steam and try again.';
   if (!(c.findSteam ?? (() => findSteamOnPath(c.env)))()) return 'Loadkit could not find the steam command, so it cannot restart Steam. Close Steam and try again.';
   return null;
 }

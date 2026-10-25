@@ -270,3 +270,40 @@ it('hands back "needs a restart" from restore too, keeping the note', async () =
   expect(await restoreSteamProton({ ...f.context, queue })).toEqual({ restarting: false, needsRestart: true });
   expect(JSON.parse(await readFile(f.context.previousFile, 'utf8')).set).toBe('proton_11');
 });
+
+const removeTile: SteamChange = { kind: 'shortcut-remove', appName: 'They Hunger', launchOptions: '--play-mod=they-hunger' };
+it('puts a removed mod’s tile in the same batch as the compatibility restore: one queue call, one restart', async () => {
+  const f = await steamFixture();
+  await configureSteamProton(binding, f.context);
+  const queue = vi.fn(async (): Promise<QueueResult> => ({ ok: true, restarting: true }));
+  expect(await restoreSteamProton({ ...f.context, queue }, [removeTile])).toEqual({ restarting: true });
+  expect(queue).toHaveBeenCalledOnce();
+  expect(queue).toHaveBeenCalledWith([{ kind: 'compat', appId: '70', tool: null }, removeTile]);
+  expect(JSON.parse(await readFile(f.context.previousFile, 'utf8')).set).toBe('proton_11'); // kept until the restart is over
+});
+it('still removes the tile when there is no compatibility setting to put back, and leaves the note alone', async () => {
+  const f = await steamFixture();
+  const queue = vi.fn(async (): Promise<QueueResult> => ({ ok: true, restarting: false }));
+  expect(await restoreSteamProton({ ...f.context, queue }, [removeTile])).toEqual({ restarting: false });
+  expect(queue).toHaveBeenCalledWith([removeTile]);
+  // The person changed Half-Life's tool themselves: their choice stands, but the tile still goes.
+  await configureSteamProton(binding, f.context);
+  await writeFile(join(f.steam, 'config/config.vdf'), withoutProtonSelection(await readFile(join(f.steam, 'config/config.vdf'), 'utf8'), binding));
+  queue.mockClear();
+  expect(await restoreSteamProton({ ...f.context, queue }, [removeTile])).toEqual({ restarting: false });
+  expect(queue).toHaveBeenCalledWith([removeTile]);
+  await expect(readFile(f.context.previousFile, 'utf8')).rejects.toThrow();
+});
+it('does nothing at all when there is neither a setting to restore nor a tile to remove', async () => {
+  const f = await steamFixture();
+  const queue = vi.fn(async (): Promise<QueueResult> => ({ ok: true, restarting: false }));
+  expect(await restoreSteamProton({ ...f.context, queue }, [])).toEqual({ restarting: false });
+  expect(queue).not.toHaveBeenCalled();
+});
+it('asks for agreement once for the whole batch', async () => {
+  const f = await steamFixture();
+  await configureSteamProton(binding, f.context);
+  const queue = async (): Promise<QueueResult> => ({ ok: false, needsRestart: true, reason: 'x' });
+  expect(await restoreSteamProton({ ...f.context, queue }, [removeTile])).toEqual({ restarting: false, needsRestart: true });
+  expect(JSON.parse(await readFile(f.context.previousFile, 'utf8')).set).toBe('proton_11');
+});

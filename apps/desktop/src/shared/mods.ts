@@ -62,6 +62,8 @@ export interface ModView {
   /** Only while Play is offered. `tested: false` still plays; `differs` names what is not what the release was tested on
    *  ('mod files' | 'Half-Life version' | 'Proton version'). It never blocks Play (`canLaunch` ignores it). */
   tested?: { tested: boolean; differs?: string[] };
+  /** The mod has its own tile in Steam (see main/mods/steam-tile.ts). False where tiles are not offered or Steam's shortcuts cannot be read. */
+  inSteam: boolean;
   /** `withdrawn`: installed on this device but no longer in the signed catalog. It can still be played and removed. */
   catalogState: 'listed' | 'withdrawn';
 }
@@ -78,6 +80,8 @@ export interface ModPreview {
   conflicts: { path: string; reason: string }[];
   /** Committing this removal restarts Steam (it is the last mod and Steam is running): say so before the person confirms. */
   restartsSteam?: boolean;
+  /** This removal also removes the mod's tile from Steam. */
+  removesSteamTile?: boolean;
 }
 export interface ModTransactionResult {
   ok: boolean;
@@ -118,6 +122,14 @@ export const STEAM_CHANGE_COPY = {
   unfinished: (backupDir: string) =>
     `Loadkit couldn't finish changing Steam's settings. If anything changed, your original settings are saved in ${backupDir}.`,
 } as const;
+/** How adding or removing a mod's Steam tile went. `needsRestart`: Steam is running and the person has not agreed to restart it, so nothing was done. */
+export type SteamTileResult =
+  | { ok: true; restarting: boolean; note?: string }
+  | { ok: false; reason: string }
+  | { needsRestart: true };
+/** A Steam tile runs Loadkit from one fixed path, and a file named with its version moves with every update. */
+export const VERSIONED_APPIMAGE_TILE_COPY =
+  'Loadkit is running from a versioned file, so a Steam tile would stop working after the next update. Rename it to Loadkit-x86_64.AppImage first.';
 /** The outcome of a Steam change that finished after Loadkit restarted. */
 export interface SteamChangeResult {
   ok: boolean;
@@ -139,6 +151,14 @@ export interface ModsApi {
   steamChangeResult(): Promise<SteamChangeResult | null>;
   /** Forget that outcome: call it once it is on screen. */
   dismissSteamChangeResult(): Promise<void>;
+  /** Put the mod in Steam as its own tile, which starts it through Loadkit. Changes Steam's files, so a running Steam is restarted
+   *  briefly: without `allowRestart` it answers `needsRestart` and does nothing. Already there: nothing to do. */
+  addToSteam(modId: ModId, options?: { allowRestart?: boolean }): Promise<SteamTileResult>;
+  /** Take the mod's tile out of Steam, the same way. Only a tile Loadkit made for this mod is removed. */
+  removeFromSteam(modId: ModId, options?: { allowRestart?: boolean }): Promise<SteamTileResult>;
+  /** A Steam tile (or a second Loadkit) asked to play this mod. Called with each request once, and only after this subscribed,
+   *  so a request made while Loadkit was starting is held for it. Returns the way to stop listening. */
+  onPlayRequest(listener: (modId: ModId) => void): () => void;
   /** Stop a download started by prepare(…, 'download'). */
   cancelDownload(): Promise<void>;
   /** Whether the mods catalog on this device is failing closed (unreadable anti-rollback data). */
@@ -146,3 +166,5 @@ export interface ModsApi {
   /** Clear the saved mods catalog and its rollback floor, then fetch it again. Installed mods are untouched. */
   resetCatalog(): Promise<void>;
 }
+/** What main's mod service implements: everything except the push the preload bridge makes out of IPC events. */
+export type ModsMainApi = Omit<ModsApi, 'onPlayRequest'>;

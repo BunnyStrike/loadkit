@@ -3,7 +3,7 @@ import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { regularBytes, syncDirectory } from '../apply/mod-files';
-import { STEAM_CHANGE_COPY, type SteamChangeResult } from '../../shared/mods';
+import { STEAM_CHANGE_COPY, VERSIONED_APPIMAGE_TILE_COPY, type SteamChangeResult } from '../../shared/mods';
 import { currentTool, steamClientRunning, withProtonSelection, withoutProtonSelection } from '../mods/steam-setup';
 import { bigPictureAppId, gridAppId } from './appid';
 import { iconGridPath, pushArtwork, removeArtwork, type ArtMap, type ArtworkDeps } from './artwork';
@@ -34,7 +34,7 @@ export const changeSchema = z.discriminatedUnion('kind', [
     entry: z.object({ AppName: z.string().min(1).max(256), Exe: z.string().min(1).max(4096), LaunchOptions: z.string().max(8192) }).catchall(ENTRY_VALUE),
     artwork: z.record(z.string(), z.object({ url: z.string().optional(), ref: z.string().optional(), source: z.string().optional(), anchor: z.string().optional(), motionUrl: z.string().optional() }).strict()),
   }).strict(),
-  z.object({ kind: z.literal('shortcut-remove'), appName: z.string().min(1).max(256) }).strict(),
+  z.object({ kind: z.literal('shortcut-remove'), appName: z.string().min(1).max(256), launchOptions: z.string().max(8192).optional() }).strict(),
 ]);
 const changeFileSchema = z.object({ version: z.literal(1), id: z.string().uuid(), steamRoot: z.string().min(1), changes: z.array(changeSchema).min(1).max(32) }).strict();
 const resultSchema = z.object({ ok: z.boolean(), reason: z.string().optional() }).strict();
@@ -43,7 +43,8 @@ const manifestSchema = z.object({ version: z.literal(1), files: z.array(z.object
 export type SteamChange =
   | { kind: 'compat'; appId: string; tool: { name: string } | null }
   | { kind: 'shortcut-add'; entry: ShortcutEntry; artwork: ArtMap }
-  | { kind: 'shortcut-remove'; appName: string };
+  /** `launchOptions`: remove only a tile with this name AND these launch options, so a same-named tile the person made is left alone. */
+  | { kind: 'shortcut-remove'; appName: string; launchOptions?: string };
 /** `needsRestart`: nothing was done because Steam is running and the person has not agreed to a restart. */
 export type QueueResult = { ok: true; restarting: boolean } | { ok: false; reason: string; needsRestart?: true };
 /** `refused`: the change was turned down at the last moment with nothing written; it carries its own reason. */
@@ -51,8 +52,8 @@ export type Outcome = 'ok' | 'failed' | 'unrestored' | 'steam-wont-close' | 'ref
 
 /** The change was unsafe or unsupported before anything was touched; its message is plain words for the person. */
 export class Refusal extends Error {}
-/** Tiles and the relaunch need a stable path: `Loadkit-<x.y.z>…AppImage` moves with every update. */
-export const isVersionedAppImage = (path: string) => /^Loadkit-\d+\.\d+\.\d+.*\.AppImage$/.test(basename(path));
+/** Tiles and the relaunch need a stable path (`Loadkit-x86_64.AppImage`): `Loadkit-<x.y.z>…AppImage` moves with every update. */
+export const isVersionedAppImage = (path: string) => /Loadkit-\d+\.\d+\.\d+[^/]*\.AppImage$/.test(path);
 
 export interface ChangeFs {
   /** null when the file does not exist. Refuses links and anything large. */
@@ -154,9 +155,12 @@ export async function stage(plan: Plan, ctx: ClosedChangeContext): Promise<Stage
   for (const c of plan.changes) {
     if (c.kind !== 'shortcut-add') continue;
     const exe = strCI(c.entry, 'Exe').replace(/^"(.*)"$/, '$1');
-    if (!stable || isVersionedAppImage(stable) || exe !== stable) throw new Refusal('Loadkit can only add a tile that opens Loadkit itself from its own AppImage.');
+    if (stable && isVersionedAppImage(stable)) throw new Refusal(VERSIONED_APPIMAGE_TILE_COPY);
+    if (!stable || exe !== stable) throw new Refusal('Loadkit can only add a tile that opens Loadkit itself from its own AppImage.');
     if (getCI(c.entry, 'AllowDesktopConfig') !== false) throw new Refusal('A Loadkit tile must not use Steam’s desktop controller layout.');
   }
+  const tileNames = plan.changes.flatMap((c) => (c.kind === 'shortcut-add' ? [c.entry.AppName] : []));
+  if (new Set(tileNames).size !== tileNames.length) throw new Refusal('Loadkit adds only one tile with the same name at a time.');
   const before = new Map<string, Buffer | null>();
   const keys = [CONFIG_KEY];
   const ids = (await fs.list(join(plan.root, 'userdata'))).filter((id) => /^[1-9][0-9]*$/.test(id)).sort();
@@ -222,13 +226,13 @@ async function shortcutBytes(plan: Plan, user: Staged['users'][number], ctx: Clo
       }
       obj = addEntry(obj, entry);
     } else if (change.kind === 'shortcut-remove') {
-      const index = findByName(obj, change.appName);
+      const index = findByName(obj, change.appName, change.launchOptions);
       if (index === -1) continue;
       if (ctx.art) {
         const { Exe } = obj.shortcuts[index];
         removeArtwork(gridDir, gridAppId(Exe, change.appName), bigPictureAppId(Exe, change.appName), ctx.art);
       }
-      obj = removeEntry(obj, change.appName);
+      obj = removeEntry(obj, change.appName, change.launchOptions);
     }
   }
   return obj === user.obj ? null : serialize(obj);
@@ -265,7 +269,7 @@ export async function problemWith(plan: Plan, ctx: ClosedChangeContext): Promise
         if (!isValid(obj)) return `account ${id}'s shortcuts file is damaged`;
         for (const c of plan.changes) {
           if (c.kind === 'shortcut-add' && findByName(obj, c.entry.AppName) === -1) return `${c.entry.AppName} is missing`;
-          if (c.kind === 'shortcut-remove' && findByName(obj, c.appName) !== -1) return `${c.appName} is still there`;
+          if (c.kind === 'shortcut-remove' && findByName(obj, c.appName, c.launchOptions) !== -1) return `${c.appName} is still there`;
         }
       }
     }

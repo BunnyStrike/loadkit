@@ -7,10 +7,11 @@ import type {
   ModRelease,
   ModSetup,
   ModSource,
-  ModsApi,
+  ModsMainApi,
   ModsCatalogStatus,
   ModView,
   SteamChangeResult,
+  SteamTileResult,
 } from '../../shared/mods';
 import { STEAM_CHANGE_COPY } from '../../shared/mods';
 import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
@@ -57,8 +58,18 @@ export interface ModServiceDependencies {
   configureSteam?(install: ModInstallation, release: ModRelease, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
   /** Removing the last mod would restart Steam right now (Steam is running and has a setting of ours to put back). Checked in main at call time. */
   restoreWouldRestartSteam?(install: ModInstallation): Promise<boolean>;
-  /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it. Failures become a notice. */
-  afterLastModRemoved?(install: ModInstallation, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it, and take the removed
+   *  mod's tile out in the same batch (one Steam restart). Failures become a notice. */
+  afterLastModRemoved?(install: ModInstallation, allowRestart: boolean, removedModId: ModId): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** The mods' own Steam tiles (SteamOS only). */
+  steamTiles?: {
+    /** The mods that have a tile. Empty where none can be read. */
+    present(): Promise<ReadonlySet<ModId>>;
+    add(release: ModRelease, allowRestart: boolean): Promise<SteamTileResult>;
+    remove(modId: ModId, allowRestart: boolean): Promise<SteamTileResult>;
+    /** Taking this mod's tile out would restart Steam right now (it runs, and a restart can work). Checked in main at call time. */
+    removalRestartsSteam(modId: ModId): Promise<boolean>;
+  };
   /** The outcome of a Steam change that finished while Loadkit restarted, until it has been shown once. */
   steamChange?: { result(): Promise<SteamChangeResult | null>; dismiss(): Promise<void> };
   now?(): number;
@@ -73,7 +84,7 @@ export interface ModServiceDependencies {
   afterExit?(install: ModInstallation): Promise<void>;
   cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
 }
-export function createModService(d: ModServiceDependencies): ModsApi & {
+export function createModService(d: ModServiceDependencies): ModsMainApi & {
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
   withBaseLaunch<T>(install: ModInstallation, operation: () => Promise<T>): Promise<T>;
 } {
@@ -98,6 +109,19 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     const receipt = state.receipt ?? state.intent?.prior ?? state.intent?.next;
     if (!receipt) throw new Error('Unknown mod');
     return { release: releaseFromReceipt(receipt), listed: false };
+  }
+  /** Which mods have a Steam tile now; none when tiles are not offered or cannot be read. */
+  const tileIds = async (): Promise<ReadonlySet<ModId>> => (await d.steamTiles?.present().catch(() => undefined)) ?? new Set<ModId>();
+  /** The release for a mod by id alone: the catalog's, or what an installed copy's receipt says. */
+  async function anyRelease(modId: ModId): Promise<ModRelease> {
+    const listed = (await catalogReleases()).find((r) => r.modId === modId);
+    if (listed) return listed;
+    for (const i of await d.scan().catch(() => [] as ModInstallation[])) {
+      const state = await history(i, modId).catch(() => null);
+      const receipt = state?.receipt ?? state?.intent?.prior ?? state?.intent?.next;
+      if (receipt) return releaseFromReceipt(receipt);
+    }
+    throw new Error('Unknown mod');
   }
   async function resolve(id: string) {
     const i = (await d.scan()).find((i) => i.id === id);
@@ -153,6 +177,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       canLaunch: false,
       canRemove: false,
       canRecover: false,
+      inSteam: false,
       catalogState,
     };
     try {
@@ -225,8 +250,9 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     }
     return { managed, interrupted };
   }
-  /** Removing `modId` would leave no mod on this installation, and putting Steam's setting back would restart a running Steam. */
+  /** Removing `modId` would restart a running Steam: its tile has to go, or it was the last mod and Steam's setting has to go back. */
   async function removalRestartsSteam(i: ModInstallation, modId: ModId): Promise<boolean> {
+    if (await d.steamTiles?.removalRestartsSteam(modId).catch(() => false)) return true;
     if (!d.restoreWouldRestartSteam) return false;
     for (const other of await ModLedger.modIds(d.storage, i.id)) {
       if (other === modId) continue;
@@ -274,6 +300,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     async list(gameKey) {
       if (gameKey !== 'steam:70') return [];
       const [installations, releases] = await Promise.all([d.scan(), catalogReleases()]);
+      const tiles = await tileIds();
       const views = await Promise.all(
         installations.map(async (i) => {
           // Under the lease, so it can't run between a Play's beforeLaunch and the game starting.
@@ -299,6 +326,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
                 canLaunch: false,
                 canRemove: false,
                 canRecover: false,
+                inSteam: false,
                 catalogState: 'withdrawn',
               });
               continue;
@@ -306,7 +334,7 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
             const receipt = state.receipt ?? state.intent?.prior ?? state.intent?.next;
             if (receipt) rows.push(await describe(i, releaseFromReceipt(receipt), 'withdrawn', known, state));
           }
-          return rows;
+          return rows.map((row) => (tiles.has(row.modId) ? { ...row, inSteam: true } : row));
         }),
       );
       return views.flat();
@@ -362,7 +390,10 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
             else if (!c.after) preview.remove++;
             else preview.replace++;
           }
-          if (operation === 'remove' && (await removalRestartsSteam(i, modId).catch(() => false))) preview.restartsSteam = true;
+          if (operation === 'remove') {
+            if ((await tileIds()).has(modId)) preview.removesSteamTile = true;
+            if (await removalRestartsSteam(i, modId).catch(() => false)) preview.restartsSteam = true;
+          }
           return preview;
         });
       } finally {
@@ -386,15 +417,29 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           }
           if ((await d.otherOwned(i)).size) throw new Error('Other recipe ownership changed; prepare again');
           await commitModTransaction(i, ledger(i, p.modId), p.intent, undefined, () => idle(i));
-          if (p.intent.next || !d.afterLastModRemoved || (await managedState(i)).managed)
-            return { ok: true, state: p.intent.next ? ('installed' as const) : ('removed' as const) };
-          try {
-            const restore = await d.afterLastModRemoved(i, allowRestart);
-            if (restore?.needsRestart) throw new Error('Steam started in the meantime and needs a restart to change it.');
-            return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
-          } catch (e) {
-            return { ok: true, state: 'removed' as const, notice: `Half-Life is still set to use Proton in Steam: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+          if (p.intent.next) return { ok: true, state: 'installed' as const };
+          const last = !(await managedState(i)).managed;
+          if (last && d.afterLastModRemoved) {
+            try {
+              const restore = await d.afterLastModRemoved(i, allowRestart, p.modId);
+              if (restore?.needsRestart) throw new Error('Steam started in the meantime and needs a restart to change it.');
+              return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
+            } catch (e) {
+              return { ok: true, state: 'removed' as const, notice: `Half-Life is still set to use Proton in Steam: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+            }
           }
+          // Another mod stays (or there is no setting to put back): only this mod's tile, if it has one, needs to go.
+          if (d.steamTiles && (await tileIds()).has(p.modId)) {
+            try {
+              const done = await d.steamTiles.remove(p.modId, allowRestart);
+              if ('needsRestart' in done) throw new Error('Steam started in the meantime and needs a restart to change it.');
+              if (!done.ok) throw new Error(done.reason);
+              return { ok: true, state: 'removed' as const, ...(done.restarting ? { restarting: true } : {}) };
+            } catch (e) {
+              return { ok: true, state: 'removed' as const, notice: `Its Steam tile is still there: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+            }
+          }
+          return { ok: true, state: 'removed' as const };
         });
       } catch (e) {
         return {
@@ -464,6 +509,22 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
         return { ok: true, ...(done?.restarting ? { restarting: true } : {}) };
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : 'Steam settings could not be changed.' };
+      }
+    },
+    async addToSteam(modId, options) {
+      if (!d.steamTiles) return { ok: false, reason: 'Steam tiles for mods are only available on SteamOS.' };
+      try {
+        return await d.steamTiles.add(await anyRelease(modId), options?.allowRestart ?? false);
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : 'The tile could not be added to Steam.' };
+      }
+    },
+    async removeFromSteam(modId, options) {
+      if (!d.steamTiles) return { ok: false, reason: 'Steam tiles for mods are only available on SteamOS.' };
+      try {
+        return await d.steamTiles.remove(modId, options?.allowRestart ?? false);
+      } catch (e) {
+        return { ok: false, reason: e instanceof Error ? e.message : 'The tile could not be removed from Steam.' };
       }
     },
     steamChangeResult: async () => (await d.steamChange?.result()) ?? null,

@@ -52,6 +52,15 @@ const baseApi: LoadkitApi = {
     openSource: mod => ipcRenderer.invoke('loadkit:mods:openSource', mod),
     chooseSteamRoot: () => ipcRenderer.invoke('loadkit:mods:chooseSteamRoot'),
     configureSteam: (id, mod, allowRestart) => ipcRenderer.invoke('loadkit:mods:configureSteam', id, mod, ...(allowRestart === undefined ? [] : [allowRestart])),
+    addToSteam: (mod, options) => ipcRenderer.invoke('loadkit:mods:addToSteam', mod, ...(options ? [options] : [])),
+    removeFromSteam: (mod, options) => ipcRenderer.invoke('loadkit:mods:removeFromSteam', mod, ...(options ? [options] : [])),
+    onPlayRequest: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, modId: string) => cb(modId);
+      ipcRenderer.on('loadkit:mods:play-request', listener);
+      // Main holds requests until told the listener is attached, so one made while Loadkit was starting is not lost.
+      void ipcRenderer.invoke('loadkit:mods:playRequestsReady').catch(() => undefined);
+      return () => ipcRenderer.removeListener('loadkit:mods:play-request', listener);
+    },
     steamChangeResult: () => ipcRenderer.invoke('loadkit:mods:steamChangeResult'),
     dismissSteamChangeResult: () => ipcRenderer.invoke('loadkit:mods:dismissSteamChangeResult'),
     cancelDownload: () => ipcRenderer.invoke('loadkit:mods:cancelDownload'),

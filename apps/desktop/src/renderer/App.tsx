@@ -49,6 +49,8 @@ import { Downloads } from './screens/Downloads';
 import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 import { SteamChangeNotice } from './components/SteamChangeNotice';
+import { ModPlayNotice } from './components/ModPlayNotice';
+import { usePlayRequests } from './lib/modPlay';
 
 initNavigation();
 
@@ -125,7 +127,7 @@ type Route =
   | { name: 'recipe'; recipe: RecipeEntry; installDir: string; gameKey: string; fromGame?: LibraryGame; gameFrom?: GameOrigin; gameTab?: GameTabId; returnTo?: Route }
   // `from` says where Back returns to: Home's shelf and banner open and launch games too, not
   // only the Games tab. Absent means the Games tab, as before Home showed games.
-  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId }
+  | { name: 'game-details'; entry: GameLibraryEntry; from?: GameOrigin; returnTo?: Route; tab?: GameTabId; nonce?: number }
   | { name: 'pre-launch'; entry: LibraryGame; pending: RecipeEntry[]; notice?: string; from?: GameOrigin }
   | { name: 'guides' }
   | { name: 'minecraft' }
@@ -180,6 +182,8 @@ export function App() {
     sessionRevision.current += 1;
     setSession(next);
   }, [setSession]);
+  // A Steam tile for a mod asks to play it: open Half-Life's Mods tab (afresh each time, so its panel sees the request).
+  usePlayRequests((entry) => setRoute((r) => ({ name: 'game-details', entry, tab: 'mods', nonce: r.name === 'game-details' ? (r.nonce ?? 0) + 1 : 1 })));
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
   // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
@@ -562,6 +566,7 @@ export function App() {
           />
           {/* What the last Steam restart left behind; on every route, since Loadkit reopens on Home. */}
           <SteamChangeNotice onDismissed={() => setFocus(TOPBAR_SETTINGS_FOCUS_KEY)} />
+          <ModPlayNotice onDismissed={() => setFocus(TOPBAR_SETTINGS_FOCUS_KEY)} />
           <NoControllerHint />
           <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
             {/* Guides are fetched, never bundled — see main/guides.ts. `getGuides` never
@@ -599,7 +604,7 @@ export function App() {
                 onBack={() => setRoute({ name: 'library' })} />
             )}
             {route.name === 'game-details' && (
-              <GameDetails entry={route.entry} tab={route.tab}
+              <GameDetails key={route.nonce ?? 0} entry={route.entry} tab={route.tab}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from, gameTab: 'fixes' }); }}
                 // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
                 // interstitial exists to say "you might not know these fixes exist", and this screen
