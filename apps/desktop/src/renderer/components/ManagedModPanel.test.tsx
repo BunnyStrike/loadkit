@@ -56,6 +56,8 @@ beforeEach(() => {
     cancelDownload: vi.fn().mockResolvedValue(undefined),
     catalogStatus: vi.fn().mockResolvedValue({ failing: false }),
     resetCatalog: vi.fn().mockResolvedValue(undefined),
+    libraryMods: vi.fn().mockResolvedValue([]),
+    modDevices: vi.fn().mockResolvedValue([]),
   };
   Object.defineProperty(window, 'loadkit', { configurable: true, value: { mods: api } });
 });

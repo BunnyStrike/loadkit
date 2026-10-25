@@ -137,3 +137,20 @@ it('lets only a trusted window say it is ready for play requests', () => {
   expect(() => handlers.get('loadkit:mods:playRequestsReady')!({ sender: { id: 1, mainFrame: main }, senderFrame: main } as never, 'x')).toThrow();
   expect(rendererReady).toHaveBeenCalledOnce();
 });
+it('exposes the library and the devices to trusted windows only, and takes no arguments', async () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const libraryMods = vi.fn(async () => ['they-hunger']), modDevices = vi.fn(async () => []);
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { libraryMods, modDevices } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  expect(await handlers.get('loadkit:mods:libraryMods')!(event)).toEqual(['they-hunger']);
+  expect(await handlers.get('loadkit:mods:modDevices')!(event)).toEqual([]);
+  for (const channel of ['libraryMods', 'modDevices']) {
+    const handler = handlers.get(`loadkit:mods:${channel}`)!;
+    expect(() => handler(event, 'x')).toThrow();
+    expect(() => handler({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never)).toThrow();
+    expect(() => handler({ sender: { id: 1, mainFrame: main }, senderFrame: {} } as never)).toThrow();
+  }
+  expect(libraryMods).toHaveBeenCalledOnce();
+  expect(modDevices).toHaveBeenCalledOnce();
+});

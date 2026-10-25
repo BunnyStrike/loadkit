@@ -149,10 +149,12 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
     return flushing;
   }
 
-  /** The cache as seen by `owner`: another user's pins are hidden. */
+  /** The cache as seen by `owner`: another user's pins are hidden. A cache written before the mod library had its own
+   *  store (or by a build that kept these fields) never carries mod fields onward. */
   function forOwner(data: LibraryData, owner: string | null): LibraryData {
-    if (owner && data.pinOwner === owner) return data;
-    const { pinnedGames: _p, pinOwner: _o, ...rest } = data;
+    const { libraryMods: _mods, modDevices: _devices, ...clean } = data as LibraryData & { libraryMods?: unknown; modDevices?: unknown };
+    if (owner && clean.pinOwner === owner) return clean;
+    const { pinnedGames: _p, pinOwner: _o, ...rest } = clean;
     return rest;
   }
 
@@ -169,7 +171,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         if (!res.ok) throw new Error(`library ${res.status}`);
         const data = (await res.json()) as LibraryData;
         if (!Array.isArray(data?.favorites) || !Array.isArray(data?.recent)) throw new Error('malformed');
-        const { pinnedGames: serverPins, ...rest } = data;
+        // The mod library and its devices are main/mods/library-sync.ts's: they never enter this cache or the renderer's library.
+        const { pinnedGames: serverPins, libraryMods: _mods, modDevices: _devices, ...rest } = data as LibraryData & { libraryMods?: unknown; modDevices?: unknown };
         // The session may have changed while this was in flight: these would be the old user's pins.
         if (deps.getToken() !== token) return rest;
         let merged: LibraryData = rest;

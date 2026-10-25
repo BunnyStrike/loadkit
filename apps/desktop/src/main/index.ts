@@ -155,7 +155,10 @@ import type { Tile } from '../shared/minecraft';
 import { createInstaller } from './installer/index';
 import { createAuthService } from './auth';
 import { createLibraryService } from './library';
-import { createPinnedGamesService } from './pinned-games';
+import { createPinnedGamesService, readLocalPins, writeLocalPins } from './pinned-games';
+import { createModLibrarySync, type QueuedModWrite } from './mods/library-sync';
+import { getLibraryDeviceId, libraryDeviceName } from './mods/library-device';
+import { createBackfillMarker } from './mods/backfill-marker';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
 import { createGogAccountService } from './gog/account';
@@ -985,7 +988,7 @@ function buildAuthAndLibrary() {
   const epicCachePath = join(dir, 'epic-cloud-cache.json');
   const epicCache = createJsonFileStore<GogCloudCache>({ path: epicCachePath, fs });
   const epicAccount = createEpicSyncService({ getToken: auth.getToken, getSession: auth.getSession, local: epicLocal, store: epicStore, cloud: createEpicCloudClient(), syncEnabled: () => accountSync.enabled('epic'), readCache: epicCache.read, writeCache: epicCache.write, clearCache: () => { rmSync(epicCachePath, { force: true }); } });
-  return { auth, library, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync };
+  return { auth, library, ownerOf: pinOwner, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync };
 }
 
 /** Resolve flags ONCE at startup. Constant for the process lifetime, which is what lets every
@@ -1398,7 +1401,7 @@ if (!gotLock) {
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
     ipcMain.handle('loadkit:getGameCatalogStatus', () => signedCatalog?.status() ?? null);
-    const { auth, library, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync } = buildAuthAndLibrary();
+    const { auth, library, ownerOf, steamAccount, gogAccount, gogLocal, epicLocal, epicAccount, accountSync } = buildAuthAndLibrary();
     const gameStorage = registerGameStorageIpc(ipcMain, sender => loadkitWindows.has(sender.id));
     const installStateRoot = join(app.getPath('userData'), 'loadkit', 'game-installs');
     const runner = createRunnerService({
@@ -1503,6 +1506,25 @@ if (!gotLock) {
       notify: keys => { try { sendToLoadkitWindows('loadkit:pinnedGames:changed', keys); } catch { /* a closing window must not break the action */ } },
     });
     pinsChanged = () => { void pinnedGames.publish(); };
+    // The mods a person added, as part of their account, and which of them each device has installed (main/mods/library-sync.ts).
+    const modLibraryDir = join(app.getPath('userData'), 'loadkit');
+    const modLibraryFs = { readFileSync, writeFileSync, existsSync, rmSync };
+    const modLibraryCache = createJsonFileStore<{ owner: string; mods: string[] }>({ path: join(modLibraryDir, 'mod-library-cache.json'), fs: modLibraryFs });
+    const modLibraryQueue = createJsonFileStore<QueuedModWrite[]>({ path: join(modLibraryDir, 'mod-library-queue.json'), fs: modLibraryFs });
+    const modLibraryPath = join(modLibraryDir, 'mod-library.json');
+    const warnModLibrary = (message: string) => console.warn(`[loadkit] ${message}`);
+    const modLibraryBackfilled = createBackfillMarker(join(modLibraryDir, 'mod-library-backfilled.json'), warnModLibrary);
+    let libraryDevice: { id: string; name: string } | undefined;
+    const modLibrary = createModLibrarySync({
+      getToken: auth.getToken, getOwner: ownerOf,
+      device: () => (libraryDevice ??= { id: getLibraryDeviceId(app.getPath('userData')), name: libraryDeviceName(os.hostname()) }),
+      readLocal: () => readLocalPins(modLibraryPath), writeLocal: ids => writeLocalPins(modLibraryPath, ids),
+      readQueue: () => modLibraryQueue.read() ?? [], writeQueue: modLibraryQueue.write,
+      readCache: modLibraryCache.read, writeCache: modLibraryCache.write,
+      installedModIds: async () => (await mods.installedMods()).map(m => m.modId),
+      backfillDone: modLibraryBackfilled.done, markBackfilled: modLibraryBackfilled.mark,
+      warn: warnModLibrary,
+    });
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
       activityLog.record(entry);
       try { sendToLoadkitWindows('loadkit:activity:changed', activityLog.list(100)); } catch { /* a closing window must not break the action */ }
@@ -1894,6 +1916,12 @@ if (!gotLock) {
     });
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      library: {
+        added: modId => { void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
+        deviceChanged: () => modLibrary.reportDevice(() => mods.installedMods()),
+        mods: () => modLibrary.libraryMods(),
+        devices: () => modLibrary.modDevices(),
+      },
       catalog: modsCatalog,
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
       route: (install, release) => {
@@ -2106,22 +2134,28 @@ if (!gotLock) {
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
-    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { pinnedGames.sessionChanged().catch(() => {}); } return r; }); });
-    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) { pinnedGames.sessionChanged().catch(() => {}); } return r; }); });
+    // Who is signed in may have changed (sign-in, sign-up, startup, sign-out): settle pins and mods, and tell the account what this device has installed.
+    const accountSessionChanged = () => {
+      pinnedGames.sessionChanged().catch(() => {});
+      modLibrary.sessionChanged().catch(e => warnModLibrary(`mod library sync failed: ${e instanceof Error ? e.message : String(e)}`));
+      if (auth.getToken()) modLibrary.reportDevice(() => mods.installedMods());
+    };
+    ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { accountSessionChanged(); } return r; }); });
+    ipcMain.handle('loadkit:signUp', (_e, email: string, password: string, name?: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signUp(email, password, name).then(r => { if (r.ok) { accountSessionChanged(); } return r; }); });
     ipcMain.handle('loadkit:startDeviceLogin', () => auth.startDeviceLogin());
     ipcMain.handle('loadkit:pollDeviceLogin', async () => {
       const res = await auth.pollDeviceLogin();
       // Same account reset a password sign-in does — a different user may now be signed in.
-      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); pinnedGames.sessionChanged().catch(() => {}); }
+      if (res.status === 'approved') { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); accountSessionChanged(); }
       return res;
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
-    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await auth.signOut(); pinnedGames.sessionChanged().catch(() => {}); } } });
+    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await modLibrary.forgetDevice().catch(e => warnModLibrary(`sign-out device removal failed: ${e instanceof Error ? e.message : String(e)}`)); await auth.signOut(); accountSessionChanged(); } } });
     ipcMain.handle('loadkit:openAccountPage', () => shell.openExternal(auth.accountUrl()));
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
-      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); pinnedGames.sessionChanged().catch(() => {}); }
+      if (previousToken && !auth.getToken()) { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); accountSessionChanged(); }
       return session;
     });
     for (const method of ['get', 'set'] as const) {
@@ -2144,9 +2178,9 @@ if (!gotLock) {
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
     // Best-effort: drain any queued writes from a previous offline session at startup.
-    void library.flushQueue().then(() => pinnedGames.sessionChanged()).catch(() => {});
+    void library.flushQueue().then(() => accountSessionChanged()).catch(() => {});
     // Retry offline writes during the session too (getLibrary also retries after each successful fetch).
-    setInterval(() => { void library.flushQueue(); }, 60_000).unref();
+    setInterval(() => { void library.flushQueue(); modLibrary.flushQueue().catch(e => warnModLibrary(`mod library flush failed: ${e instanceof Error ? e.message : String(e)}`)); }, 60_000).unref();
     ipcMain.handle('loadkit:getPinnedGames', () => pinnedGames.list());
     ipcMain.handle('loadkit:setGamePinned', (_e, gameKey: unknown, on: unknown) => {
       if (typeof gameKey !== 'string' || gameKey.length === 0 || gameKey.length > 200 || typeof on !== 'boolean') throw new Error('Invalid pin request.');

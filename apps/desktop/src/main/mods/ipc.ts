@@ -44,4 +44,6 @@ export function registerModsIpc(ipc: Ipc, service: ModsMainApi, trusted: (id: nu
   bind('chooseSteamRoot', z.tuple([]), service.chooseSteamRoot);
   bind('catalogStatus', z.tuple([]), service.catalogStatus);
   bind('resetCatalog', z.tuple([]), service.resetCatalog);
+  bind('libraryMods', z.tuple([]), service.libraryMods);
+  bind('modDevices', z.tuple([]), service.modDevices);
 }

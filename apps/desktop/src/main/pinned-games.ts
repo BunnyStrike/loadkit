@@ -36,7 +36,10 @@ export function readLocalPins(path: string, deps: PinnedGamesFileDeps = nodePinn
 export function writeLocalPins(path: string, keys: string[], deps: PinnedGamesFileDeps = nodePinnedGamesFileDeps): void {
   try {
     deps.writeFile(path, JSON.stringify(keys));
-  } catch { /* best-effort: a lost pin is an annoyance, not a crash */ }
+  } catch (e) {
+    // Best-effort (a lost pin is an annoyance, not a crash), but say so: nothing else would.
+    console.warn(`[loadkit] could not save ${path}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 export interface PinnedGamesDeps {
