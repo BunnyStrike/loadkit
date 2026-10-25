@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,12 +7,13 @@ import { configNode, selectedProton, strictSteamConfig } from './steam-config';
 import {
   configureSteamProton,
   inspectSteamSetup,
+  restoreSteamProton,
   steamClientRunning,
-  unconfigureSteamProton,
   withoutProtonSelection,
   withProtonSelection,
 } from './steam-setup';
 import { inspectModInstallation } from './installation';
+import { queueSteamChanges, type QueueResult, type SteamChange } from '../steam/closed-changes';
 
 const binding = { name: 'proton_11', appId: '4628710' };
 // Shaped like a real SteamOS config.vdf: tabs, other games' mappings, sections around it.
@@ -100,40 +101,94 @@ async function steamFixture(options: { launchOptions?: string; hlExe?: boolean }
     `"UserLocalConfigStore" { "Software" { "Valve" { "Steam" { "apps" { "70" { "LaunchOptions" "${options.launchOptions ?? ''}" } } } } } }`,
   );
   const install = await inspectModInstallation({ store: 'steam', appId: '70', name: 'Half-Life', installDir: game, libraryPath: steam });
-  return { root, steam, install, context: { steamRoot: steam, backupDir: join(root, 'backups') } };
+  // The real flow with Steam closed: changes land in the fixture's files, with backups under userData.
+  const queue = (changes: SteamChange[]) =>
+    queueSteamChanges(changes, {
+      userData: join(root, 'userData'), steamRoot: steam, running: async () => false, platform: 'linux', appImage: undefined, steamAppId: undefined, pid: 1, env: {},
+    });
+  return { root, steam, install, queue, context: { steamRoot: steam, previousFile: join(root, 'userData/loadkit/mods/steam-compat-previous.json'), queue } };
 }
 
-it('reports each outstanding step and offers to configure only while Steam is closed', async () => {
+it('reports each outstanding step and offers to configure whether or not Steam is running', async () => {
   const f = await steamFixture({ launchOptions: '-dev' });
   const running = await inspectSteamSetup(f.install, binding, { ...f.context, running: async () => true });
   expect(running.steps.map((s) => [s.id, s.done])).toEqual([['proton', false], ['windows-files', false], ['launch-options', false]]);
-  expect(running).toMatchObject({ canConfigure: false, steamRunning: true });
+  expect(running).toMatchObject({ canConfigure: true, steamRunning: true });
   expect(running.steps[0].label).toContain('Proton 11.0');
   const closed = await inspectSteamSetup(f.install, binding, { ...f.context, running: async () => false });
-  expect(closed.canConfigure).toBe(true);
+  expect(closed).toMatchObject({ canConfigure: true, steamRunning: false });
 });
 
-it('configures Steam with a backup, then undoes it exactly', async () => {
+it('configures Steam with a backup, then puts the earlier setting back exactly', async () => {
   const f = await steamFixture({ hlExe: true });
   const context = { ...f.context, running: async () => false };
-  await configureSteamProton(binding, context);
+  expect(await configureSteamProton(binding, context)).toEqual({ restarting: false });
   const config = join(f.steam, 'config/config.vdf');
   expect(selectedProton(await readFile(config, 'utf8'))).toBe('proton_11');
-  const backups = await readdir(f.context.backupDir);
-  expect(backups).toHaveLength(1);
-  expect(await readFile(join(f.context.backupDir, backups[0]), 'utf8')).toBe(CONFIG);
+  const backups = await readdir(join(f.root, 'userData/steam-changes'));
+  const saved = join(f.root, 'userData/steam-changes', backups.find((n) => n.endsWith('.backup'))!, 'config.vdf');
+  expect(await readFile(saved, 'utf8')).toBe(CONFIG);
   const after = await inspectSteamSetup(f.install, binding, context);
   expect(after.steps.every((s) => s.done)).toBe(true);
   expect(after.canConfigure).toBe(false);
-  await unconfigureSteamProton(binding, context);
+  // Nothing recorded as "before" but none: removing the last mod puts back no tool at all.
+  expect(JSON.parse(await readFile(context.previousFile, 'utf8'))).toEqual({ version: 1, previous: null, set: 'proton_11' });
+  expect(await restoreSteamProton(context)).toEqual({ restarting: false });
   expect(await readFile(config, 'utf8')).toBe(CONFIG);
+  await expect(readFile(context.previousFile, 'utf8')).rejects.toThrow();
   expect((await readdir(dirname(config))).filter((n) => n.endsWith('.tmp'))).toEqual([]);
 });
 
-it('refuses to write while Steam is running', async () => {
+it('queues the change for a restart of Steam when it is running, keeping the file for the helper to change', async () => {
   const f = await steamFixture();
-  await expect(configureSteamProton(binding, { ...f.context, running: async () => true })).rejects.toThrow(/Close Steam/);
+  const queue = vi.fn(async (): Promise<QueueResult> => ({ ok: true, restarting: true }));
+  expect(await configureSteamProton(binding, { ...f.context, queue })).toEqual({ restarting: true });
+  expect(queue).toHaveBeenCalledWith([{ kind: 'compat', appId: '70', tool: { name: 'proton_11' } }]);
   expect(await readFile(join(f.steam, 'config/config.vdf'), 'utf8')).toBe(CONFIG);
+});
+
+it('forgets the note and reports why when the change cannot be queued', async () => {
+  const f = await steamFixture();
+  const queue = async (): Promise<QueueResult> => ({ ok: false, reason: 'Loadkit could not find the steam command.' });
+  await expect(configureSteamProton(binding, { ...f.context, queue })).rejects.toThrow('steam command');
+  await expect(readFile(f.context.previousFile, 'utf8')).rejects.toThrow();
+});
+
+it('never overwrites a selection that is already there, or changes anything when the edit is impossible', async () => {
+  const f = await steamFixture();
+  await writeFile(join(f.steam, 'config/config.vdf'), withProtonSelection(CONFIG, { name: 'proton_9', appId: '2805730' }));
+  const queue = vi.fn(f.queue);
+  await expect(configureSteamProton(binding, { ...f.context, queue })).rejects.toThrow(/already/);
+  expect(queue).not.toHaveBeenCalled();
+  await expect(readFile(f.context.previousFile, 'utf8')).rejects.toThrow();
+});
+
+it('puts back the tool Steam had before Loadkit set one, and leaves a choice the person made since', async () => {
+  const f = await steamFixture();
+  const config = join(f.steam, 'config/config.vdf');
+  await mkdir(dirname(f.context.previousFile), { recursive: true });
+  const record = { version: 1, previous: { name: 'proton_9' }, set: 'proton_11' };
+  await writeFile(f.context.previousFile, JSON.stringify(record));
+  await writeFile(config, withProtonSelection(CONFIG, binding));
+  const queue = vi.fn(f.queue);
+  await restoreSteamProton({ ...f.context, queue });
+  expect(queue).toHaveBeenCalledWith([{ kind: 'compat', appId: '70', tool: { name: 'proton_9' } }]);
+  expect(selectedProton(await readFile(config, 'utf8'))).toBe('proton_9');
+  // Now the person's own choice stands: nothing is queued, the stale note is dropped.
+  await writeFile(f.context.previousFile, JSON.stringify(record));
+  queue.mockClear();
+  expect(await restoreSteamProton({ ...f.context, queue })).toEqual({ restarting: false });
+  expect(queue).not.toHaveBeenCalled();
+  expect(selectedProton(await readFile(config, 'utf8'))).toBe('proton_9');
+  await expect(readFile(f.context.previousFile, 'utf8')).rejects.toThrow();
+});
+
+it('keeps the earlier-tool note when a restart is needed to restore it', async () => {
+  const f = await steamFixture();
+  await configureSteamProton(binding, f.context);
+  const queue = async (): Promise<QueueResult> => ({ ok: true, restarting: true });
+  expect(await restoreSteamProton({ ...f.context, queue })).toEqual({ restarting: true });
+  expect(JSON.parse(await readFile(f.context.previousFile, 'utf8')).set).toBe('proton_11');
 });
 
 it('detects the Steam client by process name', async () => {
@@ -177,6 +232,6 @@ it('says when launch options could not be read instead of claiming they are set'
 });
 
 it('refuses Flatpak Steam roots', async () => {
-  await expect(configureSteamProton(binding, { steamRoot: '/home/u/.var/app/com.valvesoftware.Steam/data/Steam', backupDir: '/tmp/x', running: async () => false }))
+  await expect(configureSteamProton(binding, { steamRoot: '/home/u/.var/app/com.valvesoftware.Steam/data/Steam', previousFile: '/tmp/x', queue: async () => ({ ok: true, restarting: false }), running: async () => false }))
     .rejects.toThrow(/Flatpak/);
 });

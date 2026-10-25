@@ -1146,7 +1146,7 @@ describe('Half-Life mods (default seam)', () => {
   const panel = () => screen.queryByRole('region', { name: 'They Hunger mod' });
 
   beforeEach(() => {
-    (window as any).loadkit.mods = { list: vi.fn(async () => []), cancel: vi.fn(async () => undefined) };
+    (window as any).loadkit.mods = { list: vi.fn(async () => []), cancel: vi.fn(async () => undefined), steamChangeResult: vi.fn(async () => null), dismissSteamChangeResult: vi.fn(async () => undefined) };
   });
 
   it('shows Overview and Mods, and no Fixes tab when Half-Life has no real fixes', () => {

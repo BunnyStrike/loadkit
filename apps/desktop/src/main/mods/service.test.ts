@@ -245,7 +245,7 @@ it('lets a canceled or failed download surface as itself, not as a refusal', asy
 });
 it('shows outstanding Steam setup on an unready route and passes configuration through', async () => {
   const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton' }], canConfigure: true, steamRunning: false };
-  const configureSteam = vi.fn(async () => {});
+  const configureSteam = vi.fn(async (): Promise<{ restarting: boolean } | void> => {});
   const f = await fixture({ setup: async () => setup, configureSteam });
   f.unsupported();
   const [view] = await f.list();
@@ -254,6 +254,33 @@ it('shows outstanding Steam setup on an unready route and passes configuration t
   expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }), expect.objectContaining({ modId: 'they-hunger' }));
   configureSteam.mockRejectedValueOnce(new Error('Close Steam first'));
   expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: false, reason: 'Close Steam first' });
+  configureSteam.mockResolvedValueOnce({ restarting: true });
+  expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: true, restarting: true });
+});
+it('puts Steam’s setting back only when the last mod is removed, and says so when that restarts Steam or fails', async () => {
+  const afterLastModRemoved = vi.fn(async (): Promise<{ restarting: boolean } | void> => undefined);
+  const f = await fixture({ afterLastModRemoved }, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  await installMod(f, 'fake-mod');
+  const first = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(await f.api.commit(first.token)).toEqual({ ok: true, state: 'removed' });
+  expect(afterLastModRemoved).not.toHaveBeenCalled(); // another mod still needs it
+  afterLastModRemoved.mockResolvedValueOnce({ restarting: true });
+  const last = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(await f.api.commit(last.token)).toEqual({ ok: true, state: 'removed', restarting: true });
+  expect(afterLastModRemoved).toHaveBeenCalledOnce();
+  await installMod(f, 'fake-mod');
+  afterLastModRemoved.mockRejectedValueOnce(new Error('Loadkit could not find the steam command.'));
+  const again = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(await f.api.commit(again.token)).toMatchObject({ ok: true, state: 'removed', notice: expect.stringContaining('steam command') });
+});
+it('hands the Steam change outcome to the window once and lets it be dismissed', async () => {
+  const dismiss = vi.fn(async () => {});
+  const f = await fixture({ steamChange: { result: async () => ({ ok: true }), dismiss } });
+  expect(await f.api.steamChangeResult()).toEqual({ ok: true });
+  await f.api.dismissSteamChangeResult();
+  expect(dismiss).toHaveBeenCalledOnce();
+  expect(await (await fixture()).api.steamChangeResult()).toBeNull();
 });
 it('hides setup once every step is done or the route is ready', async () => {
   const done = { steps: [{ id: 'proton' as const, done: true, label: 'x' }], canConfigure: false, steamRunning: true };

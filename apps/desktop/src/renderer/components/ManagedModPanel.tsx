@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { StatusChip } from '@novalite/rig-ui';
 import type { ButtonVariant } from '@novalite/rig-ui';
+import { STEAM_CHANGE_COPY } from '@shared/mods';
 import type { ModOperation, ModPreview, ModSource, ModView } from '@shared/mods';
 import { FocusButton } from './FocusButton';
 
@@ -31,7 +32,10 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
     [activity, setActivity] = useState('Working…'),
-    [downloading, setDownloading] = useState(false);
+    [downloading, setDownloading] = useState(false),
+    // The view whose "Set up Steam for me" is waiting on the person's go-ahead to restart Steam.
+    [confirmSteam, setConfirmSteam] = useState<ModView | null>(null),
+    [notice, setNotice] = useState('');
   const [preview, setPreview] = useState<{ value: ModPreview; operation: ModOperation; id: string } | null>(
     null,
   );
@@ -43,6 +47,14 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     // This panel is still They Hunger's own; the mods shelf and mod pages (Task 10) show the rest of the catalog.
     if (live.current) setViews(rows.filter((row) => row.modId === 'they-hunger'));
   }, [gameKey]);
+  useEffect(() => {
+    // What the last Steam restart left behind: shown once, then forgotten.
+    void window.loadkit.mods.steamChangeResult().then(async (result) => {
+      if (!result || !live.current) return;
+      setNotice(result.ok ? STEAM_CHANGE_COPY.success : (result.reason ?? STEAM_CHANGE_COPY.failure));
+      await window.loadkit.mods.dismissSteamChangeResult();
+    }).catch(() => undefined);
+  }, []);
   useEffect(() => {
     live.current = true;
     void refresh().catch(() => {
@@ -67,6 +79,24 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       working.current = false;
       if (live.current) setBusy(false);
     }
+  }
+  /** Changes Steam's settings for the view; with Steam open that restarts Steam, so it only runs after the go-ahead. */
+  function setUpSteam(view: ModView) {
+    return run(async () => {
+      const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
+      if (!result.ok) throw new Error(result.reason);
+      if (result.restarting) {
+        setNotice('Restarting Steam. Loadkit reopens when it is done.');
+        return;
+      }
+      await refresh();
+      // The button disappears once Steam is set up; keep D-pad focus in the panel.
+      setTimeout(() => setFocus(`managed-mod-source-${view.installationId}`), 0);
+    }, 'Setting up Steam…');
+  }
+  function closeSteamConfirm(view: ModView) {
+    setConfirmSteam(null);
+    setTimeout(() => setFocus(`managed-mod-configure-${view.installationId}`), 0);
   }
   async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
     await run(async () => {
@@ -103,6 +133,8 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       if (commit) {
         const result = await window.loadkit.mods.commit(p.value.token);
         if (!result.ok) setError(result.reason ?? 'The change needs recovery.');
+        else if (result.restarting) setNotice('Restarting Steam to put Half-Life’s setting back. Loadkit reopens when it is done.');
+        else if (result.notice) setNotice(result.notice);
       } else await window.loadkit.mods.cancel(p.value.token);
       await refresh();
       setTimeout(() => setFocus(`managed-mod-source-${p.id}`), 0);
@@ -156,15 +188,12 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                       id={`managed-mod-configure-${view.installationId}`}
                       variant="primary"
                       disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
-                          if (!result.ok) throw new Error(result.reason);
-                          await refresh();
-                          // The button disappears once Steam is set up; keep D-pad focus in the panel.
-                          setTimeout(() => setFocus(`managed-mod-source-${view.installationId}`), 0);
-                        })
-                      }
+                      onClick={() => {
+                        if (!view.setup?.steamRunning) return void setUpSteam(view);
+                        setConfirmSteam(view);
+                        // Cancel first: restarting Steam is the choice that must be made on purpose.
+                        setTimeout(() => setFocus('managed-mod-steam-cancel'), 0);
+                      }}
                     >
                       Set up Steam for me
                     </Action>
@@ -173,6 +202,20 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                     Check again
                   </Action>
                 </div>
+                {confirmSteam?.installationId === view.installationId && (
+                  <div role="group" aria-label="Restart Steam" className="mt-2 rounded-sm2 border border-line p-3">
+                    <p>{STEAM_CHANGE_COPY.confirm}</p>
+                    <div className="mt-2 flex gap-2">
+                      <Action id="managed-mod-steam-restart" variant="primary" disabled={busy}
+                        onClick={() => { closeSteamConfirm(view); void setUpSteam(view); }}>
+                        Restart
+                      </Action>
+                      <Action id="managed-mod-steam-cancel" variant="ghost" disabled={busy} onClick={() => closeSteamConfirm(view)}>
+                        Cancel
+                      </Action>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
             <div className="flex flex-wrap gap-2">
@@ -305,6 +348,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
             )}
           </div>
         )}
+        {notice && <p role="status" className="mt-2 text-[0.85em] text-muted">{notice}</p>}
         {error && (
           <p role="alert" className="mt-2 text-[0.85em] text-danger">
             {error}

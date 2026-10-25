@@ -37,7 +37,7 @@ export interface ModRelease {
 /** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
 export interface ModSetup {
   steps: { id: 'proton' | 'windows-files' | 'launch-options'; done: boolean; label: string }[];
-  /** Loadkit can make the Proton selection itself (Steam is closed and nothing else is selected). */
+  /** Loadkit can make the Proton selection itself: nothing else is selected. With Steam open it restarts Steam briefly to do so. */
   canConfigure: boolean;
   steamRunning: boolean;
   /** Why Loadkit cannot make the change itself, when that is not just Steam being open. */
@@ -82,6 +82,10 @@ export interface ModTransactionResult {
   state: 'installed' | 'removed' | 'conflict' | 'recovery-needed';
   reason?: string;
   conflicts?: { path: string; reason: string }[];
+  /** Removing the last mod put Half-Life's Steam setting back by restarting Steam; Loadkit is about to restart too. */
+  restarting?: boolean;
+  /** Something the person should know that does not undo the change (e.g. Steam's setting could not be put back). */
+  notice?: string;
 }
 /** `prepare` ends here, instead of in a preview, when the download itself cannot be trusted. Nothing was installed. */
 export interface ModPrepareFailure {
@@ -96,6 +100,21 @@ export interface ModsCatalogStatus {
   /** False when the catalog is unavailable for a reason a reset cannot fix (for example its trust is missing). */
   resettable?: boolean;
 }
+/** What Loadkit says about changing Steam's own settings (config.vdf, shortcuts.vdf) by briefly restarting Steam. */
+export const STEAM_CHANGE_COPY = {
+  confirm: 'Steam will restart for a few seconds to finish this.',
+  success: 'Steam settings updated.',
+  failure:
+    "Steam didn't keep the change, so Loadkit put your settings back. Try again, or switch to Desktop Mode and retry.",
+  stuck: "Steam didn't close in time, so Loadkit left your settings alone. Try again, or switch to Desktop Mode and retry.",
+  unrestored:
+    "Steam didn't keep the change, and Loadkit couldn't put your settings back. Your originals are saved in Loadkit's steam-changes folder.",
+} as const;
+/** The outcome of a Steam change that finished after Loadkit restarted. */
+export interface SteamChangeResult {
+  ok: boolean;
+  reason?: string;
+}
 export interface ModsApi {
   list(gameKey: string): Promise<ModView[]>;
   chooseSteamRoot(): Promise<boolean>;
@@ -106,7 +125,11 @@ export interface ModsApi {
   launch(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
   openSource(modId: ModId): Promise<void>;
   /** Make the Steam setting changes a route needs, when that is safe (see ModSetup.canConfigure). */
-  configureSteam(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
+  configureSteam(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string; restarting?: boolean }>;
+  /** The outcome of a Steam change that finished while Loadkit was restarting, until it has been shown once. */
+  steamChangeResult(): Promise<SteamChangeResult | null>;
+  /** Forget that outcome: call it once it is on screen. */
+  dismissSteamChangeResult(): Promise<void>;
   /** Stop a download started by prepare(…, 'download'). */
   cancelDownload(): Promise<void>;
   /** Whether the mods catalog on this device is failing closed (unreadable anti-rollback data). */

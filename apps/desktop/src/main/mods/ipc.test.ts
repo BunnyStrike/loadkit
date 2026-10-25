@@ -44,6 +44,13 @@ it('accepts only the two known install sources and an exact Steam-setup request'
   expect(() => handlers.get('loadkit:mods:configureSteam')!(event, id, 'they-hunger', 'proton_9')).toThrow();
   handlers.get('loadkit:mods:cancelDownload')!(event);
   expect(cancelDownload).toHaveBeenCalledOnce();
+  const steamChangeResult = vi.fn(), dismissSteamChangeResult = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { steamChangeResult, dismissSteamChangeResult } as unknown as ModsApi, (id) => id === 1);
+  handlers.get('loadkit:mods:steamChangeResult')!(event);
+  handlers.get('loadkit:mods:dismissSteamChangeResult')!(event);
+  expect(steamChangeResult).toHaveBeenCalledOnce();
+  expect(dismissSteamChangeResult).toHaveBeenCalledOnce();
+  expect(() => handlers.get('loadkit:mods:steamChangeResult')!(event, 'x')).toThrow();
   expect(() => handlers.get('loadkit:mods:cancelDownload')!(event, 'x')).toThrow();
 });
 it('accepts any catalog mod id but never a path, a different case or an unlisted shape', () => {

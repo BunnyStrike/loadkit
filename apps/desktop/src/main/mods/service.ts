@@ -10,6 +10,7 @@ import type {
   ModsApi,
   ModsCatalogStatus,
   ModView,
+  SteamChangeResult,
 } from '../../shared/mods';
 import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
 import { mutableMatcher } from '../apply/mod-plan';
@@ -50,8 +51,12 @@ export interface ModServiceDependencies {
   chooseSteamRoot(): Promise<boolean>;
   /** Outstanding Steam settings for a route that is not ready yet; undefined where none apply. */
   setup?(install: ModInstallation, release: ModRelease): Promise<ModSetup | undefined>;
-  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). */
-  configureSteam?(install: ModInstallation, release: ModRelease): Promise<void>;
+  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). `restarting`: Steam is being restarted to do it. */
+  configureSteam?(install: ModInstallation, release: ModRelease): Promise<{ restarting: boolean } | void>;
+  /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it. Failures become a notice. */
+  afterLastModRemoved?(install: ModInstallation): Promise<{ restarting: boolean } | void>;
+  /** The outcome of a Steam change that finished while Loadkit restarted, until it has been shown once. */
+  steamChange?: { result(): Promise<SteamChangeResult | null>; dismiss(): Promise<void> };
   now?(): number;
   markLaunch?(install: ModInstallation): Promise<string>;
   /** Just before the mod starts (e.g. remember the base game's display mode). */
@@ -363,7 +368,14 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           }
           if ((await d.otherOwned(i)).size) throw new Error('Other recipe ownership changed; prepare again');
           await commitModTransaction(i, ledger(i, p.modId), p.intent, undefined, () => idle(i));
-          return { ok: true, state: p.intent.next ? ('installed' as const) : ('removed' as const) };
+          if (p.intent.next || !d.afterLastModRemoved || (await managedState(i)).managed)
+            return { ok: true, state: p.intent.next ? ('installed' as const) : ('removed' as const) };
+          try {
+            const restore = await d.afterLastModRemoved(i);
+            return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
+          } catch (e) {
+            return { ok: true, state: 'removed' as const, notice: `Half-Life is still set to use Proton in Steam: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
+          }
         });
       } catch (e) {
         return {
@@ -428,12 +440,14 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
       const i = await resolve(id);
       const { release } = await releaseFor(i, modId);
       try {
-        await d.configureSteam(i, release);
-        return { ok: true };
+        const done = await d.configureSteam(i, release);
+        return { ok: true, ...(done?.restarting ? { restarting: true } : {}) };
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : 'Steam settings could not be changed.' };
       }
     },
+    steamChangeResult: async () => (await d.steamChange?.result()) ?? null,
+    dismissSteamChangeResult: async () => d.steamChange?.dismiss(),
     async openSource(modId) {
       let url = (await catalogReleases()).find((r) => r.modId === modId)?.sourceUrl;
       if (!url)
