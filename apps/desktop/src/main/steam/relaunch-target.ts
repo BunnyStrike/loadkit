@@ -31,14 +31,17 @@ export interface RelaunchTarget {
 
 /** Pure. `selfAppId` is asked only for a start from a mod tile (it reads Steam's shortcuts); a throw counts as "no tile". */
 export function relaunchTarget(input: {
+  platform: NodeJS.Platform;
   argv: readonly string[];
   env: Record<string, string | undefined>;
   selfAppId: () => string | null;
 }): RelaunchTarget {
   const args = input.argv.slice(1).filter((a) => !a.startsWith('--play-mod'));
+  const viaSteam = (id: string | null | undefined) => (input.platform === 'linux' && id && APP_ID.test(id) ? id : null);
   if (parseLaunchArgs([...input.argv]).playMod === undefined) {
-    const own = input.env.SteamAppId;
-    return { steamAppId: own && APP_ID.test(own) ? own : null, args, env: input.env };
+    // Off Linux nothing relaunches through Steam: the updater (Squirrel.Mac) restarts the app itself, and steam/relaunch.ts's
+    // wait-then-kill would take down the freshly updated Loadkit.
+    return { steamAppId: viaSteam(input.env.SteamAppId), args, env: input.env };
   }
   let self: string | null = null;
   try {
@@ -46,7 +49,7 @@ export function relaunchTarget(input: {
   } catch {
     self = null;
   }
-  const steamAppId = self && APP_ID.test(self) ? self : null;
+  const steamAppId = viaSteam(self);
   const env = { ...input.env };
   for (const key of LAUNCH_TILE_ENV) delete env[key];
   if (steamAppId) env.SteamAppId = steamAppId;

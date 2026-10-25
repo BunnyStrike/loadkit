@@ -252,7 +252,7 @@ describe('a Loadkit started from a mod’s Steam tile', () => {
     await script('pgrep', 'exit 0'); // Steam is up
     await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"');
     const env = { SteamAppId: MOD, SteamGameId: '12452935467224424448', HOME: '/home/deck', PATH: '/usr/bin' };
-    const target = relaunchTarget({ argv: [join(bin, 'app'), '--play-mod=poke646'], env, selfAppId: () => selfAppId });
+    const target = relaunchTarget({ platform: 'linux', argv: [join(bin, 'app'), '--play-mod=poke646'], env, selfAppId: () => selfAppId });
     const q = queueContext(f.ctx, { appImage: join(bin, 'app'), steamAppId: target.steamAppId ?? undefined, env: target.env, findSteam: () => join(bin, 'steam') });
     expect(await queueSteamChanges([removeItsTile], q.ctx)).toEqual({ ok: true, restarting: true });
     const args = q.calls[0].args;

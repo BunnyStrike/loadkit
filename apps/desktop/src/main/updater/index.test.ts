@@ -329,7 +329,7 @@ describe('installNow', () => {
   // A mod's Steam tile starts Loadkit with --play-mod, and Steam's SteamAppId is then that tile's (steam/relaunch-target.ts).
   const modStart = (selfAppId: string | null) => {
     const env: Record<string, string | undefined> = { SteamAppId: '2899384832', SteamGameId: '12452935467224424448', HOME: '/home/deck' };
-    return { env, target: relaunchTarget({ argv: ['/home/deck/Loadkit-x86_64.AppImage', '--play-mod=they-hunger'], env, selfAppId: () => selfAppId }) };
+    return { env, target: relaunchTarget({ platform: 'linux', argv: ['/home/deck/Loadkit-x86_64.AppImage', '--play-mod=they-hunger'], env, selfAppId: () => selfAppId }) };
   };
   it('started from a mod tile: the update relaunches through Loadkit’s own tile, never the mod’s', () => {
     const scheduleSteamRelaunch = vi.fn(() => true);

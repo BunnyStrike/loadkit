@@ -50,7 +50,7 @@ describe('createDevtoolsRelaunch', () => {
     const calls: string[] = [];
     const relaunched: RelaunchTarget[] = [];
     const run = createDevtoolsRelaunch({
-      target: () => relaunchTarget({ argv: [APPIMAGE, '--play-mod=they-hunger', '--no-sandbox'], env: { SteamAppId: '2899384832', HOME: '/home/deck' }, selfAppId: () => selfAppId }),
+      target: () => relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--play-mod=they-hunger', '--no-sandbox'], env: { SteamAppId: '2899384832', HOME: '/home/deck' }, selfAppId: () => selfAppId }),
       scheduleSteam: (id) => { calls.push(`steam:${id}`); return true; },
       releaseLock: () => calls.push('release'), relaunch: (t) => { calls.push('relaunch'); relaunched.push(t); }, quit: () => calls.push('quit'),
       log: () => undefined,

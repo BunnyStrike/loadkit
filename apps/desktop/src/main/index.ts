@@ -284,7 +284,7 @@ function ownSteamTileId(): string | null {
 /** How this Loadkit starts itself again. Every relaunch (DevTools, "Restart to update", the Steam-changes helper) asks here, so a
  *  Loadkit started from a mod's tile never comes back through that tile (steam/relaunch-target.ts). */
 function currentRelaunchTarget(): RelaunchTarget {
-  return relaunchTarget({ argv: process.argv, env: process.env, selfAppId: ownSteamTileId });
+  return relaunchTarget({ platform: process.platform, argv: process.argv, env: process.env, selfAppId: ownSteamTileId });
 }
 function steamQueueContext(allowRestart: boolean): QueueContext {
   const relaunch = currentRelaunchTarget();

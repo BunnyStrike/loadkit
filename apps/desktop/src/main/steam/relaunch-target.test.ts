@@ -10,38 +10,45 @@ const fromOwnTile = { SteamAppId: SELF, SteamGameId: '13825715762712543232', HOM
 
 describe('relaunchTarget', () => {
   it('started from a mod tile: relaunches through Loadkit’s own tile, never the mod’s, and never passes --play-mod on', () => {
-    const t = relaunchTarget({ argv: [APPIMAGE, '--play-mod=they-hunger', '--no-sandbox'], env: fromModTile, selfAppId: () => SELF });
+    const t = relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--play-mod=they-hunger', '--no-sandbox'], env: fromModTile, selfAppId: () => SELF });
     expect(t.steamAppId).toBe(SELF);
     expect(t.args).toEqual(['--no-sandbox']);
     expect(t.env).toEqual({ SteamAppId: SELF, HOME: '/home/deck' });
   });
 
   it('started from a mod tile with no Loadkit tile in Steam: starts the AppImage directly, with none of the mod tile’s ids', () => {
-    const t = relaunchTarget({ argv: [APPIMAGE, '--play-mod=they-hunger'], env: fromModTile, selfAppId: () => null });
+    const t = relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--play-mod=they-hunger'], env: fromModTile, selfAppId: () => null });
     expect(t).toEqual({ steamAppId: null, args: [], env: { HOME: '/home/deck' } });
   });
 
   it('treats a failed look for Loadkit’s own tile, or a nonsense id, as no tile', () => {
     const argv = [APPIMAGE, '--play-mod=they-hunger'];
-    expect(relaunchTarget({ argv, env: fromModTile, selfAppId: () => { throw new Error('unreadable'); } }).steamAppId).toBeNull();
-    expect(relaunchTarget({ argv, env: fromModTile, selfAppId: () => '1; rm -rf /' }).steamAppId).toBeNull();
+    expect(relaunchTarget({ platform: 'linux', argv, env: fromModTile, selfAppId: () => { throw new Error('unreadable'); } }).steamAppId).toBeNull();
+    expect(relaunchTarget({ platform: 'linux', argv, env: fromModTile, selfAppId: () => '1; rm -rf /' }).steamAppId).toBeNull();
   });
 
   it('started from Loadkit’s own tile: unchanged, and its own Steam tiles are never looked up', () => {
     const selfAppId = vi.fn(() => '1');
     const env = { ...fromOwnTile };
-    const t = relaunchTarget({ argv: [APPIMAGE, '--no-sandbox'], env, selfAppId });
+    const t = relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--no-sandbox'], env, selfAppId });
     expect(t).toEqual({ steamAppId: SELF, args: ['--no-sandbox'], env });
     expect(t.env).toBe(env);
     expect(selfAppId).not.toHaveBeenCalled();
   });
 
   it('started outside Steam: starts itself directly, as before', () => {
-    expect(relaunchTarget({ argv: [APPIMAGE], env: { HOME: '/home/deck' }, selfAppId: () => SELF })).toMatchObject({ steamAppId: null, args: [] });
+    expect(relaunchTarget({ platform: 'linux', argv: [APPIMAGE], env: { HOME: '/home/deck' }, selfAppId: () => SELF })).toMatchObject({ steamAppId: null, args: [] });
+  });
+
+  it('off Linux never relaunches through Steam, whatever Steam set (the updater relaunches the app itself there)', () => {
+    for (const platform of ['darwin', 'win32'] as const) {
+      expect(relaunchTarget({ platform, argv: [APPIMAGE], env: fromOwnTile, selfAppId: () => SELF }).steamAppId).toBeNull();
+      expect(relaunchTarget({ platform, argv: [APPIMAGE, '--play-mod=they-hunger'], env: fromModTile, selfAppId: () => SELF }).steamAppId).toBeNull();
+    }
   });
 
   it('a --play-mod that names no catalog mod was never a mod start, and is still not passed on', () => {
-    const t = relaunchTarget({ argv: [APPIMAGE, '--play-mod=../x'], env: fromOwnTile, selfAppId: () => null });
+    const t = relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--play-mod=../x'], env: fromOwnTile, selfAppId: () => null });
     expect(t).toMatchObject({ steamAppId: SELF, args: [] });
   });
 });
@@ -49,12 +56,12 @@ describe('relaunchTarget', () => {
 describe('adoptRelaunchEnv', () => {
   it('drops the mod tile’s ids from an environment a relaunch inherits, and leaves everything else', () => {
     const env: Record<string, string | undefined> = { ...fromModTile, PATH: '/usr/bin' };
-    adoptRelaunchEnv(env, relaunchTarget({ argv: [APPIMAGE, '--play-mod=they-hunger'], env, selfAppId: () => null }));
+    adoptRelaunchEnv(env, relaunchTarget({ platform: 'linux', argv: [APPIMAGE, '--play-mod=they-hunger'], env, selfAppId: () => null }));
     expect(env).toEqual({ HOME: '/home/deck', PATH: '/usr/bin' });
   });
   it('changes nothing for a start from Loadkit’s own tile', () => {
     const env: Record<string, string | undefined> = { ...fromOwnTile };
-    adoptRelaunchEnv(env, relaunchTarget({ argv: [APPIMAGE], env: { ...env }, selfAppId: () => null }));
+    adoptRelaunchEnv(env, relaunchTarget({ platform: 'linux', argv: [APPIMAGE], env: { ...env }, selfAppId: () => null }));
     expect(env).toEqual(fromOwnTile);
   });
 });
