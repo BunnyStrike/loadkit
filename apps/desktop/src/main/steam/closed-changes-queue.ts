@@ -1,0 +1,120 @@
+import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { z } from 'zod';
+import { STEAM_CHANGE_COPY } from '../../shared/mods';
+import {
+  applyAll, changesDir, changeSchema, fsOf, isRunning, isVersionedAppImage, problemWith, Refusal, restoreAll, revive, stage,
+  type ClosedChangeContext, type Plan, type QueueResult, type SteamChange,
+} from './closed-changes';
+import { findSteamOnPath, startDetached, type SpawnDeps } from './closed-changes-run';
+import { envSetenvArgs, type RelaunchChild } from './relaunch';
+
+/**
+ * Asking for a change to Steam's files. Steam closed: it is made right here (backup, apply, verify, restore on failure). Steam
+ * running: the change is queued for the resident process in closed-changes-run.ts, which restarts Steam to make it.
+ */
+
+export interface QueueContext extends ClosedChangeContext {
+  platform: NodeJS.Platform;
+  /** $APPIMAGE: the stable path the resident process starts again (and the tiles point at). */
+  appImage: string | undefined;
+  /** $SteamAppId is only used by the resident process; kept here so one context describes how Loadkit was started. */
+  steamAppId: string | undefined;
+  pid: number;
+  env: Record<string, string | undefined>;
+  /** The person agreed to restart Steam. Without it a running Steam is never touched. */
+  allowRestart: boolean;
+  findSteam?: () => string | null;
+  spawn?: (file: string, args: string[], opts: { detached: true; stdio: 'ignore' }) => RelaunchChild;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** Plain words for why restarting Steam cannot work here, or null when it can. Checked before anyone is asked to agree to it. */
+export function restartBlockedReason(c: { platform: NodeJS.Platform; appImage: string | undefined; env: Record<string, string | undefined>; findSteam?: () => string | null }): string | null {
+  if (c.platform !== 'linux') return 'Loadkit can only restart Steam for this on Linux. Close Steam and try again.';
+  const appImage = c.appImage?.trim();
+  if (!appImage) return 'Loadkit can only restart Steam for this when it runs as its AppImage. Close Steam and try again.';
+  if (isVersionedAppImage(appImage))
+    return 'Loadkit is running from a file named with its version, so it cannot start itself again after Steam restarts. Rename the file to Loadkit.AppImage, or close Steam and try again.';
+  if (!(c.findSteam ?? (() => findSteamOnPath(c.env)))()) return 'Loadkit could not find the steam command, so it cannot restart Steam. Close Steam and try again.';
+  return null;
+}
+
+const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+/** The shell around the resident process. All it adds: if the process dies without leaving a result, leave the failure one,
+ *  so the next Loadkit never starts with nothing to say about a change that was attempted. */
+export function steamChangesWrapper(p: { appImage: string; changeFile: string; pid: number; resultFile: string }): string {
+  const failure = JSON.stringify({ ok: false, reason: STEAM_CHANGE_COPY.failure });
+  return [
+    `APP=${shq(p.appImage)}; FILE=${shq(p.changeFile)}; RES=${shq(p.resultFile)}`,
+    `"$APP" --steam-changes=run "$FILE" ${Math.floor(p.pid)}`,
+    `[ -e "$RES" ] || printf '%s' ${shq(failure)} > "$RES"`,
+  ].join('\n');
+}
+
+/** Steam closed: backup, apply, verify, restore on failure, right now. */
+async function changeNow(changes: SteamChange[], ctx: ClosedChangeContext): Promise<QueueResult> {
+  const plan: Plan = { id: (ctx.newId ?? randomUUID)(), root: ctx.steamRoot!, changes };
+  let problem: string | null;
+  try {
+    await applyAll(plan, ctx);
+    problem = await problemWith(plan, ctx);
+  } catch (e) {
+    if (e instanceof Refusal) return { ok: false, reason: e.message };
+    problem = e instanceof Error ? e.message : 'unknown error';
+  }
+  if (!problem) return { ok: true, restarting: false };
+  try {
+    await restoreAll(plan, ctx);
+  } catch {
+    return { ok: false, reason: STEAM_CHANGE_COPY.unrestored };
+  }
+  return { ok: false, reason: STEAM_CHANGE_COPY.failure };
+}
+
+async function startHelper(wrapper: string, setenvArgs: string[], ctx: QueueContext): Promise<boolean> {
+  const deps: SpawnDeps = { spawn: ctx.spawn, sleep: ctx.sleep ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))) };
+  return startDetached([
+    ['systemd-run', ['--user', '--collect', '--quiet', '--unit=loadkit-steam-changes', ...setenvArgs, '/bin/sh', '-c', wrapper]],
+    ['sh', ['-c', wrapper]],
+  ], deps);
+}
+
+/**
+ * Makes the given changes to Steam's files. Steam closed: done in place (`restarting: false`). Steam running: only with
+ * `allowRestart`; the change is queued and the resident process started, and the caller must then quit Loadkit
+ * (`restarting: true`), which that process waits for. Nothing is written unless every precondition holds.
+ */
+export async function queueSteamChanges(changes: SteamChange[], ctx: QueueContext): Promise<QueueResult> {
+  // Through JSON first: that is what the resident process will read (a Date becomes its ISO text and is revived there).
+  const wire = z.array(changeSchema).min(1).max(32).safeParse(JSON.parse(JSON.stringify(changes)));
+  if (!wire.success) return { ok: false, reason: 'Loadkit was asked for an invalid Steam change.' };
+  if (!ctx.steamRoot) return { ok: false, reason: 'Steam could not be found. Choose its folder.' };
+  const clean = wire.data.map(revive);
+  if (!(await isRunning(ctx))) return changeNow(clean, ctx);
+
+  const blocked = restartBlockedReason(ctx);
+  if (blocked) return { ok: false, reason: blocked };
+  const appImage = ctx.appImage!.trim();
+  const plan: Plan = { id: (ctx.newId ?? randomUUID)(), root: ctx.steamRoot, changes: clean };
+  try {
+    await stage(plan, ctx); // refuse now, not after Steam has been restarted for nothing
+  } catch (e) {
+    if (e instanceof Refusal) return { ok: false, reason: e.message };
+    return { ok: false, reason: 'Steam’s files could not be read.' };
+  }
+  if (!ctx.allowRestart) return { ok: false, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
+
+  const fs = fsOf(ctx), file = join(changesDir(ctx), `${plan.id}.json`);
+  const setenvArgs = envSetenvArgs(ctx.env);
+  const wrapper = steamChangesWrapper({ appImage, changeFile: file, pid: ctx.pid, resultFile: join(changesDir(ctx), `${plan.id}.result.json`) });
+  try {
+    await fs.write(file, Buffer.from(JSON.stringify({ version: 1, id: plan.id, steamRoot: ctx.steamRoot, changes: wire.data })));
+  } catch {
+    return { ok: false, reason: 'Loadkit could not save the Steam change.' };
+  }
+  if (await startHelper(wrapper, setenvArgs, ctx)) return { ok: true, restarting: true };
+  await fs.remove(file).catch(() => undefined);
+  return { ok: false, reason: 'Loadkit could not start the helper that restarts Steam. Close Steam and try again.' };
+}

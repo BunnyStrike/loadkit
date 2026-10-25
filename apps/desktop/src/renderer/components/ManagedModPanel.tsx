@@ -48,14 +48,6 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     if (live.current) setViews(rows.filter((row) => row.modId === 'they-hunger'));
   }, [gameKey]);
   useEffect(() => {
-    // What the last Steam restart left behind: shown once, then forgotten.
-    void window.loadkit.mods.steamChangeResult().then(async (result) => {
-      if (!result || !live.current) return;
-      setNotice(result.ok ? STEAM_CHANGE_COPY.success : (result.reason ?? STEAM_CHANGE_COPY.failure));
-      await window.loadkit.mods.dismissSteamChangeResult();
-    }).catch(() => undefined);
-  }, []);
-  useEffect(() => {
     live.current = true;
     void refresh().catch(() => {
       if (live.current) setError('Mod information is unavailable. Choose your Steam folder or try again.');
@@ -80,10 +72,17 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       if (live.current) setBusy(false);
     }
   }
-  /** Changes Steam's settings for the view; with Steam open that restarts Steam, so it only runs after the go-ahead. */
-  function setUpSteam(view: ModView) {
+  /** Asks main to change Steam's settings. Main decides whether that needs a restart of Steam and, if so, answers
+   *  `needsRestart` unless `allowRestart` was given: the question is asked only when main says so. */
+  function setUpSteam(view: ModView, allowRestart: boolean) {
     return run(async () => {
-      const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId);
+      const result = await window.loadkit.mods.configureSteam(view.installationId, view.modId, allowRestart);
+      if (result.needsRestart) {
+        setConfirmSteam(view);
+        // Cancel first: restarting Steam is the choice that must be made on purpose.
+        setTimeout(() => setFocus('managed-mod-steam-cancel'), 0);
+        return;
+      }
       if (!result.ok) throw new Error(result.reason);
       if (result.restarting) {
         setNotice('Restarting Steam. Loadkit reopens when it is done.');
@@ -129,13 +128,24 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
     await run(async () => {
       const p = preview;
       token.current = null;
-      setPreview(null);
       if (commit) {
-        const result = await window.loadkit.mods.commit(p.value.token);
+        // Agreement is only what the person was shown: the sentence about Steam appears when main said the removal restarts it.
+        const result = await window.loadkit.mods.commit(p.value.token, !!p.value.restartsSteam);
+        if (result.needsRestart) {
+          // Steam started since the preview was made. Nothing was removed; show the sentence and wait for another confirm.
+          token.current = p.value.token;
+          setPreview({ ...p, value: { ...p.value, restartsSteam: true } });
+          setTimeout(() => setFocus('managed-mod-confirm'), 0);
+          return;
+        }
+        setPreview(null);
         if (!result.ok) setError(result.reason ?? 'The change needs recovery.');
         else if (result.restarting) setNotice('Restarting Steam to put Half-Life’s setting back. Loadkit reopens when it is done.');
         else if (result.notice) setNotice(result.notice);
-      } else await window.loadkit.mods.cancel(p.value.token);
+      } else {
+        setPreview(null);
+        await window.loadkit.mods.cancel(p.value.token);
+      }
       await refresh();
       setTimeout(() => setFocus(`managed-mod-source-${p.id}`), 0);
     });
@@ -188,12 +198,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                       id={`managed-mod-configure-${view.installationId}`}
                       variant="primary"
                       disabled={busy}
-                      onClick={() => {
-                        if (!view.setup?.steamRunning) return void setUpSteam(view);
-                        setConfirmSteam(view);
-                        // Cancel first: restarting Steam is the choice that must be made on purpose.
-                        setTimeout(() => setFocus('managed-mod-steam-cancel'), 0);
-                      }}
+                      onClick={() => void setUpSteam(view, false)}
                     >
                       Set up Steam for me
                     </Action>
@@ -207,7 +212,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
                     <p>{STEAM_CHANGE_COPY.confirm}</p>
                     <div className="mt-2 flex gap-2">
                       <Action id="managed-mod-steam-restart" variant="primary" disabled={busy}
-                        onClick={() => { closeSteamConfirm(view); void setUpSteam(view); }}>
+                        onClick={() => { closeSteamConfirm(view); void setUpSteam(view, true); }}>
                         Restart
                       </Action>
                       <Action id="managed-mod-steam-cancel" variant="ghost" disabled={busy} onClick={() => closeSteamConfirm(view)}>
@@ -313,6 +318,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
             <p className="my-2 text-[0.85em] text-muted">
               Your saves and files outside this mod stay in place. Changed mod files will stop this operation.
             </p>
+            {preview.value.restartsSteam && <p className="my-2">{STEAM_CHANGE_COPY.confirm}</p>}
             <div className="flex gap-2">
               <Action id="managed-mod-confirm" variant={preview.operation === 'remove' ? 'danger' : 'primary'} disabled={busy} onClick={() => void finish(true)}>
                 {preview.operation === 'remove' ? 'Confirm removal' : 'Confirm installation'}

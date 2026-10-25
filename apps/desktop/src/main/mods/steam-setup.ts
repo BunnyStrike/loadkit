@@ -177,6 +177,8 @@ async function readSteamConfig(steamRoot: string): Promise<{ path: string; bytes
 export interface SteamSetupContext {
   steamRoot: string;
   running?: () => Promise<boolean>;
+  /** Plain words for why Steam cannot be restarted to make the change (see restartBlockedReason); set means "not while Steam is running". */
+  restartBlocked?: string | null;
 }
 /** What changing Half-Life's selection needs: where to remember the tool it had before, and the way to change Steam's files. */
 export interface SteamChangeContext extends SteamSetupContext {
@@ -256,10 +258,10 @@ export async function inspectSteamSetup(
             : 'Clear Half-Life’s Launch Options in Steam (Properties → General).',
       },
     ],
-    // With Steam open the change restarts Steam briefly (see steam/closed-changes.ts); either way the exact edit must be possible.
-    canConfigure: editable,
+    // With Steam open the change restarts Steam briefly (see steam/closed-changes-queue.ts): offered only where that can work.
+    canConfigure: editable && !(running && context.restartBlocked),
     steamRunning: running,
-    ...(note ? { note } : {}),
+    ...(note ? { note } : running && context.restartBlocked && editable ? { note: context.restartBlocked } : {}),
   };
 }
 
@@ -277,7 +279,7 @@ async function readPrevious(file: string) {
 
 /** Selects the qualified Proton for Half-Life in config.vdf, restarting Steam briefly when it is open. The tool Steam had
  *  before is noted first (once) so removing the last mod can put it back. */
-export async function configureSteamProton(binding: ProtonBinding, context: SteamChangeContext): Promise<{ restarting: boolean }> {
+export async function configureSteamProton(binding: ProtonBinding, context: SteamChangeContext): Promise<{ restarting: boolean; needsRestart?: true }> {
   const { text } = await readSteamConfig(context.steamRoot);
   withProtonSelection(text, binding); // the exact edit must be possible before anything is noted or queued
   const existing = await readPrevious(context.previousFile);
@@ -287,13 +289,14 @@ export async function configureSteamProton(binding: ProtonBinding, context: Stea
   const result = await context.queue([{ kind: 'compat', appId: '70', tool: { name: binding.name } }]);
   if (!result.ok) {
     if (!existing) await rm(context.previousFile, { force: true });
+    if (result.needsRestart) return { restarting: false, needsRestart: true };
     throw new Error(result.reason);
   }
   return { restarting: result.restarting };
 }
 
 /** Puts Half-Life's compatibility tool back to what it was before Loadkit set it, if it is still what Loadkit set. */
-export async function restoreSteamProton(context: SteamChangeContext): Promise<{ restarting: boolean }> {
+export async function restoreSteamProton(context: SteamChangeContext): Promise<{ restarting: boolean; needsRestart?: true }> {
   const record = await readPrevious(context.previousFile);
   if (!record) return { restarting: false };
   const { text } = await readSteamConfig(context.steamRoot);
@@ -302,8 +305,21 @@ export async function restoreSteamProton(context: SteamChangeContext): Promise<{
     return { restarting: false };
   }
   const result = await context.queue([{ kind: 'compat', appId: '70', tool: record.previous }]);
-  if (!result.ok) throw new Error(result.reason);
+  if (!result.ok) {
+    if (result.needsRestart) return { restarting: false, needsRestart: true };
+    throw new Error(result.reason);
+  }
   // With a restart the record stays until the next call finds the tool no longer matches it.
   if (!result.restarting) await rm(context.previousFile, { force: true });
   return { restarting: result.restarting };
+}
+
+/** Whether removing the last mod has a Steam setting to put back (it is still what Loadkit set). Reads only. */
+export async function restoreNeedsSteamChange(context: SteamChangeContext): Promise<boolean> {
+  try {
+    const record = await readPrevious(context.previousFile);
+    return !!record && currentTool((await readSteamConfig(context.steamRoot)).text) === record.set;
+  } catch {
+    return false;
+  }
 }

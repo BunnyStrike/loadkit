@@ -12,6 +12,7 @@ import type {
   ModView,
   SteamChangeResult,
 } from '../../shared/mods';
+import { STEAM_CHANGE_COPY } from '../../shared/mods';
 import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
 import { mutableMatcher } from '../apply/mod-plan';
 import { prepareModTransaction, commitModTransaction, foreignFiles, recoverModTransaction } from '../apply/mod-transaction';
@@ -51,10 +52,13 @@ export interface ModServiceDependencies {
   chooseSteamRoot(): Promise<boolean>;
   /** Outstanding Steam settings for a route that is not ready yet; undefined where none apply. */
   setup?(install: ModInstallation, release: ModRelease): Promise<ModSetup | undefined>;
-  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). `restarting`: Steam is being restarted to do it. */
-  configureSteam?(install: ModInstallation, release: ModRelease): Promise<{ restarting: boolean } | void>;
+  /** Make those settings itself; refuses unless that is safe (ModSetup.canConfigure). `restarting`: Steam is being restarted to do
+   *  it. With Steam running and no `allowRestart` it does nothing and says `needsRestart`. */
+  configureSteam?(install: ModInstallation, release: ModRelease, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
+  /** Removing the last mod would restart Steam right now (Steam is running and has a setting of ours to put back). Checked in main at call time. */
+  restoreWouldRestartSteam?(install: ModInstallation): Promise<boolean>;
   /** After the last mod on this installation is removed: put back the Steam settings Loadkit changed for it. Failures become a notice. */
-  afterLastModRemoved?(install: ModInstallation): Promise<{ restarting: boolean } | void>;
+  afterLastModRemoved?(install: ModInstallation, allowRestart: boolean): Promise<{ restarting: boolean; needsRestart?: boolean } | void>;
   /** The outcome of a Steam change that finished while Loadkit restarted, until it has been shown once. */
   steamChange?: { result(): Promise<SteamChangeResult | null>; dismiss(): Promise<void> };
   now?(): number;
@@ -221,6 +225,16 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     }
     return { managed, interrupted };
   }
+  /** Removing `modId` would leave no mod on this installation, and putting Steam's setting back would restart a running Steam. */
+  async function removalRestartsSteam(i: ModInstallation, modId: ModId): Promise<boolean> {
+    if (!d.restoreWouldRestartSteam) return false;
+    for (const other of await ModLedger.modIds(d.storage, i.id)) {
+      if (other === modId) continue;
+      const state = await ledger(i, other).read();
+      if (state.receipt || state.intent) return false;
+    }
+    return d.restoreWouldRestartSteam(i);
+  }
   async function withGame<T>(op: () => Promise<T>, mutation: boolean): Promise<T> {
     const installations = await d.scan();
     if (installations.length !== 1)
@@ -348,15 +362,19 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
             else if (!c.after) preview.remove++;
             else preview.replace++;
           }
+          if (operation === 'remove' && (await removalRestartsSteam(i, modId).catch(() => false))) preview.restartsSteam = true;
           return preview;
         });
       } finally {
         if (staged) await rm(staged.stagingRoot, { recursive: true, force: true });
       }
     },
-    async commit(token) {
+    async commit(token, allowRestart = false) {
       purge();
       const p = pending.get(token);
+      // Consent is checked here, in main, against Steam as it is now: a stale or hostile caller cannot restart Steam by asking.
+      if (p && !p.intent.next && !allowRestart && (await removalRestartsSteam(await resolve(p.install.id), p.modId).catch(() => false)))
+        return { ok: false, state: 'conflict' as const, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
       pending.delete(token);
       if (!p) throw new Error('This preview expired or was already used. Prepare it again.');
       const i = await resolve(p.install.id);
@@ -371,7 +389,8 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
           if (p.intent.next || !d.afterLastModRemoved || (await managedState(i)).managed)
             return { ok: true, state: p.intent.next ? ('installed' as const) : ('removed' as const) };
           try {
-            const restore = await d.afterLastModRemoved(i);
+            const restore = await d.afterLastModRemoved(i, allowRestart);
+            if (restore?.needsRestart) throw new Error('Steam started in the meantime and needs a restart to change it.');
             return { ok: true, state: 'removed' as const, ...(restore?.restarting ? { restarting: true } : {}) };
           } catch (e) {
             return { ok: true, state: 'removed' as const, notice: `Half-Life is still set to use Proton in Steam: ${e instanceof Error ? e.message : 'Steam could not be changed.'}` };
@@ -435,12 +454,13 @@ export function createModService(d: ModServiceDependencies): ModsApi & {
     async cancelDownload() {
       d.cancelDownload?.();
     },
-    async configureSteam(id, modId) {
+    async configureSteam(id, modId, allowRestart = false) {
       if (!d.configureSteam) return { ok: false, reason: 'Loadkit cannot change Steam settings on this system.' };
       const i = await resolve(id);
       const { release } = await releaseFor(i, modId);
       try {
-        const done = await d.configureSteam(i, release);
+        const done = await d.configureSteam(i, release, allowRestart);
+        if (done?.needsRestart) return { ok: false, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
         return { ok: true, ...(done?.restarting ? { restarting: true } : {}) };
       } catch (e) {
         return { ok: false, reason: e instanceof Error ? e.message : 'Steam settings could not be changed.' };

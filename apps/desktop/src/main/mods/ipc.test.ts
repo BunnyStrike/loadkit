@@ -41,7 +41,10 @@ it('accepts only the two known install sources and an exact Steam-setup request'
   expect(() => handlers.get('loadkit:mods:prepare')!(event, id, 'they-hunger', 'install', 'https://example.com/x.7z')).toThrow();
   handlers.get('loadkit:mods:configureSteam')!(event, id, 'they-hunger');
   expect(configureSteam).toHaveBeenCalledWith(id, 'they-hunger');
+  handlers.get('loadkit:mods:configureSteam')!(event, id, 'they-hunger', true);
+  expect(configureSteam).toHaveBeenLastCalledWith(id, 'they-hunger', true);
   expect(() => handlers.get('loadkit:mods:configureSteam')!(event, id, 'they-hunger', 'proton_9')).toThrow();
+  expect(() => handlers.get('loadkit:mods:configureSteam')!(event, id, 'they-hunger', true, 'x')).toThrow();
   handlers.get('loadkit:mods:cancelDownload')!(event);
   expect(cancelDownload).toHaveBeenCalledOnce();
   const steamChangeResult = vi.fn(), dismissSteamChangeResult = vi.fn();
@@ -92,4 +95,17 @@ it('exposes the mods catalog status and reset to trusted callers only, with no a
   expect(() => handlers.get('loadkit:mods:resetCatalog')!({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never)).toThrow();
   expect(() => handlers.get('loadkit:mods:catalogStatus')!({ sender: { id: 1, mainFrame: main }, senderFrame: {} } as never)).toThrow();
   expect(resetCatalog).toHaveBeenCalledOnce();
+});
+it('takes the consent to restart Steam only as a boolean, with the preview token', () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const commit = vi.fn();
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { commit } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  const token = '123e4567-e89b-42d3-a456-426614174000';
+  handlers.get('loadkit:mods:commit')!(event, token);
+  expect(commit).toHaveBeenLastCalledWith(token);
+  handlers.get('loadkit:mods:commit')!(event, token, true);
+  expect(commit).toHaveBeenLastCalledWith(token, true);
+  expect(() => handlers.get('loadkit:mods:commit')!(event, token, 'yes')).toThrow();
 });

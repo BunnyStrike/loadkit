@@ -76,6 +76,8 @@ export interface ModPreview {
   requiredBytes: number;
   paths: string[];
   conflicts: { path: string; reason: string }[];
+  /** Committing this removal restarts Steam (it is the last mod and Steam is running): say so before the person confirms. */
+  restartsSteam?: boolean;
 }
 export interface ModTransactionResult {
   ok: boolean;
@@ -84,6 +86,8 @@ export interface ModTransactionResult {
   conflicts?: { path: string; reason: string }[];
   /** Removing the last mod put Half-Life's Steam setting back by restarting Steam; Loadkit is about to restart too. */
   restarting?: boolean;
+  /** Nothing was done: this removal would restart Steam and the person has not agreed. The preview is still open. */
+  needsRestart?: boolean;
   /** Something the person should know that does not undo the change (e.g. Steam's setting could not be put back). */
   notice?: string;
 }
@@ -121,11 +125,12 @@ export interface ModsApi {
   cancel(token: string): Promise<void>;
   recover(installationId: string, modId: ModId): Promise<ModTransactionResult>;
   prepare(installationId: string, modId: ModId, operation: ModOperation, source?: ModSource): Promise<ModPreview | ModPrepareFailure | null>;
-  commit(token: string): Promise<ModTransactionResult>;
+  /** `allowRestart`: the person was told that Steam would restart (ModPreview.restartsSteam) and agreed. Main checks anyway. */
+  commit(token: string, allowRestart?: boolean): Promise<ModTransactionResult>;
   launch(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string }>;
   openSource(modId: ModId): Promise<void>;
   /** Make the Steam setting changes a route needs, when that is safe (see ModSetup.canConfigure). */
-  configureSteam(installationId: string, modId: ModId): Promise<{ ok: boolean; reason?: string; restarting?: boolean }>;
+  configureSteam(installationId: string, modId: ModId, allowRestart?: boolean): Promise<{ ok: boolean; reason?: string; restarting?: boolean; needsRestart?: boolean }>;
   /** The outcome of a Steam change that finished while Loadkit was restarting, until it has been shown once. */
   steamChangeResult(): Promise<SteamChangeResult | null>;
   /** Forget that outcome: call it once it is on screen. */

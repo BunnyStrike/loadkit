@@ -12,8 +12,10 @@ import { downloadModArchive } from './mods/download';
 import { legacyModOwnership } from './mods/ownership';
 import { createModsCatalog, modsTrust, scheduleModsCatalogRefresh } from './mods/catalog';
 import { createModsCacheStore } from './mods/catalog-store';
-import { configureSteamProton, inspectSteamSetup, restoreSteamProton } from './mods/steam-setup';
-import { dismissSteamChangeResult, parseSteamChangesArgv, queueSteamChanges, readSteamChangeResult, runSteamChangesCli, type ClosedChangeContext, type QueueContext } from './steam/closed-changes';
+import { configureSteamProton, inspectSteamSetup, restoreNeedsSteamChange, restoreSteamProton, steamClientRunning } from './mods/steam-setup';
+import { dismissSteamChangeResult, parseSteamChangesArgv, readSteamChangeResult, type ClosedChangeContext } from './steam/closed-changes';
+import { findSteamOnPath, processRunDeps, runSteamChangesCli } from './steam/closed-changes-run';
+import { queueSteamChanges, restartBlockedReason, type QueueContext } from './steam/closed-changes-queue';
 import { rememberVideoMode, restoreVideoMode } from './mods/goldsrc-video';
 import type { ModInstallation } from './mods/installation';
 import { chooseProton, SYSTEM_COMPAT_DIRS } from './mods/steam-proton';
@@ -247,7 +249,7 @@ function closedChangeContext(): ClosedChangeContext {
   let steamRoot: string | null = null;
   try { steamRoot = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot()); } catch { /* a damaged folder choice means no Steam change */ }
   return {
-    userData: app.getPath('userData'), steamRoot,
+    userData: app.getPath('userData'), steamRoot, appImage: process.env.APPIMAGE,
     art: {
       fetchBuf, toJpeg: (b) => nativeImage.createFromBuffer(b).toJPEG(90), toPng: (b) => nativeImage.createFromBuffer(b).toPNG(),
       write: (p, b) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, b); },
@@ -255,8 +257,12 @@ function closedChangeContext(): ClosedChangeContext {
     },
   };
 }
-function steamQueueContext(): QueueContext {
-  return { ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: process.env.SteamAppId, pid: process.pid, env: process.env };
+function steamQueueContext(allowRestart: boolean): QueueContext {
+  return { ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: process.env.SteamAppId, pid: process.pid, env: process.env, allowRestart };
+}
+/** The resident process's deps, from the environment the helper unit was started with. */
+function steamChangesRunDeps(pid: number) {
+  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: process.env.SteamAppId, env: process.env }, (m) => console.warn(m));
 }
 /** Steam is being restarted to change its settings: leave, so the helper can start. Late enough for the reply to reach the window. */
 function quitForSteamChange() { setTimeout(() => app.quit(), 800); }
@@ -1230,10 +1236,10 @@ registerArtProtocolScheme();
 let developerStartFile: ReturnType<typeof readDeveloperFileSync> | undefined;
 let developerDevtoolsLive = false;
 
-// `--steam-changes=<mode>` is the helper that restarts Steam to change its settings (steam/closed-changes.ts). It does file work
-// and exits: no single-instance lock (Loadkit has already quit), no window, tray, updater or catalog.
+// `--steam-changes=run` is the resident process that restarts Steam to change its settings (steam/closed-changes-run.ts). It does
+// its work and exits: no single-instance lock (Loadkit has already quit), no window, tray, updater or catalog.
 const steamChangesCli = parseSteamChangesArgv(process.argv);
-if (steamChangesCli) void app.whenReady().then(() => runSteamChangesCli(steamChangesCli, closedChangeContext(), (m) => console.warn(m))).then((code) => app.exit(code), () => app.exit(1));
+if (steamChangesCli) void app.whenReady().then(() => runSteamChangesCli(steamChangesCli, closedChangeContext(), steamChangesRunDeps(steamChangesCli.mode === 'run' ? steamChangesCli.pid : 0))).then((code) => app.exit(code), () => app.exit(1));
 const gotLock = steamChangesCli ? false : app.requestSingleInstanceLock();
 if (!gotLock) {
   if (!steamChangesCli) app.quit();
@@ -1836,9 +1842,9 @@ if (!gotLock) {
     app.on('before-quit', () => modsRefresh.dispose());
     // Read once at startup: what the helper left after the last Steam restart, until it has been shown.
     let startupSteamChangeResult = readSteamChangeResult(closedChangeContext()).catch(() => null);
-    const steamChangeSetup = (steamRoot: string) => ({
+    const steamChangeSetup = (steamRoot: string, allowRestart: boolean) => ({
       steamRoot, previousFile: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-compat-previous.json'),
-      queue: (changes: Parameters<typeof queueSteamChanges>[0]) => queueSteamChanges(changes, steamQueueContext()),
+      queue: (changes: Parameters<typeof queueSteamChanges>[0]) => queueSteamChanges(changes, steamQueueContext(allowRestart)),
     });
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
@@ -1858,21 +1864,25 @@ if (!gotLock) {
         setup: async (install: ModInstallation, release: ModRelease) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           const proton = root ? await chooseProton(release, root) : null;
-          return root && proton ? inspectSteamSetup(install, proton, { steamRoot: root }) : undefined;
+          return root && proton ? inspectSteamSetup(install, proton, { steamRoot: root, restartBlocked: restartBlockedReason(steamQueueContext(false)) }) : undefined;
         },
-        configureSteam: async (_install: ModInstallation, release: ModRelease) => {
+        configureSteam: async (_install: ModInstallation, release: ModRelease, allowRestart: boolean) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) throw new Error('Steam could not be found. Choose its folder.');
           const proton = await chooseProton(release, root);
           if (!proton) throw new Error('Half-Life uses a Steam compatibility tool Loadkit does not recognize. In Steam, choose an official Proton for Half-Life.');
-          const done = await configureSteamProton(proton, steamChangeSetup(root));
+          const done = await configureSteamProton(proton, steamChangeSetup(root, allowRestart));
           if (done.restarting) quitForSteamChange();
           return done;
         },
-        afterLastModRemoved: async () => {
+        restoreWouldRestartSteam: async () => {
+          const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
+          return !!root && (await steamClientRunning()) && !restartBlockedReason(steamQueueContext(false)) && restoreNeedsSteamChange(steamChangeSetup(root, false));
+        },
+        afterLastModRemoved: async (_install: ModInstallation, allowRestart: boolean) => {
           const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot());
           if (!root) return;
-          const done = await restoreSteamProton(steamChangeSetup(root));
+          const done = await restoreSteamProton(steamChangeSetup(root, allowRestart));
           if (done.restarting) quitForSteamChange();
           return done;
         },

@@ -245,20 +245,24 @@ it('lets a canceled or failed download surface as itself, not as a refusal', asy
 });
 it('shows outstanding Steam setup on an unready route and passes configuration through', async () => {
   const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton' }], canConfigure: true, steamRunning: false };
-  const configureSteam = vi.fn(async (): Promise<{ restarting: boolean } | void> => {});
+  const configureSteam = vi.fn(async (...args: unknown[]): Promise<{ restarting: boolean; needsRestart?: boolean } | void> => { void args; });
   const f = await fixture({ setup: async () => setup, configureSteam });
   f.unsupported();
   const [view] = await f.list();
   expect(view.setup).toEqual(setup);
   expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: true });
-  expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }), expect.objectContaining({ modId: 'they-hunger' }));
+  expect(configureSteam).toHaveBeenCalledWith(expect.objectContaining({ id: f.install.id }), expect.objectContaining({ modId: 'they-hunger' }), false);
   configureSteam.mockRejectedValueOnce(new Error('Close Steam first'));
   expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: false, reason: 'Close Steam first' });
   configureSteam.mockResolvedValueOnce({ restarting: true });
-  expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: true, restarting: true });
+  expect(await f.api.configureSteam(f.install.id, 'they-hunger', true)).toEqual({ ok: true, restarting: true });
+  expect(configureSteam).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), true);
+  configureSteam.mockResolvedValueOnce({ restarting: false, needsRestart: true });
+  expect(await f.api.configureSteam(f.install.id, 'they-hunger')).toEqual({ ok: false, needsRestart: true, reason: 'Steam will restart for a few seconds to finish this.' });
+  expect(configureSteam).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), false); // consent is never assumed
 });
 it('puts Steam’s setting back only when the last mod is removed, and says so when that restarts Steam or fails', async () => {
-  const afterLastModRemoved = vi.fn(async (): Promise<{ restarting: boolean } | void> => undefined);
+  const afterLastModRemoved = vi.fn<(i: unknown, allow: boolean) => Promise<{ restarting: boolean; needsRestart?: boolean } | void>>(async () => undefined);
   const f = await fixture({ afterLastModRemoved }, [THEY_HUNGER, FAKE_MOD]);
   await installMod(f, 'they-hunger');
   await installMod(f, 'fake-mod');
@@ -267,12 +271,45 @@ it('puts Steam’s setting back only when the last mod is removed, and says so w
   expect(afterLastModRemoved).not.toHaveBeenCalled(); // another mod still needs it
   afterLastModRemoved.mockResolvedValueOnce({ restarting: true });
   const last = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
-  expect(await f.api.commit(last.token)).toEqual({ ok: true, state: 'removed', restarting: true });
-  expect(afterLastModRemoved).toHaveBeenCalledOnce();
+  expect(await f.api.commit(last.token, true)).toEqual({ ok: true, state: 'removed', restarting: true });
+  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true);
   await installMod(f, 'fake-mod');
   afterLastModRemoved.mockRejectedValueOnce(new Error('Loadkit could not find the steam command.'));
   const again = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
   expect(await f.api.commit(again.token)).toMatchObject({ ok: true, state: 'removed', notice: expect.stringContaining('steam command') });
+  await installMod(f, 'fake-mod');
+  afterLastModRemoved.mockResolvedValueOnce({ restarting: false, needsRestart: true });
+  const raced = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(await f.api.commit(raced.token)).toMatchObject({ ok: true, state: 'removed', notice: expect.stringContaining('still set to use Proton') });
+});
+it('asks before a removal restarts Steam, and removes nothing until the person has agreed', async () => {
+  const restoreWouldRestartSteam = vi.fn(async () => true);
+  const afterLastModRemoved = vi.fn(async () => ({ restarting: true }));
+  const f = await fixture({ restoreWouldRestartSteam, afterLastModRemoved }, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'they-hunger');
+  await installMod(f, 'fake-mod');
+  const notLast = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(notLast.restartsSteam).toBeFalsy(); // another mod still needs the setting
+  await f.api.cancel(notLast.token);
+  await f.api.commit((await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'))).token);
+  const last = await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'));
+  expect(last.restartsSteam).toBe(true);
+  // A stale or hostile caller that did not agree: told to ask, nothing removed or queued, the preview still usable.
+  expect(await f.api.commit(last.token)).toEqual({ ok: false, state: 'conflict', needsRestart: true, reason: 'Steam will restart for a few seconds to finish this.' });
+  expect(afterLastModRemoved).not.toHaveBeenCalled();
+  expect((await f.list()).find((v) => v.modId === 'fake-mod')?.status).toBe('installed');
+  expect(await f.api.commit(last.token, true)).toEqual({ ok: true, state: 'removed', restarting: true });
+  expect(afterLastModRemoved).toHaveBeenCalledWith(expect.anything(), true);
+});
+it('does not ask when Steam is closed (the restore is made in place), and never for an install or update', async () => {
+  const restoreWouldRestartSteam = vi.fn(async () => false);
+  const f = await fixture({ restoreWouldRestartSteam }, [THEY_HUNGER]);
+  const install = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
+  expect(install.restartsSteam).toBeFalsy();
+  await f.api.commit(install.token);
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(remove.restartsSteam).toBeFalsy();
+  expect(await f.api.commit(remove.token)).toEqual({ ok: true, state: 'removed' });
 });
 it('hands the Steam change outcome to the window once and lets it be dismissed', async () => {
   const dismiss = vi.fn(async () => {});

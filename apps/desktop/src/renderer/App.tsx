@@ -19,7 +19,7 @@ import { telemetryAtom } from './lib/telemetry';
 import { presentationAtom } from './lib/presentation';
 import { uiScale } from './lib/uiScale';
 import { matchShortcut } from './lib/shortcuts';
-import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY } from './lib/focusKeys';
+import { LIBRARY_SEARCH_FOCUS_KEY, TOPBAR_SEARCH_FOCUS_KEY, TOPBAR_SETTINGS_FOCUS_KEY } from './lib/focusKeys';
 import { nextTab, routeForTab } from './lib/tabs';
 import { canSearch, onBackWithSearch } from './lib/searchKeys';
 import { useInput } from './input/useInput';
@@ -48,6 +48,7 @@ import { TopBar } from './components/TopBar';
 import { Downloads } from './screens/Downloads';
 import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
+import { SteamChangeNotice } from './components/SteamChangeNotice';
 
 initNavigation();
 
@@ -559,6 +560,8 @@ export function App() {
             downloadsActive={downloadsActive}
             onAccount={() => setRoute(session ? { name: 'account' } : { name: 'login' })}
           />
+          {/* What the last Steam restart left behind; on every route, since Loadkit reopens on Home. */}
+          <SteamChangeNotice onDismissed={() => setFocus(TOPBAR_SETTINGS_FOCUS_KEY)} />
           <NoControllerHint />
           <main data-scroll-viewport className="relative flex-1 overflow-y-auto pb-24">
             {/* Guides are fetched, never bundled — see main/guides.ts. `getGuides` never

@@ -28,12 +28,12 @@ export function registerModsIpc(ipc: Ipc, service: ModsApi, trusted: (id: number
     ]),
     service.prepare,
   );
-  bind('commit', z.tuple([token]), service.commit);
+  bind('commit', z.union([z.tuple([token]), z.tuple([token, z.boolean()])]), service.commit);
   bind('cancel', z.tuple([token]), service.cancel);
   bind('recover', z.tuple([id, mod]), service.recover);
   bind('launch', z.tuple([id, mod]), service.launch);
   bind('openSource', z.tuple([mod]), service.openSource);
-  bind('configureSteam', z.tuple([id, mod]), service.configureSteam);
+  bind('configureSteam', z.union([z.tuple([id, mod]), z.tuple([id, mod, z.boolean()])]), service.configureSteam);
   bind('steamChangeResult', z.tuple([]), service.steamChangeResult);
   bind('dismissSteamChangeResult', z.tuple([]), service.dismissSteamChangeResult);
   bind('cancelDownload', z.tuple([]), service.cancelDownload);

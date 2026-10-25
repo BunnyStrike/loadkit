@@ -67,7 +67,7 @@ it('previews removal and consumes a confirmation only once even with repeated ac
   expect(api.commit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Confirm removal'));
   await waitFor(() => expect(api.commit).toHaveBeenCalledTimes(1));
-  expect(api.commit).toHaveBeenCalledWith('preview');
+  expect(api.commit).toHaveBeenCalledWith('preview', false); // no restart was announced, so none was agreed to
 });
 it('cancels a preview when leaving the screen', async () => {
   vi.mocked(api.list).mockResolvedValue([{ ...view, status: 'installed', canRemove: true }]);
@@ -98,7 +98,7 @@ it('lists Steam setup steps and sets Steam up when Loadkit safely can', async ()
   expect(await screen.findByText('Choose Proton 11.0')).toBeInTheDocument();
   expect(screen.getByText('Done:')).toBeInTheDocument();
   fireEvent.click(screen.getByText('Set up Steam for me'));
-  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger'));
+  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger', false));
 });
 it('asks for the change in Steam while Steam is running', async () => {
   const setup = { steps: [{ id: 'proton' as const, done: false, label: 'Choose Proton 11.0' }], canConfigure: false, steamRunning: true };
@@ -166,28 +166,69 @@ const needsSteam = (steamRunning: boolean): ModView => ({
   ...view,
   setup: { steps: [{ id: 'proton', done: false, label: 'Choose Proton' }], canConfigure: true, steamRunning },
 });
+const askFirst = { ok: false, needsRestart: true, reason: STEAM_CHANGE_COPY.confirm };
 it('asks before restarting Steam, with Cancel focused first, and changes nothing on Cancel', async () => {
   vi.mocked(api.list).mockResolvedValue([needsSteam(true)]);
+  vi.mocked(api.configureSteam).mockResolvedValue(askFirst);
   render(<ManagedModPanel gameKey="steam:70" />);
   fireEvent.click(await screen.findByText('Set up Steam for me'));
   await screen.findByText(STEAM_CHANGE_COPY.confirm);
   expect(screen.getByText('Restart')).toBeInTheDocument();
   await waitFor(() => expect(setFocus).toHaveBeenLastCalledWith('managed-mod-steam-cancel'));
-  expect(api.configureSteam).not.toHaveBeenCalled();
+  expect(api.configureSteam).toHaveBeenCalledTimes(1);
+  expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger', false);
   fireEvent.click(screen.getByText('Cancel'));
   expect(screen.queryByText(STEAM_CHANGE_COPY.confirm)).not.toBeInTheDocument();
   await waitFor(() => expect(setFocus).toHaveBeenLastCalledWith(`managed-mod-configure-${view.installationId}`));
-  expect(api.configureSteam).not.toHaveBeenCalled();
+  expect(api.configureSteam).toHaveBeenCalledTimes(1); // Cancel changed nothing
 });
-it('restarts Steam only after Restart, and says Loadkit is about to restart too', async () => {
+it('restarts Steam only after Restart (consent sent to main), and says Loadkit is about to restart too', async () => {
   vi.mocked(api.list).mockResolvedValue([needsSteam(true)]);
-  vi.mocked(api.configureSteam).mockResolvedValue({ ok: true, restarting: true });
+  vi.mocked(api.configureSteam).mockResolvedValueOnce(askFirst).mockResolvedValue({ ok: true, restarting: true });
   render(<ManagedModPanel gameKey="steam:70" />);
   fireEvent.click(await screen.findByText('Set up Steam for me'));
   fireEvent.click(await screen.findByText('Restart'));
-  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledWith(view.installationId, 'they-hunger'));
+  await waitFor(() => expect(api.configureSteam).toHaveBeenLastCalledWith(view.installationId, 'they-hunger', true));
   await screen.findByText(/Restarting Steam/);
   expect(screen.queryByText(STEAM_CHANGE_COPY.confirm)).not.toBeInTheDocument();
+});
+it('asks whenever main says so, even if the list said Steam was closed (stale renderer state)', async () => {
+  vi.mocked(api.list).mockResolvedValue([needsSteam(false)]);
+  vi.mocked(api.configureSteam).mockResolvedValue(askFirst);
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Set up Steam for me'));
+  await screen.findByText(STEAM_CHANGE_COPY.confirm);
+});
+it('never asks when main made the change without a restart', async () => {
+  vi.mocked(api.list).mockResolvedValue([needsSteam(true)]); // stale: Steam has since been closed
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Set up Steam for me'));
+  await waitFor(() => expect(api.configureSteam).toHaveBeenCalledOnce());
+  expect(screen.queryByText(STEAM_CHANGE_COPY.confirm)).not.toBeInTheDocument();
+});
+const installedView = { ...view, status: 'installed' as const, canRemove: true };
+it('tells the person a removal will restart Steam before they confirm it, and sends their agreement', async () => {
+  vi.mocked(api.list).mockResolvedValue([installedView]);
+  vi.mocked(api.prepare).mockResolvedValue({ token: 'preview', add: 0, replace: 0, remove: 1, requiredBytes: 0, paths: ['Hunger/a'], conflicts: [], restartsSteam: true });
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Remove mod'));
+  await screen.findByText(STEAM_CHANGE_COPY.confirm);
+  expect(api.commit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Confirm removal'));
+  await waitFor(() => expect(api.commit).toHaveBeenCalledWith('preview', true));
+});
+it('does not remove anything on a stale preview, but shows the sentence and waits for a second confirm', async () => {
+  vi.mocked(api.list).mockResolvedValue([installedView]);
+  vi.mocked(api.commit).mockResolvedValueOnce({ ok: false, state: 'conflict', needsRestart: true, reason: STEAM_CHANGE_COPY.confirm });
+  render(<ManagedModPanel gameKey="steam:70" />);
+  fireEvent.click(await screen.findByText('Remove mod'));
+  fireEvent.click(await screen.findByText('Confirm removal'));
+  await screen.findByText(STEAM_CHANGE_COPY.confirm);
+  expect(api.commit).toHaveBeenCalledTimes(1);
+  expect(api.cancel).not.toHaveBeenCalled(); // the preview is still there to confirm
+  fireEvent.click(screen.getByText('Confirm removal'));
+  await waitFor(() => expect(api.commit).toHaveBeenLastCalledWith('preview', true));
+  expect(api.commit).toHaveBeenCalledTimes(2);
 });
 it('sets Steam up straight away, with no question, when Steam is closed', async () => {
   vi.mocked(api.list).mockResolvedValue([needsSteam(false)]);
@@ -196,12 +237,8 @@ it('sets Steam up straight away, with no question, when Steam is closed', async 
   await waitFor(() => expect(api.configureSteam).toHaveBeenCalledOnce());
   expect(screen.queryByText(STEAM_CHANGE_COPY.confirm)).not.toBeInTheDocument();
 });
-it.each([
-  [{ ok: true }, STEAM_CHANGE_COPY.success],
-  [{ ok: false, reason: STEAM_CHANGE_COPY.failure }, STEAM_CHANGE_COPY.failure],
-])('shows the outcome of the last Steam restart once, then lets it go', async (result, copy) => {
-  vi.mocked(api.steamChangeResult).mockResolvedValue(result);
+it('no longer reads the Steam change outcome itself: that belongs to the app-level notice', async () => {
   render(<ManagedModPanel gameKey="steam:70" />);
-  await screen.findByText(copy);
-  await waitFor(() => expect(api.dismissSteamChangeResult).toHaveBeenCalledOnce());
+  await screen.findByText('Get mod archive');
+  expect(api.steamChangeResult).not.toHaveBeenCalled();
 });

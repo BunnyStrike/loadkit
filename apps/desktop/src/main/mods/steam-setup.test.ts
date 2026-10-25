@@ -8,12 +8,14 @@ import {
   configureSteamProton,
   inspectSteamSetup,
   restoreSteamProton,
+  restoreNeedsSteamChange,
   steamClientRunning,
   withoutProtonSelection,
   withProtonSelection,
 } from './steam-setup';
 import { inspectModInstallation } from './installation';
-import { queueSteamChanges, type QueueResult, type SteamChange } from '../steam/closed-changes';
+import type { QueueResult, SteamChange } from '../steam/closed-changes';
+import { queueSteamChanges } from '../steam/closed-changes-queue';
 
 const binding = { name: 'proton_11', appId: '4628710' };
 // Shaped like a real SteamOS config.vdf: tabs, other games' mappings, sections around it.
@@ -104,7 +106,7 @@ async function steamFixture(options: { launchOptions?: string; hlExe?: boolean }
   // The real flow with Steam closed: changes land in the fixture's files, with backups under userData.
   const queue = (changes: SteamChange[]) =>
     queueSteamChanges(changes, {
-      userData: join(root, 'userData'), steamRoot: steam, running: async () => false, platform: 'linux', appImage: undefined, steamAppId: undefined, pid: 1, env: {},
+      userData: join(root, 'userData'), steamRoot: steam, running: async () => false, platform: 'linux', appImage: undefined, steamAppId: undefined, pid: 1, env: {}, allowRestart: false,
     });
   return { root, steam, install, queue, context: { steamRoot: steam, previousFile: join(root, 'userData/loadkit/mods/steam-compat-previous.json'), queue } };
 }
@@ -117,6 +119,15 @@ it('reports each outstanding step and offers to configure whether or not Steam i
   expect(running.steps[0].label).toContain('Proton 11.0');
   const closed = await inspectSteamSetup(f.install, binding, { ...f.context, running: async () => false });
   expect(closed).toMatchObject({ canConfigure: true, steamRunning: false });
+});
+
+it('does not offer to set Steam up when it is running and a restart cannot work, and says why', async () => {
+  const f = await steamFixture();
+  const blocked = { ...f.context, restartBlocked: 'Loadkit is running from a file named with its version.' };
+  const running = await inspectSteamSetup(f.install, binding, { ...blocked, running: async () => true });
+  expect(running).toMatchObject({ canConfigure: false, steamRunning: true, note: blocked.restartBlocked });
+  // Steam closed: no restart is needed, so the restriction does not apply.
+  expect(await inspectSteamSetup(f.install, binding, { ...blocked, running: async () => false })).toMatchObject({ canConfigure: true });
 });
 
 it('configures Steam with a backup, then puts the earlier setting back exactly', async () => {
@@ -145,6 +156,13 @@ it('queues the change for a restart of Steam when it is running, keeping the fil
   expect(await configureSteamProton(binding, { ...f.context, queue })).toEqual({ restarting: true });
   expect(queue).toHaveBeenCalledWith([{ kind: 'compat', appId: '70', tool: { name: 'proton_11' } }]);
   expect(await readFile(join(f.steam, 'config/config.vdf'), 'utf8')).toBe(CONFIG);
+});
+
+it('hands back "needs a restart" without noting or queuing anything when the person has not agreed', async () => {
+  const f = await steamFixture();
+  const queue = vi.fn(async (): Promise<QueueResult> => ({ ok: false, needsRestart: true, reason: 'Steam will restart for a few seconds to finish this.' }));
+  expect(await configureSteamProton(binding, { ...f.context, queue })).toEqual({ restarting: false, needsRestart: true });
+  await expect(readFile(f.context.previousFile, 'utf8')).rejects.toThrow(); // nothing was recorded for a change that did not happen
 });
 
 it('forgets the note and reports why when the change cannot be queued', async () => {
@@ -234,4 +252,21 @@ it('says when launch options could not be read instead of claiming they are set'
 it('refuses Flatpak Steam roots', async () => {
   await expect(configureSteamProton(binding, { steamRoot: '/home/u/.var/app/com.valvesoftware.Steam/data/Steam', previousFile: '/tmp/x', queue: async () => ({ ok: true, restarting: false }), running: async () => false }))
     .rejects.toThrow(/Flatpak/);
+});
+
+it('knows whether putting the setting back would be a change at all', async () => {
+  const f = await steamFixture();
+  expect(await restoreNeedsSteamChange(f.context)).toBe(false); // nothing recorded
+  await configureSteamProton(binding, f.context);
+  expect(await restoreNeedsSteamChange(f.context)).toBe(true);
+  await writeFile(join(f.steam, 'config/config.vdf'), withoutProtonSelection(await readFile(join(f.steam, 'config/config.vdf'), 'utf8'), binding));
+  expect(await restoreNeedsSteamChange(f.context)).toBe(false); // the person already changed it
+});
+
+it('hands back "needs a restart" from restore too, keeping the note', async () => {
+  const f = await steamFixture();
+  await configureSteamProton(binding, f.context);
+  const queue = async (): Promise<QueueResult> => ({ ok: false, needsRestart: true, reason: 'x' });
+  expect(await restoreSteamProton({ ...f.context, queue })).toEqual({ restarting: false, needsRestart: true });
+  expect(JSON.parse(await readFile(f.context.previousFile, 'utf8')).set).toBe('proton_11');
 });
