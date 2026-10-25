@@ -66,7 +66,7 @@ it('updates obsolete files and removes owned files while preserving user saves',
   expect(await readFile(join(f.game, 'Hunger/save/mine.sav'), 'utf8')).toBe('save');
   await expect(access(join(f.game, 'Hunger/a.txt'))).rejects.toThrow();
 });
-it('refuses the whole removal when a config was edited or deleted', async () => {
+it('refuses the whole removal when a config was edited or deleted (in a release that does not name it as the game’s)', async () => {
   const f = await fixture();
   await commitModTransaction(
     f.install,
@@ -74,7 +74,7 @@ it('refuses the whole removal when a config was edited or deleted', async () => 
     await prepareModTransaction(
       f.install,
       f.ledger,
-      await f.staged({ 'Hunger/config.cfg': 'default', 'Hunger/a': 'safe' }),
+      await f.staged({ 'Hunger/config.cfg': 'default', 'Hunger/a': 'safe' }, 'one', { ...THEY_HUNGER, mutablePaths: [] }),
     ),
   );
   await writeFile(join(f.game, 'Hunger/config.cfg'), 'mine');
@@ -250,7 +250,7 @@ it('writes version 2 receipts from the first transaction that touches a version 
   );
   const saved = JSON.parse(await readFile(f.ledger.statePath, 'utf8')).receipt;
   expect(saved).toMatchObject({ schemaVersion: 2, modId: 'they-hunger', folder: 'Hunger', releaseId: 'newer' });
-  expect(saved.snapshot).toMatchObject({ title: 'They Hunger', launchArgs: [], mutablePaths: [] });
+  expect(saved.snapshot).toMatchObject({ title: 'They Hunger', launchArgs: [], mutablePaths: ['config.cfg', 'SAVE/', 'custom.hpk'] });
 });
 it('recovers an interrupted transaction written by Loadkit 0.1.57', async () => {
   const f = await fixture();

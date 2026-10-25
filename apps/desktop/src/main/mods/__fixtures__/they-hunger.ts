@@ -22,7 +22,8 @@ export const THEY_HUNGER: ModRelease = {
   // Its 2006 client code has no analog movement and reads the pad's axes crossed under Proton; Steam
   // Input layouts didn't rescue it either (Steam Machine, 2026-10-23).
   input: 'keyboard-mouse',
-  mutablePaths: [],
+  // What the game writes in its own folder: its settings, saves and the player's spray. They stay the player's through update and remove.
+  mutablePaths: ['config.cfg', 'SAVE/', 'custom.hpk'],
   // The distributor's readme sits beside the mod folder in the archive and is never installed.
   ignore: ['planetphillip.com.readme.txt'],
   maxFiles: 2000,

@@ -236,12 +236,13 @@ async function installedApps(steamRoot: string): Promise<Set<string>> {
   return found;
 }
 /**
- * The Proton Loadkit runs a mod on: the newest tested setup's (a mod runs the way it was tested), otherwise the official
- * Proton Half-Life already has selected, otherwise the newest official Proton that is installed (or, with none, the newest
- * one, for Loadkit to ask Steam for). `null` when Half-Life has a tool selected that is not one of Valve's own.
+ * The Proton Loadkit runs a mod on. Half-Life has one compatibility setting for every mod, so the Proton it already uses wins when it
+ * is one of Valve's own, or one the release was tested on: the mod plays on it (with the "Proton version" note when it is not the
+ * tested one) and nothing in Steam is changed. Only when nothing usable is selected does setup choose: the newest tested setup's
+ * Proton (a mod runs the way it was tested), otherwise the newest official Proton that is installed (or, with none, the newest one,
+ * for Loadkit to ask Steam for). `null` when Half-Life has a tool selected that is not one of Valve's own and nothing was tested.
  */
 export async function chooseProton(release: { tested: readonly { proton: ProtonBinding }[] }, steamRoot: string): Promise<ProtonBinding | null> {
-  if (release.tested[0]) return bindingOf(release.tested[0].proton);
   let selection: string | null = null;
   try {
     selection = selectedProton(await text(join(steamRoot, 'config/config.vdf')));
@@ -249,9 +250,11 @@ export async function chooseProton(release: { tested: readonly { proton: ProtonB
     // Nothing explicit is selected (or Steam's settings are unreadable, which route inspection reports on its own).
   }
   if (selection !== null) {
-    const chosen = OFFICIAL_PROTON.find((tool) => tool.name === selection);
-    return chosen ? bindingOf(chosen) : null;
+    const chosen = OFFICIAL_PROTON.find((tool) => tool.name === selection) ?? release.tested.find((t) => t.proton.name === selection)?.proton;
+    if (chosen) return bindingOf(chosen);
   }
+  if (release.tested[0]) return bindingOf(release.tested[0].proton);
+  if (selection !== null) return null;
   const installed = await installedApps(steamRoot);
   const automatic = OFFICIAL_PROTON.filter((tool) => tool.automatic);
   return bindingOf(automatic.find((tool) => installed.has(tool.appId)) ?? automatic[0]);

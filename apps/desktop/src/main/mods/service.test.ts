@@ -463,6 +463,28 @@ it('keeps the game\'s config and saves through update and remove at the service 
   expect(await readFile(join(f.game, 'fakemod/config.cfg'), 'utf8')).toBe('mine\n');
   expect(await readFile(join(f.game, 'fakemod/SAVE/x'), 'utf8')).toBe('save');
 });
+it('They Hunger: what the game writes (config.cfg, SAVE/, custom.hpk) keeps Play, survives remove and is kept by a reinstall', async () => {
+  const f = await fixture({}, [THEY_HUNGER]);
+  // The archive's own default config is one of them too.
+  f.pickArchive.mockImplementation(async (release) => f.stage(release, { ...HUNGER_FILES, 'Hunger/config.cfg': 'default\n' }));
+  await installMod(f, 'they-hunger');
+  await writeFile(join(f.game, 'Hunger/config.cfg'), 'sensitivity 9\n');
+  await mkdir(join(f.game, 'Hunger/SAVE'));
+  await writeFile(join(f.game, 'Hunger/SAVE/x.sav'), 'my save');
+  await writeFile(join(f.game, 'Hunger/custom.hpk'), 'my spray');
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canLaunch: true, canRemove: true });
+  const remove = await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'));
+  expect(remove.paths).toEqual(['Hunger/a']);
+  expect((await f.api.commit(remove.token)).state).toBe('removed');
+  const kept = async () => [
+    await readFile(join(f.game, 'Hunger/config.cfg'), 'utf8'), await readFile(join(f.game, 'Hunger/SAVE/x.sav'), 'utf8'), await readFile(join(f.game, 'Hunger/custom.hpk'), 'utf8'),
+  ];
+  expect(await kept()).toEqual(['sensitivity 9\n', 'my save', 'my spray']);
+  expect((await f.list())[0]).toMatchObject({ status: 'absent', canImport: true });
+  await installMod(f, 'they-hunger');
+  expect(await kept()).toEqual(['sensitivity 9\n', 'my save', 'my spray']);
+  expect((await f.list())[0]).toMatchObject({ status: 'installed', canLaunch: true });
+});
 it('treats a folder that only holds what a removed copy left for the game as free, and any other folder as not Loadkit\'s', async () => {
   const f = await fixture({}, [FAKE_MOD]);
   await mkdir(join(f.game, 'fakemod'));
