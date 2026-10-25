@@ -36,3 +36,8 @@ export function libraryDeviceName(hostname: string): string {
   // Control characters are dropped first: the account shows this name to the person.
   return hostname.replace(/\p{Cc}/gu, '').trim().slice(0, MAX_NAME).trim() || 'This device';
 }
+
+/** The account's devices with the asking device marked, so a page can offer Install on that row only. The mark is made here, never read from the account. */
+export function markThisDevice<D extends { deviceId: string }>(devices: D[], thisDeviceId: string): (D & { thisDevice: boolean })[] {
+  return devices.map((device) => ({ ...device, thisDevice: device.deviceId === thisDeviceId }));
+}

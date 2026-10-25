@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
 import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
 import type {
+  ModAbout,
   InstalledMod,
   ModDevice,
   ModId,
+  ModLibraryMod,
   ModPreview,
   ModPrepareFailure,
   ModRelease,
@@ -13,10 +15,11 @@ import type {
   ModsMainApi,
   ModsCatalogStatus,
   ModView,
+  ModCatalogState,
   SteamChangeResult,
   SteamTileResult,
 } from '../../shared/mods';
-import { STEAM_CHANGE_COPY } from '../../shared/mods';
+import { CATALOG_UNAVAILABLE_COPY, STEAM_CHANGE_COPY, modAbout } from '../../shared/mods';
 import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
 import { mutableMatcher } from '../apply/mod-plan';
 import { prepareModTransaction, commitModTransaction, foreignFiles, recoverModTransaction } from '../apply/mod-transaction';
@@ -37,6 +40,8 @@ export interface ModLibraryLink {
   deviceChanged(): void;
   mods(): Promise<ModId[]>;
   devices(): Promise<ModDevice[]>;
+  /** The person added the mod to the library, or took it out (never called by installing or removing a mod). */
+  setInLibrary(modId: ModId, on: boolean): Promise<void>;
 }
 export interface ModServiceDependencies {
   storage: string;
@@ -47,6 +52,8 @@ export interface ModServiceDependencies {
     reset(): Promise<void>;
     refresh?(): Promise<void>;
   };
+  /** Mod artwork the renderer may draw: main-verified copies only (mods/art-cache.ts). Absent: no artwork, and pages draw the base game's. */
+  art?: { urls(release: ModRelease): ModAbout['artwork']; ensure(releases: ModRelease[]): void };
   scan(): Promise<ModInstallation[]>;
   pickArchive(release: ModRelease): Promise<StagedMod | null>;
   /** Fetch the release from its publisher and stage it; absent where downloading is not offered. */
@@ -105,6 +112,8 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
   installedMods(): Promise<InstalledMod[]>;
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
   withBaseLaunch<T>(install: ModInstallation, operation: () => Promise<T>): Promise<T>;
+  /** The mods that get a tile in Games: in the library or installed on this device. Rejects when what is installed cannot be read. */
+  libraryEntries(): Promise<ModLibraryMod[]>;
 } {
   const now = d.now ?? Date.now,
     lease = createModLease(d.activity);
@@ -114,6 +123,11 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
   >();
   const ledger = (i: ModInstallation, modId: ModId) => new ModLedger(d.storage, i.id, modId);
   /** Syncing with the account is background work: whatever it does, the mod change that triggered it stands. */
+  const readableId = (modId: string) => modId.split('-').map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+  async function changeLibrary(modId: ModId, on: boolean): Promise<void> {
+    if (!d.library) throw new Error('Your library is not available here.');
+    await d.library.setInLibrary(modId, on);
+  }
   const tell = (notify: () => void) => {
     try {
       notify();
@@ -121,7 +135,24 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       console.warn(`[loadkit] mod library sync failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   };
-  const catalogReleases = () => d.catalog.current().catch(() => [] as ModRelease[]);
+  /** The catalog's releases, and whether the catalog could be read at all. Empty or failing closed is "unavailable", not "every mod was
+   *  withdrawn": nothing is known about a mod then. Starts fetching artwork in the background; never waits for it. */
+  async function readCatalog(): Promise<{ releases: ModRelease[]; unavailable: boolean }> {
+    let releases: ModRelease[] = [];
+    let unavailable = false;
+    try {
+      [releases, unavailable] = await Promise.all([d.catalog.current(), d.catalog.status().then((s) => s.failing)]);
+    } catch (e) {
+      console.warn(`[loadkit] mods catalog could not be read: ${e instanceof Error ? e.message : String(e)}`);
+      releases = [];
+      unavailable = true;
+    }
+    if (releases.length === 0) unavailable = true;
+    d.art?.ensure(releases);
+    return { releases: unavailable ? [] : releases, unavailable };
+  }
+  const catalogReleases = async () => (await readCatalog()).releases;
+  const aboutOf = (release: ModRelease) => modAbout(release, d.art?.urls(release));
   /** A mod's history is only read where a ledger folder exists, so asking about a mod never creates one. */
   async function history(i: ModInstallation, modId: ModId, known?: ReadonlySet<string>): Promise<ModState> {
     const ids = known ?? new Set(await ModLedger.modIds(d.storage, i.id));
@@ -192,7 +223,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
   async function describe(
     i: ModInstallation,
     release: ModRelease,
-    catalogState: ModView['catalogState'],
+    catalogState: ModCatalogState,
     known: ReadonlySet<string>,
     given?: ModState,
   ): Promise<ModView> {
@@ -201,6 +232,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       modId: release.modId,
       title: release.title,
       ...(release.input ? { input: release.input } : {}),
+      ...(release.display ? { display: release.display } : {}),
       location: i.canonicalRoot,
       status: 'absent',
       canImport: false,
@@ -209,6 +241,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       canRecover: false,
       inSteam: false,
       catalogState,
+      ...(aboutOf(release) ? { about: aboutOf(release) } : {}),
     };
     try {
       const state = given ?? (await history(i, release.modId, known));
@@ -225,6 +258,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       if (state.receipt) {
         await inspectFiles(i, release, state);
         const listed = catalogState === 'listed';
+        const gone = catalogState === 'unavailable' ? `${CATALOG_UNAVAILABLE_COPY} You can still play or remove it.` : WITHDRAWN;
         const current = state.receipt.releaseId === release.releaseId;
         const playable = route.supported && current;
         return {
@@ -238,8 +272,8 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
           ...(route.supported && current ? { tested: route.tested.tested ? { tested: true } : { tested: false, differs: route.tested.differs } } : {}),
           reason: !listed
             ? route.supported
-              ? WITHDRAWN
-              : `${WITHDRAWN} ${route.reason}`
+              ? gone
+              : `${gone} ${route.reason}`
             : !route.supported
               ? route.reason
               : current
@@ -334,6 +368,36 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     installedMods,
     libraryMods: async () => (await d.library?.mods().catch(() => undefined)) ?? [],
     modDevices: async () => (await d.library?.devices().catch(() => undefined)) ?? [],
+    // A library that is not there to change is an error, never a success that changed nothing.
+    addToLibrary: async (modId) => changeLibrary(modId, true),
+    removeFromLibrary: async (modId) => changeLibrary(modId, false),
+    async libraryEntries() {
+      const [{ releases, unavailable }, library, installed] = await Promise.all([
+        readCatalog(),
+        d.library?.mods().catch((e) => {
+          console.warn(`[loadkit] the mod library could not be read: ${e instanceof Error ? e.message : String(e)}`);
+          return [] as ModId[];
+        }) ?? Promise.resolve([] as ModId[]),
+        installedMods(),
+      ]);
+      const here = new Set(installed.map((m) => m.modId));
+      const inLibrary = new Set(library);
+      const out: ModLibraryMod[] = [];
+      for (const modId of new Set([...library, ...here])) {
+        const release = releases.find((r) => r.modId === modId);
+        const found = release ?? (here.has(modId) ? await receiptRelease(modId).catch(() => undefined) : undefined);
+        out.push({
+          modId,
+          title: found?.title ?? readableId(modId),
+          inLibrary: inLibrary.has(modId),
+          installed: here.has(modId),
+          // A mod missing from a catalog that was read is withdrawn; with no catalog to read, nothing can be said about it.
+          catalogState: release ? 'listed' : unavailable ? 'unavailable' : 'withdrawn',
+          ...(release && aboutOf(release) ? { about: aboutOf(release) } : {}),
+        });
+      }
+      return out;
+    },
     withGameMutation: (op) => withGame(op, true),
     withBaseLaunch: (i, op) =>
       lease(
@@ -351,7 +415,9 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     chooseSteamRoot: d.chooseSteamRoot,
     async list(gameKey) {
       if (gameKey !== 'steam:70') return [];
-      const [installations, releases] = await Promise.all([d.scan(), catalogReleases()]);
+      const [installations, catalog] = await Promise.all([d.scan(), readCatalog()]);
+      const { releases } = catalog;
+      const missing: ModCatalogState = catalog.unavailable ? 'unavailable' : 'withdrawn';
       const tiles = await tileIds();
       const views = await Promise.all(
         installations.map(async (i) => {
@@ -379,12 +445,12 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
                 canRemove: false,
                 canRecover: false,
                 inSteam: false,
-                catalogState: 'withdrawn',
+                catalogState: missing,
               });
               continue;
             }
             const receipt = state.receipt ?? state.intent?.prior ?? state.intent?.next;
-            if (receipt) rows.push(await describe(i, releaseFromReceipt(receipt), 'withdrawn', known, state));
+            if (receipt) rows.push(await describe(i, releaseFromReceipt(receipt), missing, known, state));
           }
           return rows.map((row) => (tiles.has(row.modId) ? { ...row, inSteam: true } : row));
         }),

@@ -8,6 +8,7 @@ import {
 } from './closed-changes';
 import { findSteamOnPath, startDetached, type SpawnDeps } from './closed-changes-run';
 import { envSetenvArgs, steamRunGameUrl, type RelaunchChild } from './relaunch';
+import { LAUNCH_TILE_ENV } from './relaunch-target';
 
 /**
  * Asking for a change to Steam's files. Steam closed: it is made right here (backup, apply, verify, restore on failure). Steam
@@ -18,7 +19,9 @@ export interface QueueContext extends ClosedChangeContext {
   platform: NodeJS.Platform;
   /** $APPIMAGE: the stable path the resident process starts again (and the tiles point at). */
   appImage: string | undefined;
-  /** $SteamAppId is only used by the resident process; kept here so one context describes how Loadkit was started. */
+  /** The Steam app id the resident process relaunches Loadkit through (steam/relaunch-target.ts decides it; for a start from a
+   *  mod's tile it is Loadkit's own tile, never the mod's), or undefined to start the AppImage directly. `env` is that target's
+   *  environment too. */
   steamAppId: string | undefined;
   pid: number;
   env: Record<string, string | undefined>;
@@ -50,6 +53,9 @@ export interface WrapperParams {
   steamBin: string;
   /** steam://rungameid/… when Steam launched Loadkit; null to start the AppImage directly. */
   relaunchUrl: string | null;
+  /** The Steam app id the resident process relaunches through (steam/relaunch-target.ts), or null. Pinned for it here, so a shell
+   *  that inherited a mod tile's `SteamAppId` (the detached-shell fallback) cannot hand it that tile. */
+  steamAppId: string | null;
   setenvArgs: string[];
   unitSuffix: string;
   /** Where the originals are (or would be): named in the result left when the process dies. */
@@ -68,8 +74,10 @@ export function steamChangesWrapper(p: WrapperParams): string {
   const relaunch = p.relaunchUrl
     ? `n=0; while ! pgrep -x ${steam} >/dev/null 2>&1 && [ "$n" -lt ${wait} ]; do sleep 1; n=$((n+1)); done; exec "$STEAM" -ifrunning ${shq(p.relaunchUrl)}`
     : `systemd-run --user --collect --quiet --unit=loadkit-relaunch-${suffix} ${p.setenvArgs.map(shq).join(' ')} "$APP" 2>/dev/null || { setsid "$APP" >/dev/null 2>&1 & }`;
+  const tileIds = LAUNCH_TILE_ENV.join(' ');
   return [
     `APP=${shq(p.appImage)}; FILE=${shq(p.changeFile)}; RES=${shq(p.resultFile)}; STEAM=${shq(p.steamBin)}`,
+    p.steamAppId && /^\d{1,10}$/.test(p.steamAppId) ? `unset ${tileIds}; export SteamAppId=${p.steamAppId}` : `unset ${tileIds}`,
     `"$APP" --steam-changes=run "$FILE" ${Math.floor(p.pid)}`,
     `if [ ! -e "$RES" ]; then printf '%s' ${shq(neutral)} > "$RES"; ${relaunch}; fi`,
   ].join('\n');
@@ -132,7 +140,7 @@ export async function queueSteamChanges(changes: SteamChange[], ctx: QueueContex
   const setenvArgs = envSetenvArgs(ctx.env);
   const wrapper = steamChangesWrapper({
     appImage, changeFile: file, pid: ctx.pid, resultFile: join(changesDir(ctx), `${plan.id}.result.json`), steamBin: (ctx.findSteam ?? (() => findSteamOnPath(ctx.env)))()!,
-    relaunchUrl: ctx.steamAppId ? steamRunGameUrl(ctx.steamAppId) : null, setenvArgs, unitSuffix: String((ctx.now ?? Date.now)()), backupDir: backupDir(ctx, plan.id),
+    relaunchUrl: ctx.steamAppId ? steamRunGameUrl(ctx.steamAppId) : null, steamAppId: ctx.steamAppId ?? null, setenvArgs, unitSuffix: String((ctx.now ?? Date.now)()), backupDir: backupDir(ctx, plan.id),
   });
   try {
     await fs.write(file, Buffer.from(JSON.stringify({ version: 1, id: plan.id, steamRoot: ctx.steamRoot, changes: wire.data })));

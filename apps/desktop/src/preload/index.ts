@@ -68,6 +68,8 @@ const baseApi: LoadkitApi = {
     resetCatalog: () => ipcRenderer.invoke('loadkit:mods:resetCatalog'),
     libraryMods: () => ipcRenderer.invoke('loadkit:mods:libraryMods'),
     modDevices: () => ipcRenderer.invoke('loadkit:mods:modDevices'),
+    addToLibrary: mod => ipcRenderer.invoke('loadkit:mods:addToLibrary', mod),
+    removeFromLibrary: mod => ipcRenderer.invoke('loadkit:mods:removeFromLibrary', mod),
   },
   gameStorage: {
     get: () => ipcRenderer.invoke('loadkit:gameStorage:get'),

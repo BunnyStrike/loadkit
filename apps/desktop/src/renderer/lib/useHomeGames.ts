@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { helpWithGames } from './gameHelp';
+import { isModEntry } from './modTile';
 import { withoutCatalogGuidance } from './unavailable-catalog';
 import { isInstalledLibraryGame, libraryGameKey, libraryIdentity, type GameCatalogStatus, type GameLibraryEntry, type InstalledGame, type LibraryGame } from '@shared/types';
 
@@ -19,6 +20,8 @@ export interface LibrarySummary { total: number; byStore: [InstalledGame['store'
 interface HomeGames {
   /** The whole scanned library, for shelves keyed by game (Pinned). */
   library: GameLibraryEntry[];
+  /** The mods in your library (installed here or not), for the Mods shelf. Mods are in none of the game lists below. */
+  mods: GameLibraryEntry[];
   recent: RecentGame[];
   helpWith: GameLibraryEntry[];
   /** Installed games with no play history anywhere, so not already on "Recently played". */
@@ -31,7 +34,7 @@ interface HomeGames {
 }
 
 const EMPTY_SUMMARY: LibrarySummary = { total: 0, byStore: [] };
-const NONE: HomeGames = { library: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: true, available: false };
+const NONE: HomeGames = { library: [], mods: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: true, available: false };
 /** Enough for a full shelf at every density; the rest of the library is on the Games tab. */
 const MAX_RECENT = 12;
 /** How old the cached library may get before a return to Home rescans it. The scan is heavy
@@ -51,6 +54,11 @@ function catalogIdentity(s: GameCatalogStatus | null | undefined): string {
   return s ? JSON.stringify([s.mode, s.source, s.version, s.issuedAt, s.expiresAt, s.policyFresh, s.freshnessReason]) : 'none';
 }
 
+/** The library changed behind Home's back (a mod added, removed, installed): the next visit rescans instead of trusting the cache. */
+export function markHomeGamesStale(): void {
+  if (cache) cache = { ...cache, libraryAt: 0 };
+}
+
 /** Test-only. */
 export function __resetHomeGamesCache(): void {
   cache = null;
@@ -66,6 +74,7 @@ function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
   const logged = new Map(recents.map((r) => [r.key, r.at]));
   const out: RecentGame[] = [];
   for (const entry of library) {
+    if (isModEntry(entry)) continue; // mods are played from their own page, not resumed from Home's banner
     const local = isInstalledLibraryGame(entry) ? [logged.get(libraryGameKey(entry)), entry.installed.lastPlayedAt] : [];
     const synced = entry.owned && 'lastPlayedAt' in entry.owned ? entry.owned.lastPlayedAt : undefined;
     const times = [...local, synced]
@@ -79,19 +88,19 @@ function join(library: GameLibraryEntry[], recents: Recents): RecentGame[] {
 
 function summarize(library: GameLibraryEntry[]): LibrarySummary {
   const counts = new Map<InstalledGame['store'], number>();
-  for (const entry of library) {
+  for (const entry of library.filter((e) => !isModEntry(e))) {
     const { store } = libraryIdentity(entry);
     counts.set(store, (counts.get(store) ?? 0) + 1);
   }
-  return { total: library.length, byStore: [...counts].sort((a, b) => b[1] - a[1]) };
+  return { total: library.filter((e) => !isModEntry(e)).length, byStore: [...counts].sort((a, b) => b[1] - a[1]) };
 }
 
 function snapshot(c: { library: GameLibraryEntry[]; recents: Recents }): HomeGames {
   const recent = join(c.library, c.recents);
   const shown = new Set(recent.map((r) => libraryGameKey(r.entry)));
-  const installedHere = c.library.filter((e): e is LibraryGame => isInstalledLibraryGame(e) && !shown.has(libraryGameKey(e)))
+  const installedHere = c.library.filter((e): e is LibraryGame => isInstalledLibraryGame(e) && !isModEntry(e) && !shown.has(libraryGameKey(e)))
     .slice(0, MAX_RECENT);
-  return { library: c.library, recent, helpWith: helpWithGames(c.library), installedHere, summary: summarize(c.library), loaded: true, available: true };
+  return { library: c.library, mods: c.library.filter((e) => isModEntry(e) && e.mod?.inLibrary), recent, helpWith: helpWithGames(c.library), installedHere, summary: summarize(c.library), loaded: true, available: true };
 }
 
 /**
@@ -116,7 +125,7 @@ export function useHomeGames(): HomeGames {
   // test's partial mock may lack either.
   const hasApi = typeof window.loadkit?.getGameLibrary === 'function' && typeof window.loadkit?.getGameRecents === 'function';
   const [state, setState] = useState<HomeGames>(() =>
-    cache ? snapshot(cache) : { library: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: false, available: true });
+    cache ? snapshot(cache) : { library: [], mods: [], recent: [], helpWith: [], installedHere: [], summary: EMPTY_SUMMARY, loaded: false, available: true });
 
   useEffect(() => {
     if (!hasApi) return;

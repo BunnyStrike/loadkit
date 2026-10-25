@@ -27,7 +27,7 @@ const theyHunger = () => ({
     format: "7z",
   },
   unpack: { kind: "none" },
-  layout: { folder: "Hunger", ignore: ["*.txt"], maxFiles: 5000, maxBytes: 600_000_000 }, // ignore/limits test-only
+  layout: { folder: "Hunger", ignore: ["planetphillip.com.readme.txt"], maxFiles: 5000, maxBytes: 600_000_000 }, // limits test-only
   baseGame: { key: "steam:70", engine: "goldsrc", content: { os: "windows", arch: "x86" } },
   launch: { args: ["-game", "Hunger"], display: { aspect: "4:3", maxHeight: 1080, restoreAfterExit: true } },
   input: "keyboard-mouse",

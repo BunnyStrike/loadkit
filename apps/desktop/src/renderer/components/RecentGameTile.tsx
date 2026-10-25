@@ -7,6 +7,7 @@ import { useHoverFocus } from '../lib/useHoverFocus';
 import { useRigResults } from '../lib/useRigResults';
 import { formatLastPlayed } from '../lib/lastPlayed';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
+import { MOD_BADGE, isModEntry } from '../lib/modTile';
 import { ContextMenu, type ContextMenuItem } from './ContextMenu';
 import { libraryIdentity, type GameLibraryEntry } from '@shared/types';
 
@@ -47,7 +48,9 @@ export function RecentGameTile<G extends ShelfGame>({ game, onSelect, menuItems 
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = () => { setMenu(null); setFocus(focusKey); };
   const identity = libraryIdentity(game.entry);
-  const subtitle = [STORE_LABEL[identity.store], game.entry.installed ? null : 'Not installed', game.at && formatLastPlayed(game.at)]
+  const subtitle = (isModEntry(game.entry)
+    ? [MOD_BADGE, game.entry.installed ? null : 'Not on this device']
+    : [STORE_LABEL[identity.store], game.entry.installed ? null : 'Not installed', game.at && formatLastPlayed(game.at)])
     .filter(Boolean).join(' · ');
   const button = (
     <button ref={ref} data-focusable="true" type="button" onClick={() => onSelect(game)} onMouseEnter={onHoverFocus}

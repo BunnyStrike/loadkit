@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { InstalledGame } from '@shared/types';
 import { getDefaultStore } from 'jotai';
@@ -610,7 +610,11 @@ describe('Games filter bar', () => {
   it('renders the segmented status, selects, sort and info, and Clear filters only when active', async () => {
     renderGames();
     await waitFor(() => expect(screen.getByText('Dead Space')).toBeInTheDocument());
-    for (const name of ['All', 'Installed', 'Not installed', 'Has fixes']) expect(screen.getByRole('button', { name })).toBeInTheDocument();
+    const status = within(screen.getByRole('group', { name: 'Status' }));
+    for (const name of ['All', 'Installed', 'Not installed', 'Has fixes']) expect(status.getByRole('button', { name })).toBeInTheDocument();
+    const show = within(screen.getByRole('group', { name: 'Show' }));
+    for (const name of ['All', 'Games', 'Mods']) expect(show.getByRole('button', { name })).toBeInTheDocument();
+    expect(show.getByRole('button', { name: 'All' }).getAttribute('data-selected')).toBe('true');
     expect(screen.getByRole('button', { name: /Store/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Runs on/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Sort/ })).toBeInTheDocument();

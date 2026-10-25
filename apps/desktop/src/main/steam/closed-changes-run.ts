@@ -3,6 +3,7 @@ import { accessSync, constants } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { steamClientRunning } from '../mods/steam-setup';
+import { isGameModeSession } from '../platform';
 import {
   applyAll, fsOf, loadPlan, Refusal, problemWith, restoreAll, writeOutcome, type ClosedChangeContext, type Outcome, type SteamChangesInvocation,
 } from './closed-changes';
@@ -24,7 +25,7 @@ export interface RunTiming {
   settleS: number;
   /** How long Steam gets to close. */
   shutdownS: number;
-  /** How long to wait for Game Mode to start Steam again before starting it ourselves. */
+  /** How long to wait for Game Mode to start Steam again before starting it ourselves (Game Mode only: nothing else restarts it). */
   startS: number;
   /** After Steam is back: time for it to write its own files before we check ours. */
   verifySettleS: number;
@@ -47,9 +48,13 @@ export interface RunDeps {
   detach(unit: string, file: string, args: string[]): Promise<boolean>;
   steamBin: string;
   appImage: string;
-  /** steam://rungameid/… when Steam launched Loadkit; null to start the AppImage directly. */
+  /** steam://rungameid/… for the app id the helper pinned (steam/relaunch-target.ts: never a mod's tile); null to start the
+   *  AppImage directly. */
   relaunchUrl: string | null;
   unitSuffix: string;
+  /** A Game Mode (gamescope) session, which starts Steam again by itself once it exits. In Desktop Mode nothing does, so Steam is
+   *  started right after the change instead of after `timing.startS`. */
+  gameMode: boolean;
   timing: RunTiming;
   log(message: string): void;
 }
@@ -74,8 +79,10 @@ export async function runSteamChange(file: string, ctx: ClosedChangeContext, d: 
     return (await waitWhile(d.steamUp, t.shutdownS, d.sleep)) && !(await d.steamUp());
   };
   const startSteam = async () => {
-    if (await waitWhile(async () => !(await d.steamUp()), t.startS, d.sleep)) return;
-    d.log('[loadkit] steam did not come back by itself; starting it');
+    if (d.gameMode) {
+      if (await waitWhile(async () => !(await d.steamUp()), t.startS, d.sleep)) return;
+      d.log('[loadkit] steam did not come back by itself; starting it');
+    } else if (await d.steamUp()) return;
     await d.detach(`loadkit-steam-start-${d.unitSuffix}`, d.steamBin, ['-silent']);
     await waitWhile(async () => !(await d.steamUp()), 30, d.sleep);
   };
@@ -247,6 +254,6 @@ export function processRunDeps(c: ProcessRunContext, log: (m: string) => void): 
       [file, args],
     ], { sleep }),
     steamBin: c.steamBin, appImage: c.appImage, relaunchUrl: c.steamAppId ? steamRunGameUrl(c.steamAppId) : null,
-    unitSuffix: String((c.now ?? Date.now)()), timing: RUN_TIMING, log,
+    unitSuffix: String((c.now ?? Date.now)()), gameMode: isGameModeSession(c.env), timing: RUN_TIMING, log,
   };
 }

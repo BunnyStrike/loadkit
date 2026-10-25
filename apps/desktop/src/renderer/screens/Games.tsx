@@ -7,10 +7,13 @@ import { useFocusable, setFocus } from '@noriginmedia/norigin-spatial-navigation
 import type { LibraryGame, GameLibraryEntry, GameStatus, RecipeEntry } from '@shared/types';
 import { isInstalledLibraryGame, libraryIdentity, libraryGameKey } from '@shared/types';
 import { worksOnAppleSilicon } from '../../shared/apple-silicon';
-import { useAtom } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
+import { platformAtom } from '../input/inputMode';
+import { useAskToInstallMod } from '../lib/modPlay';
+import { MOD_BADGE, isModEntry, modTileState } from '../lib/modTile';
 import { GamesFilterBar } from '../components/GamesFilterBar';
 import { applyGamesFilter, gamesFilterAtom } from '../lib/gamesFilter';
-import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
+import { hasSavedOwnership, isSyncedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { CoverArt } from '../components/CoverArt';
 import { STORE_LABEL, gameArt } from '../lib/gameDisplay';
 import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu';
@@ -62,7 +65,12 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
   onLaunch: (entry: LibraryGame) => Promise<{ ok: boolean; notice?: string }>;
   onLibraryChange: () => void;
 }) {
-  const chip = tileStatus(entry, status);
+  const isMod = isModEntry(entry);
+  const os = useAtomValue(platformAtom).os;
+  const askInstall = useAskToInstallMod();
+  // A mod's tile says where it stands on this device; a game's says what Loadkit knows of its fixes.
+  const modState = isMod ? modTileState(entry, os) : null;
+  const chip = modState ?? tileStatus(entry, status);
   const playtime = ownedPlaytime(entry.owned);
   const recipes = entry.applicableRecipes;
   const count = fixCount(entry);
@@ -124,14 +132,21 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
     return () => window.removeEventListener('keydown', openMenu);
   }, [menu, focusKey, ref]);
   const closeMenu = () => { setMenu(null); setFocus(menuReturnFocus.current); };
+  // Installing a mod from its tile opens its page and goes straight to the install preview (which asks before anything is changed).
+  const installMod = () => { askInstall(identity.appId); openGame(); };
   const menuItems: ContextMenuItem[] = [
-    { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : 'Game details', onSelect: launch },
-    { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openFixes },
+    { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : isMod ? 'Mod details' : 'Game details', onSelect: launch },
   ];
-  // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
-  if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  // A mod has no fixes to open; its page is its details.
+  if (isMod) { if (entry.installed) menuItems.push({ label: 'Mod details', onSelect: openGame }); }
+  else {
+    menuItems.push({ label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openFixes });
+    // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
+    if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  }
   menuItems.push({ label: pinned ? 'Unpin' : 'Pin', onSelect: () => onSetPinned(id, !pinned) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
+  if (modState?.canInstall) menuItems.push({ label: 'Install on this device', onSelect: installMod });
 
   return (
     <div className="relative" style={{ width: 'var(--tile)' }}
@@ -150,7 +165,7 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
           <span data-testid={`game-badge-${id}`}
             className="absolute left-2 top-2 rounded-full border border-line bg-surface/90 px-2 py-0.5
               text-[0.6em] font-medium uppercase tracking-wider text-muted backdrop-blur-xs">
-            {STORE_LABEL[identity.store]}
+            {isMod ? MOD_BADGE : STORE_LABEL[identity.store]}
           </span>
           <div className="absolute inset-x-0 bottom-0 p-2.5">
             <div className="truncate font-display text-[0.92em] font-semibold leading-tight text-fg">
@@ -165,8 +180,8 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
               {newFixes > 0 && !status?.installing && !status?.needsRepair
                 ? <StatusChip tone="accent">{newFixes === 1 ? 'New fix' : `${newFixes} new fixes`}</StatusChip> : null}
             </div>
-            <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}{playtime ? ` · ${playtime}` : ''}</div>
-            {hasSavedOwnership(entry.owned) && entry.owned && <div className="mt-1 text-[0.65em] text-muted">
+            {isMod ? null : <div className="mt-1 truncate text-[0.72em] text-muted">{STORE_LABEL[identity.store]}{playtime ? ` · ${playtime}` : ''}</div>}
+            {hasSavedOwnership(entry.owned) && entry.owned && isSyncedOwnership(entry.owned) && <div className="mt-1 text-[0.65em] text-muted">
               Saved ownership · Last checked: {ownershipCheckedAt(entry.owned)}
               {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') && ` · ${STORE_LABEL[identity.store]} library unavailable`}
             </div>}
@@ -175,6 +190,11 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
           </div>
         </div>
       </button>
+      {modState?.canInstall && (
+        <div className="mt-1.5">
+          <FocusButton focusKey={`games-mod-install::${id}`} variant="secondary" hoverFocus onPress={installMod}>Install on this device</FocusButton>
+        </div>
+      )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
     </div>
   );
@@ -504,6 +524,8 @@ export function Games({
     void pins.setPinned(gameKey, on).then((ok) => { if (!ok) pendingUnpin.current = null; });
   };
 
+  const modRows = games.filter(isModEntry);
+  const gameRows = games.filter((entry) => !isModEntry(entry));
   const search = query.trim().toLocaleLowerCase();
   const visibleGames = applyGamesFilter(games, filter, statuses, recents, pins.keySet)
     .filter((entry) => libraryIdentity(entry).name.toLocaleLowerCase().includes(search));
@@ -523,13 +545,14 @@ export function Games({
         <GameCatalogNotice />
         {games.length > 0 && (
           <p className="mt-2 text-[0.85em] text-muted">
-            {games.length} {games.length === 1 ? 'game' : 'games'} · {games.filter((entry) => entry.installed).length} installed
+            {gameRows.length} {gameRows.length === 1 ? 'game' : 'games'} · {gameRows.filter((entry) => entry.installed).length} installed
+            {modRows.length > 0 ? ` · ${modRows.length} ${modRows.length === 1 ? 'mod' : 'mods'}` : ''}
           </p>
         )}
 
         {pins.notice && <p role="status" className="mt-2 text-[0.8em] text-muted">{pins.notice}</p>}
         <GamesFilterBar filter={filter} onChange={setFilter} />
-        <p role="status" className="mt-3 text-[0.8em] text-muted">{visibleGames.length} of {games.length} games shown</p>
+        <p role="status" className="mt-3 text-[0.8em] text-muted">{visibleGames.length} of {games.length} {modRows.length > 0 ? '' : 'games '}shown</p>
         {loadError && <p role="alert" className="mt-2 text-[0.8em] text-muted">Couldn't refresh your library. Try Refresh again. Any games already shown have been kept.</p>}
 
         {addingExec && (

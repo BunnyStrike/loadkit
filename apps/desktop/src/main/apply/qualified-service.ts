@@ -41,9 +41,9 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
     if (!input || typeof input.gameKey !== 'string' || typeof input.installDir !== 'string' || typeof input.recipe?.id !== 'string')
       throw new Error('Choose an installed game before applying a recipe.');
     const install = (await deps.installed()).find(g => `${g.store}:${g.appId}` === input.gameKey);
-    if (!install || install.store === 'manual' || resolve(install.installDir) !== resolve(input.installDir))
+    if (!install || install.store === 'manual' || install.store === 'mod' || resolve(install.installDir) !== resolve(input.installDir))
       throw new Error('This installation could not be confirmed. Refresh Games and open its details again.');
-    return install as InstalledGame & { store: Exclude<InstalledGame['store'], 'manual'> };
+    return install as InstalledGame & { store: Exclude<InstalledGame['store'], 'manual' | 'mod'> };
   }
   /** Whether Revert has something to restore. Comes from the journal alone: a game update changes
    *  the executable and fails qualification, but the undo point is still valid, and revert only

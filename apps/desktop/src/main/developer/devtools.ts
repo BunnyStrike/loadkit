@@ -1,3 +1,4 @@
+import type { RelaunchTarget } from '../steam/relaunch-target';
 import type { DeveloperFile } from './store';
 
 export const DEVTOOLS_PORT = 9222;
@@ -18,11 +19,12 @@ export const tunnelCommand = (user: string, address: string): string =>
 export const diagnosticsDeveloperFields = (accessOn: boolean): { developerAccess: boolean } => ({ developerAccess: accessOn });
 
 export interface DevtoolsRelaunchDeps {
-  /** The Steam app id when Steam launched us, else null. */
-  steamAppId: string | null;
+  /** How to start again (steam/relaunch-target.ts): through which Steam tile, if any, and with which arguments. Read at the press. */
+  target: () => RelaunchTarget;
   scheduleSteam: (appId: string) => boolean;
   releaseLock: () => void;
-  relaunch: () => void;
+  /** Start this Loadkit again directly, with the target's arguments and environment. */
+  relaunch: (target: RelaunchTarget) => void;
   quit: () => void;
   log: (m: string) => void;
 }
@@ -32,14 +34,15 @@ export interface DevtoolsRelaunchDeps {
  *  `app.exit`) so before-quit runs and arms the exit killer and watchdog. */
 export function createDevtoolsRelaunch(d: DevtoolsRelaunchDeps): () => void {
   return () => {
-    if (d.steamAppId !== null) {
+    const target = d.target();
+    if (target.steamAppId !== null) {
       let scheduled = false;
-      try { scheduled = d.scheduleSteam(d.steamAppId); } catch { /* fall back below */ }
+      try { scheduled = d.scheduleSteam(target.steamAppId); } catch { /* fall back below */ }
       if (scheduled) { d.quit(); return; }
       d.log('[loadkit] could not schedule the Steam relaunch for DevTools; relaunching directly');
     }
     d.releaseLock();
-    d.relaunch();
+    d.relaunch(target);
     d.quit();
   };
 }

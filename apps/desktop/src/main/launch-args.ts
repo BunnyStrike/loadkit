@@ -4,6 +4,7 @@ import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
  * What Loadkit was asked to do on its command line, other than start. Today that is one thing: a Steam tile for a mod
  * runs `Loadkit-x86_64.AppImage --play-mod=<id>`, and Loadkit should open that mod's page and press Play through the
  * usual checks. Only a catalog mod id is accepted, so nothing on the command line can name a path or a command.
+ * A start like that never relaunches through the mod's tile, nor passes `--play-mod` on (steam/relaunch-target.ts).
  */
 export function parseLaunchArgs(argv: string[]): { playMod?: string } {
   // The resident Steam-changes process shares this command line's shape and must never act on it.

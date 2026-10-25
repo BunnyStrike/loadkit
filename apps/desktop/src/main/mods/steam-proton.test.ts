@@ -378,7 +378,7 @@ it('starts any other mod from its own folder and extra arguments', async () => {
 
 describe('chooseProton', () => {
   const tested = { platform: 'steamos' as const, archiveSha256: 'a', engineSha256: 'b', baseBuildId: '1', testedAt: '2026-10-22', evidenceId: 'e' };
-  it('uses the newest tested entry’s Proton, whatever Steam currently selects', async () => {
+  it('uses the newest tested entry’s Proton when Half-Life’s selected tool is neither official nor tested', async () => {
     const f = await steamFixture();
     const release = { tested: [{ ...tested, proton: { name: 'proton_11', appId: '4628710' } }, { ...tested, proton: { name: 'proton_9', appId: '2805730' } }] };
     expect(await chooseProton(release, f.steam)).toEqual({ name: 'proton_11', appId: '4628710' });
@@ -399,5 +399,60 @@ describe('chooseProton', () => {
     await f.put(join(f.library, 'steamapps/appmanifest_2348590.acf'), '"AppState" { "appid" "2348590" "StateFlags" "4" }');
     await f.put(join(f.steam, 'steamapps/appmanifest_2805730.acf'), '"AppState" { "appid" "2805730" "StateFlags" "4" }');
     expect(await chooseProton({ tested: [] }, f.steam)).toEqual({ name: 'proton_9', appId: '2805730' });
+  });
+});
+
+describe('mods tested on different Protons share Half-Life’s one compatibility setting', () => {
+  const PROTON_11 = { name: 'proton_11', appId: '4628710' };
+  const PROTON_10 = { name: 'proton_10', appId: '3658110' };
+  /** Mod A was tested on Proton 11, mod B on Proton 10; Steam has both installed (the fixture's Proton files stand in for each). */
+  async function twoMods(selected: string | null) {
+    const { f, release, tested } = await qualifiedFixture();
+    for (const binding of [PROTON_11, PROTON_10])
+      await f.put(join(f.library, `steamapps/appmanifest_${binding.appId}.acf`), `"AppState" { "appid" "${binding.appId}" "installdir" "Proton Fixture" "StateFlags" "4" "buildid" "456" }`);
+    await f.put(f.configPath, selected === null
+      ? '"InstallConfigStore" { "Software" { "Valve" { "Steam" { } } } }'
+      : (await readFile(f.configPath, 'utf8')).replace('proton_fixture', selected));
+    const a = { ...release, modId: 'mod-a', tested: [{ ...tested, proton: PROTON_11 }] };
+    const b = { ...release, modId: 'mod-b', tested: [{ ...tested, proton: PROTON_10 }] };
+    return { f, a, b };
+  }
+
+  it('with Proton 11 selected, mod B (tested on Proton 10) plays on it with the Proton note, and nothing is set up or queued', async () => {
+    const { f, a, b } = await twoMods('proton_11');
+    const { inspectSteamModRoute } = await import('./launch');
+    const { inspectSteamSetup } = await import('./steam-setup');
+    expect(await chooseProton(b, f.steam)).toEqual(PROTON_11);
+    const queue = vi.fn();
+    const setup = await inspectSteamSetup(f.install, (await chooseProton(b, f.steam))!, {
+      steamRoot: f.steam, previousFile: join(f.root, 'previous.json'), queue, running: async () => true,
+    } as never);
+    expect(setup.steps.every((step) => step.done)).toBe(true); // so the mod's page shows Play, not a setup step
+    expect(queue).not.toHaveBeenCalled();
+    expect(await inspectSteamModRoute(f.install, b, f.context)).toMatchObject({
+      supported: true, tested: { tested: false, differs: ['Proton version'] }, observed: { selection: 'proton_11', toolAppId: '4628710' },
+    });
+    // Mod A, tested on that very Proton, is simply tested; neither changes what Half-Life uses.
+    expect(await inspectSteamModRoute(f.install, a, f.context)).toMatchObject({ supported: true, tested: { tested: true } });
+    expect(await readFile(f.configPath, 'utf8')).toContain('"proton_11"');
+  });
+
+  it('with Proton 10 selected, mod A (tested on Proton 11) plays on Proton 10 the same way', async () => {
+    const { f, a } = await twoMods('proton_10');
+    expect(await chooseProton(a, f.steam)).toEqual(PROTON_10);
+    const { inspectSteamModRoute } = await import('./launch');
+    expect(await inspectSteamModRoute(f.install, a, f.context)).toMatchObject({ supported: true, tested: { tested: false, differs: ['Proton version'] } });
+  });
+
+  it('with no Proton selected, setup picks the mod’s own tested Proton', async () => {
+    const { f, a, b } = await twoMods(null);
+    expect(await chooseProton(b, f.steam)).toEqual(PROTON_10);
+    expect(await chooseProton(a, f.steam)).toEqual(PROTON_11);
+  });
+
+  it('a non-official Proton the release names in its tested setups is run on as well', async () => {
+    const { f, release, tested } = await qualifiedFixture();
+    const other = { ...release, tested: [{ ...tested, proton: PROTON_11 }, tested] };
+    expect(await chooseProton(other, f.steam)).toEqual(f.bindings[0]);
   });
 });

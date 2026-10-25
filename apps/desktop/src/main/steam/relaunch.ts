@@ -42,6 +42,9 @@ import { spawn as nodeSpawn } from 'node:child_process';
  *    The detached-shell fallback already inherits it (it is our child), which is why the fallback
  *    would have worked all along; the fix is getting that same environment into the unit we
  *    prefer.
+ *
+ * WHICH app id is steam/relaunch-target.ts's call, not `SteamAppId` read directly: a Loadkit started
+ * from a mod's Steam tile has that tile's id there, and must come back through its own tile instead.
  */
 
 /** Upper bound on how long the relauncher waits for the app to exit before it ENDS it. The

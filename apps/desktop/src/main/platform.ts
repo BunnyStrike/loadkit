@@ -46,6 +46,11 @@ export function readDmiProductName(): string | null {
   }
 }
 
+/** SteamOS Game Mode: the gamescope session, which (among other things) starts Steam again whenever it exits. */
+export function isGameModeSession(env: Record<string, string | undefined>): boolean {
+  return env['XDG_CURRENT_DESKTOP'] === 'gamescope';
+}
+
 export function detectPlatform(
   platform: NodeJS.Platform,
   env: NodeJS.ProcessEnv,
@@ -56,7 +61,7 @@ export function detectPlatform(
   const osName = toOS(platform);
   const isSteamDeck = osName === 'linux'
     && cpus.some((c) => DECK_CPU_MODELS.some((m) => c.model.includes(m)));
-  const isGameMode = env['XDG_CURRENT_DESKTOP'] === 'gamescope';
+  const isGameMode = isGameModeSession(env);
   const deviceClass = detectDeviceClass(platform, env, cpus, dmiProductName);
   return { os: osName, nodePlatform: platform, isSteamDeck, isGameMode, deviceClass,
     screen: { width: primaryDisplay.size.width, height: primaryDisplay.size.height } };

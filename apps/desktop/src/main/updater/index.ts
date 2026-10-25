@@ -51,10 +51,13 @@ export interface UpdaterDeps {
    *  actually in flight (`lastAvailable !== null`) — a plain offline/failed check with nothing ever
    *  seen available is not an update failure and records nothing. */
   recordUpdate?(e: { to: string | null; result: 'ok' | 'failed' }): void;
-  /** The Steam app id Steam launched us under (`SteamAppId` in the env, via steamForceInputPlan),
-   *  or null when Steam did not launch us. Decides HOW "Restart to update" relaunches: through
-   *  Steam, or through electron-updater's own spawn. */
+  /** The Steam app id to relaunch through, or null to let electron-updater start the AppImage itself. Decides HOW "Restart to
+   *  update" relaunches. It comes from steam/relaunch-target.ts: Steam's `SteamAppId`, except for a Loadkit started from a mod's
+   *  tile, which relaunches through Loadkit's own tile (or directly), never the mod's. */
   steamAppId?: string | null;
+  /** Effect, right before electron-updater's own relaunch: make the environment it inherits right for a direct start (a start
+   *  from a mod's tile drops that tile's ids, see adoptRelaunchEnv). */
+  beforeSelfRelaunch?(): void;
   /** Effect: ask Steam to relaunch us after we exit (src/main/steam/relaunch.ts). Returns whether
    *  the request was scheduled. Required when `steamAppId` is set. */
   scheduleSteamRelaunch?(appId: string): boolean;
@@ -206,6 +209,7 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
         autoUpdater.quitAndInstall(true, false);
         return { kind: 'installing', via: 'steam' };
       }
+      deps.beforeSelfRelaunch?.();
       autoUpdater.quitAndInstall(true, true);
       return { kind: 'installing', via: 'self' };
     } catch (err) {

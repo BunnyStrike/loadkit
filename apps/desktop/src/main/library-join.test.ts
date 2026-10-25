@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { joinLibrary } from './library-join';
+import { joinLibrary, joinModEntries } from './library-join';
+import type { ModLibraryMod } from '../shared/mods';
 import type { GameEntry, InstalledGame } from '../shared/types';
 
 const installed = (appId: string, name: string, store: InstalledGame['store'] = 'steam'): InstalledGame =>
@@ -178,4 +179,52 @@ it('prefers the managed Epic copy and marks it also in Heroic', () => {
   expect(heroicOnly).not.toHaveProperty('alsoIn');
   const managedOnly = joinLibrary([managed], [], 'steamdeck-lcd')[0];
   expect(managedOnly).not.toHaveProperty('alsoIn');
+});
+
+describe('joinModEntries', () => {
+  const halfLife = (): ReturnType<typeof joinLibrary> => joinLibrary([installed('70', 'Half-Life')],
+    [catalogGame({ steamAppId: '70' })].map(g => ({ ...g, art: { 'hero-wide': { url: 'https://hl/hero.jpg' }, 'cover-2:3': { url: 'https://hl/cover.jpg' } } })), 'steam-machine');
+  const mod = (over: Partial<ModLibraryMod> = {}): ModLibraryMod => ({ modId: 'they-hunger', title: 'They Hunger', inLibrary: true, installed: true, catalogState: 'listed', ...over });
+  const withArt = (cover = 'loadkit-art:///cache/tiles/c.img') => ({ authors: [], summary: '', sourceUrl: '', sizeBytes: 1, artwork: { cover } });
+
+  it('returns the games untouched when there are no mods', () => {
+    const rows = halfLife();
+    expect(joinModEntries(rows, [])).toBe(rows);
+  });
+  it('gives an installed mod an installed entry (the base game folder, the mod id as its app id) and no recipes', () => {
+    const [entry] = joinModEntries([], [mod()]);
+    expect(entry.installed).toEqual({ appId: 'they-hunger', name: 'They Hunger', installDir: '', store: 'mod' });
+    expect(entry.applicableRecipes).toEqual([]);
+    expect(entry.game).toBeNull();
+    const all = joinModEntries(halfLife(), [mod()]);
+    expect(all.find(e => e.installed?.store === 'mod')!.installed!.installDir).toBe('/games/Half-Life');
+  });
+  it('gives a library mod that is not installed here an owned-style entry, so installed is null', () => {
+    const [entry] = joinModEntries(halfLife(), [mod({ installed: false })]).filter(e => e.owned?.store === 'mod');
+    expect(entry.installed).toBeNull();
+    expect(entry.owned).toEqual({ appId: 'they-hunger', name: 'They Hunger', store: 'mod' });
+    expect(entry.mod).toMatchObject({ inLibrary: true, halfLifeInstalled: true, catalogState: 'listed' });
+  });
+  it('says when Half-Life is not installed here, and still draws the mod with Half-Life’s own art from the catalog', () => {
+    const [entry] = joinModEntries([], [mod({ installed: false })], [{ ...catalogGame({ steamAppId: '70' }), art: { 'cover-2:3': { url: 'https://hl/catalog-cover.jpg' } } }]);
+    expect(entry.mod?.halfLifeInstalled).toBe(false);
+    expect(entry.mod?.art).toEqual({ 'cover-2:3': { url: 'https://hl/catalog-cover.jpg' } });
+  });
+  it('uses the art of Half-Life’s owned row when it is owned but not installed', () => {
+    const ownedHl = joinLibrary([], [catalogGame({ steamAppId: '70' })], 'steam-machine', [{ appId: '70', name: 'Half-Life' }]).map(r => ({ ...r, storeMetadata: { cover: 'https://store/hl.jpg' } }));
+    const [entry] = joinModEntries(ownedHl, [mod({ installed: false })]).filter(e => e.owned?.store === 'mod');
+    expect(entry.mod).toMatchObject({ halfLifeInstalled: false, art: { 'cover-2:3': { url: 'https://store/hl.jpg' } } });
+  });
+  it('draws the mod from its own verified artwork, falling back to Half-Life’s image by image', () => {
+    const withOwn = joinModEntries(halfLife(), [mod({ about: withArt() })]).find(e => e.installed?.store === 'mod')!;
+    expect(withOwn.mod!.art).toEqual({ 'cover-2:3': { url: 'loadkit-art:///cache/tiles/c.img' }, 'hero-wide': { url: 'https://hl/hero.jpg' } });
+    const bare = joinModEntries(halfLife(), [mod()]).find(e => e.installed?.store === 'mod')!;
+    expect(bare.mod!.art).toEqual({ 'cover-2:3': { url: 'https://hl/cover.jpg' }, 'hero-wide': { url: 'https://hl/hero.jpg' } });
+  });
+  it('sorts mods in among the games by name, and a mod never gets a catalog row by coincidence of ids', () => {
+    const rows = joinLibrary([installed('1', 'Alpha'), installed('3', 'Zeta')], [catalogGame({ steamAppId: 'they-hunger' })], 'steam-machine');
+    expect(joinModEntries(rows, [mod({ installed: false })]).map(e => (e.installed ?? e.owned!).name)).toEqual(['Alpha', 'They Hunger', 'Zeta']);
+    const asInstalled = joinLibrary([installed('they-hunger', 'They Hunger', 'mod')], [catalogGame({ steamAppId: 'they-hunger', gogId: 'they-hunger' })], 'steam-machine');
+    expect(asInstalled[0].game).toBeNull();
+  });
 });

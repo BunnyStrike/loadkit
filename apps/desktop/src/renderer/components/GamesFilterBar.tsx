@@ -2,19 +2,23 @@ import { useEffect, useState } from 'react';
 import { setFocus, useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import { FocusProvider } from '../lib/FocusProvider';
 import { STORE_LABEL } from '../lib/gameDisplay';
-import { DEFAULT_GAMES_FILTER, isFilterActive, type GamesFilter, type PlatformFilter, type SortKey, type StatusFilter } from '../lib/gamesFilter';
+import { DEFAULT_GAMES_FILTER, isFilterActive, type GamesFilter, type KindFilter, type PlatformFilter, type SortKey, type StatusFilter } from '../lib/gamesFilter';
 import { FocusButton } from './FocusButton';
 import { FilterSelect } from './FilterSelect';
+import { SELECTED, SegmentGroup } from './SegmentGroup';
 
-const SELECTED = 'data-[selected=true]:!border-accent data-[selected=true]:text-accent';
 const key = (name: string) => `games-bar::${name}`;
 
+const KIND_OPTIONS: { value: KindFilter; label: string }[] = [
+  { value: 'all', label: 'All' }, { value: 'games', label: 'Games' }, { value: 'mods', label: 'Mods' },
+];
 const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'installed', label: 'Installed' },
   { value: 'not-installed', label: 'Not installed' }, { value: 'has-fixes', label: 'Has fixes' }, { value: 'pinned', label: 'Pinned' },
 ];
+// Mods are not a store: Show: Mods lists them.
 const STORE_OPTIONS = [{ value: 'all' as const, label: 'All' },
-  ...(Object.entries(STORE_LABEL) as [keyof typeof STORE_LABEL, string][]).map(([value, label]) => ({ value, label }))];
+  ...(Object.entries(STORE_LABEL) as [keyof typeof STORE_LABEL, string][]).filter(([value]) => value !== 'mod').map(([value, label]) => ({ value, label }))];
 const PLATFORM_OPTIONS: { value: PlatformFilter; label: string }[] = [
   { value: 'all', label: 'Any' }, { value: 'mac', label: 'Mac' }, { value: 'windows', label: 'Windows' },
   { value: 'linux', label: 'Linux' }, { value: 'unknown', label: 'Unknown' },
@@ -60,6 +64,7 @@ export function GamesFilterBar({ filter, onChange }: { filter: GamesFilter; onCh
   const active = isFilterActive(filter);
   return (
     <div role="toolbar" aria-label="Filters" className="mt-4 flex flex-wrap items-center gap-2.5 rounded-tile border border-line bg-surface/40 p-2.5">
+      <SegmentGroup label="Show" options={KIND_OPTIONS} value={filter.kind} keyPrefix={key('kind')} onChange={(v) => set('kind', v)} />
       <div role="group" aria-label="Status" className="flex gap-1 rounded-sm2 border border-line bg-s1 p-1">
         {STATUS_OPTIONS.map((o) => (
           <FocusButton key={o.value} focusKey={key(`status::${o.value}`)} variant={filter.status === o.value ? 'secondary' : 'ghost'}

@@ -7,6 +7,7 @@ import { registerModsIpc } from './mods/ipc';
 import { attachSecondInstance, createPlayRequestRouter, parseLaunchArgs } from './launch-args';
 import { addModTile, removalChanges, removeModTile, tilesPresent, type TileContext } from './mods/steam-tile';
 import { prefetchTileArt, readBoundedImage, readTileArt } from './mods/tile-art';
+import { createModArt } from './mods/art-cache';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
 import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
@@ -109,7 +110,9 @@ import { scheduleSteamRelaunch } from './steam/relaunch';
 import { armSteamInputReleaseWatcher } from './steam/input-release-watcher';
 import { armExitWatchdog } from './exit-watchdog';
 import { spawnExitKiller } from './exit-killer';
-import { resolveOwnExe } from './steam/self';
+import { findSelfShortcuts, resolveOwnExe } from './steam/self';
+import { adoptRelaunchEnv, relaunchTarget, selfAppIdFrom, type RelaunchTarget } from './steam/relaunch-target';
+import { isValid as isValidShortcuts, parse as parseShortcuts } from './steam/vdf';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
@@ -122,7 +125,7 @@ import { resolveCatalogConfigPath } from './catalog-config';
 import { configuredCatalog, attachCatalogStatus, applyBlockedReason, readCatalogConfig } from './signed-catalog';
 import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
-import { joinLibrary, preferManagedEpic } from './library-join';
+import { joinLibrary, joinModEntries, preferManagedEpic } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
@@ -157,7 +160,7 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createPinnedGamesService, readLocalPins, writeLocalPins } from './pinned-games';
 import { createModLibrarySync, type QueuedModWrite } from './mods/library-sync';
-import { getLibraryDeviceId, libraryDeviceName } from './mods/library-device';
+import { getLibraryDeviceId, libraryDeviceName, markThisDevice } from './mods/library-device';
 import { createBackfillMarker } from './mods/backfill-marker';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
@@ -172,7 +175,7 @@ import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
-import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
+import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
 import {
@@ -264,12 +267,36 @@ function closedChangeContext(): ClosedChangeContext {
     },
   };
 }
-function steamQueueContext(allowRestart: boolean): QueueContext {
-  return { ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: process.env.SteamAppId, pid: process.pid, env: process.env, allowRestart };
+/** Loadkit's own Steam tile's app id (never a mod's tile), or null when it has none. Read only for a start from a mod's tile. */
+function ownSteamTileId(): string | null {
+  const ownExe = resolveOwnExe(process.platform, process.env, app.getPath('exe'));
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
+  if (!ownExe || !root) return null;
+  const users = listSteamUsers(root, {
+    readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
+    exists: existsSync,
+  });
+  const readShortcuts = (p: string) => {
+    try { const obj = parseShortcuts(readFileSync(p)); return isValidShortcuts(obj) ? obj : null; } catch { return null; }
+  };
+  return selfAppIdFrom(findSelfShortcuts(ownExe, users, { readShortcuts, realpath: (p) => realpathSync(p) }).found);
 }
-/** The resident process's deps, from the environment the helper unit was started with. */
+/** How this Loadkit starts itself again. Every relaunch (DevTools, "Restart to update", the Steam-changes helper) asks here, so a
+ *  Loadkit started from a mod's tile never comes back through that tile (steam/relaunch-target.ts). */
+function currentRelaunchTarget(): RelaunchTarget {
+  return relaunchTarget({ platform: process.platform, argv: process.argv, env: process.env, selfAppId: ownSteamTileId });
+}
+function steamQueueContext(allowRestart: boolean): QueueContext {
+  const relaunch = currentRelaunchTarget();
+  return {
+    ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: relaunch.steamAppId ?? undefined,
+    pid: process.pid, env: relaunch.env, allowRestart,
+  };
+}
+/** The resident process's deps, from the environment the helper unit was started with (its `SteamAppId` was pinned by the helper). */
 function steamChangesRunDeps(pid: number) {
-  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: process.env.SteamAppId, env: process.env }, (m) => console.warn(m));
+  const relaunch = currentRelaunchTarget();
+  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: relaunch.steamAppId ?? undefined, env: relaunch.env }, (m) => console.warn(m));
 }
 /** Steam is being restarted to change its settings: leave, so the helper can start. Late enough for the reply to reach the window. */
 function quitForSteamChange() { setTimeout(() => app.quit(), 800); }
@@ -1478,10 +1505,14 @@ if (!gotLock) {
       // Release the single-instance lock first so the relaunched process can take it as soon as
       // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
       relaunch: createDevtoolsRelaunch({
-        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        target: currentRelaunchTarget,
         scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => console.warn(m) }),
         releaseLock: () => app.releaseSingleInstanceLock(),
-        relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined),
+        // Never with --play-mod, nor (for a start from a mod's tile) that tile's ids in the environment the new process inherits.
+        relaunch: (target) => {
+          adoptRelaunchEnv(process.env, target);
+          app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: target.args } : { args: target.args });
+        },
         // app.quit(), not app.exit(): before-quit runs, arming the exit killer and watchdog.
         quit: () => app.quit(),
         log: m => console.warn(m),
@@ -1515,9 +1546,10 @@ if (!gotLock) {
     const warnModLibrary = (message: string) => console.warn(`[loadkit] ${message}`);
     const modLibraryBackfilled = createBackfillMarker(join(modLibraryDir, 'mod-library-backfilled.json'), warnModLibrary);
     let libraryDevice: { id: string; name: string } | undefined;
+    const modLibraryDevice = () => (libraryDevice ??= { id: getLibraryDeviceId(app.getPath('userData')), name: libraryDeviceName(os.hostname()) });
     const modLibrary = createModLibrarySync({
       getToken: auth.getToken, getOwner: ownerOf,
-      device: () => (libraryDevice ??= { id: getLibraryDeviceId(app.getPath('userData')), name: libraryDeviceName(os.hostname()) }),
+      device: modLibraryDevice,
       readLocal: () => readLocalPins(modLibraryPath), writeLocal: ids => writeLocalPins(modLibraryPath, ids),
       readQueue: () => modLibraryQueue.read() ?? [], writeQueue: modLibraryQueue.write,
       readCache: modLibraryCache.read, writeCache: modLibraryCache.write,
@@ -1737,6 +1769,12 @@ if (!gotLock) {
       const gogRevision = gogAccount.getEpoch();
       const epicRevision = epicAccount.getEpoch();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
+      // Mod tiles are read alongside the game join, not after it. What is installed cannot always be read: then no mod tiles at all
+      // rather than tiles that wrongly say "not on this device".
+      const modTiles = mods.libraryEntries().catch(error => {
+        console.warn(`[loadkit] mod tiles skipped: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      });
       const [catalogView, session, owned, gogOwned, epicOwned] = await Promise.all([
         signedCatalog ? signedCatalog.read() : loadLegacyGames().then(games => ({ games, status: undefined })), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
       ]);
@@ -1767,7 +1805,8 @@ if (!gotLock) {
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();
       scheduleJobsPush();
-      return attached;
+      // Mods get their tiles after everything that treats entries as games (art, metadata, fixes, status) has run.
+      return joinModEntries(attached, await modTiles, games);
     });
     ipcMain.handle('loadkit:listJobs', event => { guardGameRequest(event); return currentJobs(); });
     ipcMain.handle('loadkit:listActivity', (event, limit?: unknown) => {
@@ -1914,13 +1953,40 @@ if (!gotLock) {
       steamRoot, previousFile: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-compat-previous.json'),
       queue: (changes: Parameters<typeof queueSteamChanges>[0]) => queueSteamChanges(changes, steamQueueContext(allowRestart)),
     });
+    // The library list is read on every Games/Home read; the account is asked at most once in a few seconds, and again after any change.
+    let modLibraryMemo: { token: string | null; at: number; value: Promise<string[]> } | undefined;
+    const modLibraryMods = () => {
+      const token = auth.getToken();
+      if (!modLibraryMemo || modLibraryMemo.token !== token || Date.now() - modLibraryMemo.at > 5000) {
+        const value = modLibrary.libraryMods();
+        modLibraryMemo = { token, at: Date.now(), value };
+        value.catch(() => { if (modLibraryMemo?.value === value) modLibraryMemo = undefined; });
+      }
+      return modLibraryMemo.value;
+    };
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      // The renderer is given saved, hash-checked copies only (inside the art cache the loadkit-art:// handler already serves), never a publisher's address.
+      art: createModArt({
+        cacheDir: artCacheDir(), toUrl: artUrlFor, warn: message => console.warn(`[loadkit] ${message}`),
+        fetchBytes: async (url) => readBoundedImage(await fetchHttpsOnly(url, 15000)),
+      }),
       library: {
-        added: modId => { void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
+        added: modId => {
+          modLibraryMemo = undefined;
+          void modLibrary.addModToLibrary(modId)
+            .catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`))
+            .finally(() => { modLibraryMemo = undefined; }); // a read made while the add was on its way must not outlive it
+        },
         deviceChanged: () => modLibrary.reportDevice(() => mods.installedMods()),
-        mods: () => modLibrary.libraryMods(),
-        devices: () => modLibrary.modDevices(),
+        mods: modLibraryMods,
+        // The row for this device is marked, so the page can offer Install on that row only.
+        devices: async () => markThisDevice(await modLibrary.modDevices(), modLibraryDevice().id),
+        setInLibrary: async (modId, on) => {
+          modLibraryMemo = undefined;
+          await (on ? modLibrary.addModToLibrary(modId) : modLibrary.removeModFromLibrary(modId));
+          modLibraryMemo = undefined;
+        },
       },
       catalog: modsCatalog,
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
@@ -2401,6 +2467,8 @@ if (!gotLock) {
       // synchronously (see that function's comment). Assigning it from out here worked, but only
       // as long as nobody moved the line - a dependency cannot be moved to the wrong side of the
       // call at all.
+      // How "Restart to update" comes back, decided once here (steam/relaunch-target.ts).
+      const updateRelaunch = currentRelaunchTarget();
       updater = initUpdater({
         autoUpdater: electronUpdater.autoUpdater,
         logger: updaterLogger(diagnostics.log),
@@ -2443,8 +2511,10 @@ if (!gotLock) {
         recordUpdate: (e) => telemetry.recordUpdate(e),
         // "Restart to update" relaunches through Steam when Steam launched us — see
         // src/main/steam/relaunch.ts for why a self-relaunch is wrong in Game Mode.
-        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        // (A Loadkit started from a mod's tile comes back through its own tile, or directly: steam/relaunch-target.ts.)
+        steamAppId: updateRelaunch.steamAppId,
         scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId, { log: (m) => updateLog(m) }),
+        beforeSelfRelaunch: () => adoptRelaunchEnv(process.env, updateRelaunch),
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
@@ -2671,6 +2741,8 @@ if (!gotLock) {
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
         return openBattleNet(battleNetDeps(), shell.openPath);
       }
+      // A mod is not a game: it starts through the mods service (its page, or a Steam tile's play request), never from here.
+      if (installed?.store === 'mod') return { ok: false, reason: 'unsupported-store' as const };
       if (installed.store === 'manual') {
         return launchManualGame(installed.appId, {
           readManualGames: () => readManualGames({

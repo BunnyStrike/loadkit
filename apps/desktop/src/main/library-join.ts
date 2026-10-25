@@ -1,5 +1,7 @@
 import type { OwnedGogGame } from '../shared/gog';
 import type { OwnedSteamGame } from '../shared/steam';
+import type { ModLibraryMod } from '../shared/mods';
+import { modLibraryEntry, type ModBase } from '../shared/mod-entry';
 import type { DeviceClassSlug, GameEntry, InstalledGame, LibraryGame, GameLibraryEntry } from '../shared/types';
 
 // Which GameEntry field carries each store's id. A steam-scanned InstalledGame must only ever
@@ -19,6 +21,8 @@ const STORE_ID_FIELD = {
   // with every catalog game keyed by its real id if this were used for matching — joinLibrary
   // special-cases 'manual' below specifically to avoid that.)
   manual: 'id',
+  // Mods are not catalog games either: they join the library through `joinModEntries`, after the game join.
+  mod: 'id',
 } as const satisfies Record<InstalledGame['store'], keyof GameEntry>;
 
 function buildLookup(games: GameEntry[]): Record<InstalledGame['store'], Map<string, GameEntry>> {
@@ -62,7 +66,7 @@ export function joinLibrary(
   const gogOwnership = new Map(gog.map(entry => [entry.appId, { ...entry, store: 'gog' as const }]));
   const epicOwnership = new Map(epic.map(entry => [entry.appId, { ...entry, store: 'epic' as const }]));
   const rows: GameLibraryEntry[] = installed.map((entry) => {
-    const game = entry.store === 'manual' ? null : (lookup[entry.store].get(entry.appId) ?? null);
+    const game = entry.store === 'manual' || entry.store === 'mod' ? null : (lookup[entry.store].get(entry.appId) ?? null);
     const ownedGame = entry.store === 'steam' ? ownership.get(entry.appId) : entry.store === 'gog' ? gogOwnership.get(entry.appId) : entry.store === 'epic' ? epicOwnership.get(entry.appId) : undefined;
     if (entry.store === 'steam') ownership.delete(entry.appId);
     if (entry.store === 'gog') gogOwnership.delete(entry.appId);
@@ -90,4 +94,28 @@ export function joinLibrary(
     rows.push({ installed: null, owned: ownedGame, game, applicableRecipes: (game?.recipes ?? []).filter(r => r.appliesTo.includes(deviceClass)) });
   }
   return rows.sort((a, b) => (a.installed?.name ?? a.owned!.name).localeCompare(b.installed?.name ?? b.owned!.name));
+}
+
+/** The base game every mod needs today. */
+const BASE_GAME_KEY = 'steam:70';
+
+/** Half-Life as mods see it: installed here (and where), and the art its own tile draws. The art comes from whichever row Half-Life has
+ *  (installed or only owned), else from the catalog's game, so a mod has Half-Life's art even where Half-Life is not installed. */
+export function modBase(rows: GameLibraryEntry[], games: GameEntry[]): ModBase {
+  const row = rows.find((r) => `${r.installed?.store ?? r.owned?.store ?? 'steam'}:${(r.installed ?? r.owned)!.appId}` === BASE_GAME_KEY);
+  const game = row?.game ?? games.find((g) => g.steamAppId === '70');
+  return {
+    ...(row?.installed ? { installDir: row.installed.installDir } : {}),
+    art: { ...(row?.storeMetadata?.cover ? { 'cover-2:3': { url: row.storeMetadata.cover } } : {}), ...game?.art },
+  };
+}
+
+/**
+ * Mods in the library, as tiles next to the games. A mod shows when it is in the account library or installed here (the caller passes
+ * only those); see `modLibraryEntry` for what an entry holds. Returns `rows` plus the mod entries, sorted by name.
+ */
+export function joinModEntries(rows: GameLibraryEntry[], mods: ModLibraryMod[], games: GameEntry[] = []): GameLibraryEntry[] {
+  if (mods.length === 0) return rows;
+  const base = modBase(rows, games);
+  return [...rows, ...mods.map((m) => modLibraryEntry(m, base))].sort((a, b) => (a.installed?.name ?? a.owned!.name).localeCompare(b.installed?.name ?? b.owned!.name));
 }
