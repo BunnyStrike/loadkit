@@ -33,5 +33,6 @@ export function getLibraryDeviceId(userData: string): string {
 
 /** The name the account shows for this device: the machine's hostname, within the server's 1-64 characters. */
 export function libraryDeviceName(hostname: string): string {
-  return hostname.trim().slice(0, MAX_NAME).trim() || 'This device';
+  // Control characters are dropped first: the account shows this name to the person.
+  return hostname.replace(/\p{Cc}/gu, '').trim().slice(0, MAX_NAME).trim() || 'This device';
 }

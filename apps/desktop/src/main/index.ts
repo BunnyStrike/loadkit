@@ -1510,7 +1510,9 @@ if (!gotLock) {
     const modLibraryFs = { readFileSync, writeFileSync, existsSync, rmSync };
     const modLibraryCache = createJsonFileStore<{ owner: string; mods: string[] }>({ path: join(modLibraryDir, 'mod-library-cache.json'), fs: modLibraryFs });
     const modLibraryQueue = createJsonFileStore<QueuedModWrite[]>({ path: join(modLibraryDir, 'mod-library-queue.json'), fs: modLibraryFs });
+    const modLibraryBackfilled = createJsonFileStore<string[]>({ path: join(modLibraryDir, 'mod-library-backfilled.json'), fs: modLibraryFs });
     const modLibraryPath = join(modLibraryDir, 'mod-library.json');
+    const warnModLibrary = (message: string) => console.warn(`[loadkit] ${message}`);
     let libraryDevice: { id: string; name: string } | undefined;
     const modLibrary = createModLibrarySync({
       getToken: auth.getToken, getOwner: ownerOf,
@@ -1518,7 +1520,9 @@ if (!gotLock) {
       readLocal: () => readLocalPins(modLibraryPath), writeLocal: ids => writeLocalPins(modLibraryPath, ids),
       readQueue: () => modLibraryQueue.read() ?? [], writeQueue: modLibraryQueue.write,
       readCache: modLibraryCache.read, writeCache: modLibraryCache.write,
-      warn: message => console.warn(`[loadkit] ${message}`),
+      installedModIds: async () => (await mods.installedMods()).map(m => m.modId),
+      readBackfilled: () => modLibraryBackfilled.read() ?? [], writeBackfilled: modLibraryBackfilled.write,
+      warn: warnModLibrary,
     });
     const recordActivity = (entry: Parameters<typeof activityLog.record>[0]) => {
       activityLog.record(entry);
@@ -1912,7 +1916,7 @@ if (!gotLock) {
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
       library: {
-        added: modId => { void modLibrary.addModToLibrary(modId).catch(() => undefined); },
+        added: modId => { void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
         deviceChanged: () => modLibrary.reportDevice(() => mods.installedMods()),
         mods: () => modLibrary.libraryMods(),
         devices: () => modLibrary.modDevices(),
@@ -2132,7 +2136,7 @@ if (!gotLock) {
     // Who is signed in may have changed (sign-in, sign-up, startup, sign-out): settle pins and mods, and tell the account what this device has installed.
     const accountSessionChanged = () => {
       pinnedGames.sessionChanged().catch(() => {});
-      modLibrary.sessionChanged().catch(() => {});
+      modLibrary.sessionChanged().catch(e => warnModLibrary(`mod library sync failed: ${e instanceof Error ? e.message : String(e)}`));
       if (auth.getToken()) modLibrary.reportDevice(() => mods.installedMods());
     };
     ipcMain.handle('loadkit:signIn', (_e, email: string, password: string) => { steamAccount.clear(); gogAccount.clear(); epicAccount.clear(); return auth.signIn(email, password).then(r => { if (r.ok) { accountSessionChanged(); } return r; }); });
@@ -2145,7 +2149,7 @@ if (!gotLock) {
       return res;
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
-    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await modLibrary.forgetDevice().catch(() => undefined); await auth.signOut(); accountSessionChanged(); } } });
+    ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await modLibrary.forgetDevice().catch(e => warnModLibrary(`sign-out device removal failed: ${e instanceof Error ? e.message : String(e)}`)); await auth.signOut(); accountSessionChanged(); } } });
     ipcMain.handle('loadkit:openAccountPage', () => shell.openExternal(auth.accountUrl()));
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
@@ -2175,7 +2179,7 @@ if (!gotLock) {
     // Best-effort: drain any queued writes from a previous offline session at startup.
     void library.flushQueue().then(() => accountSessionChanged()).catch(() => {});
     // Retry offline writes during the session too (getLibrary also retries after each successful fetch).
-    setInterval(() => { void library.flushQueue(); void modLibrary.flushQueue(); }, 60_000).unref();
+    setInterval(() => { void library.flushQueue(); modLibrary.flushQueue().catch(e => warnModLibrary(`mod library flush failed: ${e instanceof Error ? e.message : String(e)}`)); }, 60_000).unref();
     ipcMain.handle('loadkit:getPinnedGames', () => pinnedGames.list());
     ipcMain.handle('loadkit:setGamePinned', (_e, gameKey: unknown, on: unknown) => {
       if (typeof gameKey !== 'string' || gameKey.length === 0 || gameKey.length > 200 || typeof on !== 'boolean') throw new Error('Invalid pin request.');

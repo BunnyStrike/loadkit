@@ -113,7 +113,13 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
   >();
   const ledger = (i: ModInstallation, modId: ModId) => new ModLedger(d.storage, i.id, modId);
   /** Syncing with the account is background work: whatever it does, the mod change that triggered it stands. */
-  const tell = (notify: () => void) => { try { notify(); } catch { /* ignored on purpose */ } };
+  const tell = (notify: () => void) => {
+    try {
+      notify();
+    } catch (e) {
+      console.warn(`[loadkit] mod library sync failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
   const catalogReleases = () => d.catalog.current().catch(() => [] as ModRelease[]);
   /** A mod's history is only read where a ledger folder exists, so asking about a mod never creates one. */
   async function history(i: ModInstallation, modId: ModId, known?: ReadonlySet<string>): Promise<ModState> {
@@ -304,11 +310,12 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       mutation,
     );
   }
+  /** Rejects when the installations or a ledger cannot be read: "nothing installed" must never be mistaken for the real answer. */
   async function installedMods(): Promise<InstalledMod[]> {
     const found = new Map<ModId, string>();
-    for (const i of await d.scan().catch(() => [] as ModInstallation[]))
-      for (const modId of await ModLedger.modIds(d.storage, i.id).catch(() => [] as string[])) {
-        const releaseId = (await ledger(i, modId).read().catch(() => null))?.receipt?.releaseId;
+    for (const i of await d.scan())
+      for (const modId of await ModLedger.modIds(d.storage, i.id)) {
+        const releaseId = (await ledger(i, modId).read()).receipt?.releaseId;
         // Only what the account accepts: one odd receipt must not stop the whole report.
         if (releaseId && !found.has(modId) && MOD_ID_PATTERN.test(modId) && /^\S{1,128}$/.test(releaseId)) found.set(modId, releaseId);
       }
@@ -498,8 +505,11 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       await releaseFor(i, modId);
       return lease(i, async () => {
         const l = ledger(i, modId);
+        const interrupted = (await l.read().catch(() => null))?.intent;
         try {
           await recoverModTransaction(i, l, () => idle(i));
+          // An install that recovery carried through (rather than undid) is an install like any other.
+          if (interrupted && !interrupted.prior && (await l.read()).receipt) tell(() => d.library?.added(modId));
           tell(() => d.library?.deviceChanged());
           return {
             ok: true,

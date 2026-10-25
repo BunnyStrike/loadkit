@@ -460,4 +460,17 @@ describe('the account library response from before and after mods', () => {
     await svc.getLibrary();
     expect(Object.keys(s.peekCache()!).sort()).toEqual(['favorites', 'pinOwner', 'pinnedGames', 'recent']);
   });
+
+  it('never carries mod fields out of an older cache, for the same user or another', async () => {
+    const old = { ...V057, pinOwner: 'u1', ...{ libraryMods: [{ modId: 'they-hunger', addedAt: 't' }], modDevices: [{ deviceId: 'd' }] } } as LibraryData;
+    for (const owner of ['u1', 'u2', null]) {
+      const s = { ...stores(old), getOwner: async () => owner };
+      const fetchImpl = vi.fn().mockRejectedValue(new Error('offline'));
+      const svc = createLibraryService({ ...s, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+      const shown = await svc.getLibrary();
+      expect(Object.keys(shown), String(owner)).not.toContain('libraryMods');
+      expect(Object.keys(shown), String(owner)).not.toContain('modDevices');
+      expect(shown.favorites).toEqual(['netflix']);
+    }
+  });
 });

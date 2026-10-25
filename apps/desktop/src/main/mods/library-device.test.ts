@@ -68,4 +68,6 @@ it('names the device after the machine, trimmed to the server limit, never empty
   expect(libraryDeviceName('x'.repeat(100))).toBe('x'.repeat(64));
   expect(libraryDeviceName('')).toBe('This device');
   expect(libraryDeviceName('   ')).toBe('This device');
+  expect(libraryDeviceName('deck\u0000\n\u001b[0m-1')).toBe('deck[0m-1');
+  expect(libraryDeviceName('\u0000\n')).toBe('This device');
 });

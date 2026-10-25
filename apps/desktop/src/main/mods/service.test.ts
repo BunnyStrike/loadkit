@@ -14,6 +14,21 @@ import { createModsCatalog } from './catalog';
 import { createModsCacheStore } from './catalog-store';
 import { DOWNLOAD_REFUSAL, ModDownloadError } from './download';
 import type { ModRouteStatus } from './launch';
+// Recovery here always undoes an interrupted change. `carryThrough` stands in for one that finishes it, which the
+// service must treat like any other install.
+const recovery = vi.hoisted(() => ({ carryThrough: false }));
+vi.mock('../apply/mod-transaction', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../apply/mod-transaction')>();
+  return {
+    ...real,
+    recoverModTransaction: async (...args: Parameters<typeof real.recoverModTransaction>) => {
+      if (!recovery.carryThrough) return real.recoverModTransaction(...args);
+      const ledger = args[1];
+      const { intent } = await ledger.read();
+      await ledger.save({ receipt: intent!.next, intent: null });
+    },
+  };
+});
 const roots: string[] = [];
 afterEach(async () => {
   for (const p of roots.splice(0)) await rm(p, { recursive: true, force: true });
@@ -790,6 +805,33 @@ it('reports the device after a recovery', async () => {
   await expect(commitModTransaction(f.install, l, intent, async () => { throw new Error('power loss'); })).rejects.toThrow('power loss');
   expect((await f.api.recover(f.install.id, 'fake-mod')).ok).toBe(true);
   expect(library.deviceChanged).toHaveBeenCalledOnce();
+});
+it('adds the mod to the library when recovery carries a fresh install through, but not when it undoes it', async () => {
+  const library = libraryLink();
+  const f = await fixture({ library }, [FAKE_MOD]);
+  const l = f.ledger('fake-mod');
+  const { prepareModTransaction, commitModTransaction } = await import('../apply/mod-transaction');
+  const intent = await prepareModTransaction(f.install, l, await f.stage(FAKE_MOD));
+  await expect(commitModTransaction(f.install, l, intent, async () => { throw new Error('power loss'); })).rejects.toThrow('power loss');
+  expect((await f.api.recover(f.install.id, 'fake-mod')).state).toBe('removed');
+  expect(library.added).not.toHaveBeenCalled();
+  const again = await prepareModTransaction(f.install, l, await f.stage(FAKE_MOD));
+  await expect(commitModTransaction(f.install, l, again, async () => { throw new Error('power loss'); })).rejects.toThrow('power loss');
+  recovery.carryThrough = true;
+  try {
+    expect((await f.api.recover(f.install.id, 'fake-mod')).state).toBe('installed');
+  } finally {
+    recovery.carryThrough = false;
+  }
+  expect(library.added.mock.calls).toEqual([['fake-mod']]);
+});
+it('does not say "nothing installed" when the installations or a ledger cannot be read', async () => {
+  const broken = await fixture({ scan: async () => { throw new Error('disk unreadable'); } });
+  await expect(broken.api.installedMods()).rejects.toThrow('disk unreadable');
+  const f = await fixture();
+  await installMod(f, 'they-hunger');
+  await writeFile(join(f.root, 'ledger', f.install.id, 'they-hunger', 'state.json'), 'not json');
+  await expect(f.api.installedMods()).rejects.toThrow();
 });
 it('lists what is installed with each receipt release, most useful for the device report', async () => {
   const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);

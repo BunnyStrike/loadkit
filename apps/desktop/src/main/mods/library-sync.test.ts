@@ -19,6 +19,10 @@ function harness(opts: { token?: string | null; owners?: Record<string, string |
     servers: { userA: { mods: [], devices: new Map() }, userB: { mods: [], devices: new Map() } } as Record<string, Server>,
     calls: [] as { method: string; path: string; token: string; body?: unknown }[],
     warnings: [] as string[],
+    installed: [] as string[],
+    installedError: null as Error | null,
+    backfilled: [] as string[],
+    scans: 0,
   };
   const ownerOfToken = (t: string) => ({ tokA: 'userA', tokB: 'userB' })[t as 'tokA' | 'tokB'] as string;
   const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
@@ -66,6 +70,13 @@ function harness(opts: { token?: string | null; owners?: Record<string, string |
     writeCache: (c) => void (w.cache = c),
     fetchImpl: fetchImpl as unknown as typeof fetch,
     base: 'https://x',
+    installedModIds: async () => {
+      w.scans++;
+      if (w.installedError) throw w.installedError;
+      return w.installed;
+    },
+    readBackfilled: () => w.backfilled,
+    writeBackfilled: (owners) => void (w.backfilled = owners),
     reportDelayMs: 1000,
     warn: (m) => w.warnings.push(m),
   };
@@ -196,12 +207,155 @@ it("a write queued for one account is never sent under another", async () => {
   expect(w.queue).toEqual([]);
 });
 
-it('does not queue a write it cannot attribute: with the owner unknown the mod goes to the local list', async () => {
+it('keeps a signed-in add with its session while the owner is unknown: never in the signed-out list, never sent yet', async () => {
   const { w, sync } = harness({ owners: { tokA: null } });
   await sync.addModToLibrary('mod-a');
-  expect(w.local).toEqual(['mod-a']);
-  expect(w.queue).toEqual([]);
+  expect(w.local).toEqual([]);
+  expect(w.queue).toEqual([{ modId: 'mod-a', on: true, owner: expect.stringMatching(/^session:[0-9a-f]{64}$/) }]);
   expect(w.calls).toEqual([]);
+  expect(await sync.libraryMods()).toEqual(['mod-a']); // still shown to the person who made it
+});
+
+it('sends a held add to its own account once that session\'s owner resolves', async () => {
+  const { w, sync } = harness({ owners: { tokA: null } });
+  await sync.addModToLibrary('mod-a');
+  await sync.addModToLibrary('mod-b');
+  await sync.removeModFromLibrary('mod-a');
+  w.owners.tokA = 'userA';
+  await sync.flushQueue();
+  expect(w.servers.userA.mods).toEqual(['mod-b']);
+  expect(posts(w)).toEqual([{ modId: 'mod-b', on: true }, { modId: 'mod-a', on: false }]);
+  expect(w.queue).toEqual([]);
+  expect(w.servers.userB.mods).toEqual([]);
+});
+
+it('drops a held add, with a warning, when that session ends: the next account never gets it', async () => {
+  const { w, sync } = harness({ owners: { tokA: null } });
+  await sync.addModToLibrary('mod-a');
+  w.token = null; // A signs out
+  await sync.sessionChanged();
+  expect(w.queue).toEqual([]);
+  expect(w.warnings.some(m => /mod-a/.test(m))).toBe(true);
+  w.token = 'tokB'; // B signs in
+  await sync.sessionChanged();
+  expect(w.calls.filter(c => c.method === 'POST')).toEqual([]);
+  expect(w.servers.userB.mods).toEqual([]);
+  expect(w.local).toEqual([]);
+});
+
+it('drops a held add when a different session is signed in, even with no sign-out in between', async () => {
+  const { w, sync } = harness({ owners: { tokA: null } });
+  await sync.addModToLibrary('mod-a');
+  w.token = 'tokB';
+  await sync.flushQueue();
+  expect(w.queue).toEqual([]);
+  expect(w.calls.filter(c => c.method === 'POST')).toEqual([]);
+});
+
+it('backfills the mods already installed into the account once per owner, and never undoes a later removal', async () => {
+  const { w, sync } = harness();
+  w.installed = ['mod-a', 'mod-b'];
+  await sync.sessionChanged();
+  expect(w.servers.userA.mods.sort()).toEqual(['mod-a', 'mod-b']);
+  expect(w.backfilled).toEqual(['userA']);
+  expect(w.scans).toBe(1);
+  await sync.removeModFromLibrary('mod-a');
+  await sync.sessionChanged(); // the same owner signs in again
+  expect(w.servers.userA.mods).toEqual(['mod-b']);
+  expect(w.scans).toBe(1);
+  w.token = 'tokB'; // a different owner gets their own backfill
+  await sync.sessionChanged();
+  expect(w.servers.userB.mods.sort()).toEqual(['mod-a', 'mod-b']);
+  expect(w.backfilled).toEqual(['userA', 'userB']);
+});
+
+it('backfills nothing, and tries again later, when it cannot tell what is installed or whose account this is', async () => {
+  const { w, sync } = harness();
+  w.installed = ['mod-a', 'mod-b'];
+  w.installedError = new Error('scan failed');
+  await sync.sessionChanged();
+  expect(w.backfilled).toEqual([]);
+  expect(w.warnings.length).toBe(1);
+  w.installedError = null;
+  w.owners.tokA = null;
+  await sync.sessionChanged();
+  expect(w.backfilled).toEqual([]);
+  w.owners.tokA = 'userA';
+  await sync.sessionChanged();
+  expect(w.backfilled).toEqual(['userA']);
+  expect(w.servers.userA.mods.sort()).toEqual(['mod-a', 'mod-b']);
+});
+
+it('backfill while offline queues the adds and still counts as done', async () => {
+  const { w, sync } = harness();
+  w.installed = ['mod-a', 'mod-b'];
+  w.offline = true;
+  await sync.sessionChanged();
+  expect(w.queue.map(q => q.modId).sort()).toEqual(['mod-a', 'mod-b']);
+  expect(w.backfilled).toEqual(['userA']);
+});
+
+function gate() {
+  let open!: () => void;
+  const passed = new Promise<void>(r => (open = r));
+  return { open, passed };
+}
+
+it("a merge that finishes after its session ended clears nothing from the local list", async () => {
+  const { w, sync, fetchImpl } = harness({ token: null });
+  await sync.addModToLibrary('mod-x');
+  w.token = 'tokA';
+  const g = gate();
+  const real = fetchImpl.getMockImplementation()!;
+  fetchImpl.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') await g.passed;
+    return real(url, init);
+  });
+  const merging = sync.sessionChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  w.token = null; // signed out while the POST is on its way
+  g.open();
+  await merging;
+  expect(w.local).toEqual(['mod-x']);
+});
+
+it("a session change starts that owner's own merge instead of waiting for the old owner's", async () => {
+  const { w, sync, fetchImpl } = harness({ token: null });
+  await sync.addModToLibrary('mod-x');
+  w.token = 'tokA';
+  const g = gate();
+  const real = fetchImpl.getMockImplementation()!;
+  fetchImpl.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && new Headers(init.headers).get('authorization') === 'Bearer tokA') await g.passed;
+    return real(url, init);
+  });
+  const first = sync.sessionChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  w.token = 'tokB';
+  await sync.sessionChanged();
+  expect(w.servers.userB.mods).toContain('mod-x');
+  g.open();
+  await first;
+});
+
+it('sign-out waits about 3 seconds at most for the delete, even behind a report that never answers', async () => {
+  const { w, sync, fetchImpl } = harness();
+  const methods: string[] = [];
+  fetchImpl.mockImplementation((_url: string, init?: RequestInit) => {
+    methods.push(init?.method ?? 'GET');
+    if (init?.method === 'PUT') return new Promise((_r, reject) => init.signal?.addEventListener('abort', () => reject(new Error('aborted'))));
+    return Promise.resolve(new Response(null, { status: 204 }));
+  });
+  sync.reportDevice(async () => installed);
+  await vi.advanceTimersByTimeAsync(1000); // the PUT is now hanging
+  let done = false;
+  const forgetting = sync.forgetDevice().then(() => { done = true; });
+  await vi.advanceTimersByTimeAsync(2900);
+  expect(done).toBe(false);
+  expect(methods).toEqual(['PUT']);
+  await vi.advanceTimersByTimeAsync(600);
+  await forgetting;
+  expect(methods).toEqual(['PUT', 'DELETE']);
 });
 
 it('drops a refused add from the queue and from what is shown', async () => {

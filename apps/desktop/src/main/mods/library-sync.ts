@@ -1,19 +1,25 @@
+import { createHash } from 'node:crypto';
 import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
 import type { InstalledMod, ModDevice, ModId } from '../../shared/mods';
 
 // The mods a person added to Loadkit, as part of their account (like pinned games: pinned-games.ts + library.ts).
 // The library is per account; what is installed is per device, so each device reports its own. Signed out, mods go
 // to a local list that is unioned into the account on the next sign-in. Signed in, a write shows at once, goes to
-// the account, and is queued (under the user who made it) when that fails.
+// the account, and is queued (under the user who made it) when that fails. A signed-in write whose account owner is
+// not known yet is held with its session and goes to that session's account or nowhere.
 
 /** Matches the server's per-account cap, so the local list never outgrows what the account accepts. */
 export const MAX_LOCAL_MODS = 500;
 const TIMEOUT_MS = 6000;
-const FORGET_TIMEOUT_MS = 3000;
+/** Sign-out waits this long in all for the device to be removed, including a report still on its way. */
+const FORGET_DEADLINE_MS = 3000;
+const FORGET_MIN_REQUEST_MS = 500;
 const DEFAULT_REPORT_DELAY_MS = 2000;
 const DEFAULT_BASE = process.env.LOADKIT_API_BASE ?? 'https://api.getloadkit.com';
+const HELD = 'session:';
 
-/** `owner` is the user id of the session the write was made under; it is only ever sent under that same user. */
+/** `owner` is the user id of the session the write was made under; it is only ever sent under that same user.
+ *  While that user is not known yet it is `session:<token fingerprint>` instead (a held write). */
 export interface QueuedModWrite { modId: ModId; on: boolean; owner: string }
 
 export interface ModLibrarySyncDeps {
@@ -29,6 +35,11 @@ export interface ModLibrarySyncDeps {
   /** The last library read from the account, for the owner it belongs to. */
   readCache(): { owner: string; mods: ModId[] } | null;
   writeCache(c: { owner: string; mods: ModId[] }): void;
+  /** The mods installed on this device (rejects when that cannot be read). Absent: no backfill. */
+  installedModIds?(): Promise<ModId[]>;
+  /** Owners whose installed mods were already added to their library, so a removal made later is never undone. */
+  readBackfilled(): string[];
+  writeBackfilled(owners: string[]): void;
   fetchImpl?: typeof fetch;
   base?: string;
   reportDelayMs?: number;
@@ -44,7 +55,7 @@ export interface ModLibrarySync {
   modDevices(): Promise<ModDevice[]>;
   /** Send what is queued. Other users' writes stay queued for when they sign in again. */
   flushQueue(): Promise<void>;
-  /** Session changed (sign-in, startup, sign-out): flush, then merge the local list into the account if signed in. */
+  /** Session changed (sign-in, startup, sign-out): flush, merge the local list into the account, backfill what is installed. */
   sessionChanged(): Promise<void>;
   /** Tell the account what this device has installed, soon: calls close together send one report. Never throws. */
   reportDevice(installed: () => Promise<InstalledMod[]>): void;
@@ -78,6 +89,9 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
     }
   }
   const ok = (status: number) => status >= 200 && status < 300;
+  /** What tells one session from another when the user behind it is not known. */
+  const sessionTag = (token: string) => HELD + createHash('sha256').update(token).digest('hex');
+  const isHeld = (w: QueuedModWrite) => w.owner.startsWith(HELD);
 
   async function fetchAccount(token: string): Promise<{ libraryMods: ModId[]; modDevices: ModDevice[] } | null> {
     const { status, res } = await request(token, 'GET', 'library');
@@ -90,32 +104,36 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
         libraryMods: mods.map((m: { modId?: unknown }) => m?.modId).filter((id): id is string => typeof id === 'string' && MOD_ID_PATTERN.test(id)),
         modDevices: devices.filter((d): d is ModDevice => typeof d?.deviceId === 'string' && typeof d.deviceName === 'string' && Array.isArray(d.mods) && typeof d.reportedAt === 'string'),
       };
-    } catch {
+    } catch (e) {
+      warn(`the account library could not be read: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     }
   }
 
-  // Everything that sends or changes the queue runs one at a time, so presses reach the account in order and a flush
-  // never races a press for the same mod.
-  let tail: Promise<unknown> = Promise.resolve();
-  function serial<T>(fn: () => Promise<T>): Promise<T> {
-    const run = tail.then(fn, fn);
-    tail = run.catch(() => undefined);
+  // Writes and flushes for one account run one at a time, so presses reach it in order and a flush never races a press
+  // for the same mod. Accounts do not wait for each other.
+  const tails = new Map<string, Promise<unknown>>();
+  function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const run = (tails.get(key) ?? Promise.resolve()).then(fn, fn);
+    const tail = run.catch(() => undefined);
+    tails.set(key, tail);
+    void tail.then(() => { if (tails.get(key) === tail) tails.delete(key); });
     return run;
   }
 
   const withMod = (mods: ModId[], modId: ModId, on: boolean) => (on ? [modId, ...mods.filter(m => m !== modId)] : mods.filter(m => m !== modId));
-  /** `mods` as the account will have them once what is still queued for `owner` is sent. */
+  /** `mods` as the account will have them once what is still queued for `owner` (or held for that session) is sent. */
   const withPending = (mods: ModId[], owner: string) => deps.readQueue().filter(w => w.owner === owner).reduce((acc, w) => withMod(acc, w.modId, w.on), mods);
   function changeCache(owner: string, modId: ModId, on: boolean): void {
     const cache = deps.readCache();
     if (cache?.owner === owner) deps.writeCache({ owner, mods: withMod(cache.mods, modId, on) });
   }
+  const sameWrite = (a: QueuedModWrite, b: QueuedModWrite) => a.owner === b.owner && a.modId === b.modId && a.on === b.on;
 
   /** Apply to the cache now, then send; a failure queues it (latest press for a mod wins), a refusal (400 bad id, 409 over the cap) rolls it back. */
   function write(token: string, owner: string, modId: ModId, on: boolean): Promise<Written> {
     changeCache(owner, modId, on);
-    return serial(async () => {
+    return serial(owner, async () => {
       deps.writeQueue(deps.readQueue().filter(w => !(w.owner === owner && w.modId === modId)));
       const { status } = await request(token, 'POST', 'library-mods', { modId, on });
       if (ok(status)) return 'sent';
@@ -127,62 +145,116 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
       return 'queued';
     });
   }
+  /** The same press, kept with its session until that session's owner is known. */
+  function hold(tag: string, modId: ModId, on: boolean): Promise<void> {
+    return serial(tag, async () => {
+      deps.writeQueue([...deps.readQueue().filter(w => !(w.owner === tag && w.modId === modId)), { modId, on, owner: tag }]);
+    });
+  }
 
   const readLocal = () => deps.readLocal().filter(id => MOD_ID_PATTERN.test(id));
 
   async function set(modId: ModId, on: boolean): Promise<void> {
     if (!MOD_ID_PATTERN.test(modId)) return;
     const token = deps.getToken();
-    const owner = token ? await deps.getOwner(token) : null;
-    // Signed out, or no way to say whose account this is: keep it local; it is merged when the owner is known.
-    if (!token || !owner) {
+    if (!token) {
       const rest = readLocal().filter(m => m !== modId);
       deps.writeLocal((on ? [modId, ...rest] : rest).slice(0, MAX_LOCAL_MODS));
       return;
     }
+    const owner = await deps.getOwner(token);
+    // Signed in, but whose account this is cannot be told yet: it waits with this session (never in the signed-out list,
+    // which would let it be merged into whichever account signs in next).
+    if (!owner) return hold(sessionTag(token), modId, on);
     await write(token, owner, modId, on);
   }
 
-  function flushQueue(): Promise<void> {
-    return serial(async () => {
-      const pending = deps.readQueue();
-      const token = deps.getToken();
-      if (pending.length === 0 || !token) return;
-      const owner = await deps.getOwner(token);
-      if (!owner) return;
-      const keep: QueuedModWrite[] = [];
-      for (const w of pending) {
+  /** Held writes of a session that is over: they were made for an account that was never identified, so they are dropped. */
+  function dropStaleHeld(token: string | null): void {
+    const queue = deps.readQueue();
+    const tag = token ? sessionTag(token) : null;
+    const stale = queue.filter(w => isHeld(w) && w.owner !== tag);
+    if (stale.length === 0) return;
+    deps.writeQueue(queue.filter(w => !stale.includes(w)));
+    warn(`dropped ${stale.length} mod library change(s) (${stale.map(w => `${w.on ? '+' : '-'}${w.modId}`).join(', ')}) made in a session whose account was never identified`);
+  }
+
+  async function flushQueue(): Promise<void> {
+    const token = deps.getToken();
+    dropStaleHeld(token);
+    if (!token || deps.readQueue().length === 0) return;
+    const owner = await deps.getOwner(token);
+    if (!owner || deps.getToken() !== token) return;
+    await serial(owner, async () => {
+      // Writes held for this session now know their account (the latest press for a mod wins).
+      const tag = sessionTag(token);
+      const queue = deps.readQueue();
+      if (queue.some(w => w.owner === tag))
+        deps.writeQueue(queue.flatMap(w => (w.owner !== tag ? [w] : queue.some(o => o.owner === owner && o.modId === w.modId) ? [] : [{ ...w, owner }])));
+      const mine = deps.readQueue().filter(w => w.owner === owner);
+      const done: QueuedModWrite[] = [];
+      for (const w of mine) {
         // Re-checked before each send: the session may have switched while we were sending.
-        if (w.owner !== owner || deps.getToken() !== token) { keep.push(w); continue; }
+        if (deps.getToken() !== token) break;
         const { status } = await request(token, 'POST', 'library-mods', { modId: w.modId, on: w.on });
-        if (ok(status)) continue;
-        if (status === 400 || status === 409) { if (w.on) changeCache(owner, w.modId, false); continue; }
-        keep.push(w);
+        if (ok(status)) done.push(w);
+        else if (status === 400 || status === 409) { if (w.on) changeCache(owner, w.modId, false); done.push(w); }
       }
-      deps.writeQueue(keep);
+      deps.writeQueue(deps.readQueue().filter(w => !done.some(d => sameWrite(d, w))));
     });
   }
 
-  let merging: Promise<void> | null = null;
+  const merging = new Map<string, Promise<void>>();
   /** Union the signed-out list into the account: send only the missing mods (oldest first, so the newest stays newest) and
-   *  clear what the account has confirmed or queued. A mod the account refuses stays local. Nothing happens if the account can't be read. */
-  function mergeLocal(): Promise<void> {
-    if (merging) return merging;
-    merging = (async () => {
+   *  clear what the account has confirmed or queued. A mod the account refuses stays local. Nothing happens if the account
+   *  can't be read, and a merge whose session ended meanwhile clears nothing. */
+  async function mergeLocal(): Promise<void> {
+    const token = deps.getToken();
+    if (!token || readLocal().length === 0) return;
+    const owner = await deps.getOwner(token);
+    if (!owner || deps.getToken() !== token) return;
+    const running = merging.get(owner);
+    if (running) return running;
+    const merge = (async () => {
       const local = readLocal();
-      const token = deps.getToken();
-      if (local.length === 0 || !token) return;
-      const owner = await deps.getOwner(token);
-      if (!owner) return;
       const account = await fetchAccount(token);
       if (!account) return;
       const have = new Set(withPending(account.libraryMods, owner));
       const handled = new Set<string>(have);
       for (const modId of local.filter(m => !have.has(m)).reverse())
         if ((await write(token, owner, modId, true)) !== 'refused') handled.add(modId);
+      if (deps.getToken() !== token) return;
       deps.writeLocal(readLocal().filter(m => !handled.has(m)));
-    })().finally(() => { merging = null; });
-    return merging;
+    })().finally(() => { merging.delete(owner); });
+    merging.set(owner, merge);
+    return merge;
+  }
+
+  const backfilling = new Map<string, Promise<void>>();
+  /** Once per owner: add every mod already installed here to that account's library (installs before this existed never
+   *  joined it). The owner is then recorded, so a mod removed from the library later is never added back. */
+  async function backfill(): Promise<void> {
+    const token = deps.getToken();
+    if (!token || !deps.installedModIds) return;
+    const owner = await deps.getOwner(token);
+    if (!owner || deps.getToken() !== token || deps.readBackfilled().includes(owner)) return;
+    const running = backfilling.get(owner);
+    if (running) return running;
+    const read = deps.installedModIds;
+    const run = (async () => {
+      let installed: ModId[];
+      try {
+        installed = await read();
+      } catch (e) {
+        warn(`could not tell which mods are installed, so none were added to the library yet: ${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
+      for (const modId of installed.filter(m => MOD_ID_PATTERN.test(m))) await write(token, owner, modId, true);
+      const owners = deps.readBackfilled();
+      if (!owners.includes(owner)) deps.writeBackfilled([...owners, owner]);
+    })().finally(() => { backfilling.delete(owner); });
+    backfilling.set(owner, run);
+    return run;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -218,8 +290,9 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
       const token = deps.getToken();
       if (!token) return readLocal();
       const owner = await deps.getOwner(token);
-      if (!owner) return readLocal();
-      await tail; // a press still being sent would otherwise be missing from what the account answers
+      // Unknown account: what this session has changed so far, on top of nothing.
+      if (!owner) return withPending([], sessionTag(token));
+      await tails.get(owner); // a press still being sent would otherwise be missing from what the account answers
       const account = await fetchAccount(token);
       if (deps.getToken() !== token) return [];
       if (account) {
@@ -241,6 +314,7 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
     async sessionChanged() {
       await flushQueue();
       await mergeLocal();
+      await backfill();
     },
 
     reportDevice(installed) {
@@ -262,9 +336,13 @@ export function createModLibrarySync(deps: ModLibrarySyncDeps): ModLibrarySync {
       reader = undefined;
       const token = deps.getToken();
       if (!token) return;
-      // A report already on its way must land before the delete, or it would put the device back.
-      await sending;
-      const { status } = await request(token, 'DELETE', `mod-devices/${deps.device().id}`, undefined, FORGET_TIMEOUT_MS);
+      const started = Date.now();
+      // A report already on its way should land before the delete, or it would put the device back; but not for long.
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([sending, new Promise<void>(resolve => { giveUp = setTimeout(resolve, FORGET_DEADLINE_MS); })]);
+      clearTimeout(giveUp);
+      const left = Math.max(FORGET_MIN_REQUEST_MS, FORGET_DEADLINE_MS - (Date.now() - started));
+      const { status } = await request(token, 'DELETE', `mod-devices/${deps.device().id}`, undefined, left);
       if (!ok(status)) warn(`could not remove this device from the account on sign-out (${status || 'offline'})`);
     },
   };
