@@ -111,8 +111,12 @@ export const STEAM_CHANGE_COPY = {
   failure:
     "Steam didn't keep the change, so Loadkit put your settings back. Try again, or switch to Desktop Mode and retry.",
   stuck: "Steam didn't close in time, so Loadkit left your settings alone. Try again, or switch to Desktop Mode and retry.",
-  unrestored:
-    "Steam didn't keep the change, and Loadkit couldn't put your settings back. Your originals are saved in Loadkit's steam-changes folder.",
+  /** The change could not be undone either: say where the originals are. `backupDir` is the full path. */
+  unrestored: (backupDir: string) =>
+    `Steam didn't keep the change, and Loadkit couldn't put your settings back. Your originals are saved in ${backupDir}.`,
+  /** The process making the change ended without saying how it went. */
+  unfinished: (backupDir: string) =>
+    `Loadkit couldn't finish changing Steam's settings. If anything changed, your original settings are saved in ${backupDir}.`,
 } as const;
 /** The outcome of a Steam change that finished after Loadkit restarted. */
 export interface SteamChangeResult {

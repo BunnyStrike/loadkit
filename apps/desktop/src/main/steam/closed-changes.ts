@@ -46,7 +46,8 @@ export type SteamChange =
   | { kind: 'shortcut-remove'; appName: string };
 /** `needsRestart`: nothing was done because Steam is running and the person has not agreed to a restart. */
 export type QueueResult = { ok: true; restarting: boolean } | { ok: false; reason: string; needsRestart?: true };
-export type Outcome = 'ok' | 'failed' | 'unrestored' | 'steam-wont-close';
+/** `refused`: the change was turned down at the last moment with nothing written; it carries its own reason. */
+export type Outcome = 'ok' | 'failed' | 'unrestored' | 'steam-wont-close' | 'refused';
 
 /** The change was unsafe or unsupported before anything was touched; its message is plain words for the person. */
 export class Refusal extends Error {}
@@ -110,7 +111,7 @@ export interface ClosedChangeContext {
 export const fsOf = (c: ClosedChangeContext) => c.fs ?? nodeFs;
 export const isRunning = (c: ClosedChangeContext) => (c.running ?? steamClientRunning)();
 export const changesDir = (c: ClosedChangeContext) => join(c.userData, 'steam-changes');
-const backupDir = (c: ClosedChangeContext, id: string) => join(changesDir(c), `${id}.backup`);
+export const backupDir = (c: ClosedChangeContext, id: string) => join(changesDir(c), `${id}.backup`);
 const resultFile = (c: ClosedChangeContext, id: string) => join(changesDir(c), `${id}.result.json`);
 
 export interface Plan { id: string; root: string; changes: SteamChange[] }
@@ -290,9 +291,9 @@ export async function restoreAll(plan: Plan, ctx: ClosedChangeContext): Promise<
   return true;
 }
 
-export function copyFor(outcome: Outcome): SteamChangeResult {
-  const reason = { ok: undefined, failed: STEAM_CHANGE_COPY.failure, unrestored: STEAM_CHANGE_COPY.unrestored, 'steam-wont-close': STEAM_CHANGE_COPY.stuck }[outcome];
-  return reason ? { ok: false, reason } : { ok: true };
+export function copyFor(outcome: Outcome, backups: string, reason?: string): SteamChangeResult {
+  if (outcome === 'ok') return { ok: true };
+  return { ok: false, reason: { failed: STEAM_CHANGE_COPY.failure, unrestored: STEAM_CHANGE_COPY.unrestored(backups), 'steam-wont-close': STEAM_CHANGE_COPY.stuck, refused: reason ?? STEAM_CHANGE_COPY.failure }[outcome] };
 }
 
 export async function loadPlan(file: string, ctx: ClosedChangeContext): Promise<Plan> {
@@ -337,6 +338,6 @@ export function parseSteamChangesArgv(argv: string[]): SteamChangesInvocation | 
 }
 
 /** Leaves the outcome for the next Loadkit to show, and forgets the change file. */
-export async function writeOutcome(ctx: ClosedChangeContext, plan: Plan, outcome: Outcome): Promise<void> {
-  await fsOf(ctx).write(resultFile(ctx, plan.id), Buffer.from(JSON.stringify(copyFor(outcome))));
+export async function writeOutcome(ctx: ClosedChangeContext, plan: Plan, outcome: Outcome, reason?: string): Promise<void> {
+  await fsOf(ctx).write(resultFile(ctx, plan.id), Buffer.from(JSON.stringify(copyFor(outcome, backupDir(ctx, plan.id), reason))));
 }

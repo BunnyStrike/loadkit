@@ -4,7 +4,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { steamClientRunning } from '../mods/steam-setup';
 import {
-  applyAll, fsOf, loadPlan, problemWith, restoreAll, writeOutcome, type ClosedChangeContext, type Outcome, type SteamChangesInvocation,
+  applyAll, fsOf, loadPlan, Refusal, problemWith, restoreAll, writeOutcome, type ClosedChangeContext, type Outcome, type SteamChangesInvocation,
 } from './closed-changes';
 import { RELAUNCH_MAX_WAIT_S, RELAUNCH_SETTLE_S, envSetenvArgs, steamRunGameUrl, type RelaunchChild } from './relaunch';
 
@@ -90,16 +90,15 @@ export async function runSteamChange(file: string, ctx: ClosedChangeContext, d: 
       return false;
     }
   };
-  const finish = async (outcome: Outcome): Promise<Outcome> => {
-    try {
-      await writeOutcome(ctx, plan, outcome);
-      await fsOf(ctx).remove(file);
-    } finally {
-      if (d.relaunchUrl) {
-        await waitWhile(async () => !(await d.steamUp()), t.relaunchWaitS, d.sleep);
-        await d.exec(d.steamBin, ['-ifrunning', d.relaunchUrl]);
-      } else await d.detach(`loadkit-relaunch-${d.unitSuffix}`, d.appImage, []);
-    }
+  // If the result cannot be written this throws and does NOT relaunch: the wrapper that started us leaves a result and relaunches
+  // (once) whenever we end without one.
+  const finish = async (outcome: Outcome, reason?: string): Promise<Outcome> => {
+    await writeOutcome(ctx, plan, outcome, reason);
+    await fsOf(ctx).remove(file).catch(() => undefined);
+    if (d.relaunchUrl) {
+      await waitWhile(async () => !(await d.steamUp()), t.relaunchWaitS, d.sleep);
+      await d.exec(d.steamBin, ['-ifrunning', d.relaunchUrl]);
+    } else await d.detach(`loadkit-relaunch-${d.unitSuffix}`, d.appImage, []);
     return outcome;
   };
 
@@ -115,13 +114,23 @@ export async function runSteamChange(file: string, ctx: ClosedChangeContext, d: 
     await applyAll(plan, ctx);
   } catch (e) {
     d.log(`[loadkit] steam-changes apply failed: ${e instanceof Error ? e.message : String(e)}`);
+    if (e instanceof Refusal) {
+      // Turned down before anything was written: say why, in its own words, and put Steam back as it was.
+      await startSteam();
+      return finish('refused', e.message);
+    }
     const restored = await restore();
     await startSteam();
     return finish(restored ? 'failed' : 'unrestored');
   }
-  await startSteam();
-  await d.sleep(t.verifySettleS * 1000);
-  const problem = await problemWith(plan, ctx);
+  // Steam coming back while the files were being written may have read the old ones: treat it like a failed verify.
+  let problem: string | null = null;
+  if (await d.steamUp()) problem = 'Steam came back while the change was being made';
+  else {
+    await startSteam();
+    await d.sleep(t.verifySettleS * 1000);
+    problem = await problemWith(plan, ctx);
+  }
   if (!problem) return finish('ok');
   d.log(`[loadkit] steam did not keep the change: ${problem}`);
   const restored = (await stopSteam()) && (await restore());

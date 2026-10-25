@@ -213,6 +213,7 @@ it('tells the person a removal will restart Steam before they confirm it, and se
   render(<ManagedModPanel gameKey="steam:70" />);
   fireEvent.click(await screen.findByText('Remove mod'));
   await screen.findByText(STEAM_CHANGE_COPY.confirm);
+  await waitFor(() => expect(setFocus).toHaveBeenLastCalledWith('managed-mod-cancel'));
   expect(api.commit).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Confirm removal'));
   await waitFor(() => expect(api.commit).toHaveBeenCalledWith('preview', true));
@@ -226,6 +227,7 @@ it('does not remove anything on a stale preview, but shows the sentence and wait
   await screen.findByText(STEAM_CHANGE_COPY.confirm);
   expect(api.commit).toHaveBeenCalledTimes(1);
   expect(api.cancel).not.toHaveBeenCalled(); // the preview is still there to confirm
+  await waitFor(() => expect(setFocus).toHaveBeenLastCalledWith('managed-mod-cancel')); // agreeing to a restart is deliberate: Cancel first
   fireEvent.click(screen.getByText('Confirm removal'));
   await waitFor(() => expect(api.commit).toHaveBeenLastCalledWith('preview', true));
   expect(api.commit).toHaveBeenCalledTimes(2);

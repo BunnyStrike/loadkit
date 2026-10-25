@@ -28,7 +28,7 @@ it('shows the success copy as a status, and nothing is acknowledged until it is 
 
 it.each([
   [{ ok: false, reason: STEAM_CHANGE_COPY.failure }, STEAM_CHANGE_COPY.failure],
-  [{ ok: false, reason: STEAM_CHANGE_COPY.unrestored }, STEAM_CHANGE_COPY.unrestored],
+  [{ ok: false, reason: STEAM_CHANGE_COPY.unrestored('/home/deck/steam-changes/a.backup') }, STEAM_CHANGE_COPY.unrestored('/home/deck/steam-changes/a.backup')],
   [{ ok: false }, STEAM_CHANGE_COPY.failure],
 ])('shows a failure as an alert with its own words', async (result, copy) => {
   mods(result);

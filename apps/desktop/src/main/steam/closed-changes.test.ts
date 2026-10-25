@@ -155,12 +155,26 @@ describe('results and the command line', () => {
   it.each([
     ['ok', { ok: true }],
     ['failed', { ok: false, reason: STEAM_CHANGE_COPY.failure }],
-    ['unrestored', { ok: false, reason: STEAM_CHANGE_COPY.unrestored }],
     ['steam-wont-close', { ok: false, reason: STEAM_CHANGE_COPY.stuck }],
   ] as const)('writes the %s outcome with its exact copy', async (outcome, expected) => {
     const f = await fixture();
     await writeOutcome(f.ctx, await planFor(f), outcome);
     expect(JSON.parse(await readFile(f.resultFile, 'utf8'))).toEqual(expected);
+  });
+
+  it('names the folder holding the originals when they could not be put back, in plain words', async () => {
+    const f = await fixture();
+    await writeOutcome(f.ctx, await planFor(f), 'unrestored');
+    const { reason } = JSON.parse(await readFile(f.resultFile, 'utf8'));
+    expect(reason).toBe(STEAM_CHANGE_COPY.unrestored(f.backupDir));
+    expect(reason).toContain(f.backupDir);
+    expect(reason).not.toContain('steam-changes folder');
+  });
+
+  it('reports a refusal in its own words, not as a change Steam failed to keep', async () => {
+    const f = await fixture();
+    await writeOutcome(f.ctx, await planFor(f), 'refused', 'Half-Life already has a compatibility tool selected in Steam.');
+    expect(JSON.parse(await readFile(f.resultFile, 'utf8'))).toEqual({ ok: false, reason: 'Half-Life already has a compatibility tool selected in Steam.' });
   });
 
   it('parses only the resident process’s own command', () => {

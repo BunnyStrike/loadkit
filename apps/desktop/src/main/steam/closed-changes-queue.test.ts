@@ -167,7 +167,7 @@ describe('the Steam-closed path', () => {
     let original = '';
     const f = await fixture({ fs: stuck });
     original = f.config;
-    expect(await queueSteamChanges([protonTen], queueContext(f.ctx).ctx)).toEqual({ ok: false, reason: STEAM_CHANGE_COPY.unrestored });
+    expect(await queueSteamChanges([protonTen], queueContext(f.ctx).ctx)).toEqual({ ok: false, reason: STEAM_CHANGE_COPY.unrestored(f.backupDir) });
   });
 
   it('says what is wrong in plain words, and changes nothing, when the file cannot safely be edited', async () => {
@@ -192,28 +192,42 @@ describe('the Steam-closed path', () => {
 });
 
 describe('the shell wrapper around the resident process', () => {
-  async function harness(appBody: string) {
+  const URL = 'steam://rungameid/13825715762712543232';
+  async function harness(appBody: string, relaunchUrl: string | null = URL) {
     const dir = await realpath(await mkdtemp(join(tmpdir(), 'closed-wrapper-')));
     track(dir);
     const log = join(dir, 'log');
     const res = join(dir, 'a.result.json');
     await writeFile(log, '');
     await mkdir(join(dir, 'bin'));
-    await writeFile(join(dir, 'bin/app'), `#!/bin/sh\necho "app $*" >> "$LOG"\n${appBody}\n`);
-    await chmod(join(dir, 'bin/app'), 0o755);
-    const text = steamChangesWrapper({ appImage: join(dir, "bin/app"), changeFile: join(dir, "a'b.json"), pid: 77, resultFile: res });
-    await run('/bin/sh', ['-c', text], { env: { PATH: '/usr/bin:/bin', LOG: log, RES: res } });
-    return { log: (await readFile(log, 'utf8')).trim().replace(dir, '<dir>'), res: await readFile(res, 'utf8').catch(() => null) };
+    const script = async (name: string, body: string) => { await writeFile(join(dir, 'bin', name), `#!/bin/sh\n${body}\n`); await chmod(join(dir, 'bin', name), 0o755); };
+    await script('app', `echo "app $*" >> "$LOG"\n${appBody}`);
+    await script('steam', 'echo "steam $*" >> "$LOG"');
+    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"');
+    const backupDir = join(dir, "back'up");
+    const text = steamChangesWrapper({
+      appImage: join(dir, 'bin/app'), changeFile: join(dir, "a'b.json"), pid: 77, resultFile: res, steamBin: join(dir, 'bin/steam'), relaunchUrl,
+      setenvArgs: ['--setenv=HOME=/home/deck'], unitSuffix: 't', backupDir, relaunchWaitSeconds: 0, steamProcess: 'loadkit-test-no-steam',
+    });
+    await run('/bin/sh', ['-c', text], { env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, LOG: log, RES: res } });
+    return { log: (await readFile(log, 'utf8')).trim().split('\n').map((l) => l.replaceAll(dir, '<dir>')), res: await readFile(res, 'utf8').catch(() => null), backupDir };
   }
   it('runs the resident process with the change file and Loadkit’s pid', async () => {
-    expect((await harness('exit 0')).log).toBe(`app --steam-changes=run <dir>/a'b.json 77`);
+    expect((await harness('exit 0')).log[0]).toBe(`app --steam-changes=run <dir>/a'b.json 77`);
   });
-  it('writes the failure result itself when the process dies without leaving one', async () => {
-    const { res } = await harness('exit 1');
-    expect(JSON.parse(res!)).toEqual({ ok: false, reason: STEAM_CHANGE_COPY.failure });
+  it('when the process dies without a result: writes a neutral result naming the backup folder, and relaunches through Steam', async () => {
+    const { res, log, backupDir } = await harness('exit 1');
+    expect(JSON.parse(res!)).toEqual({ ok: false, reason: STEAM_CHANGE_COPY.unfinished(backupDir) });
+    expect(JSON.parse(res!).reason).toBe(`Loadkit couldn't finish changing Steam's settings. If anything changed, your original settings are saved in ${backupDir}.`);
+    expect(log).toEqual([`app --steam-changes=run <dir>/a'b.json 77`, `steam -ifrunning ${URL}`]);
   });
-  it('leaves a result the process wrote alone', async () => {
-    const { res } = await harness(`printf '%s' '{"ok":true}' > "$RES"; exit 1`);
+  it('relaunches the AppImage itself when Steam did not launch Loadkit', async () => {
+    const { log } = await harness('exit 1', null);
+    expect(log.slice(1)).toEqual(['unit <dir>/bin/app', 'app']);
+  });
+  it('leaves a result the process wrote alone, and does not relaunch a second time', async () => {
+    const { res, log } = await harness(`printf '%s' '{"ok":true}' > "$RES"; exit 1`);
     expect(JSON.parse(res!)).toEqual({ ok: true });
+    expect(log).toEqual([`app --steam-changes=run <dir>/a'b.json 77`]);
   });
 });

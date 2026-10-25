@@ -46,6 +46,7 @@ export async function fixture(options: { running?: () => Promise<boolean>; fs?: 
   return {
     root, steam, config, ctx, shortcutsOf,
     changeFile: join(ctx.userData, 'steam-changes', `${ID}.json`),
+    backupDir: join(ctx.userData, 'steam-changes', `${ID}.backup`),
     resultFile: join(ctx.userData, 'steam-changes', `${ID}.result.json`),
     originals: async () => ({
       config: await readFile(join(steam, 'config/config.vdf')), s42: await readFile(shortcutsOf('42')), s77: await readFile(shortcutsOf('77')),

@@ -3,11 +3,11 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { STEAM_CHANGE_COPY } from '../../shared/mods';
 import {
-  applyAll, changesDir, changeSchema, fsOf, isRunning, isVersionedAppImage, problemWith, Refusal, restoreAll, revive, stage,
+  applyAll, backupDir, changesDir, changeSchema, fsOf, isRunning, isVersionedAppImage, problemWith, Refusal, restoreAll, revive, stage,
   type ClosedChangeContext, type Plan, type QueueResult, type SteamChange,
 } from './closed-changes';
 import { findSteamOnPath, startDetached, type SpawnDeps } from './closed-changes-run';
-import { envSetenvArgs, type RelaunchChild } from './relaunch';
+import { envSetenvArgs, steamRunGameUrl, type RelaunchChild } from './relaunch';
 
 /**
  * Asking for a change to Steam's files. Steam closed: it is made right here (backup, apply, verify, restore on failure). Steam
@@ -42,14 +42,36 @@ export function restartBlockedReason(c: { platform: NodeJS.Platform; appImage: s
 }
 
 const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-/** The shell around the resident process. All it adds: if the process dies without leaving a result, leave the failure one,
- *  so the next Loadkit never starts with nothing to say about a change that was attempted. */
-export function steamChangesWrapper(p: { appImage: string; changeFile: string; pid: number; resultFile: string }): string {
-  const failure = JSON.stringify({ ok: false, reason: STEAM_CHANGE_COPY.failure });
+export interface WrapperParams {
+  appImage: string;
+  changeFile: string;
+  pid: number;
+  resultFile: string;
+  steamBin: string;
+  /** steam://rungameid/… when Steam launched Loadkit; null to start the AppImage directly. */
+  relaunchUrl: string | null;
+  setenvArgs: string[];
+  unitSuffix: string;
+  /** Where the originals are (or would be): named in the result left when the process dies. */
+  backupDir: string;
+  steamProcess?: string;
+  relaunchWaitSeconds?: number;
+}
+/** The shell around the resident process. All it adds: if the process ends without leaving a result (it could not start, refused
+ *  the file, crashed), leave a neutral one that claims nothing and start Loadkit again exactly as the process would have, so the
+ *  next Loadkit always has something to say and the person is never left on a black screen. It relaunches only then. */
+export function steamChangesWrapper(p: WrapperParams): string {
+  const neutral = JSON.stringify({ ok: false, reason: STEAM_CHANGE_COPY.unfinished(p.backupDir) });
+  const steam = (p.steamProcess ?? 'steam').replace(/[^A-Za-z0-9._-]/g, '');
+  const suffix = p.unitSuffix.replace(/[^A-Za-z0-9._-]/g, '') || 'x';
+  const wait = Math.max(0, Math.floor(p.relaunchWaitSeconds ?? 30));
+  const relaunch = p.relaunchUrl
+    ? `n=0; while ! pgrep -x ${steam} >/dev/null 2>&1 && [ "$n" -lt ${wait} ]; do sleep 1; n=$((n+1)); done; exec "$STEAM" -ifrunning ${shq(p.relaunchUrl)}`
+    : `systemd-run --user --collect --quiet --unit=loadkit-relaunch-${suffix} ${p.setenvArgs.map(shq).join(' ')} "$APP" 2>/dev/null || { setsid "$APP" >/dev/null 2>&1 & }`;
   return [
-    `APP=${shq(p.appImage)}; FILE=${shq(p.changeFile)}; RES=${shq(p.resultFile)}`,
+    `APP=${shq(p.appImage)}; FILE=${shq(p.changeFile)}; RES=${shq(p.resultFile)}; STEAM=${shq(p.steamBin)}`,
     `"$APP" --steam-changes=run "$FILE" ${Math.floor(p.pid)}`,
-    `[ -e "$RES" ] || printf '%s' ${shq(failure)} > "$RES"`,
+    `if [ ! -e "$RES" ]; then printf '%s' ${shq(neutral)} > "$RES"; ${relaunch}; fi`,
   ].join('\n');
 }
 
@@ -68,7 +90,7 @@ async function changeNow(changes: SteamChange[], ctx: ClosedChangeContext): Prom
   try {
     await restoreAll(plan, ctx);
   } catch {
-    return { ok: false, reason: STEAM_CHANGE_COPY.unrestored };
+    return { ok: false, reason: STEAM_CHANGE_COPY.unrestored(backupDir(ctx, plan.id)) };
   }
   return { ok: false, reason: STEAM_CHANGE_COPY.failure };
 }
@@ -108,7 +130,10 @@ export async function queueSteamChanges(changes: SteamChange[], ctx: QueueContex
 
   const fs = fsOf(ctx), file = join(changesDir(ctx), `${plan.id}.json`);
   const setenvArgs = envSetenvArgs(ctx.env);
-  const wrapper = steamChangesWrapper({ appImage, changeFile: file, pid: ctx.pid, resultFile: join(changesDir(ctx), `${plan.id}.result.json`) });
+  const wrapper = steamChangesWrapper({
+    appImage, changeFile: file, pid: ctx.pid, resultFile: join(changesDir(ctx), `${plan.id}.result.json`), steamBin: (ctx.findSteam ?? (() => findSteamOnPath(ctx.env)))()!,
+    relaunchUrl: ctx.steamAppId ? steamRunGameUrl(ctx.steamAppId) : null, setenvArgs, unitSuffix: String((ctx.now ?? Date.now)()), backupDir: backupDir(ctx, plan.id),
+  });
   try {
     await fs.write(file, Buffer.from(JSON.stringify({ version: 1, id: plan.id, steamRoot: ctx.steamRoot, changes: wire.data })));
   } catch {

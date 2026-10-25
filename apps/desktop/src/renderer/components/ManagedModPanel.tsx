@@ -120,7 +120,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
       }
       token.current = value.token;
       setPreview({ value, operation, id: view.installationId });
-      setTimeout(() => setFocus('managed-mod-confirm'), 0);
+      setTimeout(() => setFocus(value.restartsSteam ? 'managed-mod-cancel' : 'managed-mod-confirm'), 0);
     }, source === 'download' ? 'Downloading They Hunger (47 MB) and checking it…' : 'Working…');
   }
   async function finish(commit: boolean) {
@@ -135,7 +135,7 @@ export function ManagedModPanel({ gameKey }: { gameKey: string }) {
           // Steam started since the preview was made. Nothing was removed; show the sentence and wait for another confirm.
           token.current = p.value.token;
           setPreview({ ...p, value: { ...p.value, restartsSteam: true } });
-          setTimeout(() => setFocus('managed-mod-confirm'), 0);
+          setTimeout(() => setFocus('managed-mod-cancel'), 0); // agreeing to a restart is deliberate: Cancel first
           return;
         }
         setPreview(null);

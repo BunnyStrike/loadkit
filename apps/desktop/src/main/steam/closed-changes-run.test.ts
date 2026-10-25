@@ -118,24 +118,59 @@ describe('the resident sequence', () => {
   };
 
   it.each([
-    ['an apply that fails', 'failed', STEAM_CHANGE_COPY.failure, (p: string, n: number) => p.endsWith('42/config/shortcuts.vdf') && n === 1],
-    ['an apply that fails and a restore that fails too', 'unrestored', STEAM_CHANGE_COPY.unrestored, (p: string, n: number) => p.endsWith('shortcuts.vdf') || (p.endsWith('config.vdf') && n > 1)],
-  ] as const)('%s ends as %s, with its own copy', async (_name, outcome, reason, fails) => {
+    ['an apply that fails', 'failed', () => STEAM_CHANGE_COPY.failure, (p: string, n: number) => p.endsWith('42/config/shortcuts.vdf') && n === 1],
+    ['an apply that fails and a restore that fails too', 'unrestored', (dir: string) => STEAM_CHANGE_COPY.unrestored(dir), (p: string, n: number) => p.endsWith('shortcuts.vdf') || (p.endsWith('config.vdf') && n > 1)],
+  ] as const)('%s ends as %s, with its own copy', async (_name, outcome, copy, fails) => {
     const f = await fixture({ fs: flaky(fails) });
     const { w, deps } = world(f);
     expect(await runSteamChange(await f.writeChangeFile([protonTen, addTile]), f.ctx, deps)).toBe(outcome);
-    expect(await resultOf(f)).toEqual({ ok: false, reason });
+    expect(await resultOf(f)).toEqual({ ok: false, reason: copy(f.backupDir) });
     expect(w.log.at(-1)).toBe(`exec steam -ifrunning ${URL}`);
   });
 
   it.each([
-    ['a verify that fails', 'failed', STEAM_CHANGE_COPY.failure, () => false],
-    ['a verify that fails and a restore that fails too', 'unrestored', STEAM_CHANGE_COPY.unrestored, (p: string, n: number) => p.endsWith('config.vdf') && n > 1],
-  ] as const)('%s ends as %s, with its own copy', async (_name, outcome, reason, fails) => {
+    ['a verify that fails', 'failed', () => STEAM_CHANGE_COPY.failure, () => false],
+    ['a verify that fails and a restore that fails too', 'unrestored', (dir: string) => STEAM_CHANGE_COPY.unrestored(dir), (p: string, n: number) => p.endsWith('config.vdf') && n > 1],
+  ] as const)('%s ends as %s, with its own copy', async (_name, outcome, copy, fails) => {
     const f = await fixture({ fs: flaky(fails) });
     const { deps } = world(f, { onVerifySettle: () => writeFile(join(f.steam, 'config/config.vdf'), f.config) });
     expect(await runSteamChange(await f.writeChangeFile([protonTen]), f.ctx, deps)).toBe(outcome);
-    expect(await resultOf(f)).toEqual({ ok: false, reason });
+    expect(await resultOf(f)).toEqual({ ok: false, reason: copy(f.backupDir) });
+  });
+
+  it('treats Steam coming back while the change was being made as a failed verify: it may have read the old files', async () => {
+    const f = await fixture();
+    const before = await f.originals();
+    const { w, deps } = world(f);
+    const during: ChangeFs = { ...nodeFs, async write(path, bytes) { await nodeFs.write(path, bytes); if (path.endsWith('config/config.vdf') && bytes.toString().includes('proton_10')) w.steam = true; } };
+    expect(await runSteamChange(await f.writeChangeFile([protonTen, addTile]), { ...f.ctx, fs: during }, deps)).toBe('failed');
+    expect(await f.originals()).toEqual(before);
+    expect(w.log.filter((l) => l === 'exec steam -shutdown')).toHaveLength(2); // closed again before restoring
+    expect(await resultOf(f)).toEqual({ ok: false, reason: STEAM_CHANGE_COPY.failure });
+    expect(w.log.at(-1)).toBe(`exec steam -ifrunning ${URL}`);
+  });
+
+  it('reports a change that is refused at the last moment in its own words, with nothing written, Steam restarted and Loadkit relaunched', async () => {
+    const f = await fixture();
+    const before = await f.originals();
+    const { w, deps } = world(f);
+    const file = await f.writeChangeFile([{ kind: 'compat', appId: '620', tool: { name: 'proton_9' } }]);
+    expect(await runSteamChange(file, f.ctx, deps)).toBe('refused');
+    const { reason } = await resultOf(f);
+    expect(reason).toMatch(/Half-Life/);
+    expect(reason).not.toBe(STEAM_CHANGE_COPY.failure);
+    expect(await f.originals()).toEqual(before);
+    expect(await steamChangesFiles(f.ctx)).not.toContain(`${ID}.backup`);
+    expect(w.steam).toBe(true);
+    expect(w.log.at(-1)).toBe(`exec steam -ifrunning ${URL}`);
+  });
+
+  it('leaves relaunching to the wrapper when the result could not be written (so Loadkit starts once)', async () => {
+    const f = await fixture();
+    const { w, deps } = world(f);
+    const noResult: ChangeFs = { ...nodeFs, async write(path, bytes) { if (path.endsWith('.result.json')) throw new Error('disk full'); return nodeFs.write(path, bytes); } };
+    await expect(runSteamChange(await f.writeChangeFile([protonTen]), { ...f.ctx, fs: noResult }, deps)).rejects.toThrow('disk full');
+    expect(w.log.some((l) => l.includes('-ifrunning'))).toBe(false);
   });
 
   it('does not restore while Steam is running: that is "unrestored", never "put back"', async () => {
