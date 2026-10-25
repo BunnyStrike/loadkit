@@ -180,3 +180,11 @@ it('reports launcher loadkit for a managed Epic install and heroic otherwise', a
  expect(await run('loadkit', () => false)).toMatchObject({ ok: false });
  expect(await run('loadkit')).toMatchObject({ ok: false });
 });
+it('never applies a recipe to a mod, even one that shares a game key and install folder with a listed install', async () => {
+ const { deps, service, apply } = setup();
+ deps.installed = () => [{ store: 'mod' as never, appId: '123', name: 'A mod', installDir: '/games/a' }];
+ const result = await service.apply({ ...request, gameKey: 'mod:123' });
+ expect(result.ok).toBe(false);
+ expect(await service.plan({ ...request, gameKey: 'mod:123' })).toMatchObject({ planned: [] });
+ expect(apply).not.toHaveBeenCalled();
+});

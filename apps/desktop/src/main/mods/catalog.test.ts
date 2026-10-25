@@ -13,6 +13,7 @@ import {
 import { encodeBase64UrlV3 } from '@rig/catalog/protocol-v3';
 import { adaptModRelease, createModsCatalog, MODS_MINIMUM_RELEASE_VERSION, modsTrust, scheduleModsCatalogRefresh } from './catalog';
 import { createModsCacheStore } from './catalog-store';
+import { modAbout } from '../../shared/mods';
 
 const ORIGIN = 'https://dl.getloadkit.com';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -73,10 +74,22 @@ it('maps a signed release onto the engine release by name', () => {
     unpack: fakeMod.unpack,
     tested: [],
     artwork: {},
+    about: { authors: ['A. Author'], summary: 'A mod that exists only in tests.' },
   });
   const bare = adaptModRelease({ ...fakeMod, input: undefined, launch: { args: [] } });
   expect('display' in bare && bare.display !== undefined).toBe(false);
   expect(bare.input).toBeUndefined();
+});
+
+it('carries the credits, the year and the summary a row shows, and turns artwork into plain addresses for the page', () => {
+  const art = { url: 'https://img.example.com/c.jpg', sha256: 'd'.repeat(64), source: 'the author' };
+  const release = adaptModRelease({ ...fakeMod, year: 2006, artwork: { cover: art, capsule: { ...art, url: 'https://img.example.com/w.jpg' } } });
+  expect(release.about).toEqual({ authors: ['A. Author'], year: 2006, summary: 'A mod that exists only in tests.' });
+  expect(modAbout(release)).toEqual({
+    authors: ['A. Author'], year: 2006, summary: 'A mod that exists only in tests.', sourceUrl: 'https://example.com/fake-mod/', sizeBytes: 4096,
+    artwork: { cover: 'https://img.example.com/c.jpg', capsule: 'https://img.example.com/w.jpg' },
+  });
+  expect(modAbout({ ...release, about: undefined })).toBeUndefined(); // a release rebuilt from a receipt has no credits to show
 });
 
 it('builds the mods trust from the v3 trust by name, never spreading it', () => {

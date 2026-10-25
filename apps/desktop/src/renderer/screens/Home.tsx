@@ -73,6 +73,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     const byKey = new Map(games.library.map((e) => [libraryGameKey(e), e]));
     return pins.keys.flatMap((k) => byKey.get(k) ?? []);
   }, [onOpenGame, games.library, pins.keys]);
+  const modGames = onOpenGame ? games.mods : [];
   const recentGames = onOpenGame ? games.recent : [];
   const installedHere = onOpenGame ? games.installedHere : [];
   // One action either way: Resume launches a game installed here; a game last played elsewhere
@@ -109,6 +110,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     : onOpenGuides ? BROWSE_FOCUS_KEYS.guides : undefined;
   const firstNonEmpty = recentGames.length > 0 ? 'recent-games'
     : pinnedGames.length > 0 ? 'pinned'
+    : modGames.length > 0 ? 'mods'
     : helpWith.length > 0 ? 'help-with'
       : installedHere.length > 0 ? 'installed-here'
         : appsPreview ? 'apps-preview' : undefined;
@@ -122,6 +124,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
     if (key === null || pinnedGames.some((e) => libraryGameKey(e) === key)) return;
     pendingUnpin.current = null;
     setFocus(pinnedGames.length > 0 ? shelfFocusKey('pinned')
+      : modGames.length > 0 ? shelfFocusKey('mods')
       : helpWith.length > 0 ? shelfFocusKey('help-with')
         : installedHere.length > 0 ? shelfFocusKey('installed-here')
           : appsPreview ? shelfFocusKey('apps-preview')
@@ -196,6 +199,15 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
             </ShelfRow>
           ) : null}
           {pins.notice && <p role="status" className="px-shell pb-2 text-[0.8em] text-muted">{pins.notice}</p>}
+          {modGames.length > 0 && onOpenGame ? (
+            <ShelfRow title="Mods" focusKey={shelfFocusKey('mods')}>
+              {modGames.map((e) => (
+                <div key={libraryGameKey(e)} className="shrink-0">
+                  <RecentGameTile game={{ entry: e }} onSelect={(x) => onOpenGame(x.entry)} />
+                </div>
+              ))}
+            </ShelfRow>
+          ) : null}
           {helpWith.length > 0 && onOpenGame ? (
             <ShelfRow title="Loadkit can help with" focusKey={shelfFocusKey('help-with')}>
               {helpWith.map((e) => (

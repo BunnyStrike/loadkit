@@ -46,4 +46,6 @@ export function registerModsIpc(ipc: Ipc, service: ModsMainApi, trusted: (id: nu
   bind('resetCatalog', z.tuple([]), service.resetCatalog);
   bind('libraryMods', z.tuple([]), service.libraryMods);
   bind('modDevices', z.tuple([]), service.modDevices);
+  bind('addToLibrary', z.tuple([mod]), service.addToLibrary);
+  bind('removeFromLibrary', z.tuple([mod]), service.removeFromLibrary);
 }

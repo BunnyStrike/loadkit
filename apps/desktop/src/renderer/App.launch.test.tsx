@@ -3,6 +3,7 @@ import { createStore, Provider } from 'jotai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryGame } from '@shared/types';
 import { App } from './App';
+import { pendingModPlayAtom } from './lib/modPlay';
 
 const h = vi.hoisted(() => {
   const archive = { kind: 'archive', artifact: { name: 'Patch', originUrl: 'https://example.test/p.zip', sha256: 'a'.repeat(64) } };
@@ -13,7 +14,9 @@ const h = vi.hoisted(() => {
   };
   // A recipe that needs a person: from Home or Games it opens the pre-launch interstitial.
   const manualGame = { ...game, applicableRecipes: [{ ...game.applicableRecipes[0], id: 'hand', steps: [{ kind: 'manual', manualText: 'Pick DX11.' }] }] };
-  return { game: game as unknown as LibraryGame, manualGame: manualGame as unknown as LibraryGame, results: [] as unknown[] };
+  // A mod's tile, installed here. It must never be started as a game.
+  const modGame = { installed: { store: 'mod', appId: 'they-hunger', name: 'They Hunger', installDir: '/games/hl' }, game: null, applicableRecipes: [], mod: { inLibrary: true, halfLifeInstalled: true, catalogState: 'listed', art: {} } };
+  return { game: game as unknown as LibraryGame, manualGame: manualGame as unknown as LibraryGame, modGame: modGame as unknown as LibraryGame, results: [] as unknown[] };
 });
 
 vi.mock('./input/useInput', () => ({ useInput: () => {} }));
@@ -27,6 +30,7 @@ vi.mock('./screens/Library', () => ({
       <button onClick={() => { h.results.push(onLaunchGame(h.game)); }}>Resume</button>
       <button onClick={() => { h.results.push(onLaunchGame(h.game), onLaunchGame(h.game)); }}>Resume twice</button>
       <button onClick={() => { h.results.push(onLaunchGame(h.manualGame)); }}>Resume manual</button>
+      <button onClick={() => { h.results.push(onLaunchGame(h.modGame)); }}>Resume mod</button>
       <button onClick={() => onOpenGame(h.manualGame)}>Open manual</button>
       <button onClick={() => onOpenGame(h.game)}>Open game</button>
     </>
@@ -39,6 +43,7 @@ vi.mock('./screens/GameDetails', () => ({
       <button onClick={() => { h.results.push(onLaunch(entry)); }}>Play from details</button>
       <button onClick={() => onOpenRecipe(entry.applicableRecipes[0], { installDir: '/games/ds2', gameKey: 'steam:47780' })}>Open recipe</button>
       <p>Details tab: {tab ?? 'overview'}</p>
+      <p>Details of: {entry.installed ? `${entry.installed.store}:${entry.installed.appId}` : 'nothing installed'}</p>
     </>
   ),
 }));
@@ -53,6 +58,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
+const modStore = vi.hoisted(() => ({ current: undefined as undefined | ReturnType<typeof import('jotai').createStore> }));
 function setup() {
   const apply = deferred<{ ok: boolean; appliedCount?: number; manualCount?: number; reason?: string }>();
   const loadkit = {
@@ -64,7 +70,8 @@ function setup() {
     launchGame: vi.fn(async () => ({ ok: true })),
   };
   (window as unknown as { loadkit: typeof loadkit }).loadkit = loadkit;
-  render(<Provider store={createStore()}><App /></Provider>);
+  modStore.current = createStore();
+  render(<Provider store={modStore.current}><App /></Provider>);
   return { loadkit, apply };
 }
 
@@ -96,6 +103,18 @@ describe('App launch requests', () => {
     await act(async () => { await h.results[0]; });
     expect(loadkit.launchGame).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('Pre-launch interstitial')).toBeNull();
+  });
+
+  // A mod is not a game: pressing Play on its tile opens its page, where the same Play (with its checks) runs. Nothing goes to the game launcher.
+  it('Play on a mod’s tile opens the mod’s page and asks for it to be played there, never launching a game or applying a fix', async () => {
+    const { loadkit } = setup();
+    fireEvent.click(await screen.findByRole('button', { name: 'Resume mod' }));
+    expect(await screen.findByText('Details of: mod:they-hunger')).toBeTruthy();
+    expect(modStore.current!.get(pendingModPlayAtom)).toMatchObject({ modId: 'they-hunger' });
+    expect(loadkit.launchGame).not.toHaveBeenCalled();
+    expect(loadkit.recipeApplyStatus).not.toHaveBeenCalled();
+    expect(loadkit.applyRecipe).not.toHaveBeenCalled();
+    expect(await h.results[0]).toEqual({ ok: true });
   });
 
   it('"View fixes" on the interstitial opens the game page on its Fixes tab', async () => {

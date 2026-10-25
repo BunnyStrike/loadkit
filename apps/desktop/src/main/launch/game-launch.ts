@@ -9,6 +9,8 @@ export function gameLaunchSpec(installed: Pick<InstalledGame, 'store' | 'appId'>
       return { ok: true, url: `steam://rungameid/${installed.appId}` };
     case 'epic':
       return { ok: true, url: `heroic://launch?appName=${encodeURIComponent(installed.appId)}&runner=legendary` };
+    // A mod is not a game. It starts through the mods service (its own page, or a Steam tile's play request), never as a protocol URL.
+    case 'mod':
     default:
       return { ok: false, reason: 'unsupported-store' };
   }

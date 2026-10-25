@@ -7,22 +7,25 @@ export type StoreKey = InstalledGame['store'];
 export type StatusFilter = 'all' | 'installed' | 'not-installed' | 'has-fixes' | 'pinned';
 export type PlatformFilter = 'all' | 'mac' | 'windows' | 'linux' | 'unknown' | 'as-verified' | 'as-reported';
 export type SortKey = 'last-played' | 'name';
+/** Show: games, mods, or both. */
+export type KindFilter = 'all' | 'games' | 'mods';
 
 export interface GamesFilter {
+  kind: KindFilter;
   status: StatusFilter;
   store: 'all' | StoreKey;
   platform: PlatformFilter;
   sort: SortKey;
 }
 
-export const DEFAULT_GAMES_FILTER: GamesFilter = { status: 'all', store: 'all', platform: 'all', sort: 'last-played' };
+export const DEFAULT_GAMES_FILTER: GamesFilter = { kind: 'all', status: 'all', store: 'all', platform: 'all', sort: 'last-played' };
 
 /** Session-only: lives in the jotai store, never persisted. */
 export const gamesFilterAtom = atom<GamesFilter>(DEFAULT_GAMES_FILTER);
 
 /** Sort is a view choice, not a filter: "Clear filters" leaves it alone. */
 export function isFilterActive(f: GamesFilter): boolean {
-  return f.status !== 'all' || f.store !== 'all' || f.platform !== 'all';
+  return f.kind !== 'all' || f.status !== 'all' || f.store !== 'all' || f.platform !== 'all';
 }
 
 function matchesPlatform(entry: GameLibraryEntry, platform: PlatformFilter): boolean {
@@ -32,6 +35,11 @@ function matchesPlatform(entry: GameLibraryEntry, platform: PlatformFilter): boo
   if (platform === 'as-reported') return worksOnAppleSilicon(entry.game?.appleSilicon, store, 'reported');
   if (platform === 'unknown') return !entry.storeMetadata?.platforms;
   return entry.storeMetadata?.platforms?.includes(platform === 'mac' ? 'macos' : platform) ?? false;
+}
+
+function matchesKind(entry: GameLibraryEntry, kind: KindFilter): boolean {
+  if (kind === 'all') return true;
+  return (libraryIdentity(entry).store === 'mod') === (kind === 'mods');
 }
 
 function matchesStatus(entry: GameLibraryEntry, status: StatusFilter, statuses: Record<string, GameStatus>, pinned: Set<string>): boolean {
@@ -59,7 +67,8 @@ export function applyGamesFilter(
   entries: GameLibraryEntry[], f: GamesFilter, statuses: Record<string, GameStatus>, recents: Record<string, string>, pinned: Set<string>,
 ): GameLibraryEntry[] {
   const kept = entries.filter((e) =>
-    matchesStatus(e, f.status, statuses, pinned)
+    matchesKind(e, f.kind)
+    && matchesStatus(e, f.status, statuses, pinned)
     && (f.store === 'all' || libraryIdentity(e).store === f.store)
     && matchesPlatform(e, f.platform));
   if (f.sort === 'name') return kept.sort(byName);

@@ -14,6 +14,32 @@ const f = (over: Partial<GamesFilter>): GamesFilter => ({ ...DEFAULT_GAMES_FILTE
 const names = (rows: GameLibraryEntry[]) => rows.map((r) => (r.installed ?? r.owned).name);
 const status = (over: Partial<GameStatus>): GameStatus => ({ needsRepair: false, updateReady: false, unappliedFixes: 0, unappliedFixIds: [], ...over });
 
+const mod = (name: string, installedHere = true): GameLibraryEntry => (installedHere
+  ? { installed: { appId: name, name, installDir: '/g', store: 'mod' }, game: null, applicableRecipes: [] }
+  : { installed: null, owned: { appId: name, name, store: 'mod' }, game: null, applicableRecipes: [] }) as GameLibraryEntry;
+
+describe('the Show filter (games and mods)', () => {
+  const rows = [installed('Half-Life'), mod('They Hunger'), mod('Poke646', false), owned('Portal')];
+  it('defaults to All and is a filter like the others, so Clear filters resets it', () => {
+    expect(DEFAULT_GAMES_FILTER.kind).toBe('all');
+    expect(isFilterActive(f({ kind: 'mods' }))).toBe(true);
+    expect(isFilterActive(f({ kind: 'games' }))).toBe(true);
+    expect(isFilterActive(f({ kind: 'all' }))).toBe(false);
+  });
+  it('All lists games and mods together', () => {
+    expect(names(applyGamesFilter(rows, f({ kind: 'all' }), {}, {}, new Set()))).toEqual(['Half-Life', 'Poke646', 'Portal', 'They Hunger']);
+  });
+  it('Mods lists only mods, installed here or not', () => {
+    expect(names(applyGamesFilter(rows, f({ kind: 'mods' }), {}, {}, new Set()))).toEqual(['Poke646', 'They Hunger']);
+  });
+  it('Games hides every mod', () => {
+    expect(names(applyGamesFilter(rows, f({ kind: 'games' }), {}, {}, new Set()))).toEqual(['Half-Life', 'Portal']);
+  });
+  it('combines with the other filters', () => {
+    expect(names(applyGamesFilter(rows, f({ kind: 'mods', status: 'not-installed' }), {}, {}, new Set()))).toEqual(['Poke646']);
+  });
+});
+
 describe('applyGamesFilter', () => {
   const rows = [installed('B'), owned('A'), installed('C', 'epic')];
   it('status installed / not-installed', () => {

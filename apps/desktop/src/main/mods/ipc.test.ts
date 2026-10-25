@@ -154,3 +154,22 @@ it('exposes the library and the devices to trusted windows only, and takes no ar
   expect(libraryMods).toHaveBeenCalledOnce();
   expect(modDevices).toHaveBeenCalledOnce();
 });
+it('adds a mod to the library and takes it out for trusted windows only, and only for a real mod id', async () => {
+  const handlers = new Map<string, (e: never, ...args: unknown[]) => unknown>();
+  const addToLibrary = vi.fn(async () => {}), removeFromLibrary = vi.fn(async () => {});
+  registerModsIpc({ handle: (key, fn) => handlers.set(key, fn) }, { addToLibrary, removeFromLibrary } as unknown as ModsApi, (id) => id === 1);
+  const main = {};
+  const event = { sender: { id: 1, mainFrame: main }, senderFrame: main } as never;
+  await handlers.get('loadkit:mods:addToLibrary')!(event, 'they-hunger');
+  await handlers.get('loadkit:mods:removeFromLibrary')!(event, 'they-hunger');
+  expect(addToLibrary).toHaveBeenCalledWith('they-hunger');
+  expect(removeFromLibrary).toHaveBeenCalledWith('they-hunger');
+  for (const channel of ['addToLibrary', 'removeFromLibrary']) {
+    const handler = handlers.get(`loadkit:mods:${channel}`)!;
+    for (const bad of [[], [''], ['../x'], ['A_B'], [1], ['a-mod', 'extra']]) expect(() => handler(event, ...bad), JSON.stringify(bad)).toThrow();
+    expect(() => handler({ sender: { id: 2, mainFrame: main }, senderFrame: main } as never, 'they-hunger')).toThrow();
+    expect(() => handler({ sender: { id: 1, mainFrame: main }, senderFrame: {} } as never, 'they-hunger')).toThrow();
+  }
+  expect(addToLibrary).toHaveBeenCalledOnce();
+  expect(removeFromLibrary).toHaveBeenCalledOnce();
+});

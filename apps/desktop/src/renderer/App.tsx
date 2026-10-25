@@ -1,7 +1,7 @@
 import { initNavigation, isEditing } from './input/navigation';
 import { isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useAtom, useAtomValue } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
   AppEntry, DeveloperStatus, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
@@ -50,7 +50,8 @@ import { useAppInstalls, useDownloadsActive } from './lib/downloads';
 import { UpdatingOverlay } from './components/UpdatingOverlay';
 import { SteamChangeNotice } from './components/SteamChangeNotice';
 import { ModPlayNotice } from './components/ModPlayNotice';
-import { usePlayRequests } from './lib/modPlay';
+import { pendingModPlayAtom, usePlayRequests } from './lib/modPlay';
+import { isModEntry } from './lib/modTile';
 
 initNavigation();
 
@@ -182,8 +183,9 @@ export function App() {
     sessionRevision.current += 1;
     setSession(next);
   }, [setSession]);
-  // A Steam tile for a mod asks to play it: open Half-Life's Mods tab, unless that page is already open (it then shows the tab itself).
-  usePlayRequests((entry) => setRoute((r) => (r.name === 'game-details' && libraryGameKey(r.entry) === libraryGameKey(entry) ? r : { name: 'game-details', entry, tab: 'mods' })));
+  // A Steam tile for a mod asks to play it: open the mod's own page, unless that page is already open (it then takes the request itself).
+  usePlayRequests((entry) => setRoute((r) => (r.name === 'game-details' && libraryGameKey(r.entry) === libraryGameKey(entry) ? r : { name: 'game-details', entry })));
+  const askToPlayMod = useSetAtom(pendingModPlayAtom);
   const [favorites, setFavorites] = useState<string[]>([]);
   const [recent, setRecent] = useState<{ slug: string; at: string }[]>([]);
   // Fail-closed default (decided: true, enabled: false) until loadTelemetryInto (main.tsx) seeds
@@ -195,7 +197,7 @@ export function App() {
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */
   const doLaunch = useCallback(async (entry: LibraryGame): Promise<LaunchResult> => {
-    if (!isInstalledLibraryGame(entry)) return { ok: false };
+    if (!isInstalledLibraryGame(entry) || isModEntry(entry)) return { ok: false }; // a mod is never started as a game
     if (!window.loadkit?.launchGame) return { ok: false };
     try {
       return await window.loadkit.launchGame(entry.installed);
@@ -220,6 +222,12 @@ export function App() {
   const requestLaunch = useCallback((entry: GameLibraryEntry, from: GameOrigin = 'games',
     { prompt = true }: { prompt?: boolean } = {}): Promise<LaunchResult> => {
     if (!isInstalledLibraryGame(entry)) { setRoute({ name: 'game-details', entry, from }); return Promise.resolve({ ok: false }); }
+    // A mod starts from its own page, through the same Play as everywhere else (setup, repair or "not supported" show there when needed).
+    if (isModEntry(entry)) {
+      askToPlayMod({ modId: entry.installed.appId, at: Date.now() });
+      setRoute({ name: 'game-details', entry, from });
+      return Promise.resolve({ ok: true });
+    }
     const gameKey = `${entry.installed.store}:${entry.installed.appId}`;
     const running = launchesInFlight.current.get(gameKey);
     if (running) return running;
@@ -241,7 +249,7 @@ export function App() {
     })().finally(() => { launchesInFlight.current.delete(gameKey); });
     launchesInFlight.current.set(gameKey, request);
     return request;
-  }, [doLaunch]);
+  }, [doLaunch, askToPlayMod]);
 
   const refreshLibrary = useCallback(() => {
     const revision = sessionRevision.current;
@@ -605,6 +613,8 @@ export function App() {
             )}
             {route.name === 'game-details' && (
               <GameDetails entry={route.entry} tab={route.tab}
+                // A mod opened from Half-Life's Mods tab: Back returns to that tab.
+                onOpenGame={(entry) => setRoute({ name: 'game-details', entry, from: route.from, returnTo: { ...route, tab: 'mods' } })}
                 onOpenRecipe={(recipe, ctx) => { if (isInstalledLibraryGame(route.entry)) setRoute({ name: 'recipe', recipe, ...ctx, fromGame: route.entry, gameFrom: route.from, gameTab: 'fixes' }); }}
                 // requestLaunch, so automatic fixes apply from here too, but with prompt:false: the
                 // interstitial exists to say "you might not know these fixes exist", and this screen

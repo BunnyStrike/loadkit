@@ -415,3 +415,69 @@ describe('Home, Pinned shelf', () => {
     expect(screen.getByRole('heading', { name: 'Pinned' })).toBeInTheDocument();
   });
 });
+
+const modEntry = (modId: string, title: string, over: { installed?: boolean; inLibrary?: boolean } = {}): GameLibraryEntry => {
+  const mod = { inLibrary: over.inLibrary ?? true, halfLifeInstalled: true, catalogState: 'listed' as const, art: {} };
+  return over.installed === false
+    ? { installed: null, owned: { appId: modId, name: title, store: 'mod' }, game: null, applicableRecipes: [], mod }
+    : { installed: { appId: modId, name: title, installDir: '/hl', store: 'mod' }, game: null, applicableRecipes: [], mod };
+};
+
+describe('Home, Mods shelf', () => {
+  const withMods = (mods: GameLibraryEntry[], recents: { key: string; at: string }[] = []) => {
+    mockBridge({ recents });
+    (win.loadkit as { getGameLibrary: unknown }).getGameLibrary = vi.fn(async () => [...LIBRARY, ...mods]);
+  };
+  const headings = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+
+  it('has no Mods shelf when the library has no mods', async () => {
+    mockBridge();
+    renderHome();
+    await screen.findByRole('heading', { name: 'Recently played' });
+    expect(screen.queryByRole('heading', { name: 'Mods' })).toBeNull();
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('lists the mods in your library after Pinned, and a tile opens the mod page', async () => {
+    withMods([modEntry('poke646', 'Poke646', { installed: false }), modEntry('they-hunger', 'They Hunger')]); // main sorts by name
+    pinBridge(['steam:3']);
+    const { onOpenGame } = renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Mods' });
+    expect(headings().indexOf('Mods')).toBe(headings().indexOf('Pinned') + 1);
+    const tiles = within(heading.closest('section')!).getAllByRole('button');
+    expect(tiles.map((t) => t.textContent)).toEqual([expect.stringContaining('Poke646'), expect.stringContaining('They Hunger')]);
+    expect(tiles[0].textContent).toContain('Not on this device');
+    expect(tiles[1].textContent).toContain('Mod · Half-Life');
+    fireEvent.click(tiles[1]);
+    expect(onOpenGame).toHaveBeenCalledWith(expect.objectContaining({ installed: expect.objectContaining({ appId: 'they-hunger', store: 'mod' }) }));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+
+  it('leaves out a mod that is installed here but no longer in the library', async () => {
+    withMods([modEntry('they-hunger', 'They Hunger', { inLibrary: false })]);
+    renderHome();
+    await screen.findByRole('heading', { name: 'Installed here' });
+    expect(screen.queryByRole('heading', { name: 'Mods' })).toBeNull();
+  });
+
+  it('keeps mods out of the game shelves and the game counts', async () => {
+    withMods([modEntry('they-hunger', 'They Hunger')], [{ key: 'mod:they-hunger', at: MINUTES_AGO(1) }]);
+    renderHome({ onOpenGames: vi.fn() });
+    await screen.findByRole('heading', { name: 'Mods' });
+    for (const name of ['Recently played', 'Installed here']) {
+      const shelf = screen.queryByRole('heading', { name });
+      if (shelf) expect(within(shelf.closest('section')!).queryByText(/They Hunger/)).toBeNull();
+    }
+    expect(screen.getByText('3 games')).toBeInTheDocument();
+    expect(screen.queryByText(/Mod 1/)).toBeNull();
+  });
+
+  it('focuses a real mod tile when the Mods shelf is the first thing on Home', async () => {
+    mockBridge({ recents: [] });
+    (win.loadkit as { getGameLibrary: unknown }).getGameLibrary = vi.fn(async () => [modEntry('they-hunger', 'They Hunger')]);
+    renderHome({ entries: [], recent: [] });
+    await screen.findByRole('heading', { name: 'Mods' });
+    await waitFor(() => expect(focused()?.textContent).toContain('They Hunger'));
+    expect(nodelessFocusableKeys()).toEqual([]);
+  });
+});

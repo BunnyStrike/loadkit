@@ -2,6 +2,10 @@ import { isSignedCatalogRow, withoutCatalogGuidance } from '../lib/unavailable-c
 import { RecipeRecovery } from '../components/RecipeRecovery';
 import { RecoveryNote } from '../components/game-details/RecoveryNote';
 import { managedModsSeam } from '../components/game-details/ManagedModsSeam';
+import { ModDetails } from './ModDetails';
+import { MODS_GAME_KEY, useMods } from '../lib/useMods';
+import { isModEntry } from '../lib/modTile';
+import { modLibraryEntry } from '@shared/mod-entry';
 import { ReadOnlyCatalogDetails } from '../components/ReadOnlyCatalog';
 import { BattleNetLauncher } from '../components/BattleNetLauncher';
 import { AppleSilicon } from '../components/AppleSilicon';
@@ -11,14 +15,13 @@ import type { LibraryGame, GameLibraryEntry, OwnedLibraryGame, RecipeApplyStatus
 import { KNOWN_RECIPE_CATEGORIES, isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { FocusProvider } from '../lib/FocusProvider';
-import { useAtomValue, useSetAtom, useStore } from 'jotai';
-import { pendingModPlayAtom } from '../lib/modPlay';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { pressPlayAtom } from '../lib/pressPlay';
 import { platformAtom } from '../input/inputMode';
 import type { BenchmarkTarget } from '@shared/bench-types';
 import type { ReactNode } from 'react';
 import { Benchmark, BenchmarkAffordance } from './Benchmark';
-import { hasSavedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
+import { hasSavedOwnership, isSyncedOwnership, ownershipCheckedAt } from '../lib/steamOwnership';
 import { GameHero } from '../components/GameHero';
 import { gameArt } from '../lib/gameDisplay';
 import { RigReadout } from '../components/RigReadout';
@@ -78,7 +81,7 @@ function RunningWithButton({ label, onPress }: { label: string; onPress: () => v
 }
 
 /** What the mods feature plugs into a game's page. Without one, the Mods tab and the Overview card
- *  stay hidden. Half-Life gets a default one (`managedModsSeam`) for They Hunger. */
+ *  stay hidden. Half-Life gets a default one (`managedModsSeam`) for the mods in the signed catalog. */
 export interface GameModsSeam {
   /** How many mods the game has. The Mods tab shows only when this is above zero. */
   count: number;
@@ -159,12 +162,6 @@ function InstalledGameDetails({ entry, onOpenRecipe, onBack, onLaunch, mode = 'd
     setTab(id);
     setFocus(gameTabFocusKey(id));
   }, []);
-  // A Steam tile asked to play a mod while this page is open: show the Mods tab, whose panel takes the request (lib/useModPlayRequest.ts).
-  const store = useStore();
-  useEffect(() => {
-    if (!hasModsTab) return;
-    return store.sub(pendingModPlayAtom, () => { if (store.get(pendingModPlayAtom)) selectTab('mods'); });
-  }, [store, hasModsTab, selectTab]);
   // Re-read the build whenever the visible tab changes, so a pick made in Launch shows in the hero.
   const summary = useLaunchSummary(entry, showing);
   const ctx: RecipeCtx = {
@@ -591,7 +588,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
           top={<FocusButton focusKey="game-details::back" variant="ghost" onPress={onBack}>Back</FocusButton>}>
           <p className="mt-1 text-[0.85em] text-muted">Native versions: {entry.storeMetadata?.platforms?.map(os => ({ macos: 'Mac', windows: 'Windows', linux: 'Linux' })[os]).join(', ') || (entry.storeMetadata?.platforms ? 'None listed' : 'Unknown')}. Compatibility on this machine is not yet verified.</p>
           <p className="mt-1 text-muted">{storeName} · {hasSavedOwnership(entry.owned) ? 'Saved ownership' : 'Owned'} · Not installed{playtime ? ` · ${playtime} played` : ''}</p>
-          {hasSavedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
+          {hasSavedOwnership(entry.owned) && isSyncedOwnership(entry.owned) && <p role="status" className="mt-2 text-muted">
             Showing saved ownership. Last successful refresh: {ownershipCheckedAt(entry.owned)}.
             {(entry.owned.status === 'unavailable' || entry.owned.status === 'error' || entry.owned.status === 'expired' || entry.owned.source === 'unavailable') ? ` ${storeName} library is currently unavailable.` : ' Ownership has not been checked again.'}
             {` Refresh your ${storeName} connection in Account to check again.`}
@@ -639,8 +636,10 @@ export function GameDetails(props: {
   onBack: () => void; onLaunch?: (entry: LibraryGame) => Promise<LaunchOutcome> | void; mode?: 'desktop' | 'big-picture';
   /** Deep link: open on this tab instead of Overview. */
   tab?: GameTabId;
-  /** The mods feature's hook into the page. Defaults to `managedModsSeam` (Half-Life's They Hunger). */
+  /** The mods feature's hook into the page. Defaults to `managedModsSeam` (Half-Life's catalog of mods). */
   mods?: GameModsSeam;
+  /** Open another entry's page: a mod from Half-Life's Mods tab. Back from there returns here, to the same tab. */
+  onOpenGame?: (entry: GameLibraryEntry) => void;
 }) {
   const [updated, setUpdated] = useState<{ source: GameLibraryEntry; entry: GameLibraryEntry } | null>(null);
   const entry = updated?.source === props.entry ? updated.entry : withoutCatalogGuidance(props.entry, true);
@@ -670,7 +669,25 @@ export function GameDetails(props: {
   const shownFixIds = useMemo(() => entry.applicableRecipes.map((r) => r.id), [entry.applicableRecipes]);
   const shownKey = libraryGameKey(entry);
   useEffect(() => { seenFixes.markSeen(shownKey, shownFixIds); }, [shownKey, shownFixIds]);
+  // Half-Life's mods: read once for the page, shared by the Mods tab, its count and the Overview card.
+  const isHalfLife = libraryGameKey(entry) === MODS_GAME_KEY;
+  const mods = useMods(isHalfLife ? MODS_GAME_KEY : null);
+  const { onOpenGame } = props;
+  const openMod = useCallback((modId: string) => {
+    if (!onOpenGame || !isInstalledLibraryGame(entry)) return;
+    const views = mods.views.filter((view) => view.modId === modId);
+    const view = views.find((v) => v.status === 'installed') ?? views[0];
+    if (!view) return;
+    // The page of a mod not in your library has no tile to open it from, so its entry is made here from what the Mods tab knows.
+    onOpenGame(modLibraryEntry({
+      modId, title: view.title, inLibrary: mods.libraryMods.includes(modId), installed: view.status === 'installed',
+      catalogState: view.catalogState, ...(view.about ? { about: view.about } : {}),
+    }, entry));
+  }, [onOpenGame, entry, mods.views, mods.libraryMods]);
+  if (isModEntry(entry)) return <ModDetails entry={entry} onBack={props.onBack} />;
   return isInstalledLibraryGame(entry)
-    ? <InstalledGameDetails {...props} entry={entry} mods={props.mods ?? managedModsSeam(entry)} />
+    ? <InstalledGameDetails {...props} entry={entry} mods={props.mods ?? managedModsSeam(entry, mods.views, {
+      libraryMods: mods.libraryMods, refresh: mods.refresh, onLibraryChanged: mods.refresh, onOpenMod: openMod,
+    })} />
     : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

@@ -33,6 +33,35 @@ export interface ModRelease {
   unpack: ModReleaseV1['unpack'];
   tested: ModReleaseV1['tested'];
   artwork: ModReleaseV1['artwork'];
+  /** What the catalog says about the mod, for people to read. Absent on a release rebuilt from a receipt. */
+  about?: { authors: string[]; year?: number; summary: string };
+}
+/** What a mod's rows and pages show about it: credits, a summary, its size and where its artwork is. All from the signed catalog. */
+export interface ModAbout {
+  authors: string[];
+  year?: number;
+  summary: string;
+  /** The author's page. Empty when there is none to open. */
+  sourceUrl: string;
+  /** The download, in bytes. */
+  sizeBytes: number;
+  artwork: { cover?: string; capsule?: string; hero?: string; logo?: string };
+}
+/** The reading text for a catalog release; undefined for a release that carries none (one rebuilt from a receipt). */
+export function modAbout(release: ModRelease): ModAbout | undefined {
+  if (!release.about) return undefined;
+  const { artwork } = release;
+  return {
+    ...release.about,
+    sourceUrl: release.sourceUrl,
+    sizeBytes: release.archive.bytes,
+    artwork: {
+      ...(artwork.cover ? { cover: artwork.cover.url } : {}),
+      ...(artwork.capsule ? { capsule: artwork.capsule.url } : {}),
+      ...(artwork.hero ? { hero: artwork.hero.url } : {}),
+      ...(artwork.logo ? { logo: artwork.logo.url } : {}),
+    },
+  };
 }
 /** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
 export interface ModSetup {
@@ -59,6 +88,8 @@ export interface ModView {
   /** Present while the platform route is waiting on Steam settings. */
   setup?: ModSetup;
   input?: 'gamepad' | 'keyboard-mouse';
+  /** How Loadkit starts the mod's window, when it picks the shape itself (the Settings tab says so). */
+  display?: ModRelease['display'];
   /** Only while Play is offered. `tested: false` still plays; `differs` names what is not what the release was tested on
    *  ('mod files' | 'Half-Life version' | 'Proton version'). It never blocks Play (`canLaunch` ignores it). */
   tested?: { tested: boolean; differs?: string[] };
@@ -66,6 +97,8 @@ export interface ModView {
   inSteam: boolean;
   /** `withdrawn`: installed on this device but no longer in the signed catalog. It can still be played and removed. */
   catalogState: 'listed' | 'withdrawn';
+  /** Credits, summary, size and artwork from the catalog. Absent for a mod that has left the catalog. */
+  about?: ModAbout;
 }
 export type ModOperation = 'install' | 'update' | 'remove';
 /** Where install/update bytes come from: the publisher's URL, or an archive the user picks. */
@@ -148,6 +181,18 @@ export interface ModDevice {
   deviceName: string;
   mods: InstalledMod[];
   reportedAt: string;
+  /** This is the device that is asking. Set by main, never reported by a device. */
+  thisDevice?: boolean;
+}
+/** A mod that is in the account library or installed on this device, with what Games needs to draw its tile. */
+export interface ModLibraryMod {
+  modId: ModId;
+  title: string;
+  inLibrary: boolean;
+  installed: boolean;
+  /** `unknown`: not in the catalog and not installed here, so nothing is known of it beyond its id. */
+  catalogState: 'listed' | 'withdrawn' | 'unknown';
+  about?: ModAbout;
 }
 export interface ModsApi {
   list(gameKey: string): Promise<ModView[]>;
@@ -184,6 +229,10 @@ export interface ModsApi {
   libraryMods(): Promise<ModId[]>;
   /** Devices on the account that reported their installed mods in the last 90 days, most recent first. Empty when signed out or offline. */
   modDevices(): Promise<ModDevice[]>;
+  /** Add the mod to the library (the account's when signed in, this device's when not). Installing a mod does this by itself. */
+  addToLibrary(modId: ModId): Promise<void>;
+  /** Take the mod out of the library only. It stays installed on any device that has it. */
+  removeFromLibrary(modId: ModId): Promise<void>;
 }
 /** What main's mod service implements: everything except the push the preload bridge makes out of IPC events. */
 export type ModsMainApi = Omit<ModsApi, 'onPlayRequest'>;

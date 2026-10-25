@@ -863,3 +863,92 @@ it('answers the library and devices from the account link, and with nothing wher
   expect(await bare.api.libraryMods()).toEqual([]);
   expect(await bare.api.modDevices()).toEqual([]);
 });
+const WITH_ABOUT: ModRelease = {
+  ...THEY_HUNGER,
+  about: { authors: ['Team RTSL'], year: 2006, summary: 'A Half-Life horror trilogy.' },
+  artwork: { cover: { url: 'https://img.example.com/c.jpg', sha256: 'e'.repeat(64), source: 'RTSL' } },
+};
+it('gives each catalogued mod its credits, summary, size, artwork and display profile for its row and page', async () => {
+  const f = await fixture({}, [WITH_ABOUT]);
+  const [view] = await f.api.list('steam:70');
+  expect(view.about).toEqual({
+    authors: ['Team RTSL'], year: 2006, summary: 'A Half-Life horror trilogy.', sourceUrl: THEY_HUNGER.sourceUrl,
+    sizeBytes: THEY_HUNGER.archive.bytes, artwork: { cover: 'https://img.example.com/c.jpg' },
+  });
+  expect(view.display).toEqual(THEY_HUNGER.display);
+});
+it('shows a mod that left the catalog without credits it no longer has', async () => {
+  const f = await fixture({}, [WITH_ABOUT]);
+  await installMod(f, 'they-hunger');
+  f.setCatalog([]);
+  const [view] = await f.api.list('steam:70');
+  expect(view.catalogState).toBe('withdrawn');
+  expect(view.about).toBeUndefined();
+});
+it('adds a mod to the library, and takes it out, only when asked; the install is not touched', async () => {
+  const setInLibrary = vi.fn(async () => {});
+  const f = await fixture({ library: { ...libraryLink(), setInLibrary } });
+  await installMod(f, 'they-hunger');
+  await f.api.addToLibrary('they-hunger');
+  await f.api.removeFromLibrary('they-hunger');
+  expect(setInLibrary.mock.calls).toEqual([['they-hunger', true], ['they-hunger', false]]);
+  expect((await f.list())[0].status).toBe('installed');
+  expect(await f.api.installedMods()).toEqual([{ modId: 'they-hunger', releaseId: THEY_HUNGER.releaseId }]);
+  const bare = await fixture();
+  await expect(bare.api.addToLibrary('they-hunger')).resolves.toBeUndefined(); // nowhere to keep a library: nothing happens
+});
+it('lists the mods that get a tile: in the library or installed here, with what is known of each', async () => {
+  const library = { ...libraryLink(), mods: vi.fn(async () => ['poke646', 'fake-mod', 'gone-mod']) };
+  const f = await fixture({ library }, [WITH_ABOUT, FAKE_MOD]);
+  await installMod(f, 'they-hunger'); // installed, not in the library
+  expect(await f.api.libraryEntries()).toEqual([
+    { modId: 'poke646', title: 'poke646', inLibrary: true, installed: false, catalogState: 'unknown' },
+    { modId: 'fake-mod', title: FAKE_MOD.title, inLibrary: true, installed: false, catalogState: 'listed' },
+    { modId: 'gone-mod', title: 'gone-mod', inLibrary: true, installed: false, catalogState: 'unknown' },
+    expect.objectContaining({ modId: 'they-hunger', title: 'They Hunger', inLibrary: false, installed: true, catalogState: 'listed', about: expect.objectContaining({ authors: ['Team RTSL'] }) }),
+  ]);
+});
+it('keeps an installed mod that left the catalog as a tile, titled from its receipt', async () => {
+  const f = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } }, [WITH_ABOUT]);
+  await installMod(f, 'they-hunger');
+  f.setCatalog([]);
+  expect(await f.api.libraryEntries()).toEqual([{ modId: 'they-hunger', title: 'They Hunger', inLibrary: true, installed: true, catalogState: 'withdrawn' }]);
+});
+it('lists no mod tiles at all when what is installed cannot be read, rather than claiming it is not installed', async () => {
+  const f = await fixture({ library: libraryLink(), scan: async () => { throw new Error('disk unreadable'); } });
+  await expect(f.api.libraryEntries()).rejects.toThrow('disk unreadable');
+});
+it('lists library mods on a device with no Steam, all of them not installed here', async () => {
+  const f = await fixture({ library: libraryLink(), scan: async () => discoverModInstallations(null) }, [WITH_ABOUT]);
+  expect(await f.api.libraryEntries()).toEqual([expect.objectContaining({ modId: 'they-hunger', inLibrary: true, installed: false, catalogState: 'listed' })]);
+});
+it.each([
+  { inLibrary: true, installed: true, tile: { inLibrary: true, installed: true } },
+  { inLibrary: true, installed: false, tile: { inLibrary: true, installed: false } },
+  { inLibrary: false, installed: true, tile: { inLibrary: false, installed: true } },
+  { inLibrary: false, installed: false, tile: undefined },
+])('tile rules: in the library $inLibrary, installed here $installed', async ({ inLibrary, installed, tile }) => {
+  const library = { ...libraryLink(), mods: vi.fn(async () => (inLibrary ? ['they-hunger'] : [])) };
+  const f = await fixture({ library }, [WITH_ABOUT]);
+  if (installed) await installMod(f, 'they-hunger');
+  const entries = await f.api.libraryEntries();
+  if (!tile) expect(entries).toEqual([]);
+  else expect(entries).toEqual([expect.objectContaining({ modId: 'they-hunger', ...tile })]);
+});
+it('removing an installed mod from the device keeps its tile while it is in the library, and removing it from the library keeps the tile only while it is installed', async () => {
+  let inLibrary = true;
+  const setInLibrary = vi.fn(async (_id: string, on: boolean) => { inLibrary = on; });
+  const library = { ...libraryLink(), mods: vi.fn(async () => (inLibrary ? ['they-hunger'] : [])), setInLibrary };
+  const f = await fixture({ library }, [WITH_ABOUT]);
+  await installMod(f, 'they-hunger');
+  // Remove from the device: still in the library, so the tile stays (now "not on this device").
+  expect((await f.api.commit((await preview(f.api.prepare(f.install.id, 'they-hunger', 'remove'))).token)).state).toBe('removed');
+  expect(await f.api.libraryEntries()).toEqual([expect.objectContaining({ inLibrary: true, installed: false })]);
+  // Remove from the library as well: nothing is left to show.
+  await f.api.removeFromLibrary('they-hunger');
+  expect(await f.api.libraryEntries()).toEqual([]);
+  // Installed again and then taken out of the library: it stays, without the library state.
+  await installMod(f, 'they-hunger');
+  await f.api.removeFromLibrary('they-hunger');
+  expect(await f.api.libraryEntries()).toEqual([expect.objectContaining({ inLibrary: false, installed: true })]);
+});

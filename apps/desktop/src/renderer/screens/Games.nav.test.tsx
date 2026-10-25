@@ -1,5 +1,5 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
-import { act, render, waitFor, screen, fireEvent } from '@testing-library/react';
+import { act, render, waitFor, screen, fireEvent, within } from '@testing-library/react';
 import { init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
@@ -164,7 +164,7 @@ it('controller can select an empty store and return to all stores', async () => 
   await act(async () => { setFocus('games-bar::clear'); });
   await press();
   expect(screen.getByText('Control')).toBeInTheDocument();
-  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All' })));
+  await waitFor(() => expect(focusedTile()).toBe(within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: 'All' })));
   expect(nodelessFocusableKeys()).toEqual([]);
 });
 
@@ -177,6 +177,6 @@ it('an empty library lands on Back and the filter bar is reachable from it', asy
   await act(async () => {});
   // jsdom has no layout, so spatial ArrowUp may not resolve; the bar must at least be focusable by key.
   await act(async () => { setFocus('games-bar::status::all'); });
-  await waitFor(() => expect(focusedTile()).toBe(screen.getByRole('button', { name: 'All' })));
+  await waitFor(() => expect(focusedTile()).toBe(within(screen.getByRole('group', { name: 'Status' })).getByRole('button', { name: 'All' })));
   expect(nodelessFocusableKeys()).toEqual([]);
 });

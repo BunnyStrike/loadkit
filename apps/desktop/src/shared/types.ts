@@ -402,7 +402,8 @@ export interface InstalledGame {
   appId: string;
   name: string;
   installDir: string;
-  store: 'steam' | 'epic' | 'gog' | 'battlenet' | 'manual';
+  /** `mod`: a mod of another game (`appId` is the mod id, `installDir` the base game's folder). It is not a game and never reaches the game launch or recipe paths. */
+  store: 'steam' | 'epic' | 'gog' | 'battlenet' | 'manual' | 'mod';
   libraryPath?: string;
   /** When the store last saw this game played (ISO), from the store's own record: Steam's
    *  appmanifest `LastPlayed`. Absent when the store doesn't say or it was never played. Home
@@ -660,7 +661,20 @@ export type GogOwnership = import('./gog').OwnedGogGame & {
 };
 export type EpicOwnership = Omit<GogOwnership, 'store'> & { store: 'epic' };
 /** `lastPlayedAt` is real for Steam (OwnedSteamGame); GOG/Epic don't report it, so it is simply absent. */
-export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership) & { lastPlayedAt?: string; playtimeMinutes?: number };
+/** A mod in the library that is not installed on this device. */
+export interface ModOwnership { appId: string; name: string; store: 'mod' }
+export type StoreOwnership = (SteamOwnership | GogOwnership | EpicOwnership | ModOwnership) & { lastPlayedAt?: string; playtimeMinutes?: number };
+/** Set on a mod's library entry: what its tile and page need beyond the game-shaped fields. */
+export interface LibraryModInfo {
+  /** The mod is in the account library (as opposed to just installed here). */
+  inLibrary: boolean;
+  /** Half-Life, the game every mod needs today, is installed on this device. */
+  halfLifeInstalled: boolean;
+  catalogState: 'listed' | 'withdrawn' | 'unknown';
+  about?: import('./mods').ModAbout;
+  /** The art its tile and page draw: the mod's own where it has some, else Half-Life's. */
+  art: Partial<Record<AssetKind, ResolvedAsset>>;
+}
 export interface StoreGameMetadata {
   loading?: boolean;
   platforms?: OSPlatform[];
@@ -668,6 +682,8 @@ export interface StoreGameMetadata {
   checkedAt?: number;
 }
 export interface LibraryGame {
+  /** Only on a mod's entry (`installed.store === 'mod'`). */
+  mod?: LibraryModInfo;
   catalogStatus?: GameCatalogStatus;
   storeMetadata?: StoreGameMetadata;
   owned?: StoreOwnership;
@@ -680,6 +696,8 @@ export interface LibraryGame {
 
 /** Ownership never manufactures a local installation or a filesystem context. */
 export interface OwnedLibraryGame {
+  /** Only on a mod's entry (`owned.store === 'mod'`). */
+  mod?: LibraryModInfo;
   catalogStatus?: GameCatalogStatus;
   storeMetadata?: StoreGameMetadata;
   installed: null;

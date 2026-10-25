@@ -3,7 +3,7 @@ import { afterEach, expect, it } from 'vitest';
 import { mkdtemp, readdir, readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { getLibraryDeviceId, libraryDeviceName, libraryDeviceIdPath } from './library-device';
+import { getLibraryDeviceId, libraryDeviceName, libraryDeviceIdPath, markThisDevice } from './library-device';
 import { installIdPath } from '../telemetry/install-id';
 
 const roots: string[] = [];
@@ -70,4 +70,11 @@ it('names the device after the machine, trimmed to the server limit, never empty
   expect(libraryDeviceName('   ')).toBe('This device');
   expect(libraryDeviceName('deck\u0000\n\u001b[0m-1')).toBe('deck[0m-1');
   expect(libraryDeviceName('\u0000\n')).toBe('This device');
+});
+
+it('marks only the asking device in the account list, from its own id', () => {
+  const devices = [{ deviceId: 'a', deviceName: 'Deck' }, { deviceId: 'b', deviceName: 'Steam Machine' }];
+  expect(markThisDevice(devices, 'b')).toEqual([{ deviceId: 'a', deviceName: 'Deck', thisDevice: false }, { deviceId: 'b', deviceName: 'Steam Machine', thisDevice: true }]);
+  expect(markThisDevice(devices, 'nobody').some((d) => d.thisDevice)).toBe(false);
+  expect(devices[0]).not.toHaveProperty('thisDevice'); // the list it was given is not changed
 });

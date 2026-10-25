@@ -13,6 +13,13 @@ describe('gameLaunchSpec', () => {
     const r = gameLaunchSpec({ store: 'epic', appId: 'a b&c' });
     expect(r).toEqual({ ok: true, url: 'heroic://launch?appName=a%20b%26c&runner=legendary' });
   });
+  it('a mod is never launched as a game, whatever its id looks like', async () => {
+    expect(gameLaunchSpec({ store: 'mod', appId: 'they-hunger' })).toEqual({ ok: false, reason: 'unsupported-store' });
+    expect(gameLaunchSpec({ store: 'mod', appId: '70' })).toEqual({ ok: false, reason: 'unsupported-store' }); // not Half-Life's id either
+    const openExternal = vi.fn();
+    expect(await launchGame({ store: 'mod', appId: '70' }, openExternal)).toEqual({ ok: false, reason: 'unsupported-store' });
+    expect(openExternal).not.toHaveBeenCalled();
+  });
   it('unknown store → coded unsupported, never throws', () => {
     expect(gameLaunchSpec({ store: 'gog' as never, appId: 'x' })).toEqual({ ok: false, reason: 'unsupported-store' });
   });

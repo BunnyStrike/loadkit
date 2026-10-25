@@ -5,6 +5,7 @@ import type {
   InstalledMod,
   ModDevice,
   ModId,
+  ModLibraryMod,
   ModPreview,
   ModPrepareFailure,
   ModRelease,
@@ -16,7 +17,7 @@ import type {
   SteamChangeResult,
   SteamTileResult,
 } from '../../shared/mods';
-import { STEAM_CHANGE_COPY } from '../../shared/mods';
+import { STEAM_CHANGE_COPY, modAbout } from '../../shared/mods';
 import { ModLedger, type ModIntent, type ModState } from '../apply/mod-ledger';
 import { mutableMatcher } from '../apply/mod-plan';
 import { prepareModTransaction, commitModTransaction, foreignFiles, recoverModTransaction } from '../apply/mod-transaction';
@@ -37,6 +38,8 @@ export interface ModLibraryLink {
   deviceChanged(): void;
   mods(): Promise<ModId[]>;
   devices(): Promise<ModDevice[]>;
+  /** The person added the mod to the library, or took it out (never called by installing or removing a mod). */
+  setInLibrary?(modId: ModId, on: boolean): Promise<void>;
 }
 export interface ModServiceDependencies {
   storage: string;
@@ -105,6 +108,8 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
   installedMods(): Promise<InstalledMod[]>;
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
   withBaseLaunch<T>(install: ModInstallation, operation: () => Promise<T>): Promise<T>;
+  /** The mods that get a tile in Games: in the library or installed on this device. Rejects when what is installed cannot be read. */
+  libraryEntries(): Promise<ModLibraryMod[]>;
 } {
   const now = d.now ?? Date.now,
     lease = createModLease(d.activity);
@@ -201,6 +206,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       modId: release.modId,
       title: release.title,
       ...(release.input ? { input: release.input } : {}),
+      ...(release.display ? { display: release.display } : {}),
       location: i.canonicalRoot,
       status: 'absent',
       canImport: false,
@@ -209,6 +215,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       canRecover: false,
       inSteam: false,
       catalogState,
+      ...(modAbout(release) ? { about: modAbout(release) } : {}),
     };
     try {
       const state = given ?? (await history(i, release.modId, known));
@@ -334,6 +341,31 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     installedMods,
     libraryMods: async () => (await d.library?.mods().catch(() => undefined)) ?? [],
     modDevices: async () => (await d.library?.devices().catch(() => undefined)) ?? [],
+    addToLibrary: async (modId) => d.library?.setInLibrary?.(modId, true),
+    removeFromLibrary: async (modId) => d.library?.setInLibrary?.(modId, false),
+    async libraryEntries() {
+      const [releases, library, installed] = await Promise.all([
+        catalogReleases(),
+        d.library?.mods().catch(() => [] as ModId[]) ?? Promise.resolve([] as ModId[]),
+        installedMods(),
+      ]);
+      const here = new Set(installed.map((m) => m.modId));
+      const inLibrary = new Set(library);
+      const out: ModLibraryMod[] = [];
+      for (const modId of new Set([...library, ...here])) {
+        const release = releases.find((r) => r.modId === modId);
+        const found = release ?? (here.has(modId) ? await receiptRelease(modId).catch(() => undefined) : undefined);
+        out.push({
+          modId,
+          title: found?.title ?? modId,
+          inLibrary: inLibrary.has(modId),
+          installed: here.has(modId),
+          catalogState: release ? 'listed' : found ? 'withdrawn' : 'unknown',
+          ...(release && modAbout(release) ? { about: modAbout(release) } : {}),
+        });
+      }
+      return out;
+    },
     withGameMutation: (op) => withGame(op, true),
     withBaseLaunch: (i, op) =>
       lease(

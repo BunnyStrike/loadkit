@@ -30,6 +30,7 @@ export function adaptModRelease(r: ModReleaseV1): ModRelease {
     unpack: r.unpack,
     tested: r.tested,
     artwork: r.artwork,
+    about: { authors: r.authors, ...(r.year ? { year: r.year } : {}), summary: r.summary },
   };
 }
 

@@ -122,7 +122,7 @@ import { resolveCatalogConfigPath } from './catalog-config';
 import { configuredCatalog, attachCatalogStatus, applyBlockedReason, readCatalogConfig } from './signed-catalog';
 import { createSignedArtifactDownloader } from './apply/signed-download';
 import { listRecipeRecovery } from './apply/recovery-list';
-import { joinLibrary, preferManagedEpic } from './library-join';
+import { joinLibrary, joinModEntries, preferManagedEpic } from './library-join';
 import { FLAGS, type FlagName } from '../shared/flags';
 import { resolveFlags } from './flags/resolve';
 import { flagsPath, loadBetaOptIn, saveBetaOptIn } from './flags/store';
@@ -157,7 +157,7 @@ import { createAuthService } from './auth';
 import { createLibraryService } from './library';
 import { createPinnedGamesService, readLocalPins, writeLocalPins } from './pinned-games';
 import { createModLibrarySync, type QueuedModWrite } from './mods/library-sync';
-import { getLibraryDeviceId, libraryDeviceName } from './mods/library-device';
+import { getLibraryDeviceId, libraryDeviceName, markThisDevice } from './mods/library-device';
 import { createBackfillMarker } from './mods/backfill-marker';
 import { createTokenStore, createJsonFileStore } from './token-store';
 import { createSteamAccountService, type SteamOwnedCache } from './steam-owned-library';
@@ -1515,9 +1515,10 @@ if (!gotLock) {
     const warnModLibrary = (message: string) => console.warn(`[loadkit] ${message}`);
     const modLibraryBackfilled = createBackfillMarker(join(modLibraryDir, 'mod-library-backfilled.json'), warnModLibrary);
     let libraryDevice: { id: string; name: string } | undefined;
+    const modLibraryDevice = () => (libraryDevice ??= { id: getLibraryDeviceId(app.getPath('userData')), name: libraryDeviceName(os.hostname()) });
     const modLibrary = createModLibrarySync({
       getToken: auth.getToken, getOwner: ownerOf,
-      device: () => (libraryDevice ??= { id: getLibraryDeviceId(app.getPath('userData')), name: libraryDeviceName(os.hostname()) }),
+      device: modLibraryDevice,
       readLocal: () => readLocalPins(modLibraryPath), writeLocal: ids => writeLocalPins(modLibraryPath, ids),
       readQueue: () => modLibraryQueue.read() ?? [], writeQueue: modLibraryQueue.write,
       readCache: modLibraryCache.read, writeCache: modLibraryCache.write,
@@ -1767,7 +1768,12 @@ if (!gotLock) {
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();
       scheduleJobsPush();
-      return attached;
+      // Mods get their tiles after everything that treats entries as games (art, metadata, fixes, status) has run.
+      // What is installed cannot be read: show no mod tiles rather than tiles that wrongly say "not on this device".
+      return joinModEntries(attached, await mods.libraryEntries().catch(error => {
+        console.warn(`[loadkit] mod tiles skipped: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      }));
     });
     ipcMain.handle('loadkit:listJobs', event => { guardGameRequest(event); return currentJobs(); });
     ipcMain.handle('loadkit:listActivity', (event, limit?: unknown) => {
@@ -1914,13 +1920,30 @@ if (!gotLock) {
       steamRoot, previousFile: join(app.getPath('userData'), 'loadkit', 'mods', 'steam-compat-previous.json'),
       queue: (changes: Parameters<typeof queueSteamChanges>[0]) => queueSteamChanges(changes, steamQueueContext(allowRestart)),
     });
+    // The library list is read on every Games/Home read; the account is asked at most once in a few seconds, and again after any change.
+    let modLibraryMemo: { token: string | null; at: number; value: Promise<string[]> } | undefined;
+    const modLibraryMods = () => {
+      const token = auth.getToken();
+      if (!modLibraryMemo || modLibraryMemo.token !== token || Date.now() - modLibraryMemo.at > 5000) {
+        const value = modLibrary.libraryMods();
+        modLibraryMemo = { token, at: Date.now(), value };
+        value.catch(() => { if (modLibraryMemo?.value === value) modLibraryMemo = undefined; });
+      }
+      return modLibraryMemo.value;
+    };
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
       library: {
-        added: modId => { void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
+        added: modId => { modLibraryMemo = undefined; void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
         deviceChanged: () => modLibrary.reportDevice(() => mods.installedMods()),
-        mods: () => modLibrary.libraryMods(),
-        devices: () => modLibrary.modDevices(),
+        mods: modLibraryMods,
+        // The row for this device is marked, so the page can offer Install on that row only.
+        devices: async () => markThisDevice(await modLibrary.modDevices(), modLibraryDevice().id),
+        setInLibrary: async (modId, on) => {
+          modLibraryMemo = undefined;
+          await (on ? modLibrary.addModToLibrary(modId) : modLibrary.removeModFromLibrary(modId));
+          modLibraryMemo = undefined;
+        },
       },
       catalog: modsCatalog,
       scan: () => discoverModInstallations(getSteamRoot(process.platform, process.env, os.homedir(), existsSync, selectedSteamRoot())),
@@ -2671,6 +2694,8 @@ if (!gotLock) {
         if (!scanBattleNet(battleNetDeps()).some(game => game.appId === installed.appId)) return { ok: false, reason: 'not-found' };
         return openBattleNet(battleNetDeps(), shell.openPath);
       }
+      // A mod is not a game: it starts through the mods service (its page, or a Steam tile's play request), never from here.
+      if (installed?.store === 'mod') return { ok: false, reason: 'unsupported-store' as const };
       if (installed.store === 'manual') {
         return launchManualGame(installed.appId, {
           readManualGames: () => readManualGames({

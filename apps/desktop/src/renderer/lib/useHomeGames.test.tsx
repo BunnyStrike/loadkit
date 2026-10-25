@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { GameLibraryEntry } from '@shared/types';
-import { __resetHomeGamesCache, useHomeGames } from './useHomeGames';
+import { __resetHomeGamesCache, markHomeGamesStale, useHomeGames } from './useHomeGames';
 
 const win = window as unknown as { loadkit?: unknown };
 afterEach(() => { delete win.loadkit; __resetHomeGamesCache(); });
@@ -35,6 +35,38 @@ describe('useHomeGames', () => {
     const second = renderHook(() => useHomeGames());
     expect(second.result.current.loaded).toBe(true);
     expect(second.result.current.recent[0].entry.installed?.name).toBe('Hades II');
+  });
+
+  // A mod added to the library, installed or removed changes Home's Mods shelf; the cache must not hide that for five minutes.
+  it('rescans the library on the next visit after something marked it stale', async () => {
+    const getGameLibrary = vi.fn(async () => LIB);
+    win.loadkit = { getGameLibrary, getGameRecents: vi.fn(async () => []) };
+    const first = renderHook(() => useHomeGames());
+    await waitFor(() => expect(first.result.current.loaded).toBe(true));
+    first.unmount();
+    renderHook(() => useHomeGames()).unmount();
+    expect(getGameLibrary).toHaveBeenCalledTimes(1); // a fresh cache is trusted
+    markHomeGamesStale();
+    const third = renderHook(() => useHomeGames());
+    await waitFor(() => expect(getGameLibrary).toHaveBeenCalledTimes(2));
+    third.unmount();
+  });
+
+  it('puts mods on their own list, out of every game list and out of the library count', async () => {
+    const mod = (appId: string, inLibrary: boolean): GameLibraryEntry => ({
+      installed: { appId, name: appId, installDir: '/g', store: 'mod' }, game: null, applicableRecipes: [],
+      mod: { inLibrary, halfLifeInstalled: true, catalogState: 'listed', art: {} },
+    });
+    win.loadkit = {
+      getGameLibrary: vi.fn(async () => [...LIB, mod('they-hunger', true), mod('poke646', false)]),
+      getGameRecents: vi.fn(async () => [{ key: 'mod:they-hunger', at: '2026-09-22T12:00:00Z' }]),
+    };
+    const { result } = renderHook(() => useHomeGames());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.mods.map((m) => m.installed?.name)).toEqual(['they-hunger']);
+    expect(result.current.recent).toEqual([]);
+    expect(result.current.installedHere.map((g) => g.installed.name)).toEqual(['Hades II', 'Balatro']);
+    expect(result.current.summary).toEqual({ total: 2, byStore: [['steam', 2]] });
   });
 
   // Review finding: overlapping loads could land out of order and put an older game back on
