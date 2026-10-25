@@ -509,11 +509,11 @@ it('still lists, plays and removes an installed mod the catalog no longer lists'
   expect((await f.list()).map((v) => v.modId)).toEqual(['they-hunger']); // once removed, nothing is left to list
 });
 it('says why when an installed mod that left the catalog cannot be played on this setup', async () => {
-  const f = await fixture({}, [FAKE_MOD]);
+  const f = await fixture({}, [FAKE_MOD, THEY_HUNGER]);
   await installMod(f, 'fake-mod');
-  f.setCatalog([]);
+  f.setCatalog([THEY_HUNGER]); // a catalog that was read, and no longer lists it
   f.unsupported();
-  expect((await f.list())[0]).toMatchObject({ catalogState: 'withdrawn', canLaunch: false, canRemove: true, reason: 'No longer in the catalog. You can still play or remove it. Unverified' });
+  expect((await f.list()).find((v) => v.modId === 'fake-mod')).toMatchObject({ catalogState: 'withdrawn', canLaunch: false, canRemove: true, reason: 'No longer in the catalog. You can still play or remove it. Unverified' });
 });
 it('with no mods catalog at all, a They Hunger installed by Loadkit 0.1.57 still lists, plays and removes from its receipt', async () => {
   const f = await fixture({}, [THEY_HUNGER]);
@@ -527,7 +527,8 @@ it('with no mods catalog at all, a They Hunger installed by Loadkit 0.1.57 still
   await ledger.save({ receipt: legacy as never, intent: null });
   f.setCatalog([]);
   const [view] = await f.list();
-  expect(view).toMatchObject({ modId: 'they-hunger', title: 'They Hunger', input: 'keyboard-mouse', catalogState: 'withdrawn', status: 'installed', canLaunch: true, canRemove: true });
+  // Nothing is known about it right now, which is not the same as it having been withdrawn.
+  expect(view).toMatchObject({ modId: 'they-hunger', title: 'They Hunger', input: 'keyboard-mouse', catalogState: 'unavailable', status: 'installed', canLaunch: true, canRemove: true, reason: "Mod details aren't available right now. You can still play or remove it." });
   expect((await f.api.launch(f.install.id, 'they-hunger')).ok).toBe(true);
   expect(f.route).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
     modId: 'they-hunger', root: 'Hunger', launchArgs: [], tested: [expect.objectContaining({ evidenceId: 'steamos-proton11-hl15961492-2026-10-22' })],
@@ -764,6 +765,7 @@ const libraryLink = () => ({
   deviceChanged: vi.fn<() => void>(),
   mods: vi.fn(async () => ['they-hunger']),
   devices: vi.fn(async () => [{ deviceId: 'd1', deviceName: 'Deck', mods: [{ modId: 'they-hunger', releaseId: 'r1' }], reportedAt: 't' }]),
+  setInLibrary: vi.fn<(modId: string, on: boolean) => Promise<void>>(async () => {}),
 });
 it('a successful install adds the mod to the library and reports the device; a failed one does neither', async () => {
   const library = libraryLink();
@@ -793,8 +795,8 @@ it('an update and a removal report the device, and removing from the device neve
   expect((await f.api.commit((await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'))).token)).state).toBe('removed');
   expect(library.deviceChanged).toHaveBeenCalledTimes(2);
   expect(await f.api.installedMods()).toEqual([]);
-  // The hooks the service is given cannot take a mod out of the library at all.
-  expect(Object.keys(library).sort()).toEqual(['added', 'deviceChanged', 'devices', 'mods']);
+  // Installing, updating and removing never take a mod out of the library: only the explicit setInLibrary does, and it was not asked.
+  expect(library.setInLibrary).not.toHaveBeenCalled();
   expect(library.added).not.toHaveBeenCalled();
 });
 it('reports the device after a recovery', async () => {
@@ -868,22 +870,72 @@ const WITH_ABOUT: ModRelease = {
   about: { authors: ['Team RTSL'], year: 2006, summary: 'A Half-Life horror trilogy.' },
   artwork: { cover: { url: 'https://img.example.com/c.jpg', sha256: 'e'.repeat(64), source: 'RTSL' } },
 };
-it('gives each catalogued mod its credits, summary, size, artwork and display profile for its row and page', async () => {
-  const f = await fixture({}, [WITH_ABOUT]);
+/** Main's verified copies: an address of a saved file for the images it has, never the publisher's. */
+const verifiedArt = () => ({
+  urls: vi.fn((release: ModRelease) => (release.artwork.cover ? { cover: `loadkit-art:///cache/tiles/${release.artwork.cover.sha256}.img` } : {})),
+  ensure: vi.fn<(releases: ModRelease[]) => void>(() => {}),
+});
+it('gives each catalogued mod its credits, summary, size, display profile and only verified artwork, for its row and page', async () => {
+  const art = verifiedArt();
+  const f = await fixture({ art }, [WITH_ABOUT]);
   const [view] = await f.api.list('steam:70');
   expect(view.about).toEqual({
     authors: ['Team RTSL'], year: 2006, summary: 'A Half-Life horror trilogy.', sourceUrl: THEY_HUNGER.sourceUrl,
-    sizeBytes: THEY_HUNGER.archive.bytes, artwork: { cover: 'https://img.example.com/c.jpg' },
+    sizeBytes: THEY_HUNGER.archive.bytes, artwork: { cover: `loadkit-art:///cache/tiles/${'e'.repeat(64)}.img` },
   });
   expect(view.display).toEqual(THEY_HUNGER.display);
+  expect(art.ensure).toHaveBeenCalledWith([WITH_ABOUT]); // fetching is started, in the background
 });
-it('shows a mod that left the catalog without credits it no longer has', async () => {
-  const f = await fixture({}, [WITH_ABOUT]);
+it('never lets a publisher’s image address reach the renderer: not in a view, not in a tile, whatever the artwork service says', async () => {
+  const none = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } }, [WITH_ABOUT]); // no artwork service at all
+  const unverified = await fixture({ art: { urls: () => ({}), ensure: () => {} }, library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } }, [WITH_ABOUT]);
+  for (const f of [none, unverified]) {
+    const everything = JSON.stringify([await f.api.list('steam:70'), await f.api.libraryEntries()]);
+    expect(everything).not.toContain('img.example.com');
+    expect((await f.api.list('steam:70'))[0].about?.artwork).toEqual({}); // so the page draws Half-Life's art
+  }
+});
+it('shows a mod that left a catalog that was read without credits it no longer has', async () => {
+  const f = await fixture({}, [WITH_ABOUT, FAKE_MOD]);
   await installMod(f, 'they-hunger');
-  f.setCatalog([]);
-  const [view] = await f.api.list('steam:70');
+  f.setCatalog([FAKE_MOD]);
+  const view = (await f.api.list('steam:70')).find((v) => v.modId === 'they-hunger')!;
   expect(view.catalogState).toBe('withdrawn');
+  expect(view.reason).toBe('No longer in the catalog. You can still play or remove it.');
   expect(view.about).toBeUndefined();
+});
+it('does not call a mod withdrawn when the catalog could not be read: it says the details are not available, and logs why', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const f = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger', 'poke646']) } }, [WITH_ABOUT]);
+    await installMod(f, 'they-hunger');
+    for (const broken of [
+      () => f.setCatalog([]), // nothing downloaded yet, or nothing signed
+    ]) {
+      broken();
+      const view = (await f.api.list('steam:70'))[0];
+      expect(view).toMatchObject({ catalogState: 'unavailable', canLaunch: true, canRemove: true, reason: "Mod details aren't available right now. You can still play or remove it." });
+      expect(await f.api.libraryEntries()).toEqual([
+        expect.objectContaining({ modId: 'they-hunger', title: 'They Hunger', catalogState: 'unavailable', installed: true }),
+        expect.objectContaining({ modId: 'poke646', title: 'Poke646', catalogState: 'unavailable', installed: false }), // the id, made readable, is all there is
+      ]);
+    }
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('mods catalog could not be read')); // an empty catalog is not an error
+  } finally {
+    warn.mockRestore();
+  }
+});
+it('also treats a catalog that fails closed, or throws, as unavailable and logs the failure', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const failing = await fixture({ catalog: { current: async () => [WITH_ABOUT], status: async () => ({ failing: true, reason: 'x' }), reset: async () => {} } });
+    expect((await failing.api.libraryEntries()).length).toBe(0);
+    const throwing = await fixture({ catalog: { current: async () => { throw new Error('disk gone'); }, status: async () => ({ failing: false }), reset: async () => {} }, library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } });
+    expect(await throwing.api.libraryEntries()).toEqual([expect.objectContaining({ modId: 'they-hunger', catalogState: 'unavailable' })]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('mods catalog could not be read: disk gone'));
+  } finally {
+    warn.mockRestore();
+  }
 });
 it('adds a mod to the library, and takes it out, only when asked; the install is not touched', async () => {
   const setInLibrary = vi.fn(async () => {});
@@ -894,25 +946,42 @@ it('adds a mod to the library, and takes it out, only when asked; the install is
   expect(setInLibrary.mock.calls).toEqual([['they-hunger', true], ['they-hunger', false]]);
   expect((await f.list())[0].status).toBe('installed');
   expect(await f.api.installedMods()).toEqual([{ modId: 'they-hunger', releaseId: THEY_HUNGER.releaseId }]);
-  const bare = await fixture();
-  await expect(bare.api.addToLibrary('they-hunger')).resolves.toBeUndefined(); // nowhere to keep a library: nothing happens
+});
+it('never reports success for a library change that went nowhere', async () => {
+  const bare = await fixture(); // no library at all
+  await expect(bare.api.addToLibrary('they-hunger')).rejects.toThrow('Your library is not available here.');
+  await expect(bare.api.removeFromLibrary('they-hunger')).rejects.toThrow('Your library is not available here.');
+  const refusing = await fixture({ library: { ...libraryLink(), setInLibrary: vi.fn(async () => { throw new Error('account said no'); }) } });
+  await expect(refusing.api.addToLibrary('they-hunger')).rejects.toThrow('account said no');
 });
 it('lists the mods that get a tile: in the library or installed here, with what is known of each', async () => {
   const library = { ...libraryLink(), mods: vi.fn(async () => ['poke646', 'fake-mod', 'gone-mod']) };
   const f = await fixture({ library }, [WITH_ABOUT, FAKE_MOD]);
   await installMod(f, 'they-hunger'); // installed, not in the library
   expect(await f.api.libraryEntries()).toEqual([
-    { modId: 'poke646', title: 'poke646', inLibrary: true, installed: false, catalogState: 'unknown' },
+    // in the library, in a catalog that was read, but not in it: really withdrawn
+    { modId: 'poke646', title: 'Poke646', inLibrary: true, installed: false, catalogState: 'withdrawn' },
     { modId: 'fake-mod', title: FAKE_MOD.title, inLibrary: true, installed: false, catalogState: 'listed' },
-    { modId: 'gone-mod', title: 'gone-mod', inLibrary: true, installed: false, catalogState: 'unknown' },
+    { modId: 'gone-mod', title: 'Gone Mod', inLibrary: true, installed: false, catalogState: 'withdrawn' },
     expect.objectContaining({ modId: 'they-hunger', title: 'They Hunger', inLibrary: false, installed: true, catalogState: 'listed', about: expect.objectContaining({ authors: ['Team RTSL'] }) }),
   ]);
 });
 it('keeps an installed mod that left the catalog as a tile, titled from its receipt', async () => {
-  const f = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } }, [WITH_ABOUT]);
+  const f = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => ['they-hunger']) } }, [WITH_ABOUT, FAKE_MOD]);
   await installMod(f, 'they-hunger');
-  f.setCatalog([]);
+  f.setCatalog([FAKE_MOD]);
   expect(await f.api.libraryEntries()).toEqual([{ modId: 'they-hunger', title: 'They Hunger', inLibrary: true, installed: true, catalogState: 'withdrawn' }]);
+});
+it('logs, and goes on with an empty library, when the library list cannot be read', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const f = await fixture({ library: { ...libraryLink(), mods: vi.fn(async () => { throw new Error('offline'); }) } }, [WITH_ABOUT]);
+    await installMod(f, 'they-hunger');
+    expect(await f.api.libraryEntries()).toEqual([expect.objectContaining({ modId: 'they-hunger', inLibrary: false, installed: true })]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('the mod library could not be read: offline'));
+  } finally {
+    warn.mockRestore();
+  }
 });
 it('lists no mod tiles at all when what is installed cannot be read, rather than claiming it is not installed', async () => {
   const f = await fixture({ library: libraryLink(), scan: async () => { throw new Error('disk unreadable'); } });

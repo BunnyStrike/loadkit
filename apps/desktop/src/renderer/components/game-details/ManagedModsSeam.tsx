@@ -2,6 +2,8 @@ import type { LibraryGame } from '@shared/types';
 import type { ModView } from '@shared/mods';
 import type { GameModsSeam } from '../../screens/GameDetails';
 import { FocusButton } from '../FocusButton';
+import { gameArt } from '../../lib/gameDisplay';
+import { ModLoadFailure } from '../mods/ModLoadFailure';
 import { ModsTab } from './ModsTab';
 import { Section, sectionFor } from './FixesTab';
 
@@ -18,6 +20,8 @@ export interface ManagedModsContext {
   /** The library changed (a mod added or removed). */
   onLibraryChanged(): void | Promise<unknown>;
   onOpenMod(modId: string): void;
+  /** The mods could not be read (on a device that runs them): the tab says so, with the way to fix it, instead of vanishing. */
+  failed?: boolean;
 }
 
 const modIds = (mods: ModView[]) => [...new Set(mods.map((m) => m.modId))];
@@ -41,11 +45,16 @@ export function managedModsSeam(
   });
   const addable = ids.length - installedTitles.length + others;
   return {
-    count: ids.length + others,
+    count: ids.length + others + (context.failed ? 1 : 0),
     excludeRecipeIds: MANAGED_RECIPE_IDS,
     renderTab: ({ modRecipes, recipeCtx, status, onOpenRecipe }) => (
       <>
-        {ids.length > 0 && <ModsTab mods={mods} libraryMods={context.libraryMods} onOpenMod={context.onOpenMod} refresh={context.refresh} onLibraryChanged={context.onLibraryChanged} />}
+        {context.failed && (
+          <section className="mt-5" aria-label="Mods">
+            <ModLoadFailure onRetry={context.refresh} folderKey="mods-tab::steam-folder" retryKey="mods-tab::retry" />
+          </section>
+        )}
+        {!context.failed && ids.length > 0 && <ModsTab mods={mods} libraryMods={context.libraryMods} baseArt={gameArt(entry)} onOpenMod={context.onOpenMod} refresh={context.refresh} onLibraryChanged={context.onLibraryChanged} />}
         <Section title="More mods" recipes={modRecipes} ctx={recipeCtx} onOpenRecipe={onOpenRecipe} status={status} />
       </>
     ),
@@ -53,8 +62,8 @@ export function managedModsSeam(
       <section className="rounded-sm2 border border-line bg-surface p-4">
         <h2 className="font-display text-[0.8em] uppercase tracking-wide text-muted-2">Mods for this game</h2>
         <p className="mt-2 text-[0.9em] text-fg">
-          {installedTitles.length > 0 ? `${installedTitles.join(', ')} installed.` : 'No mods installed yet.'}
-          {addable > 0 ? ` ${addable} more you can add.` : ''}
+          {context.failed ? 'Mod information is unavailable right now.' : installedTitles.length > 0 ? `${installedTitles.join(', ')} installed.` : 'No mods installed yet.'}
+          {!context.failed && addable > 0 ? ` ${addable} more you can add.` : ''}
         </p>
         <div className="mt-2"><FocusButton focusKey="game-details::see-mods" variant="secondary" onPress={seeMods}>See Mods</FocusButton></div>
       </section>

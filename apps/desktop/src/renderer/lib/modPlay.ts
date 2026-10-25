@@ -4,7 +4,7 @@ import { libraryGameKey, type GameLibraryEntry } from '@shared/types';
 
 /**
  * A Steam tile (or a second Loadkit) asked to play a mod: open the mod's own page and press Play through the usual
- * checks. The page does the pressing (ManagedModPanel), so Setup, Repair or "not supported" shows instead whenever Play is not
+ * checks. The page does the pressing (screens/ModDetails.tsx, through lib/useModPlayRequest.ts), so Setup, Repair or "not supported" shows instead whenever Play is not
  * simply allowed. These atoms carry the request from the app shell to that page.
  */
 

@@ -682,12 +682,12 @@ export function GameDetails(props: {
     onOpenGame(modLibraryEntry({
       modId, title: view.title, inLibrary: mods.libraryMods.includes(modId), installed: view.status === 'installed',
       catalogState: view.catalogState, ...(view.about ? { about: view.about } : {}),
-    }, entry));
+    }, { installDir: entry.installed.installDir, art: gameArt(entry) }));
   }, [onOpenGame, entry, mods.views, mods.libraryMods]);
   if (isModEntry(entry)) return <ModDetails entry={entry} onBack={props.onBack} />;
   return isInstalledLibraryGame(entry)
     ? <InstalledGameDetails {...props} entry={entry} mods={props.mods ?? managedModsSeam(entry, mods.views, {
-      libraryMods: mods.libraryMods, refresh: mods.refresh, onLibraryChanged: mods.refresh, onOpenMod: openMod,
+      libraryMods: mods.libraryMods, refresh: mods.refresh, onLibraryChanged: mods.refresh, onOpenMod: openMod, failed: mods.failed,
     })} />
     : <OwnedGameDetails entry={entry} onBack={props.onBack} onLaunch={props.onLaunch} />;
 }

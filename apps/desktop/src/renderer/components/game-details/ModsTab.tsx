@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { doesFocusableExist, getCurrentFocusKey, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type { ModView } from '@shared/mods';
+import type { ModBase } from '@shared/mod-entry';
 import { mainView } from '../../lib/modActions';
 import { SegmentGroup } from '../SegmentGroup';
 import { ModRow } from './ModRow';
@@ -21,9 +22,11 @@ function byMod(views: ModView[]): ModView[][] {
  * Half-Life's Mods tab: every catalogued mod as a row, and a segment that filters them (All, Installed, In my library, Available).
  * `refresh` reads the mods again after a row changes something; `onLibraryChanged` reads the library again after "Add to library".
  */
-export function ModsTab({ mods, libraryMods, onOpenMod, refresh, onLibraryChanged }: {
+export function ModsTab({ mods, libraryMods, baseArt, onOpenMod, refresh, onLibraryChanged }: {
   mods: ModView[];
   libraryMods: string[];
+  /** Half-Life's art, for covers of mods that have none of their own yet. */
+  baseArt: ModBase['art'];
   onOpenMod(modId: string): void;
   refresh(): Promise<ModView[]>;
   onLibraryChanged(): void | Promise<unknown>;
@@ -57,7 +60,7 @@ export function ModsTab({ mods, libraryMods, onOpenMod, refresh, onLibraryChange
         <ul className="mt-3 space-y-3">
           {rows.map((views) => (
             <li key={views[0].modId}>
-              <ModRow views={views} inLibrary={inLibrary.has(views[0].modId)} onOpenMod={onOpenMod} refresh={refresh} onLibraryChanged={onLibraryChanged} />
+              <ModRow views={views} inLibrary={inLibrary.has(views[0].modId)} baseArt={baseArt} onOpenMod={onOpenMod} refresh={refresh} onLibraryChanged={onLibraryChanged} />
             </li>
           ))}
         </ul>

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
-import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
+import { doesFocusableExist, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { useStore } from 'jotai';
 import type { ModView } from '@shared/mods';
 import { NOT_INSTALLED_NOTICE, PLAY_REQUEST_LIFETIME_MS, pendingModPlayAtom } from './modPlay';
@@ -12,7 +12,7 @@ import { NOT_INSTALLED_NOTICE, PLAY_REQUEST_LIFETIME_MS, pendingModPlayAtom } fr
  *
  * The page tells the hook what it has loaded: `settled(views)` after each load, `failed()` when it could not load.
  */
-export function useModPlayRequest(options: { play(view: ModView): unknown; notify(text: string): void }) {
+export function useModPlayRequest(options: { play(view: ModView): unknown; notify(text: string): void; /** A control that is always on the page, for when the one asked for is not there. */ fallbackFocus?: string }) {
   const store = useStore();
   const shown = useRef<{ loaded: boolean; views: ModView[] }>({ loaded: false, views: [] });
   const answer = useRef<(request: { modId: string; at: number }, views: ModView[]) => void>(() => {});
@@ -20,7 +20,8 @@ export function useModPlayRequest(options: { play(view: ModView): unknown; notif
     answer.current = (request, views) => {
       if (Date.now() - request.at > PLAY_REQUEST_LIFETIME_MS) return;
       const view = views.find((row) => row.modId === request.modId);
-      const focusOn = (key: string) => setTimeout(() => setFocus(key), 0);
+      // Only a control that exists gets the controller; a key nothing owns would leave nothing focused.
+      const focusOn = (key: string) => setTimeout(() => setFocus(doesFocusableExist(key) ? key : (options.fallbackFocus ?? 'game-details::back')), 0);
       if (!view) {
         options.notify(NOT_INSTALLED_NOTICE);
         focusOn('managed-mod-steam-folder');

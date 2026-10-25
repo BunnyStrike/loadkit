@@ -31,16 +31,14 @@ export function useModPage(gameKey: string, modId: string, onChanged?: () => voi
     },
   });
   // A Steam tile asked for this mod to be played (lib/useModPlayRequest.ts); `ops.play` is the Play button's own handler.
-  const request = useModPlayRequest({ play: (view) => ops.play(view), notify: ops.setNotice });
+  const request = useModPlayRequest({ play: (view) => ops.play(view), notify: ops.setNotice, fallbackFocus: 'game-details::back' });
   const [install, setInstall] = useAtom(pendingModInstallAtom);
   const handled = useRef<object | null>(null);
-  const { setError } = ops;
   const { prepare } = ops;
   useEffect(() => {
     if (!mods.loaded) return;
     if (mods.failed) {
-      setError('Mod information is unavailable. Choose your Steam folder or try again.');
-      request.failed();
+      request.failed(); // the page says what is wrong (ModLoadFailure); there is nothing to play
       return;
     }
     request.settled(views);

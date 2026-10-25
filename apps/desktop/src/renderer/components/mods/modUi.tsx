@@ -113,7 +113,7 @@ export function PreviewCard({ ops, keys }: { ops: ModOperations; keys: Keys }) {
       {preview.value.restartsSteam && <p className="my-2">{STEAM_CHANGE_COPY.confirm}</p>}
       <div className="flex gap-2">
         <ModAction id={keys('confirm')} variant={preview.operation === 'remove' ? 'danger' : 'primary'} disabled={ops.busy} onClick={() => void ops.finish(true)}>
-          {preview.operation === 'remove' ? 'Confirm removal' : 'Confirm installation'}
+          {preview.operation === 'remove' ? 'Confirm removal' : preview.purpose === 'repair' ? 'Confirm repair' : 'Confirm installation'}
         </ModAction>
         <ModAction id={keys('cancel')} variant="ghost" disabled={ops.busy} onClick={() => void ops.finish(false)}>
           Cancel

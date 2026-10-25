@@ -41,28 +41,23 @@ export interface ModAbout {
   authors: string[];
   year?: number;
   summary: string;
-  /** The author's page. Empty when there is none to open. */
+  /** The author's page, for opening in the browser. It is never loaded as an image or a frame. */
   sourceUrl: string;
   /** The download, in bytes. */
   sizeBytes: number;
+  /** Addresses of images main has saved and checked against the catalog's hash. Never a publisher's address; an image not saved yet is absent. */
   artwork: { cover?: string; capsule?: string; hero?: string; logo?: string };
 }
-/** The reading text for a catalog release; undefined for a release that carries none (one rebuilt from a receipt). */
-export function modAbout(release: ModRelease): ModAbout | undefined {
+/** The reading text for a catalog release; undefined for a release that carries none (one rebuilt from a receipt). `artwork` is what main
+ *  has verified and saved (mods/art-cache.ts): the release's own publisher addresses are deliberately not used here. */
+export function modAbout(release: ModRelease, artwork: ModAbout['artwork'] = {}): ModAbout | undefined {
   if (!release.about) return undefined;
-  const { artwork } = release;
-  return {
-    ...release.about,
-    sourceUrl: release.sourceUrl,
-    sizeBytes: release.archive.bytes,
-    artwork: {
-      ...(artwork.cover ? { cover: artwork.cover.url } : {}),
-      ...(artwork.capsule ? { capsule: artwork.capsule.url } : {}),
-      ...(artwork.hero ? { hero: artwork.hero.url } : {}),
-      ...(artwork.logo ? { logo: artwork.logo.url } : {}),
-    },
-  };
+  return { ...release.about, sourceUrl: release.sourceUrl, sizeBytes: release.archive.bytes, artwork };
 }
+/** Where a mod stands with the signed catalog. `unavailable`: the catalog could not be read, so nothing is known about it right now. */
+export type ModCatalogState = 'listed' | 'withdrawn' | 'unavailable';
+/** Said wherever a mod's details cannot be had because the catalog could not be read. */
+export const CATALOG_UNAVAILABLE_COPY = "Mod details aren't available right now.";
 /** Steam settings a route needs before it can qualify. Loadkit fills them in when it safely can. */
 export interface ModSetup {
   steps: { id: 'proton' | 'windows-files' | 'launch-options'; done: boolean; label: string }[];
@@ -95,8 +90,9 @@ export interface ModView {
   tested?: { tested: boolean; differs?: string[] };
   /** The mod has its own tile in Steam (see main/mods/steam-tile.ts). False where tiles are not offered or Steam's shortcuts cannot be read. */
   inSteam: boolean;
-  /** `withdrawn`: installed on this device but no longer in the signed catalog. It can still be played and removed. */
-  catalogState: 'listed' | 'withdrawn';
+  /** `withdrawn`: installed on this device but no longer in the signed catalog. It can still be played and removed. `unavailable`: the
+   *  catalog could not be read, so that is all that is known (an installed copy still plays and removes). */
+  catalogState: ModCatalogState;
   /** Credits, summary, size and artwork from the catalog. Absent for a mod that has left the catalog. */
   about?: ModAbout;
 }
@@ -190,8 +186,7 @@ export interface ModLibraryMod {
   title: string;
   inLibrary: boolean;
   installed: boolean;
-  /** `unknown`: not in the catalog and not installed here, so nothing is known of it beyond its id. */
-  catalogState: 'listed' | 'withdrawn' | 'unknown';
+  catalogState: ModCatalogState;
   about?: ModAbout;
 }
 export interface ModsApi {

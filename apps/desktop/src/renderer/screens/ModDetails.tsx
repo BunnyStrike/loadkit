@@ -10,11 +10,13 @@ import { focusWhenReady } from '../lib/focusWhenReady';
 import { mainView, primaryControl } from '../lib/modActions';
 import { MOD_BADGE, NOT_AVAILABLE_HERE } from '../lib/modTile';
 import { MODS_GAME_KEY } from '../lib/useMods';
+import { CATALOG_UNAVAILABLE_COPY } from '../lib/modCopy';
 import { GameHero } from '../components/GameHero';
 import { GameTabs, gameTabFocusKey, type GameTabId } from '../components/GameTabs';
 import { FocusButton } from '../components/FocusButton';
 import { PinButton } from '../components/PinButton';
 import { LibraryButton } from '../components/mods/LibraryButton';
+import { ModLoadFailure } from '../components/mods/ModLoadFailure';
 import { ModNotes, ModPrimaryActions, ModSecondaryActions, SteamFolderButton } from '../components/mods/ModManagement';
 import { Card, DevicesCard, MadeByCard, NeedsCard, SetUpCard, controllerSentence, displaySentence } from '../components/mods/ModCards';
 import { PreviewCard, ProgressLines, SetupSteps, TileRestartConfirm } from '../components/mods/modUi';
@@ -45,9 +47,11 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
   const installed = view?.status === 'installed';
   const inLibrary = mods.loaded && !mods.failed ? mods.libraryMods.includes(modId) : !!entry.mod?.inLibrary;
   const halfLife = !!entry.mod?.halfLifeInstalled;
-  const withdrawn = view ? view.catalogState === 'withdrawn' : entry.mod?.catalogState !== undefined && entry.mod.catalogState !== 'listed';
+  const catalogState = view?.catalogState ?? entry.mod?.catalogState ?? 'listed';
+  const withdrawn = catalogState === 'withdrawn';
+  const detailsUnavailable = catalogState === 'unavailable';
   const canInstallHere = supported && halfLife && !installed && !!view?.canDownload;
-  const hereReason = !supported ? NOT_AVAILABLE_HERE : !halfLife ? 'Needs Half-Life' : withdrawn ? 'No longer in the catalog' : undefined;
+  const hereReason = !supported ? NOT_AVAILABLE_HERE : !halfLife ? 'Needs Half-Life' : withdrawn ? 'No longer in the catalog' : detailsUnavailable ? CATALOG_UNAVAILABLE_COPY : undefined;
 
   const { ref, focusKey } = useFocusable({ focusKey: 'game-details-root', trackChildren: true, saveLastFocusedChild: true, forceFocus: true });
   // Mount: Back is a real control that is always there. Once the mods are read, the controller moves to the mod's next step (Play, Install…) if
@@ -66,6 +70,12 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
     // Not in the library and not installed here: nothing is left to have a page for.
     if (live.current && library && !library.includes(modId) && !(rows ?? views).some((row) => row.status === 'installed')) onBack();
   }, [mods, modId, views, onBack]);
+  // After "Try again" or a new Steam folder works: the failure block (and the control that had the controller) is gone, so the next step takes it.
+  const retry = useCallback(async () => {
+    const rows = await mods.refresh();
+    const next = mainView(rows.filter((row) => row.modId === modId));
+    focusWhenReady(next ? keys(primaryControl(next), next) : BACK_KEY);
+  }, [mods, modId, keys]);
   const library = (
     <LibraryButton modId={modId} title={title} inLibrary={inLibrary} installedHere={!!installed} focusKey="mod-details::library" onChanged={libraryChanged} />
   );
@@ -81,6 +91,7 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
             {installed ? <StatusChip tone="success">Installed</StatusChip> : <StatusChip tone="neutral">Available</StatusChip>}
             {inLibrary && <StatusChip tone="info">In your library</StatusChip>}
             {withdrawn && <StatusChip tone="warn">No longer in the catalog</StatusChip>}
+            {detailsUnavailable && <StatusChip tone="neutral">{CATALOG_UNAVAILABLE_COPY}</StatusChip>}
             {!supported ? <StatusChip tone="neutral">{NOT_AVAILABLE_HERE}</StatusChip> : !halfLife ? <StatusChip tone="warn">Needs Half-Life</StatusChip> : null}
           </div>
           <div className="mt-4">
@@ -91,6 +102,7 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
                 <SetupSteps view={row} ops={ops} keys={keys} />
               </div>
             ))}
+            {supported && mods.failed && <ModLoadFailure onRetry={retry} folderKey={keys('steam-folder')} retryKey="managed-mod-retry" />}
             {/* One row of actions, always the same place in the tree, so the library button (and a question it is asking) survives the mods loading. */}
             <div className="flex flex-wrap items-center gap-2">
               {supported && views.map((row) => <ModPrimaryActions key={row.installationId} view={row} ops={ops} keys={keys} />)}
@@ -118,7 +130,7 @@ export function ModDetails({ entry, onBack }: { entry: GameLibraryEntry; onBack:
                 <Card title="Manage">
                   <div className="flex flex-wrap gap-2">
                     {views.map((row) => <ModSecondaryActions key={row.installationId} view={row} ops={ops} keys={keys} />)}
-                    <SteamFolderButton ops={ops} keys={keys} />
+                    {!mods.failed && <SteamFolderButton ops={ops} keys={keys} />}
                   </div>
                 </Card>
               )}

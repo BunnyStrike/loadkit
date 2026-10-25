@@ -7,6 +7,7 @@ import { registerModsIpc } from './mods/ipc';
 import { attachSecondInstance, createPlayRequestRouter, parseLaunchArgs } from './launch-args';
 import { addModTile, removalChanges, removeModTile, tilesPresent, type TileContext } from './mods/steam-tile';
 import { prefetchTileArt, readBoundedImage, readTileArt } from './mods/tile-art';
+import { createModArt } from './mods/art-cache';
 import { discoverModInstallations, validateSteamRoot } from './mods/discovery';
 import { displayPlan, inspectModRoute, inspectSteamModRoute, launchQualifiedMod } from './mods/launch';
 import { inspectGameActivity } from './mods/activity';
@@ -172,7 +173,7 @@ import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
-import { registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
+import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
 import { loadBenchmarkTargets, loadBenchmarkTargetsStatus } from './bench/targets';
 import { ensureRunner, fetchRunnerRelease, runnerCachePath, type RunnerDeps } from './bench/runner';
 import {
@@ -1738,6 +1739,12 @@ if (!gotLock) {
       const gogRevision = gogAccount.getEpoch();
       const epicRevision = epicAccount.getEpoch();
       const deviceClass = detectDeviceClass(process.platform, process.env, os.cpus(), readDmiProductName());
+      // Mod tiles are read alongside the game join, not after it. What is installed cannot always be read: then no mod tiles at all
+      // rather than tiles that wrongly say "not on this device".
+      const modTiles = mods.libraryEntries().catch(error => {
+        console.warn(`[loadkit] mod tiles skipped: ${error instanceof Error ? error.message : String(error)}`);
+        return [];
+      });
       const [catalogView, session, owned, gogOwned, epicOwned] = await Promise.all([
         signedCatalog ? signedCatalog.read() : loadLegacyGames().then(games => ({ games, status: undefined })), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
       ]);
@@ -1769,11 +1776,7 @@ if (!gotLock) {
       invalidateGameStatuses();
       scheduleJobsPush();
       // Mods get their tiles after everything that treats entries as games (art, metadata, fixes, status) has run.
-      // What is installed cannot be read: show no mod tiles rather than tiles that wrongly say "not on this device".
-      return joinModEntries(attached, await mods.libraryEntries().catch(error => {
-        console.warn(`[loadkit] mod tiles skipped: ${error instanceof Error ? error.message : String(error)}`);
-        return [];
-      }));
+      return joinModEntries(attached, await modTiles, games);
     });
     ipcMain.handle('loadkit:listJobs', event => { guardGameRequest(event); return currentJobs(); });
     ipcMain.handle('loadkit:listActivity', (event, limit?: unknown) => {
@@ -1933,8 +1936,18 @@ if (!gotLock) {
     };
     const mods = createModService({
       storage: join(app.getPath('userData'), 'loadkit', 'mods'),
+      // The renderer is given saved, hash-checked copies only (inside the art cache the loadkit-art:// handler already serves), never a publisher's address.
+      art: createModArt({
+        cacheDir: artCacheDir(), toUrl: artUrlFor, warn: message => console.warn(`[loadkit] ${message}`),
+        fetchBytes: async (url) => readBoundedImage(await fetchHttpsOnly(url, 15000)),
+      }),
       library: {
-        added: modId => { modLibraryMemo = undefined; void modLibrary.addModToLibrary(modId).catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`)); },
+        added: modId => {
+          modLibraryMemo = undefined;
+          void modLibrary.addModToLibrary(modId)
+            .catch(e => warnModLibrary(`could not add ${modId} to the library: ${e instanceof Error ? e.message : String(e)}`))
+            .finally(() => { modLibraryMemo = undefined; }); // a read made while the add was on its way must not outlive it
+        },
         deviceChanged: () => modLibrary.reportDevice(() => mods.installedMods()),
         mods: modLibraryMods,
         // The row for this device is marked, so the page can offer Install on that row only.

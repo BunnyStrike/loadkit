@@ -25,6 +25,8 @@ export interface ModPreviewState {
   value: ModPreview;
   operation: ModOperation;
   id: string;
+  /** Why it was asked for, when that changes the words ("Confirm repair"). */
+  purpose?: 'repair';
 }
 
 /**
@@ -149,7 +151,7 @@ export function useModOperations({ key, refresh, primary }: ModOperationsOptions
     setConfirmTile(null);
     focusOn(key('tile', view));
   }
-  async function prepare(view: ModView, operation: ModOperation, source?: ModSource) {
+  async function prepare(view: ModView, operation: ModOperation, source?: ModSource, purpose?: 'repair') {
     await run(async () => {
       if (source === 'download') {
         setDownloading(true);
@@ -173,7 +175,7 @@ export function useModOperations({ key, refresh, primary }: ModOperationsOptions
         return;
       }
       token.current = value.token;
-      setPreview({ value, operation, id: view.installationId });
+      setPreview({ value, operation, id: view.installationId, ...(purpose ? { purpose } : {}) });
       focusOn(key(value.restartsSteam ? 'cancel' : 'confirm'));
     }, source === 'download'
       ? `Downloading ${view.title}${view.about ? ` (${formatBytes(view.about.sizeBytes)})` : ''} and checking it…`

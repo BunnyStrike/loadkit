@@ -1,7 +1,7 @@
 import type { OwnedGogGame } from '../shared/gog';
 import type { OwnedSteamGame } from '../shared/steam';
 import type { ModLibraryMod } from '../shared/mods';
-import { modLibraryEntry } from '../shared/mod-entry';
+import { modLibraryEntry, type ModBase } from '../shared/mod-entry';
 import type { DeviceClassSlug, GameEntry, InstalledGame, LibraryGame, GameLibraryEntry } from '../shared/types';
 
 // Which GameEntry field carries each store's id. A steam-scanned InstalledGame must only ever
@@ -99,12 +99,23 @@ export function joinLibrary(
 /** The base game every mod needs today. */
 const BASE_GAME_KEY = 'steam:70';
 
+/** Half-Life as mods see it: installed here (and where), and the art its own tile draws. The art comes from whichever row Half-Life has
+ *  (installed or only owned), else from the catalog's game, so a mod has Half-Life's art even where Half-Life is not installed. */
+export function modBase(rows: GameLibraryEntry[], games: GameEntry[]): ModBase {
+  const row = rows.find((r) => `${r.installed?.store ?? r.owned?.store ?? 'steam'}:${(r.installed ?? r.owned)!.appId}` === BASE_GAME_KEY);
+  const game = row?.game ?? games.find((g) => g.steamAppId === '70');
+  return {
+    ...(row?.installed ? { installDir: row.installed.installDir } : {}),
+    art: { ...(row?.storeMetadata?.cover ? { 'cover-2:3': { url: row.storeMetadata.cover } } : {}), ...game?.art },
+  };
+}
+
 /**
  * Mods in the library, as tiles next to the games. A mod shows when it is in the account library or installed here (the caller passes
  * only those); see `modLibraryEntry` for what an entry holds. Returns `rows` plus the mod entries, sorted by name.
  */
-export function joinModEntries(rows: GameLibraryEntry[], mods: ModLibraryMod[]): GameLibraryEntry[] {
+export function joinModEntries(rows: GameLibraryEntry[], mods: ModLibraryMod[], games: GameEntry[] = []): GameLibraryEntry[] {
   if (mods.length === 0) return rows;
-  const base = rows.find((r): r is LibraryGame => !!r.installed && `${r.installed.store}:${r.installed.appId}` === BASE_GAME_KEY);
+  const base = modBase(rows, games);
   return [...rows, ...mods.map((m) => modLibraryEntry(m, base))].sort((a, b) => (a.installed?.name ?? a.owned!.name).localeCompare(b.installed?.name ?? b.owned!.name));
 }

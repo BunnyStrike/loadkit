@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { markHomeGamesStale } from '../../lib/useHomeGames';
 import { FocusButton } from '../FocusButton';
@@ -25,7 +25,18 @@ export function LibraryButton({ modId, title, inLibrary, installedHere, focusKey
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const live = useRef(true);
-  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  // Hand-offs of the controller are timers; they die with the button, so a page that has already gone is never handed the controller.
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const focusLater = (key: string) => {
+    const timer = setTimeout(() => { timers.current.delete(timer); if (live.current) setFocus(key); }, 0);
+    timers.current.add(timer);
+  };
+  // A layout effect: its cleanup runs the moment the page is gone, before anything else the button had going on.
+  useLayoutEffect(() => {
+    live.current = true;
+    const pending = timers.current;
+    return () => { live.current = false; pending.forEach(clearTimeout); pending.clear(); };
+  }, []);
   const cancelKey = `${focusKey}::cancel`;
   const change = async (add: boolean) => {
     if (saving) return;
@@ -35,13 +46,15 @@ export function LibraryButton({ modId, title, inLibrary, installedHere, focusKey
       await (add ? window.loadkit.mods.addToLibrary(modId) : window.loadkit.mods.removeFromLibrary(modId));
       markHomeGamesStale();
       await onChanged();
-    } catch {
+    } catch (e) {
+      console.warn(`[loadkit] could not change the mod library for ${modId}: ${e instanceof Error ? e.message : String(e)}`);
       if (live.current) setError("Couldn't change your library. Try again.");
     } finally {
       if (live.current) { setSaving(false); setAsking(false); }
     }
-    // The question (and with it the focused button) is gone, or the label changed under the controller: it goes back to this button.
-    setTimeout(() => setFocus(focusKey), 0);
+    // The question (and with it the focused button) is gone, or the label changed under the controller: it goes back to this button
+    // (unless this button went with its page, which is what onChanged may have just done).
+    focusLater(focusKey);
   };
   return (
     <>
@@ -50,7 +63,7 @@ export function LibraryButton({ modId, title, inLibrary, installedHere, focusKey
           if (saving) return;
           if (!inLibrary) { void change(true); return; }
           setAsking(true);
-          setTimeout(() => setFocus(cancelKey), 0); // taking something out is the choice that must be made on purpose
+          focusLater(cancelKey); // taking something out is the choice that must be made on purpose
         }}>
         {inLibrary ? 'In library ✓' : 'Add to library'}
       </FocusButton>
@@ -59,7 +72,7 @@ export function LibraryButton({ modId, title, inLibrary, installedHere, focusKey
           <p>{removeFromLibraryQuestion(title, installedHere)}</p>
           <div className="mt-2 flex gap-2">
             <FocusButton focusKey={`${focusKey}::remove`} variant="danger" ariaDisabled={saving} onPress={() => void change(false)}>Remove from library</FocusButton>
-            <FocusButton focusKey={cancelKey} variant="ghost" onPress={() => { setAsking(false); setTimeout(() => setFocus(focusKey), 0); }}>Cancel</FocusButton>
+            <FocusButton focusKey={cancelKey} variant="ghost" onPress={() => { setAsking(false); focusLater(focusKey); }}>Cancel</FocusButton>
           </div>
         </div>
       )}

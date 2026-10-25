@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { init, setFocus, doesFocusableExist, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
-import { createStore, Provider } from 'jotai';
+import { createStore, getDefaultStore, Provider } from 'jotai';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import type { LibraryGame, GameLibraryEntry, RecipeEntry, ReadOnlyRecipe, GameCatalogStatus } from '@shared/types';
 import { TIP_PANEL_TITLE } from '@shared/submission';
 import { GameDetails } from './GameDetails';
 import { platformAtom } from '../input/inputMode';
 import { dispatchTab, pushTabHandler } from '../input/tabHandlers';
+import { mockedLoadkit } from '../test-utils/loadkit';
 
 // Real focus system, same as every other screen test in this suite — useFocusable() throws if
 // init() hasn't run.
@@ -1152,7 +1153,7 @@ describe('Half-Life mods (default seam)', () => {
   const POKE = modView('poke646', 'Poke646');
   const mount = (props: Record<string, unknown>) => render(<GameDetails onOpenRecipe={vi.fn()} onBack={vi.fn()} {...props as any} />);
   const withMods = (views: unknown[], library: string[] = ['they-hunger']) => {
-    (window as any).loadkit.mods = {
+    mockedLoadkit().mods = {
       list: vi.fn(async () => views), libraryMods: vi.fn(async () => library), cancel: vi.fn(async () => undefined),
       steamChangeResult: vi.fn(async () => null), dismissSteamChangeResult: vi.fn(async () => undefined),
       addToLibrary: vi.fn(async () => undefined), removeFromLibrary: vi.fn(async () => undefined),
@@ -1212,7 +1213,7 @@ describe('Half-Life mods (default seam)', () => {
   it('hides the Mods tab while the catalog has no mods and no other mod recipes', async () => {
     withMods([]);
     mount({ entry: halfLife([theyHungerRecipe]) });
-    await waitFor(() => expect((window as any).loadkit.mods.list).toHaveBeenCalled());
+    await waitFor(() => expect(mockedLoadkit().mods.list).toHaveBeenCalled());
     expect(tabLabels()).toEqual(['Overview', 'Benchmark', 'Guides']);
   });
 
@@ -1232,7 +1233,7 @@ describe('Half-Life mods (default seam)', () => {
   });
 
   it('routes a mod’s entry to the mod page, not the game page', async () => {
-    (window as any).loadkit.mods.libraryMods = vi.fn(async () => ['poke646']);
+    mockedLoadkit().mods.libraryMods = vi.fn(async () => ['poke646']);
     const entry: GameLibraryEntry = { installed: null, owned: { appId: 'poke646', name: 'Poke646', store: 'mod' }, game: null, applicableRecipes: [],
       mod: { inLibrary: true, halfLifeInstalled: true, catalogState: 'listed', art: {} } };
     mount({ entry });
@@ -1242,10 +1243,73 @@ describe('Half-Life mods (default seam)', () => {
     expect(screen.queryByRole('button', { name: 'Install in Steam' })).toBeNull();
   });
 
+  describe('when the mods cannot be read', () => {
+    const unavailable = 'Mod information is unavailable. Choose your Steam folder or try again.';
+    beforeEach(() => { mockedLoadkit().mods.list = vi.fn(async () => { throw new Error('Steam could not be found. Choose its folder.'); }); });
+
+    it('on SteamOS the Mods tab stays, with the alert, Choose Steam folder and Try again, instead of vanishing', async () => {
+      mount({ entry: halfLife([]) });
+      await waitFor(() => expect(tabLabels()).toEqual(['Overview', 'Mods1', 'Benchmark', 'Guides']));
+      expect(screen.getByText('Mod information is unavailable right now.')).toBeInTheDocument(); // the Overview card
+      fireEvent.click(screen.getByRole('button', { name: /^Mods/ }));
+      const tab = within(screen.getByRole('region', { name: 'Mods' }));
+      expect(tab.getByRole('alert')).toHaveTextContent(unavailable);
+      expect(tab.getByRole('button', { name: 'Choose Steam folder' })).toHaveAttribute('data-focusable', 'true');
+      expect(tab.getByRole('button', { name: 'Try again' })).toHaveAttribute('data-focusable', 'true');
+      expect(doesFocusableExist('mods-tab::steam-folder')).toBe(true);
+      expect(doesFocusableExist('mods-tab::retry')).toBe(true);
+      expect(nodelessFocusableKeys()).toEqual([]);
+    });
+
+    it('Try again reads the mods again, and the rows come back when that works', async () => {
+      mount({ entry: halfLife([]), tab: 'mods' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+      await waitFor(() => expect(mockedLoadkit().mods.list).toHaveBeenCalledTimes(2));
+      mockedLoadkit().mods.list = vi.fn(async () => [HUNGER, POKE]);
+      fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(await screen.findByRole('article', { name: 'They Hunger' })).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(tabLabels()).toEqual(['Overview', 'Mods2', 'Benchmark', 'Guides']);
+    });
+
+    it('Choose Steam folder asks for the folder, and reads again once one was chosen', async () => {
+      const chooseSteamRoot = vi.fn(async () => true);
+      mockedLoadkit().mods.chooseSteamRoot = chooseSteamRoot;
+      mount({ entry: halfLife([]), tab: 'mods' });
+      fireEvent.click(await screen.findByRole('button', { name: 'Choose Steam folder' }));
+      await waitFor(() => expect(chooseSteamRoot).toHaveBeenCalledOnce());
+      await waitFor(() => expect(mockedLoadkit().mods.list).toHaveBeenCalledTimes(2));
+    });
+
+    it('off SteamOS there is no alert and no Mods tab, only the plain state', async () => {
+      const store = getDefaultStore();
+      store.set(platformAtom, { os: 'macos', nodePlatform: 'darwin', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-desktop', screen: { width: 1, height: 1 } } as never);
+      try {
+        mount({ entry: halfLife([]) });
+        await waitFor(() => expect(mockedLoadkit().mods.list).toHaveBeenCalled());
+        await act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
+        expect(tabLabels()).toEqual(['Overview', 'Benchmark', 'Guides']);
+        expect(screen.queryByRole('alert')).toBeNull();
+        expect(screen.queryByText(unavailable)).toBeNull();
+      } finally {
+        store.set(platformAtom, { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1280, height: 800 } } as never);
+      }
+    });
+  });
+
+  it('gives a mod’s page Half-Life’s art for what the mod has no verified image of, and its own for what it has', async () => {
+    const onOpenGame = vi.fn();
+    const withArt = { ...halfLife([]), game: { id: 'half-life', name: 'Half-Life', art: { 'hero-wide': { url: 'loadkit-art:///hl/hero.jpg' }, 'cover-2:3': { url: 'loadkit-art:///hl/cover.jpg' } }, recipes: [] } };
+    mockedLoadkit().mods.list = vi.fn(async () => [{ ...HUNGER, about: { authors: [], summary: '', sourceUrl: '', sizeBytes: 1, artwork: { cover: 'loadkit-art:///cache/tiles/c.img' } } }]);
+    mount({ tab: 'mods', entry: withArt, onOpenGame });
+    fireEvent.click(await screen.findByRole('button', { name: 'They Hunger' }));
+    expect(onOpenGame.mock.calls[0][0].mod.art).toEqual({ 'cover-2:3': { url: 'loadkit-art:///cache/tiles/c.img' }, 'hero-wide': { url: 'loadkit-art:///hl/hero.jpg' } });
+  });
+
   it('leaves other games alone: their mod recipes stay in Fixes and nothing asks main for mods', () => {
     mount({ tab: 'fixes', entry: game([otherMod]) });
     expect(tabLabels()).toEqual(['Overview', 'Fixes1', 'Benchmark', 'Guides']);
     expect(screen.getByText('Poke646 (recipe)')).toBeInTheDocument();
-    expect((window as any).loadkit.mods.list).not.toHaveBeenCalled();
+    expect(mockedLoadkit().mods.list).not.toHaveBeenCalled();
   });
 });

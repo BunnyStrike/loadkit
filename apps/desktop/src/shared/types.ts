@@ -670,7 +670,7 @@ export interface LibraryModInfo {
   inLibrary: boolean;
   /** Half-Life, the game every mod needs today, is installed on this device. */
   halfLifeInstalled: boolean;
-  catalogState: 'listed' | 'withdrawn' | 'unknown';
+  catalogState: import('./mods').ModCatalogState;
   about?: import('./mods').ModAbout;
   /** The art its tile and page draw: the mod's own where it has some, else Half-Life's. */
   art: Partial<Record<AssetKind, ResolvedAsset>>;

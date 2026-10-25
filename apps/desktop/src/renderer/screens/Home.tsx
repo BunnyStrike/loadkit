@@ -11,6 +11,7 @@ import { HomeHero, HOME_RESUME_FOCUS_KEY } from '../components/HomeHero';
 import { RecentGameTile } from '../components/RecentGameTile';
 import { HelpWithTile } from '../components/HelpWithTile';
 import { useHomeGames } from '../lib/useHomeGames';
+import { isModEntry } from '../lib/modTile';
 import { usePinnedGames } from '../lib/usePinnedGames';
 import { BROWSE_FOCUS_KEYS, FIRST_RUN_FOCUS_KEY, FirstRun, HomeSkeleton, LibraryCards } from '../components/HomeStates';
 import type { LaunchOutcome } from '../lib/useLaunchHint';
@@ -191,7 +192,7 @@ export function Home({ entries, recent, favorites, onOpen, onOpenApps, onOpenGam
                 <div key={libraryGameKey(e)} className="shrink-0">
                   <RecentGameTile game={{ entry: e }} onSelect={(x) => onOpenGame(x.entry)}
                     menuItems={[
-                      { label: 'Game details', onSelect: () => onOpenGame(e) },
+                      { label: isModEntry(e) ? 'Mod details' : 'Game details', onSelect: () => onOpenGame(e) },
                       { label: 'Unpin', onSelect: () => unpin(libraryGameKey(e)) },
                     ]} />
                 </div>

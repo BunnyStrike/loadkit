@@ -36,6 +36,8 @@ describe('modTileState', () => {
   });
   it('a mod that has left the catalog is listed but cannot be installed', () => {
     expect(modTileState(elsewhere(info({ catalogState: 'withdrawn' })), 'linux')).toEqual({ tone: 'neutral', label: 'No longer in the catalog', canInstall: false });
-    expect(modTileState(elsewhere(info({ catalogState: 'unknown' })), 'linux').canInstall).toBe(false);
+  });
+  it('says the details are not available, not that the mod was withdrawn, when the catalog could not be read', () => {
+    expect(modTileState(elsewhere(info({ catalogState: 'unavailable' })), 'linux')).toEqual({ tone: 'neutral', label: "Mod details aren't available right now.", canInstall: false });
   });
 });

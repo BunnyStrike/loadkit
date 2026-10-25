@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { getCurrentFocusKey, init, setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { getDefaultStore } from 'jotai';
@@ -7,6 +7,7 @@ import { platformAtom } from '../../input/inputMode';
 import { nodelessFocusableKeys } from '../../input/navTrace';
 import { useMods } from '../../lib/useMods';
 import { markHomeGamesStale } from '../../lib/useHomeGames';
+import { installLoadkit } from '../../test-utils/loadkit';
 import { focusKeysOnScreen, placeFocusables, press, settle, unreachableKeys } from '../../test-utils/dpad';
 import { removeFromLibraryQuestion } from '../mods/LibraryButton';
 import { ModsTab } from './ModsTab';
@@ -15,7 +16,7 @@ vi.mock('../../lib/useHomeGames', async (importOriginal) => ({ ...(await importO
 init({ debug: false, visualDebug: false });
 
 const INSTALL = 'a'.repeat(64);
-const about = (summary: string, authors = ['Team RTSL'], year = 2006, sizeBytes = 47_437_198) => ({ authors, year, summary, sourceUrl: 'https://rtsl.example/', sizeBytes, artwork: { cover: 'https://img.example/c.jpg' } });
+const about = (summary: string, authors = ['Team RTSL'], year = 2006, sizeBytes = 47_437_198) => ({ authors, year, summary, sourceUrl: 'https://rtsl.example/', sizeBytes, artwork: { cover: 'loadkit-art:///cache/tiles/c.img' } });
 const view = (modId: string, title: string, over: Partial<ModView> = {}): ModView => ({
   installationId: INSTALL, modId, title, status: 'absent', canImport: true, canDownload: true, canLaunch: false, canRemove: false, canRecover: false,
   inSteam: false, catalogState: 'listed', about: about(`${title} is a mod.`), ...over,
@@ -25,14 +26,15 @@ const INSTALLED = (over: Partial<ModView> = {}) => view('they-hunger', 'They Hun
 });
 const AVAILABLE = (over: Partial<ModView> = {}) => view('poke646', 'Poke646', { about: about('A short action mod.', ['Team Poke'], 2007, 62_000_000), ...over });
 
+const HALF_LIFE_ART = { 'cover-2:3': { url: 'loadkit-art:///steam/librarycache/70/library_600x900.jpg' } };
 let views: ModView[];
 let library: string[];
-let api: any;
+let api: Record<string, Mock>;
 const preview = (over = {}) => ({ token: 'tok', add: 3, replace: 0, remove: 0, requiredBytes: 1, paths: ['Hunger/a'], conflicts: [], ...over });
 
 function Harness({ onOpenMod = () => {} }: { onOpenMod?: (id: string) => void }) {
   const m = useMods();
-  return <ModsTab mods={m.views} libraryMods={m.libraryMods} onOpenMod={onOpenMod} refresh={m.refresh} onLibraryChanged={m.refresh} />;
+  return <ModsTab mods={m.views} libraryMods={m.libraryMods} baseArt={HALF_LIFE_ART} onOpenMod={onOpenMod} refresh={m.refresh} onLibraryChanged={m.refresh} />;
 }
 const row = (title: string) => screen.getByRole('article', { name: title });
 const mount = async (onOpenMod?: (id: string) => void) => {
@@ -54,7 +56,7 @@ beforeEach(() => {
     addToSteam: vi.fn(async () => ({ ok: true, restarting: false })), removeFromSteam: vi.fn(async () => ({ ok: true, restarting: false })),
     configureSteam: vi.fn(async () => ({ ok: true })), recover: vi.fn(async () => ({ ok: true })), chooseSteamRoot: vi.fn(async () => false),
   };
-  (window as any).loadkit = { mods: api };
+  installLoadkit({ mods: api });
 });
 // Hand-offs of the controller finish a moment after the last thing a test waits for; let them land inside act, so nothing updates after the test ends.
 afterEach(settle);
@@ -70,13 +72,28 @@ describe('the Mods tab rows', () => {
     expect(installed.getByText('In your library')).toBeInTheDocument();
     expect(installed.getByText('45 MB')).toBeInTheDocument();
     expect(installed.getByText('Tested on your setup.')).toBeInTheDocument();
-    expect(row('They Hunger').querySelector('img')).toHaveAttribute('src', 'https://img.example/c.jpg');
+    expect(row('They Hunger').querySelector('img')).toHaveAttribute('src', 'loadkit-art:///cache/tiles/c.img');
     const available = within(row('Poke646'));
     expect(available.getByText('Available')).toBeInTheDocument();
     expect(available.queryByText('In your library')).toBeNull();
     expect(available.queryByText('Installed')).toBeNull();
     expect(available.getByText('Team Poke · 2007')).toBeInTheDocument();
     expect(available.getByText('59 MB')).toBeInTheDocument();
+  });
+
+  it('draws a mod with no verified artwork of its own with Half-Life’s art, and its own art when it has it, the same as its tile and page', async () => {
+    views = [INSTALLED(), AVAILABLE({ about: { ...about('A short action mod.'), artwork: {} } })];
+    await mount();
+    expect(row('Poke646').querySelector('img')).toHaveAttribute('src', HALF_LIFE_ART['cover-2:3'].url);
+    expect(row('They Hunger').querySelector('img')).toHaveAttribute('src', 'loadkit-art:///cache/tiles/c.img');
+    expect(document.body.innerHTML).not.toMatch(/src="https?:/); // nothing in the tab is loaded from a publisher
+  });
+
+  it('says the details are not available, not that the mod left the catalog, when the catalog could not be read', async () => {
+    views = [INSTALLED({ catalogState: 'unavailable', canDownload: false, canImport: false, about: undefined, reason: "Mod details aren't available right now. You can still play or remove it." })];
+    await mount();
+    expect(within(row('They Hunger')).getAllByText(/Mod details aren't available right now\./).length).toBeGreaterThan(0);
+    expect(within(row('They Hunger')).queryByText(/No longer in the catalog/)).toBeNull();
   });
 
   it('says plainly when a mod was not tested on this setup', async () => {
@@ -200,11 +217,14 @@ describe('the library button', () => {
     expect(screen.getByText('Remove Poke646 from your library?')).toBeInTheDocument();
   });
 
-  it('says so, and keeps the mod in the library, when the change could not be made', async () => {
+  it('says so in plain words, and logs the real reason, when the change could not be made', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     api.addToLibrary.mockRejectedValueOnce(new Error('offline'));
     await mount();
     fireEvent.click(within(row('Poke646')).getByRole('button', { name: 'Add to library' }));
     expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't change your library. Try again.");
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not change the mod library for poke646: offline'));
+    warn.mockRestore();
     expect(within(row('Poke646')).getByRole('button', { name: 'Add to library' })).toBeInTheDocument();
   });
 });
@@ -320,6 +340,14 @@ describe('installing and removing from a row', () => {
     expect(within(row('They Hunger')).getByRole('button', { name: 'In library ✓' })).toBeInTheDocument(); // removing from the device keeps it in the library
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::download'));
     expect(api.removeFromLibrary).not.toHaveBeenCalled();
+  });
+
+  it('a repair asks to Confirm repair, not Confirm installation', async () => {
+    await mount();
+    fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'More actions' }));
+    fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'Repair' }));
+    expect(await screen.findByRole('button', { name: 'Confirm repair' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm installation' })).toBeNull();
   });
 
   it('hands the controller to the segment when the removed row leaves the shown list', async () => {

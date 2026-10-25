@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { StatusChip } from '@novalite/rig-ui';
 import type { ModView } from '@shared/mods';
 import { canRepair, needsUpdate } from '../../lib/modActions';
+import { KEYBOARD_MOUSE_NOTE, notTestedNote } from '../../lib/modCopy';
 import { ModAction, SetupSteps } from './modUi';
 import type { ModControl, ModOperations } from './useModOperations';
 
@@ -13,18 +14,14 @@ export function ModNotes({ view }: { view: ModView }) {
   return (
     <>
       {view.input === 'keyboard-mouse' && (
-        <p className="mb-2 text-[0.85em] text-muted">
-          Keyboard and mouse only: this 2006 mod doesn’t support a controller.
-        </p>
+        <p className="mb-2 text-[0.85em] text-muted">{KEYBOARD_MOUSE_NOTE}</p>
       )}
       <p role="status" className="mb-2 flex flex-wrap items-center gap-2 text-[0.85em] text-muted">
         {view.status === 'installed' && <StatusChip tone="success">Installed</StatusChip>}
         {view.reason}
       </p>
       {view.canLaunch && view.tested && !view.tested.tested && (
-        <p className="mb-2 text-[0.85em] text-muted">
-          Not tested on your setup yet: {(view.tested.differs ?? []).join(', ')} differ from what we tested. It may still work.
-        </p>
+        <p className="mb-2 text-[0.85em] text-muted">{notTestedNote(view.tested.differs)}</p>
       )}
     </>
   );
@@ -67,7 +64,7 @@ export function ModSecondaryActions({ view, ops, keys }: Part) {
   return (
     <>
       {canRepair(view) && (
-        <ModAction id={keys('repair', view)} disabled={ops.busy || !!ops.preview} onClick={() => void ops.prepare(view, 'update', 'download')}>
+        <ModAction id={keys('repair', view)} disabled={ops.busy || !!ops.preview} onClick={() => void ops.prepare(view, 'update', 'download', 'repair')}>
           Repair
         </ModAction>
       )}

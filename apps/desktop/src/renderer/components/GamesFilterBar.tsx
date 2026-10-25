@@ -5,9 +5,8 @@ import { STORE_LABEL } from '../lib/gameDisplay';
 import { DEFAULT_GAMES_FILTER, isFilterActive, type GamesFilter, type KindFilter, type PlatformFilter, type SortKey, type StatusFilter } from '../lib/gamesFilter';
 import { FocusButton } from './FocusButton';
 import { FilterSelect } from './FilterSelect';
-import { SegmentGroup } from './SegmentGroup';
+import { SELECTED, SegmentGroup } from './SegmentGroup';
 
-const SELECTED = 'data-[selected=true]:!border-accent data-[selected=true]:text-accent';
 const key = (name: string) => `games-bar::${name}`;
 
 const KIND_OPTIONS: { value: KindFilter; label: string }[] = [
@@ -17,8 +16,9 @@ const STATUS_OPTIONS: { value: StatusFilter; label: string }[] = [
   { value: 'all', label: 'All' }, { value: 'installed', label: 'Installed' },
   { value: 'not-installed', label: 'Not installed' }, { value: 'has-fixes', label: 'Has fixes' }, { value: 'pinned', label: 'Pinned' },
 ];
+// Mods are not a store: Show: Mods lists them.
 const STORE_OPTIONS = [{ value: 'all' as const, label: 'All' },
-  ...(Object.entries(STORE_LABEL) as [keyof typeof STORE_LABEL, string][]).map(([value, label]) => ({ value, label }))];
+  ...(Object.entries(STORE_LABEL) as [keyof typeof STORE_LABEL, string][]).filter(([value]) => value !== 'mod').map(([value, label]) => ({ value, label }))];
 const PLATFORM_OPTIONS: { value: PlatformFilter; label: string }[] = [
   { value: 'all', label: 'Any' }, { value: 'mac', label: 'Mac' }, { value: 'windows', label: 'Windows' },
   { value: 'linux', label: 'Linux' }, { value: 'unknown', label: 'Unknown' },

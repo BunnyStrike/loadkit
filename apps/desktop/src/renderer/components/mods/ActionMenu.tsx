@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import { FocusButton } from '../FocusButton';
 
@@ -18,15 +18,32 @@ export interface ActionMenuItem {
 export function ActionMenu({ focusKey, items }: { focusKey: string; items: ActionMenuItem[] }) {
   const [open, setOpen] = useState(false);
   const itemKey = (id: string) => `${focusKey}::item::${id}`;
-  if (items.length === 0) return null;
-  const close = () => { setOpen(false); setTimeout(() => setFocus(focusKey), 0); };
+  // Hand-offs of the controller are timers; they die with the menu, so a page that has already gone is never handed the controller.
+  const live = useRef(true);
+  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
+  const focusLater = (key: string) => {
+    const timer = setTimeout(() => { timers.current.delete(timer); if (live.current) setFocus(key); }, 0);
+    timers.current.add(timer);
+  };
+  // A layout effect: its cleanup runs the moment the page is gone, before anything else the button had going on.
+  useLayoutEffect(() => {
+    live.current = true;
+    const pending = timers.current;
+    return () => { live.current = false; pending.forEach(clearTimeout); pending.clear(); };
+  }, []);
+  const empty = items.length === 0;
+  const close = () => { setOpen(false); focusLater(focusKey); };
+  // Every action went away while the menu was open (the mod was removed): it closes, so it is not open when the actions come back. The
+  // button goes too; whoever changed the actions hands the controller on.
+  if (empty && open) setOpen(false);
+  if (empty) return null;
   return (
     <>
       <FocusButton focusKey={focusKey} variant="secondary" ariaLabel="More actions" expanded={open} scrollOnFocus hoverFocus
         onPress={() => {
           if (open) { close(); return; }
           setOpen(true);
-          setTimeout(() => setFocus(itemKey(items[0].id)), 0);
+          focusLater(itemKey(items[0].id));
         }}>
         •••
       </FocusButton>

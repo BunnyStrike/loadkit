@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import type { ModId, ModView } from '@shared/mods';
+import { platformAtom } from '../input/inputMode';
 
 /** The only game with mods today. */
 export const MODS_GAME_KEY = 'steam:70';
@@ -24,6 +26,10 @@ export function useMods(gameKey: string | null = MODS_GAME_KEY): ModsState & { r
   const [state, setState] = useState<ModsState>({ views: [], libraryMods: [], loaded: false, failed: false });
   const live = useRef(true);
   const sequence = useRef(0);
+  // Only SteamOS runs mods. Anywhere else a mod that cannot be read (no Steam at all, say) is the plain "not available" state, not a failure.
+  const runsMods = useRef(true);
+  const os = useAtomValue(platformAtom).os;
+  useEffect(() => { runsMods.current = os === 'linux'; });
   const refresh = useCallback(async () => {
     if (gameKey === null) return [];
     const mine = ++sequence.current;
@@ -36,13 +42,18 @@ export function useMods(gameKey: string | null = MODS_GAME_KEY): ModsState & { r
       if (live.current && mine === sequence.current) setState((previous) => ({ views, libraryMods: libraryMods ?? previous.libraryMods, loaded: true, failed: false }));
       return views;
     } catch (error) {
+      if (!runsMods.current) {
+        if (live.current && mine === sequence.current) setState((previous) => ({ ...previous, views: [], loaded: true, failed: false }));
+        return [];
+      }
       if (live.current && mine === sequence.current) setState((previous) => ({ ...previous, loaded: true, failed: true }));
       throw error;
     }
   }, [gameKey]);
   useEffect(() => {
     live.current = true;
-    if (gameKey !== null) void refresh().catch(() => undefined);
+    // A turn later, so the first answer never sets state inside the effect itself.
+    if (gameKey !== null) void Promise.resolve().then(refresh).catch(() => undefined);
     return () => { live.current = false; };
   }, [gameKey, refresh]);
   return { ...state, refresh };

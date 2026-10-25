@@ -453,6 +453,19 @@ describe('Home, Mods shelf', () => {
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 
+  it('calls a pinned mod’s page Mod details in the tile menu, and a pinned game’s Game details', async () => {
+    withMods([modEntry('they-hunger', 'They Hunger')]);
+    pinBridge(['mod:they-hunger', 'steam:3']);
+    renderHome();
+    const heading = await screen.findByRole('heading', { name: 'Pinned' });
+    const tiles = within(heading.closest('section')!).getAllByRole('button');
+    fireEvent.contextMenu(tiles[0], { clientX: 5, clientY: 5 });
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Mod details', 'Unpin']);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.contextMenu(tiles[1], { clientX: 5, clientY: 5 });
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Game details', 'Unpin']);
+  });
+
   it('leaves out a mod that is installed here but no longer in the library', async () => {
     withMods([modEntry('they-hunger', 'They Hunger', { inLibrary: false })]);
     renderHome();

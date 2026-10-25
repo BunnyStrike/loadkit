@@ -9,6 +9,7 @@ import { pendingModInstallAtom } from '../lib/modPlay';
 import { platformAtom } from '../input/inputMode';
 import { nodelessFocusableKeys } from '../input/navTrace';
 import { settle } from '../test-utils/dpad';
+import { installLoadkit, mockedLoadkit } from '../test-utils/loadkit';
 
 // Real focus system: the mod tiles' controls must be reachable the way a controller reaches them.
 init({ debug: false, visualDebug: false });
@@ -22,7 +23,7 @@ const elsewhere = (modId: string, name: string, mod = info()): GameLibraryEntry 
 const tile = (name: string) => screen.getByText(name).closest('button')!;
 
 function mount(library: GameLibraryEntry[], props: Partial<Parameters<typeof Games>[0]> = {}) {
-  (window as any).loadkit = { getGameLibrary: vi.fn(async () => library), launchGame: vi.fn(async () => ({ ok: true })) };
+  installLoadkit({ getGameLibrary: vi.fn(async () => library), launchGame: vi.fn(async () => ({ ok: true })) });
   const onOpenGameDetails = vi.fn(), onLaunch = vi.fn(async () => ({ ok: true }));
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} {...props} />);
   return { onOpenGameDetails, onLaunch };
@@ -85,7 +86,37 @@ describe('Games, the Show filter', () => {
   });
 });
 
+describe('Games, the Store filter', () => {
+  it('has no Mod store: Show: Mods lists mods', async () => {
+    mount([halfLife(), here('they-hunger', 'They Hunger')]);
+    await screen.findByText('They Hunger');
+    fireEvent.click(screen.getByRole('button', { name: /^Store/ }));
+    const options = within(screen.getByRole('listbox', { name: 'Store' })).getAllByRole('button').map((o) => o.textContent);
+    expect(options).toEqual(expect.arrayContaining(['All', 'Steam', 'Epic', 'GOG']));
+    expect(options).not.toContain('Mod');
+    await settle();
+  });
+});
+
 describe('Games, mod tiles', () => {
+  it('calls the tile’s page Mod details, never Game details, and has no fixes item', async () => {
+    mount([halfLife(), here('they-hunger', 'They Hunger'), elsewhere('poke646', 'Poke646')]);
+    await screen.findByText('They Hunger');
+    fireEvent.contextMenu(tile('They Hunger'), { clientX: 4, clientY: 4 });
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Launch', 'Mod details', 'Pin']);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    fireEvent.contextMenu(tile('Poke646'), { clientX: 4, clientY: 4 });
+    expect(screen.getAllByRole('menuitem').map((m) => m.textContent)).toEqual(['Mod details', 'Pin', 'Install on this device']);
+    await settle();
+  });
+
+  it('says the details are not available, not that the mod left the catalog, when the catalog could not be read', async () => {
+    mount([halfLife(), elsewhere('poke646', 'Poke646', info({ catalogState: 'unavailable' }))]);
+    await screen.findByText('Poke646');
+    expect(within(tile('Poke646')).getByText("Mod details aren't available right now.")).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Install on this device' })).toBeNull();
+  });
+
   it('an installed mod says Installed and has no install button', async () => {
     mount([halfLife(), here('they-hunger', 'They Hunger')]);
     await screen.findByText('They Hunger');
@@ -133,13 +164,13 @@ describe('Games, mod tiles', () => {
     fireEvent.contextMenu(tile('They Hunger'), { clientX: 4, clientY: 4 });
     fireEvent.click(screen.getByRole('menuitem', { name: 'Launch' }));
     await waitFor(() => expect(onLaunch).toHaveBeenCalledWith(entry));
-    expect((window as any).loadkit.launchGame).not.toHaveBeenCalled(); // Games never calls the game launcher for a mod itself
+    expect(mockedLoadkit().launchGame).not.toHaveBeenCalled(); // Games never calls the game launcher for a mod itself
   });
 
   it('can be pinned like a game, and the pin key is mod:<id>', async () => {
     const setGamePinned = vi.fn(async () => undefined);
     mount([halfLife(), here('they-hunger', 'They Hunger')]);
-    Object.assign((window as any).loadkit, { setGamePinned, getPinnedGames: vi.fn(async () => []), onPinnedGamesChanged: vi.fn(() => () => {}) });
+    Object.assign(mockedLoadkit(), { setGamePinned, getPinnedGames: vi.fn(async () => []), onPinnedGamesChanged: vi.fn(() => () => {}) });
     await screen.findByText('They Hunger');
     fireEvent.contextMenu(tile('They Hunger'), { clientX: 4, clientY: 4 });
     fireEvent.click(screen.getByRole('menuitem', { name: 'Pin' }));

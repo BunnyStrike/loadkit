@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import type { ModAbout, ModDevice, ModView } from '@shared/mods';
+import { KEYBOARD_MOUSE_NOTE } from '../../lib/modCopy';
 import { NOT_AVAILABLE_HERE } from '../../lib/modTile';
 import { FocusButton } from '../FocusButton';
 
@@ -83,7 +84,7 @@ export function displaySentence(view: ModView | undefined): string {
 
 /** How the mod is played: with the controller, or not. */
 export function controllerSentence(view: ModView | undefined): string {
-  if (view?.input === 'keyboard-mouse') return 'Keyboard and mouse only: this 2006 mod doesn’t support a controller.';
+  if (view?.input === 'keyboard-mouse') return KEYBOARD_MOUSE_NOTE;
   if (view?.input === 'gamepad') return 'Works with a controller. Loadkit keeps it a controller while the mod runs.';
   return 'Loadkit keeps your controller a controller while the mod runs.';
 }

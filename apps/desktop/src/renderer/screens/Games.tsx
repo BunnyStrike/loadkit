@@ -135,11 +135,15 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
   // Installing a mod from its tile opens its page and goes straight to the install preview (which asks before anything is changed).
   const installMod = () => { askInstall(identity.appId); openGame(); };
   const menuItems: ContextMenuItem[] = [
-    { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : 'Game details', onSelect: launch },
-    { label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openFixes },
+    { label: entry.installed?.store === 'battlenet' ? 'Open Battle.net' : entry.installed ? 'Launch' : isMod ? 'Mod details' : 'Game details', onSelect: launch },
   ];
-  // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
-  if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  // A mod has no fixes to open; its page is its details.
+  if (isMod) { if (entry.installed) menuItems.push({ label: 'Mod details', onSelect: openGame }); }
+  else {
+    menuItems.push({ label: count > 0 ? 'Fixes & mods' : 'Details', onSelect: openFixes });
+    // Keep the quick single-fix path, but give Guides and Benchmark an explicit home.
+    if (entry.installed && count === 1) menuItems.push({ label: 'Game details', onSelect: () => onOpenGameDetails(entry) });
+  }
   menuItems.push({ label: pinned ? 'Unpin' : 'Pin', onSelect: () => onSetPinned(id, !pinned) });
   if (isManual) menuItems.push({ label: 'Remove', danger: true, onSelect: remove });
   if (modState?.canInstall) menuItems.push({ label: 'Install on this device', onSelect: installMod });

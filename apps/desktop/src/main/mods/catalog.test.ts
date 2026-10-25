@@ -81,14 +81,15 @@ it('maps a signed release onto the engine release by name', () => {
   expect(bare.input).toBeUndefined();
 });
 
-it('carries the credits, the year and the summary a row shows, and turns artwork into plain addresses for the page', () => {
+it('carries the credits, the year and the summary a row shows, and only the artwork addresses main verified, never the publisher’s', () => {
   const art = { url: 'https://img.example.com/c.jpg', sha256: 'd'.repeat(64), source: 'the author' };
   const release = adaptModRelease({ ...fakeMod, year: 2006, artwork: { cover: art, capsule: { ...art, url: 'https://img.example.com/w.jpg' } } });
   expect(release.about).toEqual({ authors: ['A. Author'], year: 2006, summary: 'A mod that exists only in tests.' });
   expect(modAbout(release)).toEqual({
     authors: ['A. Author'], year: 2006, summary: 'A mod that exists only in tests.', sourceUrl: 'https://example.com/fake-mod/', sizeBytes: 4096,
-    artwork: { cover: 'https://img.example.com/c.jpg', capsule: 'https://img.example.com/w.jpg' },
+    artwork: {},
   });
+  expect(modAbout(release, { cover: 'loadkit-art:///cache/tiles/x.img' })?.artwork).toEqual({ cover: 'loadkit-art:///cache/tiles/x.img' });
   expect(modAbout({ ...release, about: undefined })).toBeUndefined(); // a release rebuilt from a receipt has no credits to show
 });
 

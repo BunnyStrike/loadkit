@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { ModRelease } from '../../shared/mods';
@@ -27,6 +28,30 @@ export interface TileArtDeps {
   /** Loadkit's art cache folder. */
   cacheDir: string;
   fetchBytes(url: string): Promise<Buffer>;
+  /** Told why an image was skipped (offline, too large, not the pinned bytes, cannot be saved). Never throws into this module. */
+  warn?(message: string): void;
+}
+
+/** Where the verified copy of an image with this hash lives (it exists only once the bytes were checked against the hash). */
+export const tileArtPath = (cacheDir: string, sha256: string): string => join(cacheDir, TILE_ART_DIR, `${sha256}.img`);
+
+/** The artwork names a page or tile can draw, as the catalog spells them. */
+export const DISPLAY_ART = ['cover', 'capsule', 'hero', 'logo'] as const;
+export type DisplayArt = (typeof DISPLAY_ART)[number];
+
+/** The saved, hash-verified files of a release's artwork, by name; an image that is not saved yet is left out. Reads nothing but file names:
+ *  a file is only ever put there after its bytes matched the pinned hash. */
+export function verifiedArtFiles(artwork: ModRelease['artwork'], cacheDir: string): Partial<Record<DisplayArt, string>> {
+  const found: Partial<Record<DisplayArt, string>> = {};
+  for (const name of DISPLAY_ART) {
+    const entry = artwork[name];
+    if (!entry) continue;
+    const path = tileArtPath(cacheDir, entry.sha256);
+    try {
+      if (statSync(path).isFile()) found[name] = path;
+    } catch { /* not saved (yet) */ }
+  }
+  return found;
 }
 
 /** The body of an image response, at most `max` bytes: refused up front by Content-Length, and cut off once the bytes seen pass it. */
@@ -66,16 +91,20 @@ export async function prefetchTileArt(artwork: ModRelease['artwork'], deps: Tile
     const key = `${sha256} ${url}`;
     let done = saved.get(key);
     if (!done) {
-      const path = join(dir, `${sha256}.img`);
+      const path = tileArtPath(deps.cacheDir, sha256);
       done = (async () => {
         try {
           if (await regularBytes(path, MAX_IMAGE_BYTES).then((b) => digest(b) === sha256, () => false)) return true;
           const bytes = await deps.fetchBytes(url);
-          if (bytes.length > MAX_IMAGE_BYTES || digest(bytes) !== sha256) return false;
+          if (bytes.length > MAX_IMAGE_BYTES || digest(bytes) !== sha256) {
+            deps.warn?.(`artwork skipped: ${url} is not the image the catalog pinned`);
+            return false;
+          }
           await prepare();
           await atomicBytes(path, bytes);
           return true;
-        } catch {
+        } catch (e) {
+          deps.warn?.(`artwork skipped: ${url} could not be fetched or saved (${e instanceof Error ? e.message : String(e)})`);
           return false; // this image is skipped
         }
       })();
@@ -86,7 +115,7 @@ export async function prefetchTileArt(artwork: ModRelease['artwork'], deps: Tile
   const found = await Promise.all(
     SLOTS.map(async ([name, kind]) => {
       const entry = artwork[name];
-      return entry && (await save(entry.sha256, entry.url)) ? ([kind, { url: join(dir, `${entry.sha256}.img`), source: entry.source }] as const) : null;
+      return entry && (await save(entry.sha256, entry.url)) ? ([kind, { url: tileArtPath(deps.cacheDir, entry.sha256), source: entry.source }] as const) : null;
     }),
   );
   const art: ArtMap = {};
