@@ -110,7 +110,9 @@ import { scheduleSteamRelaunch } from './steam/relaunch';
 import { armSteamInputReleaseWatcher } from './steam/input-release-watcher';
 import { armExitWatchdog } from './exit-watchdog';
 import { spawnExitKiller } from './exit-killer';
-import { resolveOwnExe } from './steam/self';
+import { findSelfShortcuts, resolveOwnExe } from './steam/self';
+import { adoptRelaunchEnv, relaunchTarget, selfAppIdFrom, type RelaunchTarget } from './steam/relaunch-target';
+import { isValid as isValidShortcuts, parse as parseShortcuts } from './steam/vdf';
 import { detectChromeFlatpak, installChromeFlatpak } from './steam/browser';
 import { launchExternal } from './steam/launch';
 import { scanInstalledGames } from './steam/library-scan';
@@ -265,12 +267,36 @@ function closedChangeContext(): ClosedChangeContext {
     },
   };
 }
-function steamQueueContext(allowRestart: boolean): QueueContext {
-  return { ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: process.env.SteamAppId, pid: process.pid, env: process.env, allowRestart };
+/** Loadkit's own Steam tile's app id (never a mod's tile), or null when it has none. Read only for a start from a mod's tile. */
+function ownSteamTileId(): string | null {
+  const ownExe = resolveOwnExe(process.platform, process.env, app.getPath('exe'));
+  const root = getSteamRoot(process.platform, process.env, os.homedir(), existsSync, preferredSteamRoot());
+  if (!ownExe || !root) return null;
+  const users = listSteamUsers(root, {
+    readDirs: (p) => readdirSync(p, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name),
+    exists: existsSync,
+  });
+  const readShortcuts = (p: string) => {
+    try { const obj = parseShortcuts(readFileSync(p)); return isValidShortcuts(obj) ? obj : null; } catch { return null; }
+  };
+  return selfAppIdFrom(findSelfShortcuts(ownExe, users, { readShortcuts, realpath: (p) => realpathSync(p) }).found);
 }
-/** The resident process's deps, from the environment the helper unit was started with. */
+/** How this Loadkit starts itself again. Every relaunch (DevTools, "Restart to update", the Steam-changes helper) asks here, so a
+ *  Loadkit started from a mod's tile never comes back through that tile (steam/relaunch-target.ts). */
+function currentRelaunchTarget(): RelaunchTarget {
+  return relaunchTarget({ argv: process.argv, env: process.env, selfAppId: ownSteamTileId });
+}
+function steamQueueContext(allowRestart: boolean): QueueContext {
+  const relaunch = currentRelaunchTarget();
+  return {
+    ...closedChangeContext(), platform: process.platform, appImage: process.env.APPIMAGE, steamAppId: relaunch.steamAppId ?? undefined,
+    pid: process.pid, env: relaunch.env, allowRestart,
+  };
+}
+/** The resident process's deps, from the environment the helper unit was started with (its `SteamAppId` was pinned by the helper). */
 function steamChangesRunDeps(pid: number) {
-  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: process.env.SteamAppId, env: process.env }, (m) => console.warn(m));
+  const relaunch = currentRelaunchTarget();
+  return processRunDeps({ pid, appImage: process.env.APPIMAGE ?? '', steamBin: findSteamOnPath(process.env) ?? '', steamAppId: relaunch.steamAppId ?? undefined, env: relaunch.env }, (m) => console.warn(m));
 }
 /** Steam is being restarted to change its settings: leave, so the helper can start. Late enough for the reply to reach the window. */
 function quitForSteamChange() { setTimeout(() => app.quit(), 800); }
@@ -1479,10 +1505,14 @@ if (!gotLock) {
       // Release the single-instance lock first so the relaunched process can take it as soon as
       // this one exits. AppImage: process.execPath is inside the mount that disappears on exit.
       relaunch: createDevtoolsRelaunch({
-        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        target: currentRelaunchTarget,
         scheduleSteam: appId => scheduleSteamRelaunch(appId, { log: m => console.warn(m) }),
         releaseLock: () => app.releaseSingleInstanceLock(),
-        relaunch: () => app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined),
+        // Never with --play-mod, nor (for a start from a mod's tile) that tile's ids in the environment the new process inherits.
+        relaunch: (target) => {
+          adoptRelaunchEnv(process.env, target);
+          app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: target.args } : { args: target.args });
+        },
         // app.quit(), not app.exit(): before-quit runs, arming the exit killer and watchdog.
         quit: () => app.quit(),
         log: m => console.warn(m),
@@ -2437,6 +2467,8 @@ if (!gotLock) {
       // synchronously (see that function's comment). Assigning it from out here worked, but only
       // as long as nobody moved the line - a dependency cannot be moved to the wrong side of the
       // call at all.
+      // How "Restart to update" comes back, decided once here (steam/relaunch-target.ts).
+      const updateRelaunch = currentRelaunchTarget();
       updater = initUpdater({
         autoUpdater: electronUpdater.autoUpdater,
         logger: updaterLogger(diagnostics.log),
@@ -2479,8 +2511,10 @@ if (!gotLock) {
         recordUpdate: (e) => telemetry.recordUpdate(e),
         // "Restart to update" relaunches through Steam when Steam launched us — see
         // src/main/steam/relaunch.ts for why a self-relaunch is wrong in Game Mode.
-        steamAppId: steamForceInputPlanValue?.appId ?? null,
+        // (A Loadkit started from a mod's tile comes back through its own tile, or directly: steam/relaunch-target.ts.)
+        steamAppId: updateRelaunch.steamAppId,
         scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId, { log: (m) => updateLog(m) }),
+        beforeSelfRelaunch: () => adoptRelaunchEnv(process.env, updateRelaunch),
       });
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);

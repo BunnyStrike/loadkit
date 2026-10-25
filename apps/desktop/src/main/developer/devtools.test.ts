@@ -32,17 +32,43 @@ describe('helpers', () => {
 
 import { vi } from 'vitest';
 import { createDevtoolsRelaunch, startupSwitches } from './devtools';
+import { relaunchTarget, type RelaunchTarget } from '../steam/relaunch-target';
 
 describe('createDevtoolsRelaunch', () => {
   const mk = (steamAppId: string | null, scheduled: boolean) => {
     const calls: string[] = [];
     const run = createDevtoolsRelaunch({
-      steamAppId, scheduleSteam: vi.fn((id: string) => { calls.push(`steam:${id}`); return scheduled; }),
+      target: () => ({ steamAppId, args: [], env: {} }), scheduleSteam: vi.fn((id: string) => { calls.push(`steam:${id}`); return scheduled; }),
       releaseLock: () => calls.push('release'), relaunch: () => calls.push('relaunch'), quit: () => calls.push('quit'),
       log: () => undefined,
     });
     return { run, calls };
   };
+  // A mod's Steam tile starts Loadkit with --play-mod, and Steam's SteamAppId is then that tile's (steam/relaunch-target.ts).
+  const APPIMAGE = '/home/deck/Applications/Loadkit-x86_64.AppImage';
+  const fromModTile = (selfAppId: string | null) => {
+    const calls: string[] = [];
+    const relaunched: RelaunchTarget[] = [];
+    const run = createDevtoolsRelaunch({
+      target: () => relaunchTarget({ argv: [APPIMAGE, '--play-mod=they-hunger', '--no-sandbox'], env: { SteamAppId: '2899384832', HOME: '/home/deck' }, selfAppId: () => selfAppId }),
+      scheduleSteam: (id) => { calls.push(`steam:${id}`); return true; },
+      releaseLock: () => calls.push('release'), relaunch: (t) => { calls.push('relaunch'); relaunched.push(t); }, quit: () => calls.push('quit'),
+      log: () => undefined,
+    });
+    return { run, calls, relaunched };
+  };
+  it('started from a mod tile: Steam relaunches through Loadkit’s own tile, never the mod’s', () => {
+    const { run, calls } = fromModTile('3219050300');
+    run();
+    expect(calls).toEqual(['steam:3219050300', 'quit']);
+  });
+  it('started from a mod tile with no Loadkit tile: relaunches itself, without --play-mod or the mod tile’s id', () => {
+    const { run, calls, relaunched } = fromModTile(null);
+    run();
+    expect(calls).toEqual(['release', 'relaunch', 'quit']);
+    expect(relaunched[0].args).toEqual(['--no-sandbox']);
+    expect(relaunched[0].env).toEqual({ HOME: '/home/deck' });
+  });
   it('not launched by Steam: releases the lock, self-relaunches, then quits (never app.exit)', () => {
     const { run, calls } = mk(null, false);
     run();

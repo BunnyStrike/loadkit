@@ -88,6 +88,20 @@ describe('findSelfShortcuts', () => {
     expect(found[0].iconIsEmpty).toBe(true);
   });
 
+  it('never takes a mod’s tile for Loadkit’s own: it runs the same AppImage, with --play-mod', () => {
+    const obj = shortcuts(
+      { AppName: 'They Hunger', Exe: APPIMAGE, LaunchOptions: '--play-mod=they-hunger', appid: -1 },
+      { AppName: 'Loadkit', Exe: APPIMAGE, appid: shortcutId(APPIMAGE, 'Loadkit') },
+      { AppName: 'Poke646', Exe: APPIMAGE, launchoptions: '--play-mod=poke646' },
+    );
+    const { found, warnings } = findSelfShortcuts(APPIMAGE, [user('7')], deps(obj));
+    expect(warnings).toEqual([]);
+    expect(found.map((s) => [s.index, s.appName])).toEqual([[1, 'Loadkit']]);
+    // With only mod tiles there is no Loadkit tile, even by the moved-file fallback.
+    const onlyMods = shortcuts({ AppName: 'They Hunger', Exe: '/old/Loadkit-x86_64.AppImage', LaunchOptions: '--play-mod=they-hunger' });
+    expect(findSelfShortcuts(APPIMAGE, [user('7')], deps(onlyMods)).found).toEqual([]);
+  });
+
   it('matches a quoted exe but still keys the grid id on the raw stored string', () => {
     const obj = shortcuts({ AppName: 'Loadkit', Exe: `"${APPIMAGE}"` });
     const { found } = findSelfShortcuts(APPIMAGE, [user('7')], deps(obj));

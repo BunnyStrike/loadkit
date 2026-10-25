@@ -76,6 +76,9 @@ export function normalizeExe(raw: string, realpath: (p: string) => string): stri
   }
 }
 
+/** A mod's own tile: its launch options start a mod (see mods/steam-tile.ts). */
+const MOD_TILE = /(^|\s)--play-mod=/;
+
 // This module only FINDS Loadkit's own shortcut entry (for refreshSelfArtwork's icon/grid-art
 // backfill) — it never WRITES one. The operator adds Loadkit to Steam manually (see RUNBOOK.md,
 // "Loadkit's own Steam tile"), and that manual add is what determines AllowDesktopConfig for the
@@ -103,9 +106,10 @@ export function findSelfShortcuts(
 
     // Read Exe case-insensitively (see keyCI in vdf.ts) and drop entries with no exe at all -
     // an empty string must never be a candidate for either comparison below.
+    // A mod's tile runs this same AppImage with `--play-mod=<id>` (mods/steam-tile.ts): it is the mod's, never Loadkit's own.
     const normalised = obj.shortcuts.map((e) => {
       const raw = strCI(e, 'Exe').trim();
-      return raw === '' ? null : normalizeExe(raw, deps.realpath);
+      return raw === '' || MOD_TILE.test(strCI(e, 'LaunchOptions')) ? null : normalizeExe(raw, deps.realpath);
     });
     let index = normalised.indexOf(target);
 

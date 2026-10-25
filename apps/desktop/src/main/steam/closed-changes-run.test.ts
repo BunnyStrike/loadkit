@@ -6,7 +6,7 @@ import { STEAM_CHANGE_COPY } from '../../shared/mods';
 import { currentTool } from '../mods/steam-setup';
 import { nodeFs, type ChangeFs } from './closed-changes';
 import { addTile, cleanupFixtures, fixture, ID, protonTen, queueContext, steamChangesFiles, track, type Fixture } from './closed-changes-fixture';
-import { loadkitProcesses, RUN_TIMING, runSteamChange, runSteamChangesCli, startDetached, type RunDeps } from './closed-changes-run';
+import { loadkitProcesses, processRunDeps, RUN_TIMING, runSteamChange, runSteamChangesCli, startDetached, type RunDeps } from './closed-changes-run';
 import { findByName, parse } from './vdf';
 import { tmpdir } from 'node:os';
 
@@ -16,8 +16,8 @@ const URL = 'steam://rungameid/13825715762712543232';
 const VERIFY_MS = 7000;
 
 /** A pretend Steam machine: Steam and the old Loadkit are processes that come and go as the resident process acts on them. */
-function world(f: Fixture, over: { steamComesBackAfterPolls?: number | null; shutdownWorks?: boolean; loadkitExits?: boolean; relaunchUrl?: string | null; onVerifySettle?: () => Promise<void> } = {}) {
-  const w = { steam: true, loadkit: true, alive: 0, polls: 0, log: [] as string[] };
+function world(f: Fixture, over: { steamComesBackAfterPolls?: number | null; shutdownWorks?: boolean; loadkitExits?: boolean; relaunchUrl?: string | null; onVerifySettle?: () => Promise<void>; gameMode?: boolean } = {}) {
+  const w = { steam: true, loadkit: true, alive: 0, polls: 0, log: [] as string[], seconds: 0, secondsBeforeStart: null as number | null };
   const { steamComesBackAfterPolls = 3, shutdownWorks = true, loadkitExits = true, relaunchUrl = URL } = over;
   const deps: RunDeps = {
     pid: 4242,
@@ -25,6 +25,7 @@ function world(f: Fixture, over: { steamComesBackAfterPolls?: number | null; shu
     killLoadkit: async () => { w.log.push('kill-loadkit'); w.loadkit = false; },
     steamUp: async () => w.steam,
     sleep: async (ms) => {
+      w.seconds += ms / 1000;
       if (ms === VERIFY_MS) await over.onVerifySettle?.();
       if (!w.steam && steamComesBackAfterPolls !== null && ++w.polls >= steamComesBackAfterPolls) w.steam = true; // Game Mode starts it again
     },
@@ -35,10 +36,10 @@ function world(f: Fixture, over: { steamComesBackAfterPolls?: number | null; shu
     },
     detach: async (unit, file, args) => {
       w.log.push(`detach ${unit.replace(/-t$/, '')} ${file.split('/').pop()} ${args.join(' ')}`.trim());
-      if (file.endsWith('steam')) w.steam = true;
+      if (file.endsWith('steam')) { w.steam = true; w.secondsBeforeStart ??= w.seconds; }
       return true;
     },
-    steamBin: '/usr/bin/steam', appImage: '/home/deck/Loadkit.AppImage', relaunchUrl, unitSuffix: 't',
+    steamBin: '/usr/bin/steam', appImage: '/home/deck/Loadkit.AppImage', relaunchUrl, unitSuffix: 't', gameMode: over.gameMode ?? true,
     timing: { ...RUN_TIMING, verifySettleS: VERIFY_MS / 1000 }, log: () => undefined,
   };
   return { w, deps };
@@ -63,6 +64,33 @@ describe('the resident sequence', () => {
     const { w, deps } = world(f, { steamComesBackAfterPolls: null });
     expect(await runSteamChange(await f.writeChangeFile([protonTen]), f.ctx, deps)).toBe('ok');
     expect(w.log).toEqual(['exec steam -shutdown', 'detach loadkit-steam-start steam -silent', `exec steam -ifrunning ${URL}`]);
+  });
+
+  it('in Game Mode, waits the full minute for Game Mode to start Steam again before starting it itself', async () => {
+    const f = await fixture();
+    const { w, deps } = world(f, { steamComesBackAfterPolls: null, gameMode: true });
+    expect(await runSteamChange(await f.writeChangeFile([protonTen]), f.ctx, deps)).toBe('ok');
+    const afterShutdown = w.secondsBeforeStart! - RUN_TIMING.settleS;
+    expect(afterShutdown).toBeGreaterThanOrEqual(RUN_TIMING.startS);
+  });
+
+  it('in Desktop Mode, nothing starts Steam again by itself, so it is started right after the change', async () => {
+    const f = await fixture();
+    const { w, deps } = world(f, { steamComesBackAfterPolls: null, gameMode: false });
+    expect(await runSteamChange(await f.writeChangeFile([protonTen]), f.ctx, deps)).toBe('ok');
+    expect(w.log).toEqual(['exec steam -shutdown', 'detach loadkit-steam-start steam -silent', `exec steam -ifrunning ${URL}`]);
+    // Only the waits before the change: the old Loadkit's exit and the settle, then Steam closing. None for Game Mode.
+    expect(w.secondsBeforeStart!).toBeLessThan(RUN_TIMING.settleS + 5);
+    expect(currentTool((await f.originals()).config.toString())).toBe('proton_10');
+  });
+
+  it('in Desktop Mode, starts Steam again at once after a refused change too', async () => {
+    const f = await fixture();
+    const { w, deps } = world(f, { steamComesBackAfterPolls: null, gameMode: false });
+    const refused = { kind: 'compat', appId: '620', tool: { name: 'proton_9' } } as const;
+    expect(await runSteamChange(await f.writeChangeFile([refused]), f.ctx, deps)).toBe('refused');
+    expect(w.log).toContain('detach loadkit-steam-start steam -silent');
+    expect(w.secondsBeforeStart!).toBeLessThan(RUN_TIMING.settleS + 5);
   });
 
   it('relaunches the AppImage itself when Steam did not launch Loadkit', async () => {
@@ -228,5 +256,14 @@ describe('startDetached', () => {
     expect(first.calls.map((c) => c.file)).toEqual(['systemd-run', 'sh']);
     const none = queueContext(f.ctx, {}, () => 'error');
     expect(await startDetached(attempts, { spawn: none.ctx.spawn!, sleep: none.ctx.sleep! })).toBe(false);
+  });
+});
+
+describe('the real deps', () => {
+  it('know a Game Mode session the way the rest of Loadkit does (XDG_CURRENT_DESKTOP=gamescope)', () => {
+    const deps = (env: Record<string, string>) => processRunDeps({ pid: 1, appImage: '/a', steamBin: '/usr/bin/steam', steamAppId: undefined, env }, () => undefined);
+    expect(deps({ XDG_CURRENT_DESKTOP: 'gamescope' }).gameMode).toBe(true);
+    expect(deps({ XDG_CURRENT_DESKTOP: 'KDE' }).gameMode).toBe(false);
+    expect(deps({}).gameMode).toBe(false);
   });
 });

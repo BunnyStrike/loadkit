@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { initUpdater, isLoadkitSignedMacApp, type AutoUpdaterLike } from './index';
 import type { UpdaterLoggerLike } from '../diagnostics/logger';
 import type { UpdateStatus } from '../../shared/types';
+import { adoptRelaunchEnv, relaunchTarget } from '../steam/relaunch-target';
 
 /** A logger that records nothing but is a valid sink, for the tests that don't care. */
 const noopLogger = (): UpdaterLoggerLike => ({ debug() {}, info() {}, warn() {}, error() {} });
@@ -323,6 +324,33 @@ describe('installNow', () => {
     expect(handle.installNow()).toEqual({ kind: 'installing', via: 'self' });
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(true, true);
     expect(scheduleSteamRelaunch).not.toHaveBeenCalled();
+  });
+
+  // A mod's Steam tile starts Loadkit with --play-mod, and Steam's SteamAppId is then that tile's (steam/relaunch-target.ts).
+  const modStart = (selfAppId: string | null) => {
+    const env: Record<string, string | undefined> = { SteamAppId: '2899384832', SteamGameId: '12452935467224424448', HOME: '/home/deck' };
+    return { env, target: relaunchTarget({ argv: ['/home/deck/Loadkit-x86_64.AppImage', '--play-mod=they-hunger'], env, selfAppId: () => selfAppId }) };
+  };
+  it('started from a mod tile: the update relaunches through Loadkit’s own tile, never the mod’s', () => {
+    const scheduleSteamRelaunch = vi.fn(() => true);
+    const { target } = modStart('3219050300');
+    const { handle } = ready({ steamAppId: target.steamAppId, scheduleSteamRelaunch });
+    expect(handle.installNow()).toEqual({ kind: 'installing', via: 'steam' });
+    expect(scheduleSteamRelaunch).toHaveBeenCalledWith('3219050300');
+  });
+  it('started from a mod tile with no Loadkit tile: drops the mod tile’s ids, then electron-updater relaunches the AppImage', () => {
+    const calls: string[] = [];
+    const scheduleSteamRelaunch = vi.fn(() => true);
+    const { env, target } = modStart(null);
+    const { handle, autoUpdater } = ready({
+      steamAppId: target.steamAppId, scheduleSteamRelaunch,
+      beforeSelfRelaunch: () => { calls.push('adopt'); adoptRelaunchEnv(env, target); },
+    });
+    (autoUpdater.quitAndInstall as ReturnType<typeof vi.fn>).mockImplementation(() => { calls.push(`quitAndInstall ${env.SteamAppId ?? 'no SteamAppId'}`); });
+    expect(handle.installNow()).toEqual({ kind: 'installing', via: 'self' });
+    expect(calls).toEqual(['adopt', 'quitAndInstall no SteamAppId']);
+    expect(scheduleSteamRelaunch).not.toHaveBeenCalled();
+    expect(env).toEqual({ HOME: '/home/deck' });
   });
 
   it('a relaunch that could not be scheduled still installs (Steam-launched), and says so in the log', () => {

@@ -7,11 +7,13 @@ import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import { STEAM_CHANGE_COPY } from '../../shared/mods';
 import { currentTool } from '../mods/steam-setup';
-import { nodeFs, type ChangeFs } from './closed-changes';
+import { nodeFs, type ChangeFs, type SteamChange } from './closed-changes';
 import {
   addTile, APP_IMAGE, cleanupFixtures, fixture, ID, protonTen, queueContext, steamChangesFiles, tile, track,
 } from './closed-changes-fixture';
 import { queueSteamChanges, restartBlockedReason, steamChangesWrapper } from './closed-changes-queue';
+import { steamRunGameUrl } from './relaunch';
+import { relaunchTarget } from './relaunch-target';
 import { findByName, parse } from './vdf';
 
 const run = promisify(execFile);
@@ -207,6 +209,7 @@ describe('the shell wrapper around the resident process', () => {
     const backupDir = join(dir, "back'up");
     const text = steamChangesWrapper({
       appImage: join(dir, 'bin/app'), changeFile: join(dir, "a'b.json"), pid: 77, resultFile: res, steamBin: join(dir, 'bin/steam'), relaunchUrl,
+      steamAppId: relaunchUrl ? '3219050300' : null,
       setenvArgs: ['--setenv=HOME=/home/deck'], unitSuffix: 't', backupDir, relaunchWaitSeconds: 0, steamProcess: 'loadkit-test-no-steam',
     });
     await run('/bin/sh', ['-c', text], { env: { PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, LOG: log, RES: res } });
@@ -229,5 +232,46 @@ describe('the shell wrapper around the resident process', () => {
     const { res, log } = await harness(`printf '%s' '{"ok":true}' > "$RES"; exit 1`);
     expect(JSON.parse(res!)).toEqual({ ok: true });
     expect(log).toEqual([`app --steam-changes=run <dir>/a'b.json 77`]);
+  });
+});
+
+describe('a Loadkit started from a mod’s Steam tile', () => {
+  // Steam gives a process it starts from a tile that tile's ids; a mod's tile runs Loadkit with --play-mod (steam/relaunch-target.ts).
+  const SELF = '3219050300', MOD = '2899384832';
+  const removeItsTile: SteamChange = { kind: 'shortcut-remove', appName: 'Poke 646', launchOptions: '--play-mod=poke646' };
+  /** Queues the change the way index.ts does, then runs the helper's shell as the detached-shell fallback would: from a shell that still
+   *  has the mod tile's ids. Its resident process dies without a result, so the shell brings Loadkit back itself. */
+  async function fromModTile(selfAppId: string | null) {
+    const f = await fixture({ running: async () => true });
+    const bin = join(f.root, 'bin'), log = join(f.root, 'log');
+    await mkdir(bin);
+    await writeFile(log, '');
+    const script = async (name: string, body: string) => { await writeFile(join(bin, name), `#!/bin/sh\n${body}\n`); await chmod(join(bin, name), 0o755); };
+    await script('app', 'echo "app $*" >> "$LOG"; echo "sees ${SteamAppId:-no SteamAppId}" >> "$LOG"; exit 1');
+    await script('steam', 'echo "steam $*" >> "$LOG"');
+    await script('pgrep', 'exit 0'); // Steam is up
+    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"');
+    const env = { SteamAppId: MOD, SteamGameId: '12452935467224424448', HOME: '/home/deck', PATH: '/usr/bin' };
+    const target = relaunchTarget({ argv: [join(bin, 'app'), '--play-mod=poke646'], env, selfAppId: () => selfAppId });
+    const q = queueContext(f.ctx, { appImage: join(bin, 'app'), steamAppId: target.steamAppId ?? undefined, env: target.env, findSteam: () => join(bin, 'steam') });
+    expect(await queueSteamChanges([removeItsTile], q.ctx)).toEqual({ ok: true, restarting: true });
+    const args = q.calls[0].args;
+    await run('/bin/sh', ['-c', args.at(-1)!], { env: { ...env, PATH: `${bin}:/usr/bin:/bin`, LOG: log } });
+    const lines = (await readFile(log, 'utf8')).trim().split('\n').map((l) => l.replaceAll(f.changeFile, '<file>').replaceAll(f.root, '<root>'));
+    return { args, lines, f };
+  }
+
+  it('comes back through Loadkit’s own tile, never the mod’s, and the helper never sees the mod tile’s id', async () => {
+    const { args, lines } = await fromModTile(SELF);
+    expect(args).toContain(`--setenv=SteamAppId=${SELF}`);
+    expect(args.join('\n')).not.toContain(MOD);
+    expect(lines).toEqual(['app --steam-changes=run <file> 4242', `sees ${SELF}`, `steam -ifrunning ${steamRunGameUrl(SELF)}`]);
+  });
+
+  it('with no Loadkit tile in Steam, still comes back after removing the mod’s tile: it starts the AppImage itself', async () => {
+    const { args, lines } = await fromModTile(null);
+    expect(args.some((a) => a.startsWith('--setenv=SteamAppId='))).toBe(false);
+    expect(args.join('\n')).not.toContain('rungameid');
+    expect(lines).toEqual(['app --steam-changes=run <file> 4242', 'sees no SteamAppId', 'unit <root>/bin/app', 'app ', 'sees no SteamAppId']);
   });
 });
