@@ -169,7 +169,8 @@ export function createLibraryService(deps: LibraryDeps): LibraryService {
         if (!res.ok) throw new Error(`library ${res.status}`);
         const data = (await res.json()) as LibraryData;
         if (!Array.isArray(data?.favorites) || !Array.isArray(data?.recent)) throw new Error('malformed');
-        const { pinnedGames: serverPins, ...rest } = data;
+        // The mod library and its devices are main/mods/library-sync.ts's: they never enter this cache or the renderer's library.
+        const { pinnedGames: serverPins, libraryMods: _mods, modDevices: _devices, ...rest } = data as LibraryData & { libraryMods?: unknown; modDevices?: unknown };
         // The session may have changed while this was in flight: these would be the old user's pins.
         if (deps.getToken() !== token) return rest;
         let merged: LibraryData = rest;

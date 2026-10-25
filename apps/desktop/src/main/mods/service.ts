@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { rm } from 'node:fs/promises';
+import { MOD_ID_PATTERN } from '@rig/catalog/mods-format';
 import type {
+  InstalledMod,
+  ModDevice,
   ModId,
   ModPreview,
   ModPrepareFailure,
@@ -25,6 +28,15 @@ import { releaseFromReceipt } from './receipt-release';
 import type { ModRouteStatus } from './launch';
 import { createModLease, type Activity } from './activity';
 const WITHDRAWN = 'No longer in the catalog. You can still play or remove it.';
+/** How mods meet the account: the library they join and the devices that report them (library-sync.ts). Background work, so none of it can fail a mod change. */
+export interface ModLibraryLink {
+  /** A mod was installed here: it joins the account's library. Removing a mod from a device never takes it out again. */
+  added(modId: ModId): void;
+  /** What this device has installed changed (install, update, remove, recovery). */
+  deviceChanged(): void;
+  mods(): Promise<ModId[]>;
+  devices(): Promise<ModDevice[]>;
+}
 export interface ModServiceDependencies {
   storage: string;
   /** The signed mods catalog. Anything not listed here can only be played or removed, from its receipt. */
@@ -74,6 +86,7 @@ export interface ModServiceDependencies {
   };
   /** The outcome of a Steam change that finished while Loadkit restarted, until it has been shown once. */
   steamChange?: { result(): Promise<SteamChangeResult | null>; dismiss(): Promise<void> };
+  library?: ModLibraryLink;
   now?(): number;
   markLaunch?(install: ModInstallation): Promise<string>;
   /** Just before the mod starts (e.g. remember the base game's display mode). */
@@ -87,6 +100,8 @@ export interface ModServiceDependencies {
   cancelLaunch?(install: ModInstallation, attempt: string): Promise<void>;
 }
 export function createModService(d: ModServiceDependencies): ModsMainApi & {
+  /** The mods installed on this device with their receipts' releases, for the device report. */
+  installedMods(): Promise<InstalledMod[]>;
   withGameMutation<T>(operation: () => Promise<T>): Promise<T>;
   withBaseLaunch<T>(install: ModInstallation, operation: () => Promise<T>): Promise<T>;
 } {
@@ -97,6 +112,8 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
     { install: ModInstallation; modId: ModId; release: ModRelease; intent: ModIntent; expires: number }
   >();
   const ledger = (i: ModInstallation, modId: ModId) => new ModLedger(d.storage, i.id, modId);
+  /** Syncing with the account is background work: whatever it does, the mod change that triggered it stands. */
+  const tell = (notify: () => void) => { try { notify(); } catch { /* ignored on purpose */ } };
   const catalogReleases = () => d.catalog.current().catch(() => [] as ModRelease[]);
   /** A mod's history is only read where a ledger folder exists, so asking about a mod never creates one. */
   async function history(i: ModInstallation, modId: ModId, known?: ReadonlySet<string>): Promise<ModState> {
@@ -287,7 +304,20 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
       mutation,
     );
   }
+  async function installedMods(): Promise<InstalledMod[]> {
+    const found = new Map<ModId, string>();
+    for (const i of await d.scan().catch(() => [] as ModInstallation[]))
+      for (const modId of await ModLedger.modIds(d.storage, i.id).catch(() => [] as string[])) {
+        const releaseId = (await ledger(i, modId).read().catch(() => null))?.receipt?.releaseId;
+        // Only what the account accepts: one odd receipt must not stop the whole report.
+        if (releaseId && !found.has(modId) && MOD_ID_PATTERN.test(modId) && /^\S{1,128}$/.test(releaseId)) found.set(modId, releaseId);
+      }
+    return [...found].sort(([a], [b]) => (a < b ? -1 : 1)).slice(0, 200).map(([modId, releaseId]) => ({ modId, releaseId }));
+  }
   return {
+    installedMods,
+    libraryMods: async () => (await d.library?.mods().catch(() => undefined)) ?? [],
+    modDevices: async () => (await d.library?.devices().catch(() => undefined)) ?? [],
     withGameMutation: (op) => withGame(op, true),
     withBaseLaunch: (i, op) =>
       lease(
@@ -423,6 +453,8 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
           }
           if ((await d.otherOwned(i)).size) throw new Error('Other recipe ownership changed; prepare again');
           await commitModTransaction(i, ledger(i, p.modId), p.intent, undefined, () => idle(i));
+          if (p.intent.next && !p.intent.prior) tell(() => d.library?.added(p.modId));
+          tell(() => d.library?.deviceChanged());
           if (p.intent.next) return { ok: true, state: 'installed' as const };
           const last = !(await managedState(i)).managed;
           if (last && d.afterLastModRemoved) {
@@ -468,6 +500,7 @@ export function createModService(d: ModServiceDependencies): ModsMainApi & {
         const l = ledger(i, modId);
         try {
           await recoverModTransaction(i, l, () => idle(i));
+          tell(() => d.library?.deviceChanged());
           return {
             ok: true,
             state: (await l.read()).receipt ? ('installed' as const) : ('removed' as const),

@@ -432,3 +432,32 @@ describe('pin sync residuals', () => {
     await b;
   });
 });
+
+describe('the account library response from before and after mods', () => {
+  // What Loadkit 0.1.57 parsed: GET /api/me/library with only these fields.
+  const V057 = { favorites: ['netflix'], recent: [{ slug: 'spotify', at: '2026-10-24T00:00:00.000Z' }], pinnedGames: [{ gameKey: 'steam:620', pinnedAt: '2026-10-24T00:00:00.000Z' }] };
+  // The same response once mods exist: every old field unchanged, two appended.
+  const WITH_MODS = {
+    ...V057,
+    libraryMods: [{ modId: 'they-hunger', addedAt: '2026-10-25T00:00:00.000Z' }],
+    modDevices: [{ deviceId: '8a1c4e2f-0000-4000-8000-000000000001', deviceName: 'Steam Deck', mods: [{ modId: 'they-hunger', releaseId: 'r1' }], reportedAt: '2026-10-25T00:00:00.000Z' }],
+  };
+
+  it('parses the new response and shows the same library as the old one', async () => {
+    for (const body of [V057, WITH_MODS]) {
+      const s = stores();
+      const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status: 200 }));
+      const svc = createLibraryService({ ...s, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+      expect(await svc.getLibrary()).toEqual({ ...V057, pinOwner: 'u1' });
+      expect(await svc.cachedPinnedGames()).toEqual(['steam:620']);
+    }
+  });
+
+  it('keeps the mod library and devices out of the cache, which is shown to whoever signs in next', async () => {
+    const s = stores();
+    const fetchImpl = vi.fn().mockResolvedValue(new Response(JSON.stringify(WITH_MODS), { status: 200 }));
+    const svc = createLibraryService({ ...s, fetchImpl: fetchImpl as unknown as typeof fetch, base: 'https://x' });
+    await svc.getLibrary();
+    expect(Object.keys(s.peekCache()!).sort()).toEqual(['favorites', 'pinOwner', 'pinnedGames', 'recent']);
+  });
+});

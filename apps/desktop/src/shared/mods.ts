@@ -137,6 +137,18 @@ export interface SteamChangeResult {
   ok: boolean;
   reason?: string;
 }
+/** A mod installed on a device, and the release it is at (from its receipt). */
+export interface InstalledMod {
+  modId: ModId;
+  releaseId: string;
+}
+/** A device that reported its installed mods to the account (this one included). */
+export interface ModDevice {
+  deviceId: string;
+  deviceName: string;
+  mods: InstalledMod[];
+  reportedAt: string;
+}
 export interface ModsApi {
   list(gameKey: string): Promise<ModView[]>;
   chooseSteamRoot(): Promise<boolean>;
@@ -167,6 +179,11 @@ export interface ModsApi {
   catalogStatus(): Promise<ModsCatalogStatus>;
   /** Clear the saved mods catalog and its rollback floor, then fetch it again. Installed mods are untouched. */
   resetCatalog(): Promise<void>;
+  /** The mod ids in the library, newest first: the account's when signed in (with what is still waiting to be sent),
+   *  the local list when not. A mod stays here when it is removed from this device. */
+  libraryMods(): Promise<ModId[]>;
+  /** Devices on the account that reported their installed mods in the last 90 days, most recent first. Empty when signed out or offline. */
+  modDevices(): Promise<ModDevice[]>;
 }
 /** What main's mod service implements: everything except the push the preload bridge makes out of IPC events. */
 export type ModsMainApi = Omit<ModsApi, 'onPlayRequest'>;

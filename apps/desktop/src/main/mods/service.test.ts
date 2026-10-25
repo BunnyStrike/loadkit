@@ -743,3 +743,74 @@ it('reads a withdrawn mod’s release from its receipt for tiles, its page and i
   await f.api.openSource('they-hunger');
   await expect(f.api.openSource('nothing-here')).rejects.toThrow('Unknown mod');
 });
+const libraryLink = () => ({
+  added: vi.fn<(modId: string) => void>(),
+  deviceChanged: vi.fn<() => void>(),
+  mods: vi.fn(async () => ['they-hunger']),
+  devices: vi.fn(async () => [{ deviceId: 'd1', deviceName: 'Deck', mods: [{ modId: 'they-hunger', releaseId: 'r1' }], reportedAt: 't' }]),
+});
+it('a successful install adds the mod to the library and reports the device; a failed one does neither', async () => {
+  const library = libraryLink();
+  const f = await fixture({ library });
+  const p = await preview(f.api.prepare(f.install.id, 'they-hunger', 'install'));
+  await mkdir(join(f.game, 'Hunger'));
+  await writeFile(join(f.game, 'Hunger/a'), 'mine');
+  expect((await f.api.commit(p.token)).ok).toBe(false);
+  expect(library.added).not.toHaveBeenCalled();
+  expect(library.deviceChanged).not.toHaveBeenCalled();
+  await rm(join(f.game, 'Hunger'), { recursive: true });
+  await installMod(f, 'they-hunger');
+  expect(library.added.mock.calls).toEqual([['they-hunger']]);
+  expect(library.deviceChanged).toHaveBeenCalledOnce();
+});
+it('an update and a removal report the device, and removing from the device never touches the library', async () => {
+  const library = libraryLink();
+  const f = await fixture({ library }, [THEY_HUNGER, FAKE_MOD]);
+  await installMod(f, 'fake-mod');
+  library.added.mockClear();
+  library.deviceChanged.mockClear();
+  f.setCatalog([THEY_HUNGER, { ...FAKE_MOD, releaseId: 'fake-mod-2' }]);
+  f.pickArchive.mockImplementationOnce(async (release) => f.stage(release, { ...FAKE_MOD_FILES, 'fakemod/cl_dlls/client.dll': 'client-v2' }));
+  expect((await f.api.commit((await preview(f.api.prepare(f.install.id, 'fake-mod', 'update'))).token)).ok).toBe(true);
+  expect(library.deviceChanged).toHaveBeenCalledTimes(1);
+  expect(await f.api.installedMods()).toEqual([{ modId: 'fake-mod', releaseId: 'fake-mod-2' }]);
+  expect((await f.api.commit((await preview(f.api.prepare(f.install.id, 'fake-mod', 'remove'))).token)).state).toBe('removed');
+  expect(library.deviceChanged).toHaveBeenCalledTimes(2);
+  expect(await f.api.installedMods()).toEqual([]);
+  // The hooks the service is given cannot take a mod out of the library at all.
+  expect(Object.keys(library).sort()).toEqual(['added', 'deviceChanged', 'devices', 'mods']);
+  expect(library.added).not.toHaveBeenCalled();
+});
+it('reports the device after a recovery', async () => {
+  const library = libraryLink();
+  const f = await fixture({ library }, [FAKE_MOD]);
+  const l = f.ledger('fake-mod');
+  const { prepareModTransaction, commitModTransaction } = await import('../apply/mod-transaction');
+  const intent = await prepareModTransaction(f.install, l, await f.stage(FAKE_MOD));
+  await expect(commitModTransaction(f.install, l, intent, async () => { throw new Error('power loss'); })).rejects.toThrow('power loss');
+  expect((await f.api.recover(f.install.id, 'fake-mod')).ok).toBe(true);
+  expect(library.deviceChanged).toHaveBeenCalledOnce();
+});
+it('lists what is installed with each receipt release, most useful for the device report', async () => {
+  const f = await fixture({}, [THEY_HUNGER, FAKE_MOD]);
+  expect(await f.api.installedMods()).toEqual([]);
+  await installMod(f, 'fake-mod');
+  await installMod(f, 'they-hunger');
+  expect(await f.api.installedMods()).toEqual([
+    { modId: 'fake-mod', releaseId: FAKE_MOD.releaseId },
+    { modId: 'they-hunger', releaseId: THEY_HUNGER.releaseId },
+  ]);
+});
+it('a library hook that throws never fails the install', async () => {
+  const f = await fixture({ library: { ...libraryLink(), added: () => { throw new Error('boom'); }, deviceChanged: () => { throw new Error('boom'); } } });
+  await installMod(f, 'they-hunger');
+  expect((await f.list())[0].status).toBe('installed');
+});
+it('answers the library and devices from the account link, and with nothing where there is none', async () => {
+  const f = await fixture({ library: libraryLink() });
+  expect(await f.api.libraryMods()).toEqual(['they-hunger']);
+  expect((await f.api.modDevices())[0]).toMatchObject({ deviceId: 'd1' });
+  const bare = await fixture();
+  expect(await bare.api.libraryMods()).toEqual([]);
+  expect(await bare.api.modDevices()).toEqual([]);
+});
