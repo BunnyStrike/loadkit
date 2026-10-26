@@ -14,6 +14,7 @@
     "./protocol-v3": "./src/protocol-v3.ts",
     "./approval-request-v3": "./src/approval-request-v3.ts",
     "./local-approval": "./src/local-approval/index.ts",
+    "./sign-challenge": "./src/local-approval/sign-challenge.ts",
     "./cache-v3": "./src/cache-v3.ts",
     "./slug": "./src/slug.ts",
     "./content-checks": "./src/content-checks.ts",
