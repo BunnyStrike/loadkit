@@ -296,7 +296,7 @@ describe('Settings', () => {
     const display = within(screen.getByRole('heading', { name: 'Display' }).closest('section')!);
     expect(display.getByText(/4:3 window at most 1080 pixels tall/)).toBeInTheDocument();
     const controller = within(screen.getByRole('heading', { name: 'Controller' }).closest('section')!);
-    expect(controller.getByText(/Keyboard and mouse only: this 2006 mod doesn’t support a controller\./)).toBeInTheDocument();
+    expect(controller.getByText(/^Keyboard and mouse only: this mod doesn’t support a controller\.$/)).toBeInTheDocument();
     expect(screen.queryByTestId('overview-grid')).toBeNull();
     expect(screen.getByRole('button', { name: 'Play They Hunger' })).toBeInTheDocument(); // the hero stays across tabs
     expect(nodelessFocusableKeys()).toEqual([]);
