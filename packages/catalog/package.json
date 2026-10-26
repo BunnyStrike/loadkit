@@ -26,7 +26,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build:keychain-helper": "sh native/build.sh"
+    "build:keychain-helper": "/bin/sh native/build.sh"
   },
   "dependencies": {
     "zod": "^4.6.5",
