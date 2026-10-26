@@ -20,7 +20,8 @@
     "./content-checks": "./src/content-checks.ts",
     "./mods-format": "./src/mods-format.ts",
     "./protocol-mods": "./src/protocol-mods.ts",
-    "./cache-mods": "./src/cache-mods.ts"
+    "./cache-mods": "./src/cache-mods.ts",
+    "./review-render": "./src/review-render.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
