@@ -5,15 +5,13 @@
 // the pool's threads indefinitely. A controller such as an 8BitDo shows up as three nodes; with Steam's virtual pad
 // that is four, every thread is held, and everything else that queues on the pool (DNS lookups for every request, file
 // reads, crypto) waits until someone presses a button: the catalogs and the games list never load (2026-10-25, Steam
-// Machine). So the node is opened non-blocking and drained with readSync on a timer on the main thread instead. A read
-// with nothing waiting returns EAGAIN at once; nothing ever waits on a device.
+// Machine). So the node is opened non-blocking and drained with readSync on the main thread instead, from the reader's
+// own tick (drainDevices, called by index.ts just before GamepadReader.poll). A read with nothing waiting returns EAGAIN
+// at once; nothing ever waits on a device.
 import { closeSync, constants, openSync, readSync } from 'node:fs';
 import type { DeviceHandle } from './reader';
 import { INPUT_EVENT_SIZE } from './struct';
 
-/** How often a device is drained. GamepadReader turns events into intents on its own ~60Hz tick, so this adds at most
- *  one tick of latency. */
-const DRAIN_INTERVAL_MS = 8;
 /** Room for 1024 input_event structs: a whole burst in one read. evdev only ever hands back whole events. */
 const READ_CHUNK_SIZE = INPUT_EVENT_SIZE * 1024;
 /** A cap on reads per tick, so a device flooding events can never hold the main thread. */
@@ -25,18 +23,25 @@ export interface DeviceIo {
   /** Bytes read; 0 at end of file. Throws (EAGAIN when nothing is waiting). */
   read(fd: number, buffer: Buffer): number;
   close(fd: number): void;
-  /** Calls fn every `ms`; returns the function that stops it. */
-  every(ms: number, fn: () => void): () => void;
+  /** Calls fn on every drain; returns the function that stops it. */
+  onDrain(fn: () => void): () => void;
+}
+
+const drains = new Set<() => void>();
+
+/** Reads whatever every open device has waiting. Called once per GamepadReader tick, right before poll(), so events
+ *  read here turn into intents in the same tick. */
+export function drainDevices(): void {
+  for (const drain of [...drains]) drain();
 }
 
 const realIo: DeviceIo = {
   open: (path, flags) => openSync(path, flags),
   read: (fd, buffer) => readSync(fd, buffer, 0, buffer.length, null),
   close: (fd) => closeSync(fd),
-  every: (ms, fn) => {
-    const timer = setInterval(fn, ms);
-    timer.unref();
-    return () => clearInterval(timer);
+  onDrain: (fn) => {
+    drains.add(fn);
+    return () => drains.delete(fn);
   },
 };
 
@@ -89,7 +94,7 @@ export function openDeviceNode(devicePath: string, io: DeviceIo = realIo): Devic
       dataCb?.(Buffer.from(buffer.subarray(0, count)));
     }
   };
-  const stop = io.every(DRAIN_INTERVAL_MS, drain);
+  const stop = io.onDrain(drain);
 
   return {
     onData: (cb) => {

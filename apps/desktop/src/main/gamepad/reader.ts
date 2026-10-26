@@ -12,13 +12,13 @@ import { DeviceIntentState, RepeatEmitter, STALE_HOLD_MS } from './intent-state'
 export interface DeviceHandle {
   onData(cb: (chunk: Buffer) => void): void;
   onError(cb: (err: Error) => void): void;
-  /** The underlying stream ended (no more data will ever arrive) without an `error`. A silent
+  /** The device node reached end of file (no more data will ever arrive) without an `error`. A silent
    *  `end` is a real failure mode here, not graceful EOF: evdev device nodes don't naturally
    *  reach EOF while the device exists, so this fires when the device disappears out from under
    *  us in a way that never surfaces as `error` (see GamepadReader's handling, which treats it
    *  exactly like one). */
   onEnd(cb: () => void): void;
-  /** The underlying stream closed. Fires both for an unsolicited close (the device vanished) and
+  /** The device node was closed. Fires both for an unsolicited close (the device vanished) and
    *  as a side effect of THIS class's own `close()` call during teardown — GamepadReader's handler
    *  guards against reacting to its own teardown (see the `devices.get(...) !== entry` check). */
   onClose(cb: () => void): void;

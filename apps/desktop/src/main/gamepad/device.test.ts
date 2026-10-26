@@ -5,7 +5,7 @@ import { pbkdf2 } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openDeviceNode, type DeviceIo } from './device';
+import { drainDevices, openDeviceNode, type DeviceIo } from './device';
 import type { DeviceHandle } from './reader';
 
 /** Resolves with fn's result, or rejects once `ms` passes: a stalled worker pool shows up as a timeout, not a hung suite. */
@@ -15,11 +15,17 @@ function within<T>(ms: number, fn: () => Promise<T>): Promise<T> {
 
 const errno = (code: string) => Object.assign(new Error(code), { code });
 
+// Six held devices only prove anything while the pool has fewer threads than that; a larger UV_THREADPOOL_SIZE would let the
+// old blocking reader pass too.
+const poolSize = Number(process.env.UV_THREADPOOL_SIZE || 4);
+
 describe.skipIf(process.platform === 'win32')('openDeviceNode with real device-like files', () => {
   let dir: string | undefined;
+  let ticker: ReturnType<typeof setInterval> | undefined;
   const writers: number[] = [];
   const handles: DeviceHandle[] = [];
   afterEach(() => {
+    clearInterval(ticker);
     // Writers first: a reader blocked on one of these FIFOs only returns once no writer is left.
     for (const fd of writers.splice(0)) closeSync(fd);
     for (const handle of handles.splice(0)) handle.close();
@@ -30,6 +36,8 @@ describe.skipIf(process.platform === 'win32')('openDeviceNode with real device-l
   it('keeps Node’s shared worker pool free while more devices are open than it has threads, and still delivers events', async () => {
     // A FIFO with a writer and nothing written behaves like a quiet controller: a blocking read waits for input.
     // Six of them is more than the pool's default four threads (UV_THREADPOOL_SIZE).
+    expect(poolSize, 'UV_THREADPOOL_SIZE must stay below the six devices held here').toBeLessThan(6);
+    ticker = setInterval(drainDevices, 16); // the reader's tick (index.ts)
     dir = mkdtempSync(join(tmpdir(), 'loadkit-evdev-'));
     const chunks: Buffer[][] = [];
     for (let i = 0; i < 6; i++) {
@@ -74,7 +82,7 @@ describe('openDeviceNode read loop', () => {
         return next;
       }),
       close: vi.fn(),
-      every: vi.fn((_ms: number, fn: () => void) => { tick = fn; return stop; }),
+      onDrain: vi.fn((fn: () => void) => { tick = fn; return stop; }),
       tick: () => tick?.(),
     };
     return { io, stop };

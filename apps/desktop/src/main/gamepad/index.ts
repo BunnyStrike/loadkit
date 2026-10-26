@@ -2,7 +2,7 @@
 // separate from reader.ts so reader.ts stays pure/testable with no direct fs/stream dependency.
 import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { createSysfsOps } from './discovery';
-import { openDeviceNode } from './device';
+import { drainDevices, openDeviceNode } from './device';
 import { GamepadReader } from './reader';
 
 // ~60Hz tick for repeat-timing granularity — the cadence GamepadPoller gets for free from
@@ -40,7 +40,7 @@ export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void):
   });
   const unsubscribe = reader.subscribe(onIntent);
   reader.start();
-  const pollTimer = process.platform === 'linux' ? setInterval(() => reader.poll(), POLL_INTERVAL_MS) : null;
+  const pollTimer = process.platform === 'linux' ? setInterval(() => { drainDevices(); reader.poll(); }, POLL_INTERVAL_MS) : null;
   return {
     stop: () => {
       unsubscribe();

@@ -2544,8 +2544,8 @@ if (!gotLock) {
     }
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
     // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
-    // Machine the main process sits in Chromium's shutdown indefinitely after a quit (the evdev
-    // reader's blocking read never returns — see exit-watchdog.ts), so the watchdog force-ends it.
+    // Machine the main process sat in Chromium's shutdown indefinitely after a quit (the evdev
+    // reader's blocking read, gone since 2026-10-25 — see exit-watchdog.ts), so the watchdog force-ends it.
     const exitWatchdog = (reason: string) =>
       armExitWatchdog(reason, {
         appExit: (code) => app.exit(code),
@@ -2566,8 +2566,8 @@ if (!gotLock) {
       // instrumented 0.1.36 run logged "arming" and then nothing, with the process alive minutes
       // later — once app.quit() starts tearing Electron down, this process stops pumping JS
       // timers, so a setTimeout scheduled here is unreachable by construction. A detached watcher
-      // outside our process is immune to that (and to the blocked evdev threadpool that causes
-      // the hang in the first place). See exit-killer.ts.
+      // outside our process is immune to that (and to anything holding the threadpool, as the evdev
+      // reader once did). See exit-killer.ts.
       const armed = spawnExitKiller({ log: updateLog });
       updateLog(`[loadkit] external exit killer armed: ${String(armed)}`);
       // Kept as the polite path for the case where the loop IS still running (a normal desktop

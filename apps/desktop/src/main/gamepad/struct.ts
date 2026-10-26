@@ -31,16 +31,15 @@ export function decodeInputEvent(buf: Buffer, offset: number): RawInputEvent {
 
 /**
  * Buffers evdev reads and yields whole decoded events, one struct at a time. Exists because a
- * single `data` chunk from a device read stream is not guaranteed to end on a 24-byte boundary
- * (Node's internal read buffer size has no relationship to the struct size) — without buffering,
- * a split struct would either throw (reading past the chunk) or silently decode garbage.
+ * single `data` chunk is not guaranteed by DeviceHandle to end on a 24-byte boundary (device.ts
+ * happens to read whole structs, but the contract does not promise it) — without buffering, a
+ * split struct would either throw (reading past the chunk) or silently decode garbage.
  *
  * Note on evdev's own read() behavior (why this class exists, not why it's needed for OUR
  * buffering): the kernel driver rejects a read() whose requested count is smaller than
  * sizeof(input_event) with -EINVAL, and otherwise always returns whole structs — it never hands
- * back a partial one within a single successful read(). That kernel guarantee does NOT extend to
- * how a Node Readable stream chunks bytes across `data` events for the *consumer*, so this parser
- * still buffers defensively across chunk boundaries.
+ * back a partial one within a single successful read(). The parser still buffers defensively across
+ * chunk boundaries rather than lean on that guarantee through every DeviceHandle.
  */
 export class InputEventStreamParser {
   private pending: Buffer = Buffer.alloc(0);
