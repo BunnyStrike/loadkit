@@ -1,53 +1,13 @@
 // Real (non-injected) wiring of GamepadReader into the running Electron main process. Kept
 // separate from reader.ts so reader.ts stays pure/testable with no direct fs/stream dependency.
-import { createReadStream } from 'node:fs';
 import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { createSysfsOps } from './discovery';
-import { GamepadReader, type DeviceHandle } from './reader';
-import { INPUT_EVENT_SIZE } from './struct';
+import { openDeviceNode } from './device';
+import { GamepadReader } from './reader';
 
 // ~60Hz tick for repeat-timing granularity — the cadence GamepadPoller gets for free from
 // requestAnimationFrame, reproduced here with setInterval since the main process has no rAF.
 const POLL_INTERVAL_MS = 16;
-
-// A multiple of the 24-byte input_event struct, so the read stream's internal buffer size is
-// never itself the reason a read lands on an awkward boundary (InputEventStreamParser buffers
-// correctly regardless, but there's no reason to invite avoidable partial-struct chunking).
-const READ_CHUNK_SIZE = INPUT_EVENT_SIZE * 1024;
-
-function openRealDevice(devicePath: string): DeviceHandle | null {
-  try {
-    const stream = createReadStream(devicePath, { highWaterMark: READ_CHUNK_SIZE });
-    let errorCb: ((err: Error) => void) | undefined;
-    let endCb: (() => void) | undefined;
-    let closeCb: (() => void) | undefined;
-    stream.on('error', (err) => errorCb?.(err));
-    // A device node reaching 'end' or 'close' with no error at all is real — see DeviceHandle's
-    // onEnd/onClose doc comments and GamepadReader's handling of both, which treats this exactly
-    // like an error: close quietly, drop it, let the next rescan reopen it.
-    stream.on('end', () => endCb?.());
-    stream.on('close', () => closeCb?.());
-    return {
-      onData: (cb) => {
-        stream.on('data', (chunk) => cb(chunk as Buffer));
-      },
-      onError: (cb) => {
-        errorCb = cb;
-      },
-      onEnd: (cb) => {
-        endCb = cb;
-      },
-      onClose: (cb) => {
-        closeCb = cb;
-      },
-      close: () => {
-        stream.close();
-      },
-    };
-  } catch {
-    return null;
-  }
-}
 
 /** What createEvdevGamepadReader hands back: teardown, plus a way to read the reader's
  *  observability counters for the diagnostics snapshot (see writeDiagnosticsSnapshot in
@@ -73,7 +33,7 @@ export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void):
   const reader = new GamepadReader({
     platform: process.platform,
     sysfs: createSysfsOps(),
-    openDevice: openRealDevice,
+    openDevice: openDeviceNode,
     now: () => Date.now(),
     log: (msg) => console.error(msg),
     debug: process.env['LOADKIT_GAMEPAD_DEBUG'] === '1',
