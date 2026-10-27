@@ -2808,6 +2808,8 @@ if (!gotLock) {
     // this to learn whether the main-process reader has gamepad device nodes open that have never
     // produced an intent — the signature of Steam feeding a Desktop layout rather than the
     // gamepad. `devices` is deliberately just a count here, not the full array getState() returns.
+    // The renderer's Chromium Gamepad API presses go through the same gate (useInput.ts).
+    ipcMain.handle('loadkit:gamepadHeld', () => process.platform === 'linux' ? gameGate.suspended() : false);
     ipcMain.handle('loadkit:getGamepadReaderStats', () => {
       const state = evdevGamepadReader.getState();
       return { devices: state.devices.length, eventsRead: state.eventsRead, intentsEmitted: state.intentsEmitted };

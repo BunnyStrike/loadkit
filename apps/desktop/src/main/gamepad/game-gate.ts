@@ -1,5 +1,6 @@
-// When the controller belongs to a game rather than to Loadkit. The evdev reader (index.ts) reads every pad
-// node itself, so unlike Chromium's Gamepad API it keeps hearing presses after a game takes the screen.
+// When the controller belongs to a game rather than to Loadkit. Both of Loadkit's pad readers keep hearing
+// presses after a game takes the screen: the evdev reader (index.ts) reads every pad node itself, and
+// Chromium's Gamepad API kept reporting the pad to Loadkit's visible, unfocused page (useInput.ts).
 // Measured on the Steam Machine (2026-10-27): with They Hunger in front, the d-pad moved Loadkit's hidden
 // selection and every A pressed it: one website opened and 14 launches of Half-Life that Steam refused
 // (AppError_16, already running). Kept free of Electron and child_process so it is unit-testable.
@@ -108,13 +109,4 @@ export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 20
   };
 }
 
-/** Puts each intent through `gate` before `forward`, in order: a press waiting on a check is never
- *  overtaken by a later one. */
-export function holdForGames<T>(gate: { suspended(): Promise<boolean> }, forward: (intent: T) => void): (intent: T) => void {
-  let queue = Promise.resolve();
-  return (intent) => {
-    queue = queue.then(async () => {
-      if (!(await gate.suspended())) forward(intent);
-    }).catch(() => undefined);
-  };
-}
+export { holdForGames } from '../../shared/hold-for-games';

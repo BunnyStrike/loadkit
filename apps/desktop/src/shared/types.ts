@@ -200,6 +200,8 @@ export interface LoadkitApi {
    *  intents ever emitted is the signature of Steam feeding a Desktop layout — the emulated pad
    *  node exists but Steam never routes real button/HAT events to it. */
   getGamepadReaderStats(): Promise<{ devices: number; eventsRead: number; intentsEmitted: number }>;
+  /** True while a game in front of Loadkit owns the controller (main/gamepad/game-gate.ts). */
+  gamepadHeld(): Promise<boolean>;
   signIn(email: string, password: string): Promise<AuthResult>;
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;
