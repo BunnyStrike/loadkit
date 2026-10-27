@@ -18,9 +18,11 @@ it('holds use lease before planning and until exit, not just spawn', async () =>
   await vi.waitFor(() => expect(f.spawn).toHaveBeenCalled());
   f.child.emit('spawn'); const running = await launching;
   expect(f.service.isLaunched('id')).toBe(true);
+  expect(f.service.anyLaunched()).toBe(true);
   await expect(f.service.withMutation('id', async () => {})).rejects.toThrow('in use');
   f.child.emit('exit', 0); await running.exited;
   expect(f.service.isLaunched('id')).toBe(false);
+  expect(f.service.anyLaunched()).toBe(false);
   await expect(f.service.withMutation('id', async () => { expect(f.service.isLaunched('id')).toBe(false); return 42; })).resolves.toBe(42);
   expect(JSON.stringify(f.events)).not.toContain('secret');
 });

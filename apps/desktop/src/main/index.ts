@@ -173,6 +173,7 @@ import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
+import { createGameGate, readGamescopeFront } from './gamepad/game-gate';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -2777,7 +2778,23 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
+    //
+    // While a game runs in front of Loadkit, its presses are dropped here (gamepad/game-gate.ts): a Steam game
+    // (the same reaper scan the Steam Input arbiter uses) or one Loadkit started itself. Who is in front comes
+    // from gamescope's root on :0 (Loadkit may draw on :1), else from Electron's focus. Polled every 500 ms.
+    const gameGate = createGameGate({
+      gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
+      loadkitInFront: readGamescopeFront({
+        displays: [...new Set([':0', process.env['DISPLAY'] ?? ':0'])],
+        xprop: async (display) => (await promisify(execFile)('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSABLE_WINDOWS'], { timeout: 1000, encoding: 'utf8' })).stdout,
+        pid: process.pid,
+      }),
+      windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+    });
+    const gameGateTimer = process.platform === 'linux' ? setInterval(() => void gameGate.refresh(), 500) : null;
+    app.on('before-quit', () => { if (gameGateTimer) clearInterval(gameGateTimer); });
     const evdevGamepadReader = createEvdevGamepadReader(createGamepadIntentForwarder({
+      suspended: gameGate.suspended,
       sendToRenderer: (intent) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent);
