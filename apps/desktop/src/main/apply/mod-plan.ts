@@ -4,15 +4,22 @@ export type DiskFiles = ReadonlyMap<string, FileImage>;
 export function sameImage(a: FileImage, b: FileImage): boolean {
   return a === null ? b === null : b !== null && a.sha256 === b.sha256 && a.size === b.size;
 }
-/** Files the game itself rewrites (config, saves): relative to the mod folder, a trailing `/` names a folder. */
+/** What Half-Life writes into every mod folder as it is played, whatever a release lists: config and saves, sprays
+ *  (custom.hpk, tempdecal.wad, logos/), the multiplayer model preview and muted players. Without them a mod removed after
+ *  someone sprayed once left a folder that counted as someone else's, and could not be installed again. */
+const ENGINE_WRITES = ['config.cfg', 'save/', 'custom.hpk', 'tempdecal.wad', 'logos/remapped.bmp', 'models/player/remapped.bmp', 'voice_ban.dt'];
+/** Screenshots: the map's name and four digits, at the top of the mod folder. */
+const SCREENSHOT = /^[^/]+\d{4}\.(?:bmp|tga)$/;
+/** Files the game itself rewrites (config, saves): relative to the mod folder, a trailing `/` names a folder. Half-Life's own
+ *  (ENGINE_WRITES, screenshots) always count, on top of the release's `patterns`. */
 export function mutableMatcher(folder: string, patterns: readonly string[]): (path: string) => boolean {
-  const rules = patterns.map((p) => p.normalize('NFC').toLowerCase());
+  const rules = [...ENGINE_WRITES, ...patterns.map((p) => p.normalize('NFC').toLowerCase())];
   const prefix = `${folder.normalize('NFC').toLowerCase()}/`;
   return (path) => {
     const lower = path.normalize('NFC').toLowerCase();
     if (!lower.startsWith(prefix)) return false;
     const relative = lower.slice(prefix.length);
-    return rules.some((r) => (r.endsWith('/') ? relative.startsWith(r) : relative === r));
+    return SCREENSHOT.test(relative) || rules.some((r) => (r.endsWith('/') ? relative.startsWith(r) : relative === r));
   };
 }
 /** What counts as the game's own files for receipts, from what each remembers of its release. */
