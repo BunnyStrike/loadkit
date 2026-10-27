@@ -255,14 +255,16 @@ describe('createSteamInputArbiter after a game', () => {
 describe('releaseSteamInputBeforeExit', () => {
   it('runs steam -ifrunning with the release url and returns only once it has finished', () => {
     const order: string[] = [];
-    const spawnSync = vi.fn((file: string, args: string[]) => {
+    const spawnSync = vi.fn((file: string, args: string[], opts: { stdio: string; killSignal: string }) => {
       order.push(`${file} ${args.join(' ')}`);
+      // Piped stdio would make spawnSync wait on whatever the steam script leaves running.
+      expect(opts.stdio).toBe('ignore');
+      expect(opts.killSignal).toBe('SIGKILL');
       return { status: 0 };
     });
     const result = releaseSteamInputBeforeExit({ spawnSync, now: () => 0 });
     order.push('returned');
-    // Synchronous on purpose: the quit must not close Loadkit's window until Steam has the release.
-    expect(result).not.toBeInstanceOf(Promise);
+    // Synchronous on purpose: the quit must not close Loadkit's window until steam has handed it over.
     expect(order).toEqual([`steam -ifrunning ${STEAM_FORCE_INPUT_RELEASE_URL}`, 'returned']);
     expect(result).toEqual({ ok: true, ms: 0 });
   });
@@ -284,5 +286,31 @@ describe('releaseSteamInputBeforeExit', () => {
     expect(releaseSteamInputBeforeExit({ spawnSync: () => ({ status: 1 }), now: () => 0 })).toEqual({ ok: false, ms: 0, error: 'steam exited 1' });
     expect(releaseSteamInputBeforeExit({ spawnSync: () => ({ status: null, error: new Error('spawnSync steam ENOENT') }), now: () => 0 }).error).toContain('ENOENT');
     expect(releaseSteamInputBeforeExit({ spawnSync: () => { throw new Error('boom'); }, now: () => 0 })).toEqual({ ok: false, ms: 0, error: 'Error: boom' });
+  });
+});
+
+describe('createSteamInputArbiter on quit', () => {
+  it('never pins again once exiting, not even from a focus check already in flight', async () => {
+    const calls: string[] = [];
+    const timers: (() => void)[] = [];
+    let release: ((v: boolean) => void) | undefined;
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'),
+      release: () => calls.push('release'),
+      // The first check stays pending until after exiting(); later ones answer at once.
+      otherGameRunning: () => (release ? Promise.resolve(false) : new Promise<boolean>((r) => { release = r; })),
+      now: () => 0,
+      later: (fn) => timers.push(fn),
+    });
+    const inFlight = arbiter.focused(); // e.g. back from the Steam overlay just before Quit
+    arbiter.exiting();
+    release?.(false);
+    await inFlight;
+    await arbiter.focused();
+    await arbiter.launchFailed();
+    timers.forEach((fn) => fn());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual([]);
+    expect(arbiter.holding()).toBe(false);
   });
 });

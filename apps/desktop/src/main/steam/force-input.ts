@@ -76,8 +76,8 @@ function defaultExec(file: string, args: string[]): Promise<void> {
 
 /**
  * Fires a Steam Input force-apply target (either `steamForceInputPlan`'s own url, or the release
- * url on quit) at Steam. Never throws — this is called fire-and-forget from a startup timer, a
- * window `focus` handler, and `before-quit`, none of which may be blocked or crashed by a failed
+ * url) at Steam. Never throws — this is called fire-and-forget from a startup timer, a window
+ * `focus` handler, and the quit fallback in main/index.ts, none of which may be blocked or crashed by a failed
  * OS call.
  *
  * Tries `steam -ifrunning <url>` first (the mechanism the ticket measured working); on failure,
@@ -107,7 +107,9 @@ export async function forceSteamInput(
 }
 
 /** How long a quit may wait for `steam -ifrunning` to hand Steam the release. Measured on the Steam
- *  Machine 2026-10-22: the release fired from before-quit reached Steam 1-2 s after the quit. */
+ *  Machine 2026-10-22: the release fired from before-quit reached Steam 1-2 s after the quit. At the
+ *  cap the `steam` process is killed, so a release still on its way is lost; the external release
+ *  watcher (input-release-watcher.ts) still sends one once we are gone. */
 export const STEAM_INPUT_EXIT_RELEASE_TIMEOUT_MS = 4000;
 
 export interface ReleaseBeforeExitDeps {
@@ -120,7 +122,8 @@ export interface ReleaseBeforeExitDeps {
 }
 
 /**
- * Releases the pin and WAITS for Steam to have it, for the quit path. Synchronous on purpose.
+ * Releases the pin for the quit path, and blocks until `steam -ifrunning` has handed the release to
+ * the running Steam client. Synchronous on purpose.
  *
  * WHY. Steam picks a controller config when the focused window changes, and while the pin is set
  * that choice is the pinned app. Loadkit's window going away on quit is such a change. Measured on
@@ -137,7 +140,8 @@ export interface ReleaseBeforeExitDeps {
  * exit does. The old fire-and-forget release lost that race on every Settings → Quit.
  *
  * So the quit blocks here until `steam -ifrunning` has handed the release over, capped so a stuck
- * steam cannot hold the quit. Never throws.
+ * steam cannot hold the quit. Its exit means the client has the URL, not that it has acted on it, so
+ * this narrows the race rather than proving it closed; the device logs are the check. Never throws.
  */
 export function releaseSteamInputBeforeExit(deps: ReleaseBeforeExitDeps = {}): { ok: boolean; ms: number; error?: string } {
   const run = deps.spawnSync ?? ((file, args, opts) => spawnSync(file, args, opts));
@@ -234,6 +238,7 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   const refresh = createFocusRefireThrottle(now, refreshMs);
   let held = false;
   let generation = 0;
+  let exiting = false;
   // Steam takes a few seconds to start a game; a focus in that gap must not re-pin before it shows up.
   let launchedAt = -Infinity;
   const release = () => {
@@ -244,7 +249,7 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   };
   async function settle(mine: number): Promise<void> {
     const busy = await deps.otherGameRunning().catch(() => false);
-    if (mine !== generation) return; // a newer focus or a launch superseded this one
+    if (mine !== generation || exiting) return; // a newer focus, a launch or the quit superseded this one
     if (busy) launchedAt = -Infinity; // the game appeared; from now on its exit decides
     if (busy || now() - launchedAt < launchGraceMs) {
       if (held) {
@@ -269,6 +274,13 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
     launchFailed() {
       launchedAt = -Infinity;
       return settle(++generation);
+    },
+    /** Loadkit is quitting: never pin again, and drop any focus check still in flight, so no pin can
+     *  reach Steam after the quit's release (see releaseSteamInputBeforeExit). The caller releases. */
+    exiting() {
+      exiting = true;
+      generation++;
+      held = false;
     },
     /** For diagnostics/tests. */
     holding: () => held,

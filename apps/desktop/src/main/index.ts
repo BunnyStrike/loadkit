@@ -2555,19 +2555,27 @@ if (!gotLock) {
     // Steam Machine 2026-09-08, a Quit left the process alive with no window and update-debug.log
     // was never even created, because the arming line never ran. Nothing in this app calls
     // `preventDefault()` on before-quit, so a quit that reaches here is always going through.
+    // Steam Input release on quit (see releaseSteamInputBeforeExit in src/main/steam/force-input.ts):
+    // give the controller back to Steam's own UI while our window is still up, blocking until
+    // `steam -ifrunning` has handed the release over. Windows close only after before-quit returns;
+    // a release that reaches Steam after that leaves the pad dead in Steam's UI until Guide is
+    // pressed. Prepended so it runs before every other before-quit listener (a throw in one of them
+    // must not skip it) and before the exit killer below starts its clock. Worst case this adds the
+    // release cap (4 s) to a quit. The arbiter stops first so no focus check in flight can pin after
+    // the release. Same gate as the startup/focus fires. A death that skips before-quit is covered by
+    // the external release watcher armed above; a window closed before quit (desktop, benchmark
+    // window-all-closed) is not covered here.
     let steamInputReleasedForExit = false;
+    app.prependListener('before-quit', () => {
+      if (!steamForceInputPlanValue || steamInputReleasedForExit) return;
+      steamInputReleasedForExit = true;
+      steamInputArbiter.exiting();
+      const released = releaseSteamInputBeforeExit();
+      updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
+      // No `steam` on PATH (e.g. Flatpak): the old async path still has openExternal.
+      if (!released.ok) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
+    });
     app.on('before-quit', () => {
-      // Steam Input release (see releaseSteamInputBeforeExit in src/main/steam/force-input.ts): give
-      // the controller back to Steam's own UI, and WAIT until Steam has it, while our window is still
-      // up. Windows close only after before-quit returns; a release that reaches Steam after that
-      // leaves the pad dead in Steam's UI until Guide is pressed. Same gate as the startup/focus
-      // fires. Before the killer below, so the wait does not eat its budget. A death that skips
-      // before-quit is covered by the external release watcher armed above.
-      if (steamForceInputPlanValue && !steamInputReleasedForExit) {
-        steamInputReleasedForExit = true;
-        const released = releaseSteamInputBeforeExit();
-        updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
-      }
       updateLog('[loadkit] before-quit: arming exit deadline');
       // The EXTERNAL killer is the one that actually works. An in-process timer cannot: the
       // instrumented 0.1.36 run logged "arming" and then nothing, with the process alive minutes
