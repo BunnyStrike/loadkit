@@ -103,7 +103,8 @@ import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import {
-  steamForceInputPlan, forceSteamInput, createSteamInputArbiter, scanOtherSteamGame, STEAM_FORCE_INPUT_RELEASE_URL,
+  steamForceInputPlan, forceSteamInput, createSteamInputArbiter, scanOtherSteamGame, releaseSteamInputBeforeExit,
+  STEAM_FORCE_INPUT_RELEASE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
@@ -173,6 +174,7 @@ import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
+import { createGameGate, descendsFrom, holdForGames, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -2430,13 +2432,6 @@ if (!gotLock) {
       },
       reporter: submissionReporter,
     });
-    // Steam Input release (see src/main/steam/force-input.ts): give input control back to
-    // Steam's own UI/menu on quit, same condition-gating as the startup/focus fires above (a
-    // no-op off a real Steam-launched-us session). The fast path only: a death that skips
-    // before-quit is covered by the external release watcher armed below.
-    app.on('before-quit', () => {
-      if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
-    });
     // Auto-update. Inert unless packaged (electron-updater's isUpdaterActive(); on Linux it
     // also needs the APPIMAGE env var), so `pnpm dev` needs no guard. macOS applies updates
     // only when this .app is Developer ID signed by Loadkit's team (see macSigned).
@@ -2544,8 +2539,8 @@ if (!gotLock) {
     }
     // Never throws across IPC: an absent updater is "nothing to install", not an error.
     // Both quit paths below arm the exit watchdog (src/main/exit-watchdog.ts): on the Steam
-    // Machine the main process sits in Chromium's shutdown indefinitely after a quit (the evdev
-    // reader's blocking read never returns — see exit-watchdog.ts), so the watchdog force-ends it.
+    // Machine the main process sat in Chromium's shutdown indefinitely after a quit (the evdev
+    // reader's blocking read, gone since 2026-10-25 — see exit-watchdog.ts), so the watchdog force-ends it.
     const exitWatchdog = (reason: string) =>
       armExitWatchdog(reason, {
         appExit: (code) => app.exit(code),
@@ -2560,14 +2555,34 @@ if (!gotLock) {
     // Steam Machine 2026-09-08, a Quit left the process alive with no window and update-debug.log
     // was never even created, because the arming line never ran. Nothing in this app calls
     // `preventDefault()` on before-quit, so a quit that reaches here is always going through.
+    // Steam Input release on quit (see releaseSteamInputBeforeExit in src/main/steam/force-input.ts):
+    // give the controller back to Steam's own UI while our window is still up, blocking until
+    // `steam -ifrunning` has handed the release over. Windows close only after before-quit returns;
+    // a release that reaches Steam after that leaves the pad dead in Steam's UI until Guide is
+    // pressed. Prepended so it runs before every other before-quit listener (a throw in one of them
+    // must not skip it) and before the exit killer below starts its clock. Worst case this adds the
+    // release cap (4 s) to a quit. The arbiter stops first so no focus check in flight can pin after
+    // the release. Same gate as the startup/focus fires. A death that skips before-quit is covered by
+    // the external release watcher armed above; a window closed before quit (desktop, benchmark
+    // window-all-closed) is not covered here.
+    let steamInputReleasedForExit = false;
+    app.prependListener('before-quit', () => {
+      if (!steamForceInputPlanValue || steamInputReleasedForExit) return;
+      steamInputReleasedForExit = true;
+      steamInputArbiter.exiting();
+      const released = releaseSteamInputBeforeExit();
+      updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
+      // No `steam` on PATH (e.g. Flatpak): the old async path still has openExternal.
+      if (!released.ok) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
+    });
     app.on('before-quit', () => {
       updateLog('[loadkit] before-quit: arming exit deadline');
       // The EXTERNAL killer is the one that actually works. An in-process timer cannot: the
       // instrumented 0.1.36 run logged "arming" and then nothing, with the process alive minutes
       // later — once app.quit() starts tearing Electron down, this process stops pumping JS
       // timers, so a setTimeout scheduled here is unreachable by construction. A detached watcher
-      // outside our process is immune to that (and to the blocked evdev threadpool that causes
-      // the hang in the first place). See exit-killer.ts.
+      // outside our process is immune to that (and to anything holding the threadpool, as the evdev
+      // reader once did). See exit-killer.ts.
       const armed = spawnExitKiller({ log: updateLog });
       updateLog(`[loadkit] external exit killer armed: ${String(armed)}`);
       // Kept as the polite path for the case where the loop IS still running (a normal desktop
@@ -2763,6 +2778,23 @@ if (!gotLock) {
       }
       return launchGame(installed, shell.openExternal);
     }
+    // A press belongs to the game while one is in front of Loadkit (gamepad/game-gate.ts): a Steam game (the
+    // reaper scan the Steam Input arbiter uses), a game Loadkit's runner started, or anything else Loadkit
+    // spawned. Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
+    // focus does. Checked when a press arrives, not polled.
+    const xpropFront = promisify(execFile);
+    const gameGate = createGameGate({
+      pid: process.pid,
+      gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
+      front: readGamescopeFront({
+        displays: [...new Set([':0', process.env['DISPLAY'] ?? ':0'])],
+        xprop: async (display) => (await xpropFront('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSABLE_WINDOWS'],
+          { timeout: 1000, encoding: 'utf8' })).stdout,
+      }),
+      startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
+      windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      log: (suspended, via) => diagnostics.log.info('gamepad.gate', { suspended, via }),
+    });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
@@ -2777,19 +2809,21 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    const evdevGamepadReader = createEvdevGamepadReader(createGamepadIntentForwarder({
+    const evdevGamepadReader = createEvdevGamepadReader(holdForGames(gameGate, createGamepadIntentForwarder({
       sendToRenderer: (intent) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent);
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
-    }));
+    })));
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never
     // produced an intent — the signature of Steam feeding a Desktop layout rather than the
     // gamepad. `devices` is deliberately just a count here, not the full array getState() returns.
+    // The renderer's Chromium Gamepad API presses go through the same gate (useInput.ts).
+    ipcMain.handle('loadkit:gamepadHeld', () => process.platform === 'linux' ? gameGate.suspended() : false);
     ipcMain.handle('loadkit:getGamepadReaderStats', () => {
       const state = evdevGamepadReader.getState();
       return { devices: state.devices.length, eventsRead: state.eventsRead, intentsEmitted: state.intentsEmitted };

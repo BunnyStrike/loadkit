@@ -4,8 +4,9 @@ import { spawn as nodeSpawn } from 'node:child_process';
  * An exit deadline that lives OUTSIDE this process.
  *
  * WHY IT CANNOT BE A TIMER IN HERE. Loadkit does not exit on its own after a quit in SteamOS Game
- * Mode: the evdev gamepad reader holds a blocking read on the libuv threadpool that never returns
- * (see exit-watchdog.ts). Three releases tried to force it with an in-process `setTimeout` →
+ * Mode: the evdev gamepad reader held a blocking read on the libuv threadpool that never returned
+ * (see exit-watchdog.ts; that read is gone since 2026-10-25, gamepad/device.ts, but this killer stays until the quit is
+ * re-measured on hardware without it). Three releases tried to force it with an in-process `setTimeout` →
  * `app.exit(0)` → `SIGKILL`. The instrumented run (0.1.36, Steam Machine, 2026-09-08) proved that
  * can never work: update-debug.log recorded
  *

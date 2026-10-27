@@ -33,6 +33,8 @@ export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: Lifeti
   return {
     /** True while Loadkit's own launch of this installation is starting or its game is running. */
     isLaunched: (id: string) => launched.has(id),
+    /** True while any game Loadkit itself started is starting or running. */
+    anyLaunched: () => launched.size > 0,
     async withMutation<T>(id: string, operation: () => Promise<T>): Promise<T> {
       const lease = await acquire(id); try { return await operation(); } finally { await lease.release(); }
     },

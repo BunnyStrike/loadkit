@@ -4,16 +4,36 @@ export type DiskFiles = ReadonlyMap<string, FileImage>;
 export function sameImage(a: FileImage, b: FileImage): boolean {
   return a === null ? b === null : b !== null && a.sha256 === b.sha256 && a.size === b.size;
 }
-/** Files the game itself rewrites (config, saves): relative to the mod folder, a trailing `/` names a folder. */
-export function mutableMatcher(folder: string, patterns: readonly string[]): (path: string) => boolean {
-  const rules = patterns.map((p) => p.normalize('NFC').toLowerCase());
+/** What Half-Life rewrites in every mod folder, whatever a release lists: config, saves and the spray cache. Even a file
+ *  the mod ships under one of these names is the game's once it exists. Receipts do not record this list, so it only ever
+ *  grows: dropping a name would turn every copy the game has rewritten into an "Owned file changed". */
+const ENGINE_REWRITES = ['config.cfg', 'save/', 'custom.hpk'];
+/** What else Half-Life writes into a mod folder as it is played: a spray, the multiplayer model preview, muted players.
+ *  Never shipped by a mod, so these only matter as leftovers (leftoverMatcher). */
+const ENGINE_LEFTOVERS = ['tempdecal.wad', 'logos/remapped.bmp', 'models/player/remapped.bmp', 'voice_ban.dt'];
+/** Screenshots: the map's name and four digits, at the top of the mod folder. */
+const SCREENSHOT = /^[^/]+\d{4}\.(?:bmp|tga)$/;
+function matcher(folder: string, rules: readonly string[], screenshots: boolean): (path: string) => boolean {
+  const lowered = rules.map((p) => p.normalize('NFC').toLowerCase());
   const prefix = `${folder.normalize('NFC').toLowerCase()}/`;
   return (path) => {
     const lower = path.normalize('NFC').toLowerCase();
     if (!lower.startsWith(prefix)) return false;
     const relative = lower.slice(prefix.length);
-    return rules.some((r) => (r.endsWith('/') ? relative.startsWith(r) : relative === r));
+    return (screenshots && SCREENSHOT.test(relative)) || lowered.some((r) => (r.endsWith('/') ? relative.startsWith(r) : relative === r));
   };
+}
+/** Files the game itself rewrites (config, saves): relative to the mod folder, a trailing `/` names a folder. The release's
+ *  `patterns` plus ENGINE_REWRITES. */
+export function mutableMatcher(folder: string, patterns: readonly string[]): (path: string) => boolean {
+  return matcher(folder, [...ENGINE_REWRITES, ...patterns], false);
+}
+/** What a removed mod may leave in its folder without the folder becoming someone else's: the game's own files
+ *  (mutableMatcher), and whatever else Half-Life writes there as it is played. Only for telling a free folder from a
+ *  foreign one; a file the mod ships under one of these names is still the mod's. Without the extra names a mod removed
+ *  after someone sprayed once could not be installed again. */
+export function leftoverMatcher(folder: string, patterns: readonly string[]): (path: string) => boolean {
+  return matcher(folder, [...ENGINE_REWRITES, ...ENGINE_LEFTOVERS, ...patterns], true);
 }
 /** What counts as the game's own files for receipts, from what each remembers of its release. */
 export function receiptMutable(

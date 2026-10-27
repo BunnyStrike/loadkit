@@ -6,8 +6,13 @@
 // device (see the AXIS_MAX note in intent-state.ts) before it's trusted on hardware.
 
 // --- Event types (struct input_event.type) ---
+export const EV_SYN = 0x00;
 export const EV_KEY = 0x01;
 export const EV_ABS = 0x03;
+
+// --- EV_SYN codes ---
+/** The kernel's event buffer overflowed and the queued events were discarded (possibly a release). */
+export const SYN_DROPPED = 3;
 
 // --- Button codes (struct input_event.code when type === EV_KEY) ---
 // BTN_GAMEPAD block starts at 0x130 (BTN_A). Steam Input's emulated "Microsoft X-Box 360 pad"

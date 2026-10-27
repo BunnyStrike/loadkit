@@ -1,9 +1,10 @@
 /**
  * A deadline on quitting — and a guarantee that it actually ends the process.
  *
- * WHY. In SteamOS Game Mode the evdev gamepad reader opens each controller with a blocking read
- * on the libuv threadpool (src/main/gamepad/index.ts) that never returns, so the process does not
- * exit on its own after a quit (diagnosed on the Steam Machine, 2026-09-08). The first watchdog
+ * WHY. In SteamOS Game Mode the evdev gamepad reader opened each controller with a blocking read
+ * on the libuv threadpool that never returned, so the process did not exit on its own after a quit
+ * (diagnosed on the Steam Machine, 2026-09-08). Since 2026-10-25 the reader never blocks
+ * (src/main/gamepad/device.ts); this deadline stays until a quit is re-measured on hardware without it. The first watchdog
  * called Electron's `app.exit(0)` at the deadline — but on hardware the app still took the full
  * 45 s until the relauncher's SIGKILL ended it (0.1.31/0.1.32, 2026-09-08), which means
  * `app.exit()` ITSELF blocks on the same stuck threadpool: it tears V8/Node down, and that waits

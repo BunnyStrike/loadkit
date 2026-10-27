@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { DeviceIntentState, RepeatEmitter, INITIAL_DELAY, REPEAT_EVERY, AXIS_MAX, FIRST_AXIS_ENGAGE, TRIGGER_MAX } from './intent-state';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
+import { EV_KEY, EV_ABS, EV_SYN, SYN_DROPPED, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 function key(code: number, value: number): RawInputEvent {
@@ -31,6 +31,18 @@ describe('DeviceIntentState — buttons', () => {
     state.apply(key(BTN_A, 1));
     state.apply(key(BTN_A, 0));
     expect(state.activeIntents().size).toBe(0);
+  });
+
+  it('lets go of everything held when the kernel reports it dropped events (SYN_DROPPED)', () => {
+    // On overflow the kernel discards the queued events, possibly a release: without this the intent would repeat until the stale-hold guard.
+    const state = new DeviceIntentState();
+    state.apply(key(BTN_A, 1));
+    state.apply(abs(ABS_HAT0Y, 1));
+    state.apply({ tvSec: 0, tvUsec: 0, type: EV_SYN, code: SYN_DROPPED, value: 0 });
+    expect(state.activeIntents().size).toBe(0);
+    state.apply({ tvSec: 0, tvUsec: 0, type: EV_SYN, code: 0, value: 0 });
+    state.apply(key(BTN_A, 1));
+    expect(state.activeIntents()).toEqual(new Set(['confirm']));
   });
 
   it('treats kernel autorepeat (value 2) as still held', () => {

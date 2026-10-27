@@ -190,6 +190,7 @@ const baseApi: LoadkitApi = {
     return () => ipcRenderer.removeListener('loadkit:gamepadIntent', listener);
   },
   getGamepadReaderStats: () => ipcRenderer.invoke('loadkit:getGamepadReaderStats'),
+  gamepadHeld: () => ipcRenderer.invoke('loadkit:gamepadHeld'),
   signIn: (email, password) => ipcRenderer.invoke('loadkit:signIn', email, password),
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
   signOut: () => ipcRenderer.invoke('loadkit:signOut'),

@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 
 /** Steam's own release value: appId 0 = "give input control back to whatever Steam would
  *  otherwise assign" (its own UI/menu), fired on quit so Steam Input doesn't stay pinned to an
@@ -76,8 +76,8 @@ function defaultExec(file: string, args: string[]): Promise<void> {
 
 /**
  * Fires a Steam Input force-apply target (either `steamForceInputPlan`'s own url, or the release
- * url on quit) at Steam. Never throws — this is called fire-and-forget from a startup timer, a
- * window `focus` handler, and `before-quit`, none of which may be blocked or crashed by a failed
+ * url) at Steam. Never throws — this is called fire-and-forget from a startup timer, a window
+ * `focus` handler, and the quit fallback in main/index.ts, none of which may be blocked or crashed by a failed
  * OS call.
  *
  * Tries `steam -ifrunning <url>` first (the mechanism the ticket measured working); on failure,
@@ -103,6 +103,62 @@ export async function forceSteamInput(
     } catch (openErr) {
       return { ok: false, via: 'none', error: String(openErr) };
     }
+  }
+}
+
+/** How long a quit may wait for `steam -ifrunning` to hand Steam the release. Measured on the Steam
+ *  Machine 2026-10-22: the release fired from before-quit reached Steam 1-2 s after the quit. At the
+ *  cap the `steam` process is killed, so a release still on its way is lost; the external release
+ *  watcher (input-release-watcher.ts) still sends one once we are gone. */
+export const STEAM_INPUT_EXIT_RELEASE_TIMEOUT_MS = 4000;
+
+export interface ReleaseBeforeExitDeps {
+  spawnSync?: (
+    file: string,
+    args: string[],
+    opts: { timeout: number; killSignal: 'SIGKILL'; stdio: 'ignore' },
+  ) => { status: number | null; signal?: NodeJS.Signals | null; error?: Error };
+  now?: () => number;
+}
+
+/**
+ * Releases the pin for the quit path, and blocks until `steam -ifrunning` has handed the release to
+ * the running Steam client. Synchronous on purpose.
+ *
+ * WHY. Steam picks a controller config when the focused window changes, and while the pin is set
+ * that choice is the pinned app. Loadkit's window going away on quit is such a change. Measured on
+ * the Steam Machine (console_log, controller_ui and controller logs, 2026-10-22 to 2026-10-27):
+ * whenever the release reached Steam AFTER the window went away, controller_ui logged
+ *
+ *     OnFocusWindowChanged URL Forcing to window type: k_EWindowTypeGame, 3219050300
+ *
+ * at the exit, controller.txt queued activation for Loadkit's dead shortcut id, and Steam's UI got
+ * no controller config at all until the user pressed Guide (6 s, 43 s, ~2 min). The release that
+ * arrived a moment later changed nothing, because Steam only re-chooses on the next focus change.
+ * When the release reached Steam while Loadkit's window was still up (2026-10-25 21:47:40), the
+ * exit went straight to Steam's UI (`ClientUI, AppID 769`), as every other non-Steam shortcut's
+ * exit does. The old fire-and-forget release lost that race on every Settings → Quit.
+ *
+ * So the quit blocks here until `steam -ifrunning` has handed the release over, capped so a stuck
+ * steam cannot hold the quit. Its exit means the client has the URL, not that it has acted on it, so
+ * this narrows the race rather than proving it closed; the device logs are the check. Never throws.
+ */
+export function releaseSteamInputBeforeExit(deps: ReleaseBeforeExitDeps = {}): { ok: boolean; ms: number; error?: string } {
+  const run = deps.spawnSync ?? ((file, args, opts) => spawnSync(file, args, opts));
+  const now = deps.now ?? Date.now;
+  const started = now();
+  try {
+    const r = run('steam', ['-ifrunning', STEAM_FORCE_INPUT_RELEASE_URL], {
+      timeout: STEAM_INPUT_EXIT_RELEASE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      stdio: 'ignore',
+    });
+    const ms = now() - started;
+    if (r.error) return { ok: false, ms, error: String(r.error) };
+    if (r.status !== 0) return { ok: false, ms, error: r.status === null ? `steam killed by ${String(r.signal)}` : `steam exited ${r.status}` };
+    return { ok: true, ms };
+  } catch (err) {
+    return { ok: false, ms: now() - started, error: String(err) };
   }
 }
 
@@ -182,6 +238,7 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   const refresh = createFocusRefireThrottle(now, refreshMs);
   let held = false;
   let generation = 0;
+  let exiting = false;
   // Steam takes a few seconds to start a game; a focus in that gap must not re-pin before it shows up.
   let launchedAt = -Infinity;
   const release = () => {
@@ -192,7 +249,7 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   };
   async function settle(mine: number): Promise<void> {
     const busy = await deps.otherGameRunning().catch(() => false);
-    if (mine !== generation) return; // a newer focus or a launch superseded this one
+    if (mine !== generation || exiting) return; // a newer focus, a launch or the quit superseded this one
     if (busy) launchedAt = -Infinity; // the game appeared; from now on its exit decides
     if (busy || now() - launchedAt < launchGraceMs) {
       if (held) {
@@ -217,6 +274,13 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
     launchFailed() {
       launchedAt = -Infinity;
       return settle(++generation);
+    },
+    /** Loadkit is quitting: never pin again, and drop any focus check still in flight, so no pin can
+     *  reach Steam after the quit's release (see releaseSteamInputBeforeExit). The caller releases. */
+    exiting() {
+      exiting = true;
+      generation++;
+      held = false;
     },
     /** For diagnostics/tests. */
     holding: () => held,

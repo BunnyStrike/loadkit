@@ -4,6 +4,7 @@ import { GamepadPoller } from './GamepadPoller';
 import { InputBridge } from './InputBridge';
 import { modalityAtom, sawNonGamepadInputAtom } from './inputMode';
 import { navTrace } from './navTrace';
+import { holdForGames } from '@shared/hold-for-games';
 import { glyphFamily } from './glyphs';
 import type { GlyphFamily, NavIntent } from '@shared/types';
 
@@ -31,7 +32,10 @@ export function useInput(
     if (onSearch) bridge.onSearch(onSearch);
     const poller = new GamepadPoller();
     const lastFired = new Map<NavIntent, number>();
+    // A press can outlive this effect while it waits on the game gate below; it must not reach a disposed bridge.
+    let disposed = false;
     const dispatch = (intent: NavIntent) => {
+      if (disposed) return;
       const now = performance.now();
       const last = lastFired.get(intent);
       if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return;
@@ -47,7 +51,11 @@ export function useInput(
       navTrace.recordIntent(intent);
       bridge.handleIntent(intent);
     };
-    const unsub = poller.subscribe(dispatch);
+    // Chromium reports the pad to a visible page even while a game is in front of it (Steam Machine,
+    // 2026-10-27), so these presses ask the main process's game gate first, as the evdev ones do there. A
+    // failed check lets the press through.
+    const gamepadHeld = window.loadkit?.gamepadHeld;
+    const unsub = poller.subscribe(gamepadHeld ? holdForGames({ suspended: () => gamepadHeld().catch(() => false) }, dispatch) : dispatch);
     // Main-process evdev reader (Linux only; no-ops elsewhere — see src/main/gamepad/reader.ts).
     // window.loadkit is undefined in some test/harness contexts, matching the `!window.loadkit`
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
@@ -86,6 +94,7 @@ export function useInput(
     window.addEventListener('keydown', onKey, true);
     poller.start();
     return () => {
+      disposed = true;
       unsub(); unsubEvdev?.(); poller.stop(); bridge.dispose();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMove, true);

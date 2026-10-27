@@ -62,7 +62,8 @@ const artworkEntry = z.object({ url: httpsUrl, sha256: sha, source: text(512) })
  * - `unpack.installer`: relative to the extracted archive root.
  * - `unpack.files[].path`: relative to the game directory, so it INCLUDES the mod folder prefix
  *   (`Hunger/liblist.gam` for `layout.folder` "Hunger"). Enforced below.
- * - `mutablePaths`: relative to the mod folder (`layout.folder`), without the prefix.
+ * - `mutablePaths`: relative to the mod folder (`layout.folder`), without the prefix. Loadkit always adds what Half-Life itself
+ *   rewrites (`config.cfg`, `SAVE/`, `custom.hpk`), so these only need listing for older Loadkit versions.
  * - `layout.ignore`: archive members to leave out, each matched against the mod folder (without the prefix) AND against the
  *   archive's top level, so a distributor's readme beside the mod folder can be named (`planetphillip.com.readme.txt`).
  * Both match whole paths, ignoring case; a trailing `/` names a folder. There are no wildcards.

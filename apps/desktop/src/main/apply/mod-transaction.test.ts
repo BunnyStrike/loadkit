@@ -66,7 +66,7 @@ it('updates obsolete files and removes owned files while preserving user saves',
   expect(await readFile(join(f.game, 'Hunger/save/mine.sav'), 'utf8')).toBe('save');
   await expect(access(join(f.game, 'Hunger/a.txt'))).rejects.toThrow();
 });
-it('refuses the whole removal when a config was edited or deleted (in a release that does not name it as the game’s)', async () => {
+it('refuses the whole removal when a file the mod owns was edited or deleted', async () => {
   const f = await fixture();
   await commitModTransaction(
     f.install,
@@ -74,13 +74,13 @@ it('refuses the whole removal when a config was edited or deleted (in a release 
     await prepareModTransaction(
       f.install,
       f.ledger,
-      await f.staged({ 'Hunger/config.cfg': 'default', 'Hunger/a': 'safe' }, 'one', { ...THEY_HUNGER, mutablePaths: [] }),
+      await f.staged({ 'Hunger/liblist.gam': 'default', 'Hunger/a': 'safe' }, 'one', { ...THEY_HUNGER, mutablePaths: [] }),
     ),
   );
-  await writeFile(join(f.game, 'Hunger/config.cfg'), 'mine');
+  await writeFile(join(f.game, 'Hunger/liblist.gam'), 'mine');
   await expect(prepareModTransaction(f.install, f.ledger, null)).rejects.toThrow(/changed/i);
   expect(await readFile(join(f.game, 'Hunger/a'), 'utf8')).toBe('safe');
-  await rm(join(f.game, 'Hunger/config.cfg'));
+  await rm(join(f.game, 'Hunger/liblist.gam'));
   await expect(prepareModTransaction(f.install, f.ledger, null)).rejects.toThrow(/changed/i);
 });
 it('recovers an interrupted update to the previous release, and recovery is repeatable', async () => {
@@ -331,6 +331,47 @@ describe('a second mod in its own folder, with files the game rewrites', () => {
     expect(await foreignFiles(f.install, 'fakemod', FAKE_MOD.mutablePaths)).toEqual(['fakemod/other.txt']);
     await expect(prepareModTransaction(f.install, l, await f.staged(FAKE_MOD_FILES, 'fake-1c', FAKE_MOD))).rejects.toThrow(/unmanaged/);
     expect(await foreignFiles(f.install, 'neverthere', [])).toBeNull();
+  });
+  it('installs again over what Half-Life itself wrote into the folder, even with nothing listed in the release', async () => {
+    const f = await fixture();
+    const bare = { ...FAKE_MOD, mutablePaths: [] };
+    const l = await install(f, FAKE_MOD_FILES, 'fake-1', bare);
+    // Played: config and a save, a spray (in whatever case the game used), the player-model preview, a muted player
+    // and two screenshots (map name + four digits).
+    const written = ['config.cfg', 'SAVE/quick.sav', 'custom.hpk', 'TempDecal.wad', 'Logos/Remapped.bmp', 'models/player/remapped.bmp', 'voice_ban.dt', 'start0000.bmp', 'start0001.tga'];
+    for (const p of written) {
+      await mkdir(join(f.game, 'fakemod', p, '..'), { recursive: true });
+      await writeFile(join(f.game, 'fakemod', p), 'from the game');
+    }
+    await commitModTransaction(f.install, l, await prepareModTransaction(f.install, l, null));
+    expect(await foreignFiles(f.install, 'fakemod', [])).toEqual([]);
+    await commitModTransaction(f.install, l, await prepareModTransaction(f.install, l, await f.staged(FAKE_MOD_FILES, 'fake-1b', bare)));
+    for (const p of written) expect(await readFile(join(f.game, 'fakemod', p), 'utf8')).toBe('from the game');
+    // Only those exact names: anything else is still someone else's.
+    await commitModTransaction(f.install, l, await prepareModTransaction(f.install, l, null));
+    for (const p of ['remapped.bmp', 'Logos/mine.bmp', 'maps/start0000.bmp', 'notes.txt']) {
+      await mkdir(join(f.game, 'fakemod', p, '..'), { recursive: true });
+      await writeFile(join(f.game, 'fakemod', p), 'someone else');
+    }
+    expect((await foreignFiles(f.install, 'fakemod', []))?.sort()).toEqual(
+      ['fakemod/Logos/mine.bmp', 'fakemod/maps/start0000.bmp', 'fakemod/notes.txt', 'fakemod/remapped.bmp'],
+    );
+  });
+  it('still updates and removes a file the mod ships under a name Half-Life also writes, but never its config', async () => {
+    const f = await fixture();
+    const bare = { ...FAKE_MOD, mutablePaths: [] };
+    const files = { ...FAKE_MOD_FILES, 'fakemod/title0001.bmp': 'title-v1', 'fakemod/tempdecal.wad': 'decal-v1' };
+    const l = await install(f, files, 'fake-1', bare);
+    const next = { ...files, 'fakemod/title0001.bmp': 'title-v2', 'fakemod/tempdecal.wad': 'decal-v2' };
+    await commitModTransaction(f.install, l, await prepareModTransaction(f.install, l, await f.staged(next, 'fake-2', bare)));
+    expect(await readFile(join(f.game, 'fakemod/title0001.bmp'), 'utf8')).toBe('title-v2');
+    expect(await readFile(join(f.game, 'fakemod/tempdecal.wad'), 'utf8')).toBe('decal-v2');
+    // The game rewrites the config the mod shipped, unlisted: Remove keeps it and takes everything the mod shipped.
+    await writeFile(join(f.game, 'fakemod/config.cfg'), 'sensitivity 9\n');
+    await commitModTransaction(f.install, l, await prepareModTransaction(f.install, l, null));
+    await expect(access(join(f.game, 'fakemod/title0001.bmp'))).rejects.toThrow();
+    await expect(access(join(f.game, 'fakemod/tempdecal.wad'))).rejects.toThrow();
+    expect(await readFile(join(f.game, 'fakemod/config.cfg'), 'utf8')).toBe('sensitivity 9\n');
   });
   it('restores a default the game deleted when the mod updates', async () => {
     const f = await fixture();

@@ -9,7 +9,7 @@
 // renderer-side module). Keep BUTTON_INTENT/REPEATABLE/INITIAL_DELAY/REPEAT_EVERY/DEADZONE here
 // in lockstep with GamepadPoller's constants if NavIntent semantics ever change.
 import type { NavIntent } from '../../shared/types';
-import { EV_KEY, EV_ABS, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
+import { EV_KEY, EV_ABS, EV_SYN, SYN_DROPPED, BTN_A, BTN_B, BTN_X, BTN_Y, BTN_START, BTN_TL, BTN_TR, ABS_HAT0X, ABS_HAT0Y, ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ } from './codes';
 import type { RawInputEvent } from './struct';
 
 // Mirrors GamepadPoller's BUTTON_INTENT map (W3C Standard Gamepad button *indices* there;
@@ -129,7 +129,10 @@ export class DeviceIntentState {
   apply(evt: RawInputEvent): void {
     if (evt.type === EV_KEY) return this.applyKey(evt.code, evt.value);
     if (evt.type === EV_ABS) return this.applyAbs(evt.code, evt.value);
-    // EV_SYN and anything else: not itself a discrete input change, nothing to update.
+    // The kernel discarded queued events, possibly a release: let go of everything rather than repeat an intent that may
+    // no longer be held. The next press rebuilds state as normal.
+    if (evt.type === EV_SYN && evt.code === SYN_DROPPED) return this.clear();
+    // Any other EV_SYN, and anything else: not itself a discrete input change, nothing to update.
   }
 
   private applyKey(code: number, value: number): void {
@@ -196,9 +199,9 @@ export class DeviceIntentState {
     return false;
   }
 
-  /** Force-clears all held button/axis state without a matching release event. Used ONLY by
+  /** Force-clears all held button/axis state without a matching release event. Used by
    *  GamepadReader's stale-hold guard (see STALE_HOLD_MS) when a device has gone silent with
-   *  something still held — this is what stops the permanent-repeat latch. Not a substitute for
+   *  something still held — this is what stops the permanent-repeat latch — and on SYN_DROPPED. Not a substitute for
    *  a real release: if the device sends a fresh event afterward, held state simply rebuilds from
    *  that event as normal. */
   clear(): void {
