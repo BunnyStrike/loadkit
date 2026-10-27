@@ -5,7 +5,7 @@ import { safeModPath, type StagedMod } from '../mods/import';
 import { checkedTarget, revalidateInstallation, type ModInstallation } from '../mods/installation';
 import { atomicBytes, digest, regularBytes, syncDirectory } from './mod-files';
 import { ModLedger, type FileImage, type ModIntent, type ModReceipt } from './mod-ledger';
-import { mutableMatcher, planModDelta, receiptMutable, sameImage } from './mod-plan';
+import { leftoverMatcher, mutableMatcher, planModDelta, receiptMutable, sameImage } from './mod-plan';
 async function diskImage(install: ModInstallation, path: string): Promise<FileImage> {
   const target = await checkedTarget(install, path);
   try {
@@ -25,7 +25,8 @@ async function assertImages(
       throw new Error(`Owned file changed: ${c.path}`);
 }
 /**
- * What is in a mod's folder that Loadkit does not manage: files that are not the game's own (config, saves).
+ * What is in a mod's folder that Loadkit does not manage: files that are not the game's own (config, saves, sprays,
+ * screenshots: leftoverMatcher).
  * Null when the folder does not exist. What a removed mod left behind on purpose does not count, so it can be
  * installed again; anything else means the folder belongs to someone else.
  */
@@ -34,7 +35,7 @@ export async function foreignFiles(
   folder: string,
   mutablePaths: readonly string[],
 ): Promise<string[] | null> {
-  const mutable = mutableMatcher(folder, mutablePaths);
+  const mutable = leftoverMatcher(folder, mutablePaths);
   const foreign: string[] = [];
   async function walk(path: string): Promise<void> {
     for (const name of await readdir(join(install.canonicalRoot, path))) {
@@ -73,7 +74,7 @@ export async function prepareModTransaction(
     throw new Error('Staged files are not inside the mod folder');
   if (!prior && staged && (await foreignFiles(install, folder, staged.release.mutablePaths))?.length)
     throw new Error(`Existing ${folder} folder is unmanaged; move it aside first`);
-  // What is on disk was installed under the receipt's rules, so those decide; a fresh install has only the release's.
+  // What is on disk was installed under the receipt's rules, so those decide; a fresh install has only the release's (each plus Half-Life's own).
   const mutable = mutableMatcher(folder, prior ? (prior.snapshot?.mutablePaths ?? []) : (staged?.release.mutablePaths ?? []));
   const current = new Map<string, FileImage>();
   for (const path of new Set([
