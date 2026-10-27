@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 
 /** Steam's own release value: appId 0 = "give input control back to whatever Steam would
  *  otherwise assign" (its own UI/menu), fired on quit so Steam Input doesn't stay pinned to an
@@ -103,6 +103,58 @@ export async function forceSteamInput(
     } catch (openErr) {
       return { ok: false, via: 'none', error: String(openErr) };
     }
+  }
+}
+
+/** How long a quit may wait for `steam -ifrunning` to hand Steam the release. Measured on the Steam
+ *  Machine 2026-10-22: the release fired from before-quit reached Steam 1-2 s after the quit. */
+export const STEAM_INPUT_EXIT_RELEASE_TIMEOUT_MS = 4000;
+
+export interface ReleaseBeforeExitDeps {
+  spawnSync?: (
+    file: string,
+    args: string[],
+    opts: { timeout: number; killSignal: 'SIGKILL'; stdio: 'ignore' },
+  ) => { status: number | null; signal?: NodeJS.Signals | null; error?: Error };
+  now?: () => number;
+}
+
+/**
+ * Releases the pin and WAITS for Steam to have it, for the quit path. Synchronous on purpose.
+ *
+ * WHY. Steam picks a controller config when the focused window changes, and while the pin is set
+ * that choice is the pinned app. Loadkit's window going away on quit is such a change. Measured on
+ * the Steam Machine (console_log, controller_ui and controller logs, 2026-10-22 to 2026-10-27):
+ * whenever the release reached Steam AFTER the window went away, controller_ui logged
+ *
+ *     OnFocusWindowChanged URL Forcing to window type: k_EWindowTypeGame, 3219050300
+ *
+ * at the exit, controller.txt queued activation for Loadkit's dead shortcut id, and Steam's UI got
+ * no controller config at all until the user pressed Guide (6 s, 43 s, ~2 min). The release that
+ * arrived a moment later changed nothing, because Steam only re-chooses on the next focus change.
+ * When the release reached Steam while Loadkit's window was still up (2026-10-25 21:47:40), the
+ * exit went straight to Steam's UI (`ClientUI, AppID 769`), as every other non-Steam shortcut's
+ * exit does. The old fire-and-forget release lost that race on every Settings → Quit.
+ *
+ * So the quit blocks here until `steam -ifrunning` has handed the release over, capped so a stuck
+ * steam cannot hold the quit. Never throws.
+ */
+export function releaseSteamInputBeforeExit(deps: ReleaseBeforeExitDeps = {}): { ok: boolean; ms: number; error?: string } {
+  const run = deps.spawnSync ?? ((file, args, opts) => spawnSync(file, args, opts));
+  const now = deps.now ?? Date.now;
+  const started = now();
+  try {
+    const r = run('steam', ['-ifrunning', STEAM_FORCE_INPUT_RELEASE_URL], {
+      timeout: STEAM_INPUT_EXIT_RELEASE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+      stdio: 'ignore',
+    });
+    const ms = now() - started;
+    if (r.error) return { ok: false, ms, error: String(r.error) };
+    if (r.status !== 0) return { ok: false, ms, error: r.status === null ? `steam killed by ${String(r.signal)}` : `steam exited ${r.status}` };
+    return { ok: true, ms };
+  } catch (err) {
+    return { ok: false, ms: now() - started, error: String(err) };
   }
 }
 

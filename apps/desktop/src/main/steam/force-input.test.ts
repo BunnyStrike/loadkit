@@ -5,6 +5,7 @@ import {
   createFocusRefireThrottle,
   createSteamInputArbiter,
   otherSteamGameRunning,
+  releaseSteamInputBeforeExit,
   STEAM_FORCE_INPUT_RELEASE_URL,
 } from './force-input';
 
@@ -248,5 +249,40 @@ describe('createSteamInputArbiter after a game', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(timers).toHaveLength(0);
     expect(calls).toEqual([]);
+  });
+});
+
+describe('releaseSteamInputBeforeExit', () => {
+  it('runs steam -ifrunning with the release url and returns only once it has finished', () => {
+    const order: string[] = [];
+    const spawnSync = vi.fn((file: string, args: string[]) => {
+      order.push(`${file} ${args.join(' ')}`);
+      return { status: 0 };
+    });
+    const result = releaseSteamInputBeforeExit({ spawnSync, now: () => 0 });
+    order.push('returned');
+    // Synchronous on purpose: the quit must not close Loadkit's window until Steam has the release.
+    expect(result).not.toBeInstanceOf(Promise);
+    expect(order).toEqual([`steam -ifrunning ${STEAM_FORCE_INPUT_RELEASE_URL}`, 'returned']);
+    expect(result).toEqual({ ok: true, ms: 0 });
+  });
+
+  it('caps the wait so a stuck steam cannot hold the quit', () => {
+    const spawnSync = vi.fn((_f: string, _a: string[], opts: { timeout: number }) => {
+      expect(opts.timeout).toBeGreaterThan(0);
+      expect(opts.timeout).toBeLessThanOrEqual(4000);
+      return { status: null, signal: 'SIGKILL' as const, error: Object.assign(new Error('spawnSync steam ETIMEDOUT'), { code: 'ETIMEDOUT' }) };
+    });
+    let t = 0;
+    const result = releaseSteamInputBeforeExit({ spawnSync, now: () => (t += 4000) - 4000 });
+    expect(result.ok).toBe(false);
+    expect(result.ms).toBe(4000);
+    expect(result.error).toContain('ETIMEDOUT');
+  });
+
+  it('reports a nonzero exit or a missing steam binary as not ok, and never throws', () => {
+    expect(releaseSteamInputBeforeExit({ spawnSync: () => ({ status: 1 }), now: () => 0 })).toEqual({ ok: false, ms: 0, error: 'steam exited 1' });
+    expect(releaseSteamInputBeforeExit({ spawnSync: () => ({ status: null, error: new Error('spawnSync steam ENOENT') }), now: () => 0 }).error).toContain('ENOENT');
+    expect(releaseSteamInputBeforeExit({ spawnSync: () => { throw new Error('boom'); }, now: () => 0 })).toEqual({ ok: false, ms: 0, error: 'Error: boom' });
   });
 });
