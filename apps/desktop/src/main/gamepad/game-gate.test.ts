@@ -1,96 +1,166 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createGameGate, gamescopeFront, readGamescopeFront } from './game-gate';
+import { createGameGate, descendsFrom, gamescopeFront, holdForGames, parentFromStat, readGamescopeFront, type GameGateDeps } from './game-gate';
 
 // Read on the Steam Machine (2026-10-27) with `xprop -root` on gamescope's :0: Loadkit (pid 41080) owns
 // window 6291460 under its shortcut's app id; 31457333 is Steam's own UI (769).
 const FOCUSABLE = 'GAMESCOPE_FOCUSABLE_WINDOWS(CARDINAL) = 6291460, 3219050300, 41080, 31457333, 769, 25849';
-const front = (window: number) => `GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = ${window}\n${FOCUSABLE}\n`;
+const focused = (window: number) => `GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = ${window}\n${FOCUSABLE}\n`;
+const ABSENT = 'GAMESCOPE_FOCUSED_WINDOW:  not found.\nGAMESCOPE_FOCUSABLE_WINDOWS:  not found.\n';
 
 describe('gamescopeFront', () => {
-  it('says Loadkit is in front when the focused window is one of its own', () => {
-    expect(gamescopeFront(front(6291460), 41080)).toBe(true);
+  it('names the pid that owns the focused window', () => {
+    expect(gamescopeFront(focused(6291460))).toEqual({ pid: 41080 });
+    expect(gamescopeFront(focused(31457333))).toEqual({ pid: 25849 });
   });
-  it('says Loadkit is not in front when another app owns the focused window', () => {
-    expect(gamescopeFront(front(31457333), 41080)).toBe(false);
+  it('knows a focused window it does not list (a game still opening) is nobody it can name', () => {
+    expect(gamescopeFront(focused(77))).toEqual({ pid: null });
   });
-  it('treats a focused window gamescope does not list (a game still opening) as not Loadkit', () => {
-    expect(gamescopeFront(front(77), 41080)).toBe(false);
-  });
-  it('cannot say without gamescope', () => {
-    expect(gamescopeFront('GAMESCOPE_FOCUSED_WINDOW:  not found.\nGAMESCOPE_FOCUSABLE_WINDOWS:  not found.\n', 41080)).toBeNull();
-    expect(gamescopeFront('', 41080)).toBeNull();
+  it('cannot say without gamescope, without a focused window, or without the list', () => {
+    expect(gamescopeFront(ABSENT)).toBeNull();
+    expect(gamescopeFront('')).toBeNull();
+    expect(gamescopeFront(`GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 0\n${FOCUSABLE}\n`)).toBeNull();
+    expect(gamescopeFront('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 6291460\nGAMESCOPE_FOCUSABLE_WINDOWS:  not found.\n')).toBeNull();
   });
 });
 
 describe('readGamescopeFront', () => {
-  it('asks each display until one is gamescope\'s, then stays with it', async () => {
-    const xprop = vi.fn(async (display: string) => display === ':0' ? front(6291460) : 'GAMESCOPE_FOCUSED_WINDOW:  not found.\n');
-    const read = readGamescopeFront({ displays: [':1', ':0'], xprop, pid: 41080 });
-    expect(await read()).toBe(true);
-    expect(await read()).toBe(true);
-    expect(xprop.mock.calls.map(([d]) => d)).toEqual([':1', ':0', ':0']);
+  it('asks each display until one is gamescope\'s, then stays with it until it stops answering', async () => {
+    let zero = focused(6291460);
+    const xprop = vi.fn(async (display: string) => display === ':0' ? zero : ABSENT);
+    const read = readGamescopeFront({ displays: [':1', ':0'], xprop });
+    expect(await read()).toEqual({ pid: 41080 });
+    expect(await read()).toEqual({ pid: 41080 });
+    zero = ABSENT;
+    expect(await read()).toBeNull();
+    expect(await read()).toBeNull();
+    expect(xprop.mock.calls.map(([d]) => d)).toEqual([':1', ':0', ':0', ':0', ':1', ':0']);
   });
-  it('cannot say when xprop is missing or no display is gamescope\'s', async () => {
-    const missing = readGamescopeFront({ displays: [':0'], xprop: async () => { throw new Error('ENOENT'); }, pid: 1 });
-    expect(await missing()).toBeNull();
-    const plain = readGamescopeFront({ displays: [':0'], xprop: async () => '', pid: 1 });
-    expect(await plain()).toBeNull();
+  it('cannot say when xprop is missing', async () => {
+    const read = readGamescopeFront({ displays: [':0'], xprop: async () => { throw new Error('ENOENT'); } });
+    expect(await read()).toBeNull();
+  });
+});
+
+describe('descendsFrom', () => {
+  const parents = new Map([[300, 200], [200, 100], [100, 1], [50, 1]]);
+  const parentOf = async (pid: number) => parents.get(pid) ?? null;
+  it('follows parents up to Loadkit', async () => {
+    expect(await descendsFrom(300, 100, parentOf)).toBe(true);
+  });
+  it('stops at init or a vanished parent', async () => {
+    expect(await descendsFrom(50, 100, parentOf)).toBe(false);
+    expect(await descendsFrom(999, 100, parentOf)).toBe(false);
+  });
+  it('reads the parent past a command name with spaces and brackets', () => {
+    expect(parentFromStat('4242 (Web Content (x)) S 41080 4242 4242 0 -1')).toBe(41080);
+    expect(parentFromStat('garbage')).toBeNull();
   });
 });
 
 describe('createGameGate', () => {
-  const gate = (o: { running?: boolean | Error; front?: boolean | null; focused?: boolean }) => createGameGate({
-    gameRunning: async () => { if (o.running instanceof Error) throw o.running; return o.running ?? false; },
-    loadkitInFront: async () => o.front ?? null,
-    windowFocused: () => o.focused ?? false,
-  });
+  const LOADKIT = 41080, GAME = 55161, STEAM = 25849;
+  const gate = (o: Partial<{ front: number | null | 'none' | Error; running: boolean | Error; child: boolean; focused: boolean }>, extra: Partial<GameGateDeps> = {}) => {
+    const deps = {
+      pid: LOADKIT,
+      front: vi.fn(async () => {
+        if (o.front instanceof Error) throw o.front;
+        return o.front === 'none' ? null : { pid: 'front' in o ? o.front as number | null : LOADKIT };
+      }),
+      gameRunning: vi.fn(async () => { if (o.running instanceof Error) throw o.running; return o.running ?? false; }),
+      startedByLoadkit: vi.fn(async () => o.child ?? false),
+      windowFocused: () => o.focused ?? false,
+      ...extra,
+    };
+    return { g: createGameGate(deps), deps };
+  };
 
-  it('passes presses through while no game runs, whatever is in front', async () => {
-    const g = gate({ running: false, front: false });
-    await g.refresh();
-    expect(g.suspended()).toBe(false);
+  it('holds presses while a running game is in front', async () => {
+    expect(await gate({ front: GAME, running: true, focused: true }).g.suspended()).toBe(true);
   });
-  it('holds presses while a game runs in front of Loadkit', async () => {
-    const g = gate({ running: true, front: false, focused: true });
-    await g.refresh();
-    expect(g.suspended()).toBe(true);
+  it('holds presses while a game opening (a window gamescope does not list yet) is in front', async () => {
+    expect(await gate({ front: null, running: true }).g.suspended()).toBe(true);
   });
-  it('passes presses through when Loadkit is back in front with the game in the background', async () => {
-    const g = gate({ running: true, front: true, focused: false });
-    await g.refresh();
-    expect(g.suspended()).toBe(false);
+  it('holds presses while something Loadkit started is in front, even with no Steam game', async () => {
+    const { g, deps } = gate({ front: GAME, running: false, child: true });
+    expect(await g.suspended()).toBe(true);
+    expect(deps.startedByLoadkit).toHaveBeenCalledWith(GAME);
+  });
+  it('passes presses through when Loadkit is in front, game or not, without scanning for one', async () => {
+    const { g, deps } = gate({ front: LOADKIT, running: true, focused: false });
+    expect(await g.suspended()).toBe(false);
+    expect(deps.gameRunning).not.toHaveBeenCalled();
+  });
+  it('passes presses through with Steam\'s own menu in front and no game', async () => {
+    expect(await gate({ front: STEAM, running: false, child: false }).g.suspended()).toBe(false);
   });
   it('falls back to the window\'s focus when gamescope cannot say', async () => {
-    const away = gate({ running: true, front: null, focused: false });
-    await away.refresh();
-    expect(away.suspended()).toBe(true);
-    const here = gate({ running: true, front: null, focused: true });
-    await here.refresh();
-    expect(here.suspended()).toBe(false);
+    expect(await gate({ front: 'none', running: true, focused: false }).g.suspended()).toBe(true);
+    expect(await gate({ front: 'none', running: true, focused: true }).g.suspended()).toBe(false);
+    expect(await gate({ front: new Error('xprop'), running: false, focused: false }).g.suspended()).toBe(false);
   });
-  it('never holds presses because the running-game check failed', async () => {
-    const g = gate({ running: new Error('proc unreadable'), front: false });
-    await g.refresh();
-    expect(g.suspended()).toBe(false);
+  it('lets presses through again when a check fails, and says so', async () => {
+    let running: boolean | Error = true;
+    let at = 0;
+    const log = vi.fn();
+    const g = createGameGate({ pid: LOADKIT, front: async () => ({ pid: GAME }), gameRunning: async () => { if (running instanceof Error) throw running; return running; },
+      startedByLoadkit: async () => false, windowFocused: () => false, now: () => at, log });
+    expect(await g.suspended()).toBe(true);
+    running = new Error('proc unreadable');
+    at = 1000;
+    expect(await g.suspended()).toBe(false);
+    expect(log.mock.calls).toEqual([[true, 'gamescope'], [false, 'failed']]);
+  });
+  it('lets presses through when a check hangs past the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const g = createGameGate({ pid: LOADKIT, front: async () => ({ pid: GAME }), gameRunning: () => new Promise<boolean>(() => {}),
+        startedByLoadkit: async () => true, windowFocused: () => false }, 250, 2000);
+      const answer = g.suspended();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await answer).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('lets go once the game ends', async () => {
     let running = true;
-    const g = createGameGate({ gameRunning: async () => running, loadkitInFront: async () => false, windowFocused: () => false });
-    await g.refresh();
-    expect(g.suspended()).toBe(true);
+    let at = 0;
+    const g = createGameGate({ pid: LOADKIT, front: async () => ({ pid: GAME }), gameRunning: async () => running, startedByLoadkit: async () => false,
+      windowFocused: () => false, now: () => at });
+    expect(await g.suspended()).toBe(true);
     running = false;
-    await g.refresh();
-    expect(g.suspended()).toBe(false);
+    at = 1000;
+    expect(await g.suspended()).toBe(false);
   });
-  it('runs one check at a time', async () => {
-    let finish!: (v: boolean) => void;
-    const gameRunning = vi.fn(() => new Promise<boolean>((r) => { finish = r; }));
-    const g = createGameGate({ gameRunning, loadkitInFront: async () => false, windowFocused: () => false });
-    const first = g.refresh();
-    void g.refresh();
-    finish(true);
-    await first;
-    expect(gameRunning).toHaveBeenCalledTimes(1);
-    expect(g.suspended()).toBe(true);
+  it('reuses a fresh answer and shares one check between presses that arrive together', async () => {
+    let at = 0;
+    const front = vi.fn(async () => ({ pid: LOADKIT }));
+    const g = createGameGate({ pid: LOADKIT, front, gameRunning: async () => false, startedByLoadkit: async () => false, windowFocused: () => true, now: () => at }, 250);
+    await Promise.all([g.suspended(), g.suspended()]);
+    at = 249;
+    await g.suspended();
+    expect(front).toHaveBeenCalledTimes(1);
+    at = 250;
+    await g.suspended();
+    expect(front).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('holdForGames', () => {
+  it('drops presses the game owns and keeps the rest in order', async () => {
+    const answers = [false, true, false];
+    const sent: string[] = [];
+    const forward = holdForGames({ suspended: async () => answers.shift() ?? false }, (i: string) => sent.push(i));
+    forward('down');
+    forward('confirm');
+    forward('up');
+    await vi.waitFor(() => expect(sent).toEqual(['down', 'up']));
+  });
+  it('keeps going after a press fails to forward', async () => {
+    const sent: string[] = [];
+    const forward = holdForGames({ suspended: async () => false }, (i: string) => { if (i === 'bad') throw new Error('gone'); sent.push(i); });
+    forward('bad');
+    forward('down');
+    await vi.waitFor(() => expect(sent).toEqual(['down']));
   });
 });

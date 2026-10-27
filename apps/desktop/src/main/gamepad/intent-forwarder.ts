@@ -14,8 +14,6 @@ export interface GamepadIntentForwarderDeps {
    *  index.ts's `onUpdateStatusChange`, which already does exactly this for the updater's `emit`
    *  — reused here rather than duplicated). A no-op if the renderer hasn't written one yet. */
   rewriteSnapshot: () => void;
-  /** True while a game in front owns the controller (game-gate.ts): the intent is dropped, not sent. */
-  suspended?: () => boolean;
   now?: () => number;
   throttleMs?: number;
 }
@@ -37,7 +35,6 @@ export interface GamepadIntentForwarderDeps {
 export function createGamepadIntentForwarder(deps: GamepadIntentForwarderDeps): (intent: NavIntent) => void {
   const throttle = createFocusRefireThrottle(deps.now ?? Date.now, deps.throttleMs ?? 2000);
   return (intent) => {
-    if (deps.suspended?.()) return;
     deps.sendToRenderer(intent);
     if (throttle.tryFire()) deps.rewriteSnapshot();
   };

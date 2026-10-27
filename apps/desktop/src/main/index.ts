@@ -173,7 +173,7 @@ import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
-import { createGameGate, readGamescopeFront } from './gamepad/game-gate';
+import { createGameGate, descendsFrom, holdForGames, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -2764,6 +2764,23 @@ if (!gotLock) {
       }
       return launchGame(installed, shell.openExternal);
     }
+    // A press belongs to the game while one is in front of Loadkit (gamepad/game-gate.ts): a Steam game (the
+    // reaper scan the Steam Input arbiter uses), a game Loadkit's runner started, or anything else Loadkit
+    // spawned. Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
+    // focus does. Checked when a press arrives, not polled.
+    const xpropFront = promisify(execFile);
+    const gameGate = createGameGate({
+      pid: process.pid,
+      gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
+      front: readGamescopeFront({
+        displays: [...new Set([':0', process.env['DISPLAY'] ?? ':0'])],
+        xprop: async (display) => (await xpropFront('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSABLE_WINDOWS'],
+          { timeout: 1000, encoding: 'utf8' })).stdout,
+      }),
+      startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
+      windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+      log: (suspended, via) => diagnostics.log.info('gamepad.gate', { suspended, via }),
+    });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
@@ -2778,30 +2795,14 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    //
-    // While a game runs in front of Loadkit, its presses are dropped here (gamepad/game-gate.ts): a Steam game
-    // (the same reaper scan the Steam Input arbiter uses) or one Loadkit started itself. Who is in front comes
-    // from gamescope's root on :0 (Loadkit may draw on :1), else from Electron's focus. Polled every 500 ms.
-    const gameGate = createGameGate({
-      gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
-      loadkitInFront: readGamescopeFront({
-        displays: [...new Set([':0', process.env['DISPLAY'] ?? ':0'])],
-        xprop: async (display) => (await promisify(execFile)('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSABLE_WINDOWS'], { timeout: 1000, encoding: 'utf8' })).stdout,
-        pid: process.pid,
-      }),
-      windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
-    });
-    const gameGateTimer = process.platform === 'linux' ? setInterval(() => void gameGate.refresh(), 500) : null;
-    app.on('before-quit', () => { if (gameGateTimer) clearInterval(gameGateTimer); });
-    const evdevGamepadReader = createEvdevGamepadReader(createGamepadIntentForwarder({
-      suspended: gameGate.suspended,
+    const evdevGamepadReader = createEvdevGamepadReader(holdForGames(gameGate, createGamepadIntentForwarder({
       sendToRenderer: (intent) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent);
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
-    }));
+    })));
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never

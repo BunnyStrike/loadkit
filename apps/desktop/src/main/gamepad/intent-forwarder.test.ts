@@ -11,17 +11,6 @@ describe('createGamepadIntentForwarder', () => {
     expect(sendToRenderer).toHaveBeenCalledTimes(50);
   });
 
-  it('drops intents while the controller belongs to a game in front of Loadkit, and resumes after', () => {
-    const sendToRenderer = vi.fn();
-    let suspended = true;
-    const forward = createGamepadIntentForwarder({ sendToRenderer, rewriteSnapshot: vi.fn(), now: () => 0, suspended: () => suspended });
-    forward('confirm' as NavIntent);
-    expect(sendToRenderer).not.toHaveBeenCalled();
-    suspended = false;
-    forward('confirm' as NavIntent);
-    expect(sendToRenderer).toHaveBeenCalledWith('confirm');
-  });
-
   it('a burst of 50 intents at the same instant triggers exactly ONE snapshot rewrite', () => {
     const rewriteSnapshot = vi.fn();
     const forward = createGamepadIntentForwarder({
