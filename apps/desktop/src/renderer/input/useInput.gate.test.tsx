@@ -58,4 +58,18 @@ describe('useInput — presses Chromium reads while a game owns the controller',
     expect(store.get(modalityAtom)).toBe('gamepad');
     unmount();
   });
+  it('never acts on a press still waiting on the check once the hook is gone', async () => {
+    let release: ((held: boolean) => void) | undefined;
+    setLoadkit(() => new Promise<boolean>((r) => { release = r; }));
+    const onMenu = vi.fn();
+    const store = createStore();
+    const { unmount } = renderHook(() => useInput(vi.fn(), onMenu), { wrapper: wrap(store) });
+    poller.emit!('menu');
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    unmount();
+    release!(false);
+    await flush();
+    expect(onMenu).not.toHaveBeenCalled();
+    expect(store.get(modalityAtom)).not.toBe('gamepad');
+  });
 });

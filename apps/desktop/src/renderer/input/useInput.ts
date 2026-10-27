@@ -32,7 +32,10 @@ export function useInput(
     if (onSearch) bridge.onSearch(onSearch);
     const poller = new GamepadPoller();
     const lastFired = new Map<NavIntent, number>();
+    // A press can outlive this effect while it waits on the game gate below; it must not reach a disposed bridge.
+    let disposed = false;
     const dispatch = (intent: NavIntent) => {
+      if (disposed) return;
       const now = performance.now();
       const last = lastFired.get(intent);
       if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return;
@@ -91,6 +94,7 @@ export function useInput(
     window.addEventListener('keydown', onKey, true);
     poller.start();
     return () => {
+      disposed = true;
       unsub(); unsubEvdev?.(); poller.stop(); bridge.dispose();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMove, true);
