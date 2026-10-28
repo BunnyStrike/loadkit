@@ -176,7 +176,8 @@ import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
 import { TEST_CHANNEL_FLAG, testChannelSocketPath, type TestChannelEmit } from '../shared/test-channel';
-import { createGameGate, descendsFrom, holdForGames, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
+import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
+import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -2844,8 +2845,8 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    // The test channel sees each press's fate here: forwarded to the renderer ('acted') or dropped by the
-    // game gate ('held'). The device node is not known: the reader unions every pad's held intents.
+    // The test channel sees each press's fate (forwarded to the renderer, or held by the game gate) and the
+    // device node(s) it came from (gamepad/evdev-route.ts).
     const forwardEvdevIntent = createGamepadIntentForwarder({
       sendToRenderer: (intent) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
@@ -2855,14 +2856,7 @@ if (!gotLock) {
       rewriteSnapshot: () => onUpdateStatusChange?.(),
     });
     const evdevGamepadReader = createEvdevGamepadReader(
-      holdForGames(
-        gameGate,
-        (intent) => {
-          testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'acted' });
-          forwardEvdevIntent(intent);
-        },
-        (intent) => testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'held' }),
-      ),
+      routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) }),
       (devices) => testChannelEmit({ t: 'devices', devices }),
     );
     app.on('before-quit', () => evdevGamepadReader.stop());

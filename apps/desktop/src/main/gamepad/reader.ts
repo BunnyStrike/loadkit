@@ -62,6 +62,10 @@ interface OpenDevice {
 
 const DEFAULT_RESCAN_INTERVAL_MS = 3000;
 
+/** `sources` are the device paths (sorted) whose held state produced the intent that tick. Existing
+ *  listeners that only take the intent are unaffected. */
+export type IntentListener = (intent: NavIntent, sources: readonly string[]) => void;
+
 export class GamepadReader {
   private devices = new Map<string, OpenDevice>();
   // Devices we've already logged an open failure for. Never cleared while the device keeps
@@ -70,7 +74,7 @@ export class GamepadReader {
   // a permanently-unopenable device doesn't spam the log forever.
   private loggedFailures = new Set<string>();
   private emitter = new RepeatEmitter();
-  private subscribers = new Set<(intent: NavIntent) => void>();
+  private subscribers = new Set<IntentListener>();
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
   private reportedDevices: string | null = null;
 
@@ -123,13 +127,13 @@ export class GamepadReader {
     };
   }
 
-  subscribe(cb: (intent: NavIntent) => void): () => void {
+  subscribe(cb: IntentListener): () => void {
     this.subscribers.add(cb);
     return () => this.subscribers.delete(cb);
   }
 
-  private emit(intent: NavIntent): void {
-    this.subscribers.forEach((cb) => cb(intent));
+  private emit(intent: NavIntent, sources: string[]): void {
+    this.subscribers.forEach((cb) => cb(intent, sources));
   }
 
   /** No-op on macOS/Windows: evdev is Linux-only, and this must never throw or log there — the
@@ -324,7 +328,11 @@ export class GamepadReader {
     for (const intent of this.emitter.tick(pressed, now)) {
       this.intentsEmitted++;
       this.lastIntent = { intent, at: now };
-      this.emit(intent);
+      // Every open device holding this intent right now: one press seen on two nodes (a fake pad and the
+      // virtual pad Steam wraps it in) is still ONE intent, and this is how the observer tells.
+      const sources: string[] = [];
+      for (const dev of this.devices.values()) if (dev.state.activeIntents().has(intent)) sources.push(dev.path);
+      this.emit(intent, sources.sort());
     }
   }
 }
