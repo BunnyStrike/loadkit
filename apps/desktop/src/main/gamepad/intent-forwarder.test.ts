@@ -11,6 +11,14 @@ describe('createGamepadIntentForwarder', () => {
     expect(sendToRenderer).toHaveBeenCalledTimes(50);
   });
 
+  it('hands the source node to the renderer send untouched', () => {
+    const sendToRenderer = vi.fn();
+    const forward = createGamepadIntentForwarder({ sendToRenderer, rewriteSnapshot: vi.fn(), now: () => 0 });
+    forward('up', '/dev/input/event3');
+    forward('down');
+    expect(sendToRenderer.mock.calls).toEqual([['up', '/dev/input/event3'], ['down', undefined]]);
+  });
+
   it('a burst of 50 intents at the same instant triggers exactly ONE snapshot rewrite', () => {
     const rewriteSnapshot = vi.fn();
     const forward = createGamepadIntentForwarder({

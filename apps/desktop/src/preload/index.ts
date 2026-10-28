@@ -185,7 +185,7 @@ const baseApi: LoadkitApi = {
     return () => ipcRenderer.removeListener('loadkit:installProgress', listener);
   },
   onGamepadIntent: (cb) => {
-    const listener = (_e: unknown, intent: NavIntent) => cb(intent);
+    const listener = (_e: unknown, intent: NavIntent, node?: string) => cb(intent, node);
     ipcRenderer.on('loadkit:gamepadIntent', listener);
     return () => ipcRenderer.removeListener('loadkit:gamepadIntent', listener);
   },

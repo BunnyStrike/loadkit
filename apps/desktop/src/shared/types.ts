@@ -194,7 +194,8 @@ export interface LoadkitApi {
   updateApp(entry: AppEntry): Promise<InstallResult>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
-  onGamepadIntent(cb: (intent: NavIntent) => void): () => void;
+  /** `node` is the source evdev device node(s); sent only while the test channel is on. */
+  onGamepadIntent(cb: (intent: NavIntent, node?: string) => void): () => void;
   /** Small poll-friendly snapshot of the main-process evdev gamepad reader — `devices` is a
    *  COUNT (unlike GamepadReaderSnapshot.devices, an array), because this exists for one thing:
    *  NoControllerHint's `desktopLayout` case (see noControllerHint.ts). Devices open with zero

@@ -36,18 +36,18 @@ export function useInput(
     // A press can outlive this effect while it waits on the game gate below; it must not reach a disposed bridge.
     let disposed = false;
     const testChannel = rendererTestChannel();
-    // `path` is where the press came from. Main already reports an evdev press it acts on, so only its
-    // fold into a Chromium press is reported here; a Chromium press is reported whichever way it goes.
-    const dispatch = (intent: NavIntent, path: 'chromium' | 'evdev') => {
+    // `path` is where the press came from (`node`: its evdev device node(s), when main sent them). This is
+    // the one place that decides whether a press acts or folds into its twin from the other source, so it
+    // reports both outcomes for both paths: one physical press is `acted` once. Main reports only what the
+    // game gate holds.
+    const dispatch = (intent: NavIntent, path: 'chromium' | 'evdev', node?: string) => {
       if (disposed) return;
       const now = performance.now();
       const last = lastFired.get(intent);
-      if (last !== undefined && now - last < DEDUPE_WINDOW_MS) {
-        testChannel.emit({ t: 'press', path, intent, fate: 'folded' });
-        return;
-      }
+      const folded = last !== undefined && now - last < DEDUPE_WINDOW_MS;
+      testChannel.emit({ t: 'press', path, intent, fate: folded ? 'folded' : 'acted', ...(node ? { node } : {}) });
+      if (folded) return;
       lastFired.set(intent, now);
-      if (path === 'chromium') testChannel.emit({ t: 'press', path, intent, fate: 'acted' });
       setModality('gamepad');
       // Safety net + trail, in that order (see navTrace.ts). When nothing on screen is drawn as
       // selected, a direction press re-enters focus through Norigin's own delegation instead of
@@ -71,7 +71,7 @@ export function useInput(
     // Main-process evdev reader (Linux only; no-ops elsewhere — see src/main/gamepad/reader.ts).
     // window.loadkit is undefined in some test/harness contexts, matching the `!window.loadkit`
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
-    const unsubEvdev = window.loadkit?.onGamepadIntent?.((intent) => dispatch(intent, 'evdev'));
+    const unsubEvdev = window.loadkit?.onGamepadIntent?.((intent, node) => dispatch(intent, 'evdev', node));
     const onConnect = (e: GamepadEvent) => onGlyphFamily(glyphFamily(e.gamepad.id));
     let lastPointer: { x: number; y: number } | null = null;
     const onMouse = () => {

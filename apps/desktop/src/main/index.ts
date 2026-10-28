@@ -2853,12 +2853,12 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    // The test channel sees each press's fate (forwarded to the renderer, or held by the game gate) and the
-    // device node(s) it came from (gamepad/evdev-route.ts).
+    // The test channel sees a press the game gate holds; the renderer reports the rest, so the source device
+    // node(s) ride along with the intent, and only while the channel is on (gamepad/evdev-route.ts).
     const forwardEvdevIntent = createGamepadIntentForwarder({
-      sendToRenderer: (intent) => {
+      sendToRenderer: (intent, node) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
-          activeWebContents.send('loadkit:gamepadIntent', intent);
+          activeWebContents.send('loadkit:gamepadIntent', intent, ...(testChannel.enabled && node ? [node] : []));
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),

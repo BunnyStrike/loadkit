@@ -112,30 +112,46 @@ describe('useInput — what the test channel is told about each Chromium press',
     unmount();
   });
 
-  it('reports an evdev intent the Chromium path already delivered as folded, on the evdev path', async () => {
-    const emit = withTestChannel(async () => false);
-    let evdev: ((i: NavIntent) => void) | undefined;
-    (window.loadkit as unknown as { onGamepadIntent: unknown }).onGamepadIntent = (cb: (i: NavIntent) => void) => { evdev = cb; return () => {}; };
+  const withEvdev = (emit: ReturnType<typeof vi.fn>) => {
+    let evdev: ((i: NavIntent, node?: string) => void) | undefined;
+    (window.loadkit as unknown as { onGamepadIntent: unknown }).onGamepadIntent = (cb: (i: NavIntent, node?: string) => void) => { evdev = cb; return () => {}; };
     const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
+    return { evdev: (i: NavIntent, node?: string) => evdev!(i, node), unmount, emit };
+  };
+
+  it('reports an evdev intent that acts as acted, with the device node main sent', async () => {
+    const emit = withTestChannel(async () => false);
+    const { evdev, unmount } = withEvdev(emit);
+    evdev('down', '/dev/input/event3');
+    await flush();
+    expect(presses(emit)).toEqual([{ t: 'press', path: 'evdev', intent: 'down', fate: 'acted', node: '/dev/input/event3' }]);
+    unmount();
+  });
+
+  it('counts one physical press as acted once when Chromium delivers it first', async () => {
+    const emit = withTestChannel(async () => false);
+    const { evdev, unmount } = withEvdev(emit);
     poller.emit!('down');
     await flush();
-    evdev!('down');
+    evdev('down', '/dev/input/event3');
     await flush();
     expect(presses(emit)).toEqual([
       { t: 'press', path: 'chromium', intent: 'down', fate: 'acted' },
-      { t: 'press', path: 'evdev', intent: 'down', fate: 'folded' },
+      { t: 'press', path: 'evdev', intent: 'down', fate: 'folded', node: '/dev/input/event3' },
     ]);
     unmount();
   });
 
-  it('does not report an evdev intent that acts, since main already did', async () => {
+  it('counts one physical press as acted once when evdev delivers it first', async () => {
     const emit = withTestChannel(async () => false);
-    let evdev: ((i: NavIntent) => void) | undefined;
-    (window.loadkit as unknown as { onGamepadIntent: unknown }).onGamepadIntent = (cb: (i: NavIntent) => void) => { evdev = cb; return () => {}; };
-    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
-    evdev!('down');
+    const { evdev, unmount } = withEvdev(emit);
+    evdev('down', '/dev/input/event3');
+    poller.emit!('down');
     await flush();
-    expect(presses(emit)).toEqual([]);
+    expect(presses(emit)).toEqual([
+      { t: 'press', path: 'evdev', intent: 'down', fate: 'acted', node: '/dev/input/event3' },
+      { t: 'press', path: 'chromium', intent: 'down', fate: 'folded' },
+    ]);
     unmount();
   });
 });
