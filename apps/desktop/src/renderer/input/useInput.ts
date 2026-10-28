@@ -4,6 +4,7 @@ import { GamepadPoller } from './GamepadPoller';
 import { InputBridge } from './InputBridge';
 import { modalityAtom, sawNonGamepadInputAtom } from './inputMode';
 import { navTrace } from './navTrace';
+import { rendererTestChannel } from './testChannel';
 import { holdForGames } from '@shared/hold-for-games';
 import { glyphFamily } from './glyphs';
 import type { GlyphFamily, NavIntent } from '@shared/types';
@@ -34,12 +35,19 @@ export function useInput(
     const lastFired = new Map<NavIntent, number>();
     // A press can outlive this effect while it waits on the game gate below; it must not reach a disposed bridge.
     let disposed = false;
-    const dispatch = (intent: NavIntent) => {
+    const testChannel = rendererTestChannel();
+    // `path` is where the press came from. Main already reports an evdev press it acts on, so only its
+    // fold into a Chromium press is reported here; a Chromium press is reported whichever way it goes.
+    const dispatch = (intent: NavIntent, path: 'chromium' | 'evdev') => {
       if (disposed) return;
       const now = performance.now();
       const last = lastFired.get(intent);
-      if (last !== undefined && now - last < DEDUPE_WINDOW_MS) return;
+      if (last !== undefined && now - last < DEDUPE_WINDOW_MS) {
+        testChannel.emit({ t: 'press', path, intent, fate: 'folded' });
+        return;
+      }
       lastFired.set(intent, now);
+      if (path === 'chromium') testChannel.emit({ t: 'press', path, intent, fate: 'acted' });
       setModality('gamepad');
       // Safety net + trail, in that order (see navTrace.ts). When nothing on screen is drawn as
       // selected, a direction press re-enters focus through Norigin's own delegation instead of
@@ -55,11 +63,15 @@ export function useInput(
     // 2026-10-27), so these presses ask the main process's game gate first, as the evdev ones do there. A
     // failed check lets the press through.
     const gamepadHeld = window.loadkit?.gamepadHeld;
-    const unsub = poller.subscribe(gamepadHeld ? holdForGames({ suspended: () => gamepadHeld().catch(() => false) }, dispatch) : dispatch);
+    const fromChromium = (intent: NavIntent) => dispatch(intent, 'chromium');
+    const unsub = poller.subscribe(gamepadHeld
+      ? holdForGames({ suspended: () => gamepadHeld().catch(() => false) }, fromChromium,
+        (intent) => testChannel.emit({ t: 'press', path: 'chromium', intent, fate: 'held' }))
+      : fromChromium);
     // Main-process evdev reader (Linux only; no-ops elsewhere — see src/main/gamepad/reader.ts).
     // window.loadkit is undefined in some test/harness contexts, matching the `!window.loadkit`
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
-    const unsubEvdev = window.loadkit?.onGamepadIntent?.(dispatch);
+    const unsubEvdev = window.loadkit?.onGamepadIntent?.((intent) => dispatch(intent, 'evdev'));
     const onConnect = (e: GamepadEvent) => onGlyphFamily(glyphFamily(e.gamepad.id));
     let lastPointer: { x: number; y: number } | null = null;
     const onMouse = () => {

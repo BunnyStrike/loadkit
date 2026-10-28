@@ -191,6 +191,11 @@ const baseApi: LoadkitApi = {
   },
   getGamepadReaderStats: () => ipcRenderer.invoke('loadkit:getGamepadReaderStats'),
   gamepadHeld: () => ipcRenderer.invoke('loadkit:gamepadHeld'),
+  testChannel: {
+    enabled: () => ipcRenderer.invoke('loadkit:testChannelEnabled'),
+    // Not awaited: a report must never slow or fail the press it describes.
+    emit: (e) => { void ipcRenderer.invoke('loadkit:testChannelEvent', e).catch(() => undefined); },
+  },
   signIn: (email, password) => ipcRenderer.invoke('loadkit:signIn', email, password),
   signUp: (email, password, name) => ipcRenderer.invoke('loadkit:signUp', email, password, name),
   signOut: () => ipcRenderer.invoke('loadkit:signOut'),

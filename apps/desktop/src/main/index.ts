@@ -175,7 +175,7 @@ import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
-import { TEST_CHANNEL_FLAG, testChannelSocketPath, type TestChannelEmit } from '../shared/test-channel';
+import { TEST_CHANNEL_FLAG, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
 import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
@@ -2379,6 +2379,14 @@ if (!gotLock) {
       log: (m) => diagnostics.log.warn('testChannel', { message: m }),
     });
     testChannelEmit = testChannel.emit;
+    ipcMain.handle('loadkit:testChannelEnabled', () => testChannel.enabled);
+    // The renderer sends these without awaiting (a handle, not an `on`, because every renderer IPC goes through
+    // the guarded adapter). Main stamps the time; only the three event types the renderer owns get through.
+    ipcMain.handle('loadkit:testChannelEvent', (_e, e: unknown) => {
+      if (!testChannel.enabled) return;
+      const t = (e as { t?: unknown } | null)?.t;
+      if (t === 'nav' || t === 'press' || t === 'frame') testChannel.emit(e as RendererTestChannelEvent);
+    });
     if (testChannel.enabled) {
       diagnostics.log.info('testChannel.open', { path: testChannelSocket });
       console.warn(`[loadkit] test channel open at ${testChannelSocket}`);

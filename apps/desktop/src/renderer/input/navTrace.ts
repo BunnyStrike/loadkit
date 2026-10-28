@@ -2,6 +2,7 @@ import {
   ROOT_FOCUS_KEY, SpatialNavigation, doesFocusableExist, getCurrentFocusKey, setFocus,
 } from '@noriginmedia/norigin-spatial-navigation';
 import type { NavIntent, NavTraceEntry, NavFocusState } from '@shared/types';
+import { rendererTestChannel, type RendererTestChannel } from './testChannel';
 
 /** How many trail entries the snapshot keeps. Enough to see the whole sequence that led to a
  *  lost selector (a handful of presses, a route change, the press that went nowhere) without
@@ -30,6 +31,8 @@ export interface NavTraceDeps {
   nodeless(): string[];
   now(): number;
   setTimeout(cb: () => void, ms: number): unknown;
+  /** Report-only on-device test channel; see testChannel.ts. Absent in unit tests. */
+  testChannel?: RendererTestChannel;
 }
 
 /**
@@ -101,6 +104,7 @@ export class NavTrace {
     this.intents += 1;
     const entry = this.push({ kind: 'intent', intent });
     this.pending = entry;
+    this.deps.testChannel?.afterNextFrame();
     this.deps.setTimeout(() => {
       if (this.pending !== entry) return; // already settled by the next press
       this.settlePending();
@@ -193,6 +197,7 @@ export class NavTrace {
   }
 
   private emit(): void {
+    this.deps.testChannel?.emit({ t: 'nav', route: this.route, focus: this.current(), ring: this.deps.ringVisible() });
     for (const cb of this.listeners) cb();
   }
 }
@@ -257,4 +262,5 @@ export const navTrace = new NavTrace({
   nodeless: nodelessFocusableKeys,
   now: () => Date.now(),
   setTimeout: (cb, ms) => setTimeout(cb, ms),
+  testChannel: rendererTestChannel(),
 });

@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ROOT_FOCUS_KEY } from '@noriginmedia/norigin-spatial-navigation';
-import { NavTrace, NAV_TRACE_CAP, FOCUS_SETTLE_MS, trailingThrottle, isFocusRingVisible } from './navTrace';
+import { NavTrace, type NavTraceDeps, NAV_TRACE_CAP, FOCUS_SETTLE_MS, trailingThrottle, isFocusRingVisible } from './navTrace';
 
 /** Fake Norigin + DOM. `focus` is what getCurrentFocusKey returns; `existing` is the set of
  *  registered keys; `ring` is whether an `.is-focused` element is on screen. Timers are
  *  captured, not run, so each test decides when `focusAfter` settles. */
-function harness(init: { focus?: string | null; existing?: string[]; ring?: boolean } = {}) {
+function harness(init: { focus?: string | null; existing?: string[]; ring?: boolean } = {}, testChannel?: NavTraceDeps['testChannel']) {
   const state = { focus: init.focus ?? null, existing: new Set(init.existing ?? []), ring: init.ring ?? false, now: 1000, nodeless: [] as string[] };
   const timers: { cb: () => void; ms: number }[] = [];
   const setFocus = vi.fn((k: string) => { state.focus = k; });
@@ -17,6 +17,7 @@ function harness(init: { focus?: string | null; existing?: string[]; ring?: bool
     nodeless: () => state.nodeless,
     now: () => state.now,
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
+    testChannel,
   });
   const runTimers = () => { const t = timers.splice(0); t.forEach((x) => x.cb()); };
   return { trace, state, timers, setFocus, runTimers };
@@ -236,5 +237,20 @@ describe('focusAfter settles before the next press, not 350ms later', () => {
     state.focus = 'b';
     runTimers();
     expect(trace.list()[0]).toMatchObject({ focusAfter: 'b' });
+  });
+});
+
+describe('NavTrace — the test channel', () => {
+  it('reports each recorded entry and each settled outcome as a nav event, and asks for a frame after an intent', () => {
+    const testChannel = { emit: vi.fn(), afterNextFrame: vi.fn() };
+    const { trace, state, runTimers } = harness({ focus: 'tile-a', ring: true }, testChannel);
+    trace.setRoute('library');
+    expect(testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'library', focus: 'tile-a', ring: true });
+    expect(testChannel.afterNextFrame).not.toHaveBeenCalled();
+    trace.recordIntent('right');
+    expect(testChannel.afterNextFrame).toHaveBeenCalledTimes(1);
+    state.focus = 'tile-b';
+    runTimers();
+    expect(testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'library', focus: 'tile-b', ring: true });
   });
 });

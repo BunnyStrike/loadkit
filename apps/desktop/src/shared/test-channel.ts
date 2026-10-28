@@ -25,3 +25,6 @@ export type TestChannelEvent =
 
 /** `at` is stamped by the channel unless the caller already has a better timestamp. */
 export type TestChannelEmit = (e: DistributiveOmit<TestChannelEvent, 'at'> & { at?: number }) => void;
+
+/** What the renderer reports; main stamps `at` on receipt. `frame.rendererAt` is the renderer's own `performance.now()`. */
+export type RendererTestChannelEvent = DistributiveOmit<Extract<TestChannelEvent, { t: 'nav' | 'press' | 'frame' }>, 'at'>;
