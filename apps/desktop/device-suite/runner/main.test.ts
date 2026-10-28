@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEVICE, WATCHDOG_KEEPALIVE_MS } from './context';
 import { connectChannel } from './helper-client';
-import { parseCliArgs, runSuite, type RunDeps, type RunOptions, type RunSummary } from './main';
+import { parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
 import { probeGame } from './manual-games';
 import type { CheckResult } from './results';
 import type { Scenario } from './scenarios';
@@ -37,8 +37,8 @@ function setup(over: { scenarios?: Scenario[]; helper?: Record<string, OpHandler
   });
   const helper = fakeHelper(over.helper);
   const log: string[] = [];
-  const reports: RunSummary[] = [];
-  const uploads: RunSummary[] = [];
+  const reports: SuiteRun[] = [];
+  const uploads: SuiteRun[] = [];
   let started = 0;
   const deps: RunDeps = {
     ssh: device.ssh,

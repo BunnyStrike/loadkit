@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cleanup, type CleanupResult } from './cleanup';
+import { cliHooks, realDeps } from './cli-hooks';
 import { DEFAULT_SCENARIO_TIMEOUT_MS, DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext } from './context';
 import { ChannelNotReachableError, createHelperClient, type HelperClient, type RestorePlan } from './helper-client';
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
@@ -19,6 +20,7 @@ import { preflight } from './preflight';
 import { blocking, type CheckResult, type KnownFailure } from './results';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
 import { createSsh, execOk, shq, type Ssh } from './ssh';
+import { apiOrigin, readSuiteToken } from './upload';
 
 export interface RunOptions {
   device: string;
@@ -31,7 +33,7 @@ export interface RunOptions {
   noUpload: boolean;
 }
 
-export interface RunSummary {
+export interface SuiteRun {
   runId: string;
   startedAt: number;
   finishedAt: number;
@@ -60,8 +62,8 @@ export interface RunDeps {
   hooks?: {
     /** Check ids that were flaky last run; empty when offline or with `--no-upload`. */
     previousFlaky?: () => Promise<string[]>;
-    report?: (summary: RunSummary) => Promise<void>;
-    upload?: (summary: RunSummary) => Promise<void>;
+    report?: (summary: SuiteRun) => Promise<void>;
+    upload?: (summary: SuiteRun) => Promise<void>;
   };
 }
 
@@ -272,7 +274,7 @@ async function runLocked(
 
   const failing = blocking(results, run.previousFlaky);
   const exitCode = runnerError !== null || !cleaned.ok ? 3 : failing.length > 0 && !opts.override ? 1 : 0;
-  const summary: RunSummary = {
+  const summary: SuiteRun = {
     runId,
     startedAt,
     finishedAt: deps.clock.now(),
@@ -347,14 +349,23 @@ async function main(): Promise<number> {
     controller.abort();
   });
   const knownFailures = JSON.parse(readFileSync(new URL('../known-failures.json', import.meta.url), 'utf8')) as KnownFailure[];
+  // A hung connection must not hold the command line open after the device is already restored.
+  const fetchWithTimeout: typeof fetch = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30_000) });
+  const root = outputRoot();
   return runSuite(opts, {
     ssh: createSsh(opts.device),
     startHelper: startHelperOnDevice,
     clock: { now: () => Date.now() },
     scenarios: allScenarios,
     knownFailures,
-    outputRoot: outputRoot(),
+    outputRoot: root,
     signal: controller.signal,
+    hooks: cliHooks(opts, {
+      api: { fetch: fetchWithTimeout, token: readSuiteToken(), apiOrigin: apiOrigin() },
+      outputRoot: root,
+      log: console.log,
+      ...realDeps,
+    }),
   });
 }
 
