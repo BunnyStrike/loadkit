@@ -1,20 +1,23 @@
 // @vitest-environment node
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createSsh, execOk, shq, type SpawnFn } from './ssh';
 
 // A spawn that records how ssh/scp were called and plays a scripted outcome.
 function fakeSpawn(outcome: { stdout?: string; stderr?: string; code?: number; hang?: boolean }) {
-  const calls: { command: string; args: string[] }[] = [];
+  const calls: { command: string; args: string[]; options?: { detached?: boolean } }[] = [];
   const killed: string[] = [];
-  const spawn = ((command: string, args: string[]) => {
-    calls.push({ command, args });
+  // Children still in the terminal's foreground process group, which a Ctrl-C reaches.
+  const foreground: EventEmitter[] = [];
+  const spawn = ((command: string, args: string[], options?: { detached?: boolean }) => {
+    calls.push({ command, args, options });
     const child = new EventEmitter() as EventEmitter & { stdout: PassThrough; stderr: PassThrough; stdin: PassThrough; kill: (s?: string) => boolean };
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
     child.stdin = new PassThrough();
     child.kill = (s) => (killed.push(s ?? 'SIGTERM'), child.emit('close', null), true);
+    if (!options?.detached) foreground.push(child);
     if (!outcome.hang) {
       setImmediate(() => {
         child.stdout.end(outcome.stdout ?? '');
@@ -24,7 +27,9 @@ function fakeSpawn(outcome: { stdout?: string; stderr?: string; code?: number; h
     }
     return child;
   }) as unknown as SpawnFn;
-  return { spawn, calls, killed };
+  /** What the terminal does on Ctrl-C: every child in the foreground group gets SIGINT and dies. */
+  const ctrlC = () => foreground.forEach((c) => c.emit('close', null));
+  return { spawn, calls, killed, ctrlC };
 }
 
 it('quotes arguments for the device shell', () => {
@@ -74,4 +79,28 @@ it('spawns a long-lived command with keepalives, so a dead link closes its stdin
 it('execOk throws with the command and its stderr when it fails', async () => {
   const f = fakeSpawn({ stderr: 'denied', code: 1 });
   await expect(execOk(createSsh('dev', f.spawn), 'rm /x')).rejects.toThrow('rm /x failed (1): denied');
+});
+
+it('a Ctrl-C at the terminal does not reach the helper, exec or scp children', async () => {
+  const f = fakeSpawn({ hang: true });
+  const ssh = createSsh('dev', f.spawn);
+  const helper = ssh.spawn('python3 -I /tmp/x.py');
+  const exited = vi.fn();
+  helper.on('close', exited);
+  const running = ssh.exec('sleep 5', { timeoutMs: 50 }).catch((e: Error) => e.message);
+  const copying = ssh.copy('/tmp/a', '/x', { timeoutMs: 50 }).catch((e: Error) => e.message);
+  expect(f.calls.every((c) => c.options?.detached === true)).toBe(true);
+  f.ctrlC();
+  expect(exited).not.toHaveBeenCalled();
+  expect(await running).toContain('ssh timeout');
+  expect(await copying).toContain('scp timeout');
+});
+
+it('scp has keepalives and gives up on a stalled copy', async () => {
+  const f = fakeSpawn({ hang: true });
+  const copying = createSsh('dev', f.spawn).copy('/tmp/AppImage', '/home/deck/x', { timeoutMs: 20 });
+  expect(f.calls[0]!.args).toContain('ServerAliveInterval=5');
+  expect(f.calls[0]!.args).toContain('ServerAliveCountMax=3');
+  await expect(copying).rejects.toThrow('scp timeout after 20ms: /tmp/AppImage');
+  expect(f.killed).toEqual(['SIGKILL']);
 });

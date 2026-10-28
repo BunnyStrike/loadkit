@@ -82,6 +82,11 @@ export function fakeDevice(initial: { files?: Record<string, string>; links?: Re
     if (cmd.startsWith('cat ')) return dev.files.has(a!) ? ok(dev.files.get(a!)) : no(`cat: ${a}: No such file`);
     if (cmd.startsWith('rm -f ')) return dev.files.delete(a!), dev.links.delete(a!), ok();
     if (cmd.startsWith('ln -sfn ')) return dev.links.set(b!, a!), ok();
+    if (cmd.startsWith('cp -p ')) return dev.files.has(a!) ? (dev.files.set(b!, dev.files.get(a!)!), ok()) : no('No such file');
+    if (cmd.startsWith('mv -f ')) {
+      if (!dev.files.has(a!)) return no('No such file');
+      return dev.files.set(b!, dev.files.get(a!)!), dev.files.delete(a!), ok();
+    }
     if (cmd.startsWith('sha256sum ')) {
       return dev.files.has(a!) ? ok(`${createHash('sha256').update(dev.files.get(a!)!).digest('hex')}  ${a}\n`) : no('No such file');
     }

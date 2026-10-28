@@ -7,8 +7,8 @@ export type ExecResult = { code: number; stdout: string; stderr: string };
 
 export interface Ssh {
   exec(cmd: string, opts?: { timeoutMs?: number }): Promise<ExecResult>;
-  /** Copies a file or directory; a remote path ending in `/` is a directory to copy into. */
-  copy(local: string, remote: string): Promise<void>;
+  /** Copies a file or directory; a remote path ending in `/` is a directory to copy into. Fails if it takes longer than `timeoutMs` (default 10 minutes). */
+  copy(local: string, remote: string, opts?: { timeoutMs?: number }): Promise<void>;
   /** A long-lived command whose stdin and stdout are the caller's, such as the helper. */
   spawn(cmd: string): ChildProcessWithoutNullStreams;
 }
@@ -16,9 +16,15 @@ export interface Ssh {
 export type SpawnFn = typeof nodeSpawn;
 
 const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
+const DEFAULT_COPY_TIMEOUT_MS = 10 * 60_000;
 const BASE_OPTS = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10'];
-// A dead link must close the helper's stdin within seconds, so its watchdog restores the device.
+// A dead link must end the connection within seconds: for the helper that closes its stdin, so its
+// watchdog restores the device; for scp it stops a stalled copy from hanging the runner.
 const KEEPALIVE_OPTS = ['-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3'];
+// Own process group, so the terminal's Ctrl-C reaches the runner only. The runner then restores the
+// device through the helper's ssh, which would otherwise die with the same SIGINT before cleanup.
+// If the runner is stopped for good, its exit closes these pipes, which ends the ssh and arms the watchdog.
+const OWN_GROUP = { detached: true } as const;
 
 /** Single-quotes a string for the device's shell. */
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -38,7 +44,7 @@ export function createSsh(alias: string, spawn: SpawnFn = nodeSpawn): Ssh {
     exec(cmd, opts = {}) {
       const timeoutMs = opts.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
       return new Promise<ExecResult>((resolve, reject) => {
-        const child = spawn('ssh', [...BASE_OPTS, alias, underSession(cmd)]);
+        const child = spawn('ssh', [...BASE_OPTS, ...KEEPALIVE_OPTS, alias, underSession(cmd)], OWN_GROUP);
         let stdout = '';
         let stderr = '';
         child.stdout.on('data', (d: Buffer) => (stdout += d));
@@ -55,20 +61,27 @@ export function createSsh(alias: string, spawn: SpawnFn = nodeSpawn): Ssh {
       });
     },
 
-    copy(local, remote) {
+    copy(local, remote, opts = {}) {
+      const timeoutMs = opts.timeoutMs ?? DEFAULT_COPY_TIMEOUT_MS;
       return new Promise<void>((resolve, reject) => {
-        const child = spawn('scp', ['-q', '-r', ...BASE_OPTS, local, `${alias}:${remote}`]);
+        const child = spawn('scp', ['-q', '-r', ...BASE_OPTS, ...KEEPALIVE_OPTS, local, `${alias}:${remote}`], OWN_GROUP);
         let stderr = '';
         child.stderr.on('data', (d: Buffer) => (stderr += d));
-        child.on('error', reject);
-        child.on('close', (code) =>
-          code === 0 ? resolve() : reject(new Error(`scp failed (${code}): ${stderr.trim()}`)),
-        );
+        const timer = setTimeout(() => {
+          reject(new Error(`scp timeout after ${timeoutMs}ms: ${local}`));
+          child.kill('SIGKILL');
+        }, timeoutMs);
+        child.on('error', (e) => (clearTimeout(timer), reject(e)));
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (code === 0) resolve();
+          else reject(new Error(`scp failed (${code}): ${stderr.trim()}`));
+        });
       });
     },
 
     spawn(cmd) {
-      return spawn('ssh', [...BASE_OPTS, ...KEEPALIVE_OPTS, alias, underSession(cmd)]) as ChildProcessWithoutNullStreams;
+      return spawn('ssh', [...BASE_OPTS, ...KEEPALIVE_OPTS, alias, underSession(cmd)], OWN_GROUP) as ChildProcessWithoutNullStreams;
     },
   };
 }

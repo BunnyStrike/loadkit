@@ -50,6 +50,9 @@ export const WATCHDOG_GRACE_MS = 60_000;
 /** The runner re-arms this often, so a quiet scenario is not mistaken for a dead runner. */
 export const WATCHDOG_KEEPALIVE_MS = 15_000;
 
+/** A scenario that has not finished by then fails with `<id>.timeout`; a `Scenario` can ask for longer or shorter. */
+export const DEFAULT_SCENARIO_TIMEOUT_MS = 10 * 60_000;
+
 const DEFAULT_OUTPUT_ROOT = '/Volumes/SSD-05/NovaGuard Build/outputs.noindex/rig/loadkit-device-suite';
 
 /** Runs write reports and captures to the Build drive, never the internal disk. */

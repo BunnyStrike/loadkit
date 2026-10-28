@@ -48,11 +48,12 @@ function setup(over: { scenarios?: Scenario[]; helper?: Record<string, OpHandler
     knownFailures: [],
     outputRoot,
     log: (line) => log.push(line),
+    ...over.deps,
     hooks: {
       report: async (s) => void reports.push(s),
       upload: async (s) => void uploads.push(s),
+      ...over.deps?.hooks,
     },
-    ...over.deps,
   };
   const opts: RunOptions = { device: 'dev', appimage, force: false, noUpload: false, ...over.opts };
   return { device, helper, deps, opts, log, reports, uploads, outputRoot, helperStarts: () => started, run: () => runSuite(opts, deps) };
@@ -225,6 +226,105 @@ it('SIGINT during a scenario runs cleanup, then exits 3', async () => {
   expect(s.log.join('\n')).toContain('interrupted');
   deviceRestored(s);
   expect(s.reports[0]!.exitCode).toBe(3);
+});
+
+it('SIGINT between the lock and the first watchdog arm still restores the device and drops the lock', async () => {
+  const controller = new AbortController();
+  const ran = vi.fn();
+  const s = setup({
+    deps: { signal: controller.signal },
+    scenarios: [scenario('a', async () => (ran(), []))],
+    helper: { 'watchdog.arm': () => (controller.abort(), {}) },
+  });
+  expect(await s.run()).toBe(3);
+  expect(ran).not.toHaveBeenCalled();
+  deviceRestored(s);
+});
+
+it('after Ctrl-C an abandoned scenario can no longer reach the helper or the device', async () => {
+  const controller = new AbortController();
+  let inScenario!: () => void;
+  const reached = new Promise<void>((r) => (inScenario = r));
+  let wake!: () => void;
+  const later = new Promise<void>((r) => (wake = r));
+  const attempts: string[] = [];
+  const s = setup({
+    deps: { signal: controller.signal },
+    scenarios: [
+      scenario('stuck', async (ctx) => {
+        inScenario();
+        await later;
+        // The scenario carries on after cleanup, trying to start Loadkit again.
+        for (const attempt of [() => ctx.h.request('steam.url', { url: 'steam://x' }), () => ctx.ssh.exec('echo restart')]) {
+          attempts.push(await Promise.resolve().then(attempt).then(() => 'reached', (e: Error) => e.message));
+        }
+        return [];
+      }),
+    ],
+  });
+  const running = s.run();
+  await reached;
+  controller.abort();
+  expect(await running).toBe(3);
+  const helperCalls = s.helper.calls.length;
+  const commands = s.device.commands.length;
+  wake();
+  await vi.waitFor(() => expect(attempts).toHaveLength(2));
+  expect(attempts).toEqual(['the runner has stopped this scenario', 'the runner has stopped this scenario']);
+  expect(s.helper.calls).toHaveLength(helperCalls);
+  expect(s.device.commands).toHaveLength(commands);
+});
+
+it('a scenario that never finishes fails with <id>.timeout and the run goes on to the next and to cleanup', async () => {
+  let wake!: () => void;
+  const later = new Promise<void>((r) => (wake = r));
+  let afterTimeout = '';
+  const stuck: Scenario = {
+    id: 'stuck',
+    title: 'stuck',
+    timeoutMs: 30,
+    run: async (ctx) => {
+      await later;
+      afterTimeout = await ctx.h.request('proc.find', {}).then(() => 'reached', (e: Error) => e.message);
+      return [];
+    },
+  };
+  const s = setup({ scenarios: [stuck, scenario('next', async () => [pass('next.a')])] });
+  expect(await s.run()).toBe(1);
+  expect(s.reports[0]!.results.map((r) => [r.id, r.status])).toEqual([['stuck.timeout', 'fail'], ['next.a', 'pass']]);
+  expect(s.reports[0]!.results[0]!.detail).toBe('scenario timed out after 30ms');
+  deviceRestored(s);
+  wake();
+  await vi.waitFor(() => expect(afterTimeout).not.toBe(''));
+  expect(afterTimeout).toBe('the runner has stopped this scenario');
+});
+
+it('a scenario gets ten minutes unless it asks for another time', async () => {
+  const timers: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => (timers.push(ms ?? 0), realSetTimeout(fn, 0))) as typeof setTimeout);
+  const s = setup({ scenarios: [scenario('a', async () => []), { ...scenario('b', async () => []), timeoutMs: 1234 }] });
+  await s.run();
+  spy.mockRestore();
+  expect(timers).toContain(600_000);
+  expect(timers).toContain(1234);
+});
+
+it('a failing previous-flaky lookup is treated as empty and the run goes on', async () => {
+  const s = setup({
+    scenarios: [scenario('a', async (ctx) => [pass(`prev:${ctx.previousFlaky.length}`)])],
+    deps: { hooks: { previousFlaky: async () => { throw new Error('offline'); } } },
+  });
+  expect(await s.run()).toBe(0);
+  expect(s.log.join('\n')).toContain('previous flaky lookup failed');
+  expect(s.reports[0]!.results[0]!.id).toBe('prev:0');
+});
+
+it('--no-upload does not ask for the previous run at all', async () => {
+  const lookup = vi.fn(async () => ['x']);
+  const s = setup({ opts: { noUpload: true }, deps: { hooks: { previousFlaky: lookup } } });
+  expect(await s.run()).toBe(0);
+  expect(lookup).not.toHaveBeenCalled();
 });
 
 it('SIGINT before the scenarios start still restores the device and does not run them', async () => {

@@ -4,6 +4,8 @@ import type { CheckResult } from '../results';
 export interface Scenario {
   id: string;
   title: string;
+  /** How long `run` may take before the runner gives up on it (default 10 minutes). */
+  timeoutMs?: number;
   run(ctx: RunContext): Promise<CheckResult[]>;
 }
 

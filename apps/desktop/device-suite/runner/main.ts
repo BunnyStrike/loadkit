@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cleanup, type CleanupResult } from './cleanup';
-import { DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext } from './context';
+import { DEFAULT_SCENARIO_TIMEOUT_MS, DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext } from './context';
 import { ChannelNotReachableError, createHelperClient, type HelperClient, type RestorePlan } from './helper-client';
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
 import { addManualGame, PROBE_GAME_ID, probeGame } from './manual-games';
@@ -71,7 +71,38 @@ class Interrupted extends Error {
   }
 }
 
+class ScenarioTimeout extends Error {
+  constructor(readonly ms: number) {
+    super(`scenario timed out after ${ms}ms`);
+  }
+}
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * A scenario's view of the helper and the device, which stops working once the runner has given up on
+ * the scenario (Ctrl-C or timeout): the scenario's promise cannot be cancelled, but whatever it still
+ * tries after that must not start Loadkit or a game again behind cleanup's back.
+ */
+function gated(ctx: RunContext): { ctx: RunContext; close: () => void } {
+  let open = true;
+  const guard = <T>(fn: () => T): T => {
+    if (!open) throw new Error('the runner has stopped this scenario');
+    return fn();
+  };
+  const h: HelperClient = {
+    request: async (op, args, timeoutMs) => guard(() => ctx.h.request(op, args, timeoutMs)),
+    events: (kind) => ctx.h.events(kind),
+    channelLog: () => ctx.h.channelLog(),
+    close: async () => guard(() => ctx.h.close()),
+  };
+  const ssh: Ssh = {
+    exec: async (cmd, opts) => guard(() => ctx.ssh.exec(cmd, opts)),
+    copy: async (local, remote, opts) => guard(() => ctx.ssh.copy(local, remote, opts)),
+    spawn: (cmd) => guard(() => ctx.ssh.spawn(cmd)),
+  };
+  return { ctx: { ...ctx, h, ssh }, close: () => void (open = false) };
+}
 
 /** Takes the lock only if nobody has it: with `noclobber`, the redirect fails when the file exists. */
 async function acquireLock(ssh: Ssh): Promise<boolean> {
@@ -79,11 +110,22 @@ async function acquireLock(ssh: Ssh): Promise<boolean> {
   return r.code === 0;
 }
 
+/** Empty with `--no-upload` or when the lookup fails (offline): a missing history only makes the run less strict. */
+async function lookUpPreviousFlaky(opts: RunOptions, deps: RunDeps): Promise<string[]> {
+  const lookup = deps.hooks?.previousFlaky;
+  if (!lookup || opts.noUpload) return [];
+  try {
+    return await lookup();
+  } catch (e) {
+    (deps.log ?? console.log)(`previous flaky lookup failed, continuing without it: ${message(e)}`);
+    return [];
+  }
+}
+
 const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
 
 export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number> {
   const log = deps.log ?? console.log;
-  const hooks = deps.hooks ?? {};
 
   const unknown = opts.only?.filter((id) => !deps.scenarios.some((s) => s.id === id)) ?? [];
   if (unknown.length > 0) {
@@ -100,7 +142,7 @@ export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number>
     return 3;
   }
   try {
-    const previousFlaky = hooks.previousFlaky ? await hooks.previousFlaky() : [];
+    const previousFlaky = await lookUpPreviousFlaky(opts, deps);
     const pre = await preflight(h, { force: opts.force, ssh: deps.ssh, outputRoot: deps.outputRoot });
     if (!pre.ok) {
       log(`preflight refused: ${pre.reason}`);
@@ -176,7 +218,7 @@ async function runLocked(
     installed = await installCandidate(deps.ssh, opts.appimage);
     checkpoint();
 
-    const ctx: RunContext = {
+    const baseCtx: RunContext = {
       h,
       ssh: deps.ssh,
       tag: 'suite',
@@ -188,12 +230,28 @@ async function runLocked(
     };
     for (const scenario of run.selected) {
       checkpoint();
+      const view = gated(baseCtx);
+      const timeoutMs = scenario.timeoutMs ?? DEFAULT_SCENARIO_TIMEOUT_MS;
+      let timer: NodeJS.Timeout | undefined;
+      const timedOut = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new ScenarioTimeout(timeoutMs)), timeoutMs);
+      });
+      timedOut.catch(() => {}); // only raced below
       try {
-        results.push(...(await Promise.race([scenario.run(ctx), interrupted])));
+        results.push(...(await Promise.race([scenario.run(view.ctx), interrupted, timedOut])));
       } catch (e) {
         // These two end the run: Ctrl-C, and a candidate whose channel never opened (every later check would fail the same way).
         if (e instanceof Interrupted || e instanceof ChannelNotReachableError) throw e;
-        results.push({ id: `${scenario.id}.error`, scenario: scenario.id, status: 'fail', detail: message(e) });
+        const timeout = e instanceof ScenarioTimeout;
+        results.push({
+          id: `${scenario.id}.${timeout ? 'timeout' : 'error'}`,
+          scenario: scenario.id,
+          status: 'fail',
+          detail: message(e),
+        });
+      } finally {
+        clearTimeout(timer);
+        view.close();
       }
     }
     if (!(await verifyUnchanged(deps.ssh, installed))) {

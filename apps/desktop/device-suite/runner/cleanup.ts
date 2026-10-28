@@ -10,22 +10,51 @@ export type CleanupResult = { ok: boolean; steps: CleanupStep[] };
 
 const TERM_WAIT_MS = 5000;
 
-/** Quits whatever matches `pattern`: SIGTERM first, SIGKILL if it is still there after a few seconds. */
-async function stopAll(h: Pick<HelperClient, 'request'>, pattern: string): Promise<void> {
-  const { pids } = await h.request<ProcFindResult>('proc.find', { pattern });
-  for (const pid of pids) {
-    await h.request('proc.kill', { pid, signal: 'SIGTERM' });
+const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Quits one process: SIGTERM, then SIGKILL if it is still there after a few seconds. A process that is already gone counts as stopped. */
+async function stopPid(h: Pick<HelperClient, 'request'>, pattern: string, pid: number): Promise<void> {
+  const gone = async () => !(await h.request<ProcFindResult>('proc.find', { pattern })).pids.includes(pid);
+  // A signal to a process that died a moment ago (an Electron child going down with its parent) fails; that is fine.
+  const signal = async (name: 'SIGTERM' | 'SIGKILL') => {
+    try {
+      await h.request('proc.kill', { pid, signal: name });
+    } catch (e) {
+      if (!(await gone().catch(() => false))) throw e;
+    }
+  };
+  const stopped = async () => {
     try {
       await h.request('proc.exited', { pid, timeoutMs: TERM_WAIT_MS }, TERM_WAIT_MS + 2000);
+      return true;
     } catch {
-      await h.request('proc.kill', { pid, signal: 'SIGKILL' });
-      try {
-        await h.request('proc.exited', { pid, timeoutMs: TERM_WAIT_MS }, TERM_WAIT_MS + 2000);
-      } catch {
-        throw new Error(`pid ${pid} did not exit after SIGKILL`);
+      return gone().catch(() => false);
+    }
+  };
+  await signal('SIGTERM');
+  if (await stopped()) return;
+  await signal('SIGKILL');
+  if (!(await stopped())) throw new Error(`pid ${pid} did not exit after SIGKILL`);
+}
+
+/** Stops everything matching each pattern. Every pid and every pattern is tried; the failures are reported together. */
+async function stopAll(h: Pick<HelperClient, 'request'>, patterns: string[]): Promise<void> {
+  const failures: string[] = [];
+  for (const pattern of patterns) {
+    try {
+      const { pids } = await h.request<ProcFindResult>('proc.find', { pattern });
+      for (const pid of pids) {
+        try {
+          await stopPid(h, pattern, pid);
+        } catch (e) {
+          failures.push(messageOf(e));
+        }
       }
+    } catch (e) {
+      failures.push(messageOf(e));
     }
   }
+  if (failures.length > 0) throw new Error(failures.join('; '));
 }
 
 /**
@@ -40,14 +69,11 @@ export async function cleanup(h: Pick<HelperClient, 'request'>, ssh: Ssh, plan: 
       await fn();
       steps.push({ name, ok: true });
     } catch (e) {
-      steps.push({ name, ok: false, error: e instanceof Error ? e.message : String(e) });
+      steps.push({ name, ok: false, error: messageOf(e) });
     }
   };
 
-  await step('stop-processes', async () => {
-    await stopAll(h, LOADKIT_PROCESS);
-    await stopAll(h, GAME_PROCESS);
-  });
+  await step('stop-processes', () => stopAll(h, [LOADKIT_PROCESS, GAME_PROCESS]));
   await step('restore-app-link', () => execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`));
   await step('remove-flag-file', () => execOk(ssh, `rm -f ${shq(plan.flagFile)}`));
   await step('remove-probe-game', () => removeManualGame(ssh, plan.manualGamesFile, plan.probeGameId));

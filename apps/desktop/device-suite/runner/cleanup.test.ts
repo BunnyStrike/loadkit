@@ -105,3 +105,71 @@ it('kills a process that ignores SIGTERM, and fails the step if it still will no
   const r = await cleanup(fakeHelper(stubborn(false)), dirtyDevice().ssh, plan);
   expect(r.steps.find((s) => s.name === 'stop-processes')).toMatchObject({ ok: false, error: expect.stringContaining('pid 10') });
 });
+
+// Electron children carry --user-data-dir too, so one find lists several pids that all die with the parent.
+function electronFamily(pids: number[]) {
+  const alive = new Set(pids);
+  const kills: string[] = [];
+  const handlers: Record<string, OpHandler> = {
+    'proc.find': (a) => ({ pids: a.pattern === LOADKIT_PROCESS ? [...alive] : [] }),
+    'proc.kill': (a) => {
+      kills.push(`${a.signal}:${a.pid}`);
+      if (!alive.has(a.pid as number)) throw new Error('no such process');
+      for (const pid of pids) alive.delete(pid); // the parent's death takes its children
+      return {};
+    },
+    'proc.exited': (a) => {
+      if (alive.has(a.pid as number)) throw new Error('helper timeout: proc.exited');
+      return { at: 1 };
+    },
+  };
+  return { handlers, kills };
+}
+
+it('treats a pid that already died with its parent as stopped', async () => {
+  const f = electronFamily([10, 11, 12]);
+  const r = await cleanup(fakeHelper(f.handlers), dirtyDevice().ssh, plan);
+  expect(r.ok).toBe(true);
+  // 11 and 12 were gone by the time they were signalled; that is not a failure.
+  expect(f.kills).toEqual(['SIGTERM:10', 'SIGTERM:11', 'SIGTERM:12']);
+});
+
+it('one pid that will not die does not stop the others, or the game pass', async () => {
+  const kills: string[] = [];
+  const dead = new Set<number>();
+  const handlers: Record<string, OpHandler> = {
+    'proc.find': (a) => ({ pids: (a.pattern === LOADKIT_PROCESS ? [10, 11] : [20]).filter((p) => !dead.has(p)) }),
+    'proc.kill': (a) => {
+      kills.push(`${a.signal}:${a.pid}`);
+      if (a.pid === 10) throw new Error('operation not permitted');
+      dead.add(a.pid as number);
+      return {};
+    },
+    'proc.exited': (a) => {
+      if (dead.has(a.pid as number)) return { at: 1 };
+      throw new Error('helper timeout: proc.exited');
+    },
+  };
+  const r = await cleanup(fakeHelper(handlers), dirtyDevice().ssh, plan);
+  const stop = r.steps.find((s) => s.name === 'stop-processes')!;
+  expect(stop).toMatchObject({ ok: false, error: expect.stringContaining('operation not permitted') });
+  expect(kills).toContain('SIGTERM:11');
+  expect(kills).toContain('SIGTERM:20');
+  expect(r.steps.find((s) => s.name === 'restore-app-link')!.ok).toBe(true);
+});
+
+it('looks for games even when finding Loadkit failed', async () => {
+  const kills: string[] = [];
+  const dead = new Set<number>();
+  const handlers: Record<string, OpHandler> = {
+    'proc.find': (a) => {
+      if (a.pattern === LOADKIT_PROCESS) throw new Error('helper timeout: proc.find');
+      return { pids: dead.has(20) ? [] : [20] };
+    },
+    'proc.kill': (a) => (kills.push(`${a.signal}:${a.pid}`), dead.add(a.pid as number), {}),
+    'proc.exited': () => ({ at: 1 }),
+  };
+  const r = await cleanup(fakeHelper(handlers), dirtyDevice().ssh, plan);
+  expect(kills).toEqual(['SIGTERM:20']);
+  expect(r.steps.find((s) => s.name === 'stop-processes')).toMatchObject({ ok: false, error: expect.stringContaining('proc.find') });
+});

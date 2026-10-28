@@ -60,3 +60,32 @@ it('refuses to overwrite a file it cannot parse', async () => {
   await expect(removeManualGame(d.ssh, FILE, 'x')).rejects.toThrow(/not a JSON list/);
   expect(d.files.get(FILE)).toBe('{ not json');
 });
+
+it('replaces the file atomically: a temp file beside it, then a move', async () => {
+  const d = fakeDevice({ files: { [FILE]: JSON.stringify([other]) } });
+  await addManualGame(d.ssh, FILE, probeGame());
+  expect(d.copies.map((c) => c.remote)).toEqual([`${FILE}.device-suite-tmp`]);
+  expect(d.commands.some((c) => c.startsWith('mv -f'))).toBe(true);
+  expect(d.files.has(`${FILE}.device-suite-tmp`)).toBe(false);
+});
+
+it('backs the file up once before the first change, and never overwrites that backup', async () => {
+  const backup = `${FILE}.device-suite-backup`;
+  const d = fakeDevice({ files: { [FILE]: JSON.stringify([other]) } });
+  await addManualGame(d.ssh, FILE, probeGame());
+  expect(JSON.parse(d.files.get(backup)!)).toEqual([other]);
+  // Later changes (this run's removal, or the next run) leave the first backup alone.
+  await removeManualGame(d.ssh, FILE, probeGame().id);
+  await addManualGame(d.ssh, FILE, probeGame());
+  expect(JSON.parse(d.files.get(backup)!)).toEqual([other]);
+});
+
+it('makes no backup when there was no file, and leaves a file with no such entry untouched', async () => {
+  const d = fakeDevice();
+  await addManualGame(d.ssh, FILE, probeGame());
+  expect(d.files.has(`${FILE}.device-suite-backup`)).toBe(false);
+  const untouched = fakeDevice({ files: { [FILE]: '[ { "id": "mine", "name": "My game", "exec": "/usr/bin/true" } ]' } });
+  await removeManualGame(untouched.ssh, FILE, probeGame().id);
+  expect(untouched.copies).toEqual([]);
+  expect(untouched.files.get(FILE)).toContain('[ {');
+});
