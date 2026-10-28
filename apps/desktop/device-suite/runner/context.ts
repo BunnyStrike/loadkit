@@ -1,0 +1,58 @@
+// What a scenario is handed, and the device's fixed locations. Every path on the device is here.
+import { TEST_CHANNEL_FLAG } from '../../src/shared/test-channel';
+import type { HelperClient } from './helper-client';
+import type { KnownFailure } from './results';
+import type { Ssh } from './ssh';
+
+export type RealPad = { node: string; name: string; uniq: string };
+
+export interface RunContext {
+  h: HelperClient;
+  ssh: Ssh;
+  /** The fake pad's tag, for `pad.press` and friends. */
+  tag: string;
+  /** Which Steam pad model the suite's fake pad pretends to be; null until a scenario sets it. */
+  steamModel: string | null;
+  knownFailures: KnownFailure[];
+  /** Check ids that were flaky in the last run (empty with `--no-upload` or offline). */
+  previousFlaky: string[];
+  artifactsDir: string;
+  /** Real controllers found at preflight; the suite must not press them or be fooled by them. */
+  realPads: RealPad[];
+}
+
+const USER_DATA = '/home/deck/.config/@novalite/loadkit-desktop';
+const HELPER_DIR = '/tmp/loadkit-device-suite';
+const STEAM_ROOT = '/home/deck/.local/share/Steam';
+
+export const DEVICE = {
+  userData: USER_DATA,
+  /** While this file exists in userData, Loadkit opens its test channel. */
+  flagFile: `${USER_DATA}/${TEST_CHANNEL_FLAG}`,
+  manualGamesFile: `${USER_DATA}/loadkit/manual-games.json`,
+  /** Held for the length of a run; its presence refuses a second run. */
+  lockFile: '/tmp/loadkit-device-suite.lock',
+  helperDir: HELPER_DIR,
+  helperEntry: `${HELPER_DIR}/helper.py`,
+  sessionEnvScript: `${HELPER_DIR}/session-env.sh`,
+  /** The symlink Steam's Loadkit tile launches; a run repoints it at the candidate. */
+  appLink: '/home/deck/Loadkit-0.1.0.AppImage',
+  applicationsDir: '/home/deck/Applications',
+  steamRoot: STEAM_ROOT,
+} as const;
+
+/** Matched against full command lines (regex). The helper must not match itself or its own shell. */
+export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage';
+export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';
+
+/** The helper's watchdog restores the device if no request arrives for this long. */
+export const WATCHDOG_GRACE_MS = 60_000;
+/** The runner re-arms this often, so a quiet scenario is not mistaken for a dead runner. */
+export const WATCHDOG_KEEPALIVE_MS = 15_000;
+
+const DEFAULT_OUTPUT_ROOT = '/Volumes/SSD-05/NovaGuard Build/outputs.noindex/rig/loadkit-device-suite';
+
+/** Runs write reports and captures to the Build drive, never the internal disk. */
+export function outputRoot(env: Record<string, string | undefined> = process.env): string {
+  return env.DEVICE_SUITE_OUTPUT_ROOT || DEFAULT_OUTPUT_ROOT;
+}

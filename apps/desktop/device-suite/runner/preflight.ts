@@ -1,0 +1,63 @@
+// Checks the device is quiet and ready before the suite touches it. Refusing is cheap and
+// harmless (nothing has changed yet); pressing buttons on a device someone is using is not.
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS, type RealPad } from './context';
+import type { HelperClient, LastButtonResult, ProcFindResult } from './helper-client';
+import { execOk, shq, type Ssh } from './ssh';
+
+export type PreflightResult = { ok: true; realPads: RealPad[] } | { ok: false; reason: string };
+
+/** A real pad pressed this recently means someone may be playing on the device. */
+export const RECENT_INPUT_MS = 5 * 60_000;
+
+// Games a run cannot do without; an optional one (Alan Wake Remastered, the web-app kiosk) is not
+// listed here, because a scenario that needs it reports `skipped` instead of refusing the run.
+const REQUIRED_GAMES: { name: string; check: string }[] = [
+  { name: 'Half-Life', check: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/appmanifest_70.acf`)}` },
+  // Loadkit's managed mod installs into Half-Life's folder as `Hunger` (liblist.gam is its marker file).
+  { name: 'They Hunger', check: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/common/Half-Life/Hunger/liblist.gam`)}` },
+  { name: 'the probe game files', check: `test -f ${shq(`${DEVICE.helperDir}/probe_game.py`)}` },
+];
+
+/** The device's CLOCK_MONOTONIC in ms, the clock `realpads.lastButtonAt` and every other `at` is on. */
+async function deviceMonotonicMs(ssh: Ssh): Promise<number> {
+  const out = await execOk(ssh, `python3 -c 'import time; print(int(time.monotonic() * 1000))'`);
+  return Number(out.trim());
+}
+
+export async function preflight(
+  h: Pick<HelperClient, 'request'>,
+  opts: { force: boolean; ssh: Ssh; outputRoot: string },
+): Promise<PreflightResult> {
+  const refuse = (reason: string): PreflightResult => ({ ok: false, reason });
+
+  const loadkit = await h.request<ProcFindResult>('proc.find', { pattern: LOADKIT_PROCESS });
+  if (loadkit.pids.length > 0) return refuse(`Loadkit is running (pid ${loadkit.pids.join(', ')}); quit it first`);
+  const games = await h.request<ProcFindResult>('proc.find', { pattern: GAME_PROCESS });
+  if (games.pids.length > 0) return refuse(`a game is running (pid ${games.pids.join(', ')}); quit it first`);
+
+  if (!opts.force) {
+    const { at } = await h.request<LastButtonResult>('realpads.lastButtonAt');
+    if (at !== null) {
+      const ageMs = (await deviceMonotonicMs(opts.ssh)) - at;
+      if (ageMs < RECENT_INPUT_MS) {
+        return refuse(`a real controller button was pressed ${Math.round(ageMs / 1000)}s ago, so someone may be using the device; wait, or pass --force`);
+      }
+    }
+  }
+
+  if ((await opts.ssh.exec(`test -e ${shq(DEVICE.lockFile)}`)).code === 0) {
+    return refuse(`another run holds ${DEVICE.lockFile}; remove it if no run is active`);
+  }
+
+  const parent = dirname(opts.outputRoot);
+  if (!existsSync(parent)) return refuse(`the Build drive folder ${parent} is missing; is the drive mounted?`);
+  mkdirSync(opts.outputRoot, { recursive: true });
+
+  for (const game of REQUIRED_GAMES) {
+    if ((await opts.ssh.exec(game.check)).code !== 0) return refuse(`required game not installed: ${game.name}`);
+  }
+
+  return { ok: true, realPads: await h.request<RealPad[]>('realpads.list') };
+}

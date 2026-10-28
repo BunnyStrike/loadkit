@@ -1,0 +1,311 @@
+// The controller device suite's command line. It SSHes to a Steam Machine, installs a candidate
+// Loadkit AppImage, runs the scenarios against it, and always puts the device back.
+//
+//   device-suite --device <alias> --appimage <path> [--override "<reason>"] [--force] [--only <ids,…>] [--no-upload]
+//
+// Exit 0: pass (or fail with --override). 1: a blocking failure. 2: preflight refused. 3: runner error.
+// Ctrl-C restores the device before exiting 3; a second Ctrl-C stops at once and leaves the restore
+// to the helper's watchdog.
+import { mkdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { cleanup, type CleanupResult } from './cleanup';
+import { DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext } from './context';
+import { ChannelNotReachableError, createHelperClient, type HelperClient, type RestorePlan } from './helper-client';
+import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
+import { addManualGame, PROBE_GAME_ID, probeGame } from './manual-games';
+import { preflight } from './preflight';
+import { blocking, type CheckResult, type KnownFailure } from './results';
+import { scenarios as allScenarios, type Scenario } from './scenarios';
+import { createSsh, execOk, shq, type Ssh } from './ssh';
+
+export interface RunOptions {
+  device: string;
+  appimage: string;
+  /** Why a failing run may still exit 0; recorded in the report. */
+  override?: string;
+  /** Ignore the recent-real-input check only. */
+  force: boolean;
+  only?: string[];
+  noUpload: boolean;
+}
+
+export interface RunSummary {
+  runId: string;
+  startedAt: number;
+  finishedAt: number;
+  device: string;
+  appImage: { path: string; installedPath: string; sha256: string } | null;
+  override?: string;
+  results: CheckResult[];
+  blocking: string[];
+  /** Why the run stopped early (setup failure, channel not reachable, Ctrl-C), or null. */
+  runnerError: string | null;
+  cleanup: CleanupResult;
+  exitCode: number;
+}
+
+export interface RunDeps {
+  ssh: Ssh;
+  /** Deploys the helper and starts it. */
+  startHelper(ssh: Ssh): Promise<HelperClient>;
+  clock: { now(): number };
+  scenarios: Scenario[];
+  knownFailures: KnownFailure[];
+  outputRoot: string;
+  /** Aborted by Ctrl-C. */
+  signal?: AbortSignal;
+  log?: (line: string) => void;
+  hooks?: {
+    /** Check ids that were flaky last run; empty when offline or with `--no-upload`. */
+    previousFlaky?: () => Promise<string[]>;
+    report?: (summary: RunSummary) => Promise<void>;
+    upload?: (summary: RunSummary) => Promise<void>;
+  };
+}
+
+class Interrupted extends Error {
+  constructor() {
+    super('interrupted');
+  }
+}
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Takes the lock only if nobody has it: with `noclobber`, the redirect fails when the file exists. */
+async function acquireLock(ssh: Ssh): Promise<boolean> {
+  const r = await ssh.exec(`set -o noclobber; echo "device-suite runner" > ${shq(DEVICE.lockFile)}`);
+  return r.code === 0;
+}
+
+const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
+
+export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number> {
+  const log = deps.log ?? console.log;
+  const hooks = deps.hooks ?? {};
+
+  const unknown = opts.only?.filter((id) => !deps.scenarios.some((s) => s.id === id)) ?? [];
+  if (unknown.length > 0) {
+    log(`runner error: unknown scenario: ${unknown.join(', ')}`);
+    return 3;
+  }
+  const selected = opts.only ? deps.scenarios.filter((s) => opts.only!.includes(s.id)) : deps.scenarios;
+
+  let h: HelperClient;
+  try {
+    h = await deps.startHelper(deps.ssh);
+  } catch (e) {
+    log(`runner error: ${message(e)}`);
+    return 3;
+  }
+  try {
+    const previousFlaky = hooks.previousFlaky ? await hooks.previousFlaky() : [];
+    const pre = await preflight(h, { force: opts.force, ssh: deps.ssh, outputRoot: deps.outputRoot });
+    if (!pre.ok) {
+      log(`preflight refused: ${pre.reason}`);
+      return 2;
+    }
+    const linkTarget = await readAppLink(deps.ssh);
+    // Taken right after preflight: nothing before this point changed the device, so refusing needs no cleanup.
+    if (!(await acquireLock(deps.ssh))) {
+      log(`preflight refused: another run took ${DEVICE.lockFile}`);
+      return 2;
+    }
+    return await runLocked(h, opts, deps, { selected, previousFlaky, realPads: pre.realPads, linkTarget });
+  } catch (e) {
+    log(`runner error: ${message(e)}`);
+    return 3;
+  } finally {
+    await h.close().catch(() => {});
+  }
+}
+
+/** Everything after the lock is taken: whatever happens, cleanup runs before this returns. */
+async function runLocked(
+  h: HelperClient,
+  opts: RunOptions,
+  deps: RunDeps,
+  run: { selected: Scenario[]; previousFlaky: string[]; realPads: RunContext['realPads']; linkTarget: string },
+): Promise<number> {
+  const log = deps.log ?? console.log;
+  const hooks = deps.hooks ?? {};
+  const startedAt = deps.clock.now();
+  const runId = runIdOf(startedAt);
+  const artifactsDir = join(deps.outputRoot, runId);
+  const plan: RestorePlan = {
+    linkTarget: run.linkTarget,
+    flagFile: DEVICE.flagFile,
+    manualGamesFile: DEVICE.manualGamesFile,
+    probeGameId: PROBE_GAME_ID,
+    lockFile: DEVICE.lockFile,
+  };
+
+  const results: CheckResult[] = [];
+  let runnerError: string | null = null;
+  let installed: Installed | null = null;
+  let keepalive: NodeJS.Timeout | undefined;
+
+  const signal = deps.signal;
+  const interrupted = new Promise<never>((_, reject) => {
+    if (signal?.aborted) reject(new Interrupted());
+    else signal?.addEventListener('abort', () => reject(new Interrupted()), { once: true });
+  });
+  interrupted.catch(() => {}); // only raced while a scenario runs
+  // Setup steps are not abandoned half-way (an install cut short could repoint the link after cleanup
+  // restored it); the run stops at the next step boundary instead.
+  const checkpoint = () => {
+    if (signal?.aborted) throw new Interrupted();
+  };
+
+  try {
+    // Armed before anything on the device changes, so a runner that dies at any point is restored.
+    const arm = () => h.request('watchdog.arm', { restore: plan, graceMs: WATCHDOG_GRACE_MS });
+    await arm();
+    keepalive = setInterval(() => {
+      arm().catch((e) => log(`watchdog keepalive failed: ${message(e)}`));
+    }, WATCHDOG_KEEPALIVE_MS);
+    keepalive.unref();
+
+    checkpoint();
+    mkdirSync(artifactsDir, { recursive: true });
+    await execOk(deps.ssh, `mkdir -p ${shq(DEVICE.userData)} && touch ${shq(plan.flagFile)}`);
+    checkpoint();
+    await addManualGame(deps.ssh, plan.manualGamesFile, probeGame());
+    checkpoint();
+    installed = await installCandidate(deps.ssh, opts.appimage);
+    checkpoint();
+
+    const ctx: RunContext = {
+      h,
+      ssh: deps.ssh,
+      tag: 'suite',
+      steamModel: null,
+      knownFailures: deps.knownFailures,
+      previousFlaky: run.previousFlaky,
+      artifactsDir,
+      realPads: run.realPads,
+    };
+    for (const scenario of run.selected) {
+      checkpoint();
+      try {
+        results.push(...(await Promise.race([scenario.run(ctx), interrupted])));
+      } catch (e) {
+        // These two end the run: Ctrl-C, and a candidate whose channel never opened (every later check would fail the same way).
+        if (e instanceof Interrupted || e instanceof ChannelNotReachableError) throw e;
+        results.push({ id: `${scenario.id}.error`, scenario: scenario.id, status: 'fail', detail: message(e) });
+      }
+    }
+    if (!(await verifyUnchanged(deps.ssh, installed))) {
+      results.push({
+        id: 'suite.candidate-unchanged',
+        scenario: 'suite',
+        status: 'fail',
+        detail: `the installed AppImage ${installed.installedPath} changed during the run`,
+      });
+    }
+  } catch (e) {
+    runnerError = message(e);
+  } finally {
+    if (keepalive) clearInterval(keepalive);
+  }
+
+  const cleaned = await cleanup(h, deps.ssh, plan);
+
+  const failing = blocking(results, run.previousFlaky);
+  const exitCode = runnerError !== null || !cleaned.ok ? 3 : failing.length > 0 && !opts.override ? 1 : 0;
+  const summary: RunSummary = {
+    runId,
+    startedAt,
+    finishedAt: deps.clock.now(),
+    device: opts.device,
+    appImage: installed ? { path: opts.appimage, installedPath: installed.installedPath, sha256: installed.sha256 } : null,
+    override: opts.override,
+    results,
+    blocking: failing,
+    runnerError,
+    cleanup: cleaned,
+    exitCode,
+  };
+
+  for (const r of results) log(`${r.status.padEnd(10)} ${r.id}  ${r.detail}`);
+  if (runnerError !== null) log(`runner error: ${runnerError}`);
+  for (const s of cleaned.steps.filter((s) => !s.ok)) log(`cleanup step failed: ${s.name}: ${s.error ?? ''}`);
+  if (failing.length > 0) log(`blocking: ${failing.join(', ')}${opts.override ? ` (override: ${opts.override})` : ''}`);
+
+  for (const [name, hook] of [['report', hooks.report], ['upload', opts.noUpload ? undefined : hooks.upload]] as const) {
+    try {
+      await hook?.(summary);
+    } catch (e) {
+      log(`${name} failed: ${message(e)}`);
+    }
+  }
+  return exitCode;
+}
+
+const USAGE = 'usage: device-suite --device <alias> --appimage <path> [--override "<reason>"] [--force] [--only <ids,…>] [--no-upload]';
+
+export function parseCliArgs(argv: string[]): RunOptions {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: 'string' },
+      appimage: { type: 'string' },
+      override: { type: 'string' },
+      force: { type: 'boolean', default: false },
+      only: { type: 'string' },
+      'no-upload': { type: 'boolean', default: false },
+    },
+    strict: true,
+  });
+  if (!values.device) throw new Error('--device <alias> is required');
+  if (!values.appimage) throw new Error('--appimage <path> is required');
+  return {
+    device: values.device,
+    appimage: resolve(values.appimage),
+    override: values.override,
+    force: values.force ?? false,
+    only: values.only?.split(',').map((id) => id.trim()).filter(Boolean),
+    noUpload: values['no-upload'] ?? false,
+  };
+}
+
+async function startHelperOnDevice(ssh: Ssh): Promise<HelperClient> {
+  await deployHelperFiles(ssh);
+  return createHelperClient(ssh.spawn(`python3 -I ${shq(DEVICE.helperEntry)}`));
+}
+
+async function main(): Promise<number> {
+  let opts: RunOptions;
+  try {
+    opts = parseCliArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(`${message(e)}\n${USAGE}`);
+    return 3;
+  }
+  const controller = new AbortController();
+  process.once('SIGINT', () => {
+    console.error('interrupted: restoring the device (press Ctrl-C again to stop at once; the device then restores itself)');
+    controller.abort();
+  });
+  const knownFailures = JSON.parse(readFileSync(new URL('../known-failures.json', import.meta.url), 'utf8')) as KnownFailure[];
+  return runSuite(opts, {
+    ssh: createSsh(opts.device),
+    startHelper: startHelperOnDevice,
+    clock: { now: () => Date.now() },
+    scenarios: allScenarios,
+    knownFailures,
+    outputRoot: outputRoot(),
+    signal: controller.signal,
+  });
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().then(
+    (code) => process.exit(code),
+    (e) => {
+      console.error(message(e));
+      process.exit(3);
+    },
+  );
+}

@@ -1,0 +1,324 @@
+// @vitest-environment node
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, expect, it, vi } from 'vitest';
+import { DEVICE, WATCHDOG_KEEPALIVE_MS } from './context';
+import { connectChannel } from './helper-client';
+import { parseCliArgs, runSuite, type RunDeps, type RunOptions, type RunSummary } from './main';
+import { probeGame } from './manual-games';
+import type { CheckResult } from './results';
+import type { Scenario } from './scenarios';
+import { fakeDevice, fakeHelper, type OpHandler } from './test-support';
+
+const STEAM = '/home/deck/.local/share/Steam';
+const original = '/home/deck/Applications/Loadkit-0.1.57-x86_64.AppImage';
+const mine = { id: 'mine', name: 'Mine', exec: '/bin/true' };
+const pass = (id: string, scenario = 'S'): CheckResult => ({ id, scenario, status: 'pass', detail: 'ok' });
+const fail = (id: string): CheckResult => ({ id, scenario: 'S', status: 'fail', detail: 'nope' });
+const scenario = (id: string, run: Scenario['run']): Scenario => ({ id, title: id, run });
+
+afterEach(() => vi.useRealTimers());
+
+function setup(over: { scenarios?: Scenario[]; helper?: Record<string, OpHandler>; deps?: Partial<RunDeps>; opts?: Partial<RunOptions> } = {}) {
+  const parent = mkdtempSync(join(tmpdir(), 'device-suite-main-'));
+  const outputRoot = join(parent, 'loadkit-device-suite');
+  const appimage = join(parent, 'Loadkit-0.1.58-x86_64.AppImage');
+  writeFileSync(appimage, 'candidate-bytes');
+  const device = fakeDevice({
+    files: {
+      [original]: 'old',
+      [`${STEAM}/steamapps/appmanifest_70.acf`]: '',
+      [`${STEAM}/steamapps/common/Half-Life/Hunger/liblist.gam`]: '',
+      [`${DEVICE.helperDir}/probe_game.py`]: '',
+      [DEVICE.manualGamesFile]: JSON.stringify([mine]),
+    },
+    links: { [DEVICE.appLink]: original },
+  });
+  const helper = fakeHelper(over.helper);
+  const log: string[] = [];
+  const reports: RunSummary[] = [];
+  const uploads: RunSummary[] = [];
+  let started = 0;
+  const deps: RunDeps = {
+    ssh: device.ssh,
+    startHelper: async () => (started++, helper),
+    clock: { now: () => Date.UTC(2026, 9, 28, 12, 0, 0) },
+    scenarios: over.scenarios ?? [],
+    knownFailures: [],
+    outputRoot,
+    log: (line) => log.push(line),
+    hooks: {
+      report: async (s) => void reports.push(s),
+      upload: async (s) => void uploads.push(s),
+    },
+    ...over.deps,
+  };
+  const opts: RunOptions = { device: 'dev', appimage, force: false, noUpload: false, ...over.opts };
+  return { device, helper, deps, opts, log, reports, uploads, outputRoot, helperStarts: () => started, run: () => runSuite(opts, deps) };
+}
+type Setup = ReturnType<typeof setup>;
+const deviceRestored = (s: Setup) => {
+  expect(s.device.links.get(DEVICE.appLink)).toBe(original);
+  expect(s.device.files.has(DEVICE.flagFile)).toBe(false);
+  expect(JSON.parse(s.device.files.get(DEVICE.manualGamesFile)!)).toEqual([mine]);
+  expect(s.device.files.has(DEVICE.lockFile)).toBe(false);
+  expect(s.helper.calls.map((c) => c.op)).toContain('watchdog.disarm');
+  expect(s.helper.closed).toBe(true);
+};
+
+it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check, cleanup, report, upload', async () => {
+  let during: Record<string, unknown> = {};
+  const s = setup({
+    scenarios: [
+      scenario('one', async (ctx) => {
+        during = {
+          lock: s.device.files.has(DEVICE.lockFile),
+          flag: s.device.files.has(DEVICE.flagFile),
+          probe: JSON.parse(s.device.files.get(DEVICE.manualGamesFile)!),
+          link: s.device.links.get(DEVICE.appLink),
+          armed: s.helper.calls.find((c) => c.op === 'watchdog.arm')?.args,
+          ctx: { tag: ctx.tag, steamModel: ctx.steamModel, previousFlaky: ctx.previousFlaky, artifactsDir: ctx.artifactsDir },
+        };
+        return [pass('one.a', 'one')];
+      }),
+    ],
+  });
+  expect(await s.run()).toBe(0);
+  expect(during).toMatchObject({
+    lock: true,
+    flag: true,
+    probe: [mine, probeGame()],
+    armed: { restore: { linkTarget: original, probeGameId: probeGame().id, lockFile: DEVICE.lockFile, flagFile: DEVICE.flagFile, manualGamesFile: DEVICE.manualGamesFile }, graceMs: 60_000 },
+    ctx: { tag: 'suite', steamModel: null, previousFlaky: [] },
+  });
+  expect(during.link).toMatch(/Loadkit-0\.1\.58-suite-[0-9a-f]{12}\.AppImage$/);
+  expect((during.ctx as { artifactsDir: string }).artifactsDir.startsWith(s.outputRoot)).toBe(true);
+  deviceRestored(s);
+  expect(s.reports).toHaveLength(1);
+  expect(s.reports[0]).toMatchObject({ exitCode: 0, device: 'dev', blocking: [], results: [pass('one.a', 'one')] });
+  expect(s.reports[0]!.cleanup.ok).toBe(true);
+  expect(s.uploads).toHaveLength(1);
+});
+
+it('--no-upload still writes the report but does not upload', async () => {
+  const s = setup({ opts: { noUpload: true } });
+  expect(await s.run()).toBe(0);
+  expect(s.reports).toHaveLength(1);
+  expect(s.uploads).toHaveLength(0);
+});
+
+it('exits 2 and touches nothing when preflight refuses', async () => {
+  const s = setup({
+    scenarios: [scenario('one', async () => { throw new Error('must not run'); })],
+    helper: { 'proc.find': (a) => ({ pids: String(a.pattern).includes('AppImage') ? [4242] : [] }) },
+  });
+  expect(await s.run()).toBe(2);
+  expect(s.log.join('\n')).toContain('preflight refused: Loadkit is running');
+  expect(s.device.files.has(DEVICE.lockFile)).toBe(false);
+  expect(s.device.files.has(DEVICE.flagFile)).toBe(false);
+  expect(s.device.links.get(DEVICE.appLink)).toBe(original);
+  expect(s.helper.calls.map((c) => c.op)).not.toContain('watchdog.arm');
+  expect(s.helper.calls.map((c) => c.op)).not.toContain('watchdog.disarm');
+  expect(s.helper.closed).toBe(true);
+  expect(s.reports).toHaveLength(0);
+});
+
+it('exits 2 and leaves another run\'s lock alone', async () => {
+  const s = setup();
+  s.device.files.set(DEVICE.lockFile, 'someone else');
+  expect(await s.run()).toBe(2);
+  expect(s.device.files.get(DEVICE.lockFile)).toBe('someone else');
+  expect(s.log.join('\n')).toContain(DEVICE.lockFile);
+});
+
+it('exits 2 when the lock is taken between preflight and the run starting', async () => {
+  const s = setup();
+  const realExec = s.device.ssh.exec.bind(s.device.ssh);
+  s.deps.ssh = {
+    ...s.device.ssh,
+    exec: async (cmd, o) => {
+      if (cmd.includes('noclobber')) s.device.files.set(DEVICE.lockFile, 'raced');
+      return realExec(cmd, o);
+    },
+  };
+  expect(await s.run()).toBe(2);
+  expect(s.device.files.get(DEVICE.lockFile)).toBe('raced');
+  expect(s.helper.calls.map((c) => c.op)).not.toContain('watchdog.arm');
+});
+
+it('exits 1 on a blocking failure, and 0 with an override that is recorded', async () => {
+  const scenarios = [scenario('one', async () => [pass('one.a'), fail('one.b')])];
+  const blocked = setup({ scenarios });
+  expect(await blocked.run()).toBe(1);
+  expect(blocked.reports[0]!.blocking).toEqual(['one.b']);
+  deviceRestored(blocked);
+  const overridden = setup({ scenarios, opts: { override: 'known Mesa bug' } });
+  expect(await overridden.run()).toBe(0);
+  expect(overridden.reports[0]).toMatchObject({ override: 'known Mesa bug', blocking: ['one.b'], exitCode: 0 });
+});
+
+it('a flaky check blocks only when it was flaky last run too', async () => {
+  const flaky: CheckResult = { id: 'one.f', scenario: 'S', status: 'flaky', detail: 'passed on rerun' };
+  const scenarios = [scenario('one', async () => [flaky])];
+  expect(await setup({ scenarios }).run()).toBe(0);
+  const again = setup({ scenarios, deps: { hooks: { previousFlaky: async () => ['one.f'] } } });
+  expect(await again.run()).toBe(1);
+});
+
+it('--only runs just the named scenarios', async () => {
+  const ran: string[] = [];
+  const mk = (id: string) => scenario(id, async () => (ran.push(id), []));
+  const s = setup({ scenarios: [mk('a'), mk('b'), mk('c')], opts: { only: ['c', 'a'] } });
+  expect(await s.run()).toBe(0);
+  expect(ran).toEqual(['a', 'c']);
+});
+
+it('an unknown --only id is a runner error before anything is started', async () => {
+  const s = setup({ scenarios: [scenario('a', async () => [])], opts: { only: ['a', 'zzz'] } });
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('unknown scenario: zzz');
+  expect(s.helperStarts()).toBe(0);
+});
+
+it('a scenario that throws becomes a failing check and the next scenario still runs', async () => {
+  const s = setup({
+    scenarios: [
+      scenario('boom', async () => { throw new Error('helper timeout: focus.wait'); }),
+      scenario('next', async () => [pass('next.a')]),
+    ],
+  });
+  expect(await s.run()).toBe(1);
+  const results = s.reports[0]!.results;
+  expect(results[0]).toMatchObject({ id: 'boom.error', scenario: 'boom', status: 'fail', detail: 'helper timeout: focus.wait' });
+  expect(results[1]!.id).toBe('next.a');
+  deviceRestored(s);
+});
+
+it('channel not reachable fails the run fast with that message', async () => {
+  const ranSecond = vi.fn();
+  const s = setup({
+    helper: { 'channel.connect': () => { throw new Error('test channel not reachable'); } },
+    scenarios: [
+      scenario('first', async (ctx) => (await connectChannel(ctx.h), [pass('first.a')])),
+      scenario('second', async () => (ranSecond(), [])),
+    ],
+  });
+  expect(await s.run()).toBe(3);
+  expect(ranSecond).not.toHaveBeenCalled();
+  expect(s.log.join('\n')).toContain('test channel not reachable');
+  deviceRestored(s);
+});
+
+it('SIGINT during a scenario runs cleanup, then exits 3', async () => {
+  const controller = new AbortController();
+  let inScenario!: () => void;
+  const reached = new Promise<void>((r) => (inScenario = r));
+  const s = setup({
+    deps: { signal: controller.signal },
+    scenarios: [scenario('stuck', async () => (inScenario(), new Promise<CheckResult[]>(() => {})))],
+  });
+  const running = s.run();
+  await reached;
+  controller.abort();
+  expect(await running).toBe(3);
+  expect(s.log.join('\n')).toContain('interrupted');
+  deviceRestored(s);
+  expect(s.reports[0]!.exitCode).toBe(3);
+});
+
+it('SIGINT before the scenarios start still restores the device and does not run them', async () => {
+  const controller = new AbortController();
+  const ran = vi.fn();
+  const s = setup({ deps: { signal: controller.signal }, scenarios: [scenario('a', async () => (ran(), []))] });
+  const realExec = s.device.ssh.exec.bind(s.device.ssh);
+  s.deps.ssh = { ...s.device.ssh, exec: async (cmd, o) => (cmd.startsWith('mkdir -p') && controller.abort(), realExec(cmd, o)) };
+  expect(await s.run()).toBe(3);
+  expect(ran).not.toHaveBeenCalled();
+  deviceRestored(s);
+});
+
+it('a failed install still restores the device and exits 3', async () => {
+  const s = setup({ scenarios: [scenario('a', async () => { throw new Error('must not run'); })] });
+  const realCopy = s.device.ssh.copy.bind(s.device.ssh);
+  s.deps.ssh = { ...s.device.ssh, copy: async (l, r) => { await realCopy(l, r); if (r.endsWith('.AppImage')) s.device.files.set(r, 'corrupted'); } };
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('does not match');
+  deviceRestored(s);
+});
+
+it('a candidate AppImage that changed during the run fails the run', async () => {
+  const s = setup({
+    scenarios: [
+      scenario('a', async () => {
+        const installed = s.device.links.get(DEVICE.appLink)!;
+        s.device.files.set(installed, 'swapped under us');
+        return [pass('a.ok')];
+      }),
+    ],
+  });
+  expect(await s.run()).toBe(1);
+  expect(s.reports[0]!.results.map((r) => [r.id, r.status])).toEqual([['a.ok', 'pass'], ['suite.candidate-unchanged', 'fail']]);
+});
+
+it('exits 3 when the device could not be fully restored, even if every check passed', async () => {
+  const s = setup({ scenarios: [scenario('a', async () => [pass('a.ok')])] });
+  const realExec = s.device.ssh.exec.bind(s.device.ssh);
+  s.deps.ssh = { ...s.device.ssh, exec: async (cmd, o) => (cmd.startsWith('ln -sfn') && cmd.includes(original) ? { code: 1, stdout: '', stderr: 'denied' } : realExec(cmd, o)) };
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('restore-app-link');
+  expect(s.device.files.has(DEVICE.lockFile)).toBe(true);
+});
+
+it('exits 3 when the helper cannot be started', async () => {
+  const s = setup({ deps: { startHelper: async () => { throw new Error('device helper files not found at /x'); } } });
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('device helper files not found');
+});
+
+it('keeps the watchdog fed while a scenario is quiet', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let inScenario!: () => void;
+  const reached = new Promise<void>((r) => (inScenario = r));
+  const s = setup({ scenarios: [scenario('quiet', async () => (inScenario(), await gate, []))] });
+  const running = s.run();
+  await reached;
+  const arms = () => s.helper.calls.filter((c) => c.op === 'watchdog.arm').length;
+  expect(arms()).toBe(1);
+  await vi.advanceTimersByTimeAsync(WATCHDOG_KEEPALIVE_MS * 2 + 1);
+  expect(arms()).toBe(3);
+  release();
+  expect(await running).toBe(0);
+  const after = arms();
+  await vi.advanceTimersByTimeAsync(WATCHDOG_KEEPALIVE_MS * 3);
+  expect(arms()).toBe(after);
+});
+
+it('puts scenario artifacts in a per-run folder under the output root', async () => {
+  let dir = '';
+  const s = setup({ scenarios: [scenario('a', async (ctx) => ((dir = ctx.artifactsDir), []))] });
+  await s.run();
+  expect(dir).toBe(join(s.outputRoot, '2026-10-28T12-00-00Z'));
+});
+
+it('parses the command line', () => {
+  expect(parseCliArgs(['--device', 'steammachine-ts', '--appimage', '/x/L.AppImage'])).toEqual({
+    device: 'steammachine-ts',
+    appimage: '/x/L.AppImage',
+    override: undefined,
+    force: false,
+    only: undefined,
+    noUpload: false,
+  });
+  expect(parseCliArgs(['--device', 'd', '--appimage', 'a', '--override', 'why', '--force', '--only', 'x,y', '--no-upload'])).toMatchObject({
+    override: 'why',
+    force: true,
+    only: ['x', 'y'],
+    noUpload: true,
+  });
+  expect(() => parseCliArgs(['--device', 'd'])).toThrow('--appimage');
+  expect(() => parseCliArgs(['--appimage', 'a'])).toThrow('--device');
+  expect(() => parseCliArgs(['--device', 'd', '--appimage', 'a', '--bogus'])).toThrow();
+});
