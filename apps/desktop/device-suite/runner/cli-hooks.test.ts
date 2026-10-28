@@ -97,3 +97,27 @@ it('versionOf reads the candidate file name, else the fallback', () => {
   expect(versionOf('/x/Loadkit-0.1.58.AppImage', '9.9.9')).toBe('0.1.58');
   expect(versionOf('/x/whatever.AppImage', '9.9.9')).toBe('9.9.9');
 });
+
+it('a --only run is never uploaded: nothing is sent and the reason is printed', async () => {
+  const s = setup({}, undefined, { ...opts, only: ['crash.killGame'] });
+  const run = suiteRun();
+  await s.hooks.report!(run);
+  await s.hooks.upload!(run);
+  expect(s.f).not.toHaveBeenCalled();
+  expect(s.log.join('\n')).toContain('partial run (--only): not uploaded; the release gate needs a full run');
+  expect(s.log.at(-1)).toMatch(/^report: /);
+});
+
+it('the report of a --only run says it was partial, in the json and the html; a full run does not', async () => {
+  const partial = setup({}, undefined, { ...opts, only: ['a', 'b'], noUpload: true });
+  await partial.hooks.report!(suiteRun());
+  const html = partial.log.find((l) => l.startsWith('report: '))!.slice('report: '.length);
+  expect(JSON.parse(readFileSync(html.replace('report.html', 'run.json'), 'utf8')).partial).toEqual(['a', 'b']);
+  expect(readFileSync(html, 'utf8')).toMatch(/PARTIAL RUN.*a, b/);
+
+  const full = setup({}, undefined, { ...opts, noUpload: true });
+  await full.hooks.report!(suiteRun());
+  const fullHtml = full.log.find((l) => l.startsWith('report: '))!.slice('report: '.length);
+  expect(JSON.parse(readFileSync(fullHtml.replace('report.html', 'run.json'), 'utf8'))).not.toHaveProperty('partial');
+  expect(readFileSync(fullHtml, 'utf8')).not.toContain('PARTIAL RUN');
+});

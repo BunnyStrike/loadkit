@@ -26,6 +26,8 @@ export interface RunSummary {
   results: CheckResult[];
   latency: { loadkit: Stats; steam: Stats } | null;
   skippedModelsReason: string | null;
+  /** The `--only` ids when only some scenarios ran; absent for a full run. A partial run is never uploaded. */
+  partial?: string[];
 }
 
 export interface RunMeta {
@@ -43,7 +45,7 @@ export const RUNNER_ERROR_CHECK = 'suite.runner-error';
  * (which only turns blocking failures into exit 0) is kept only for a run that is otherwise sound:
  * it must not excuse a runner error or a device left changed.
  */
-export function buildRunSummary(run: SuiteRun, meta: RunMeta, extra: { latency?: RunSummary['latency']; skippedModelsReason?: string | null } = {}): RunSummary {
+export function buildRunSummary(run: SuiteRun, meta: RunMeta, extra: { latency?: RunSummary['latency']; skippedModelsReason?: string | null; partial?: string[] } = {}): RunSummary {
   const results = [...run.results];
   const blocking = [...run.blocking];
   if (run.runnerError !== null) {
@@ -64,6 +66,7 @@ export function buildRunSummary(run: SuiteRun, meta: RunMeta, extra: { latency?:
     results,
     latency: extra.latency ?? null,
     skippedModelsReason: extra.skippedModelsReason ?? null,
+    ...(extra.partial ? { partial: extra.partial } : {}),
   };
 }
 
@@ -125,6 +128,11 @@ async function renderHtml(run: RunSummary): Promise<string> {
     checks.length === 0 ? '' : `<section><h2>${esc(title)} (${checks.length})</h2>\n${(await Promise.all(checks.map(renderCheck))).join('\n')}</section>`;
 
   const parts: string[] = [];
+  if (run.partial) {
+    parts.push(
+      `<section class="banner"><h2>PARTIAL RUN (--only): ${esc(run.partial.join(', '))}</h2><p>Only these scenarios ran. This report was not uploaded and does not satisfy the release gate.</p></section>`,
+    );
+  }
   if (!run.cleanup.ok) {
     const failed = run.cleanup.steps.filter((s) => !s.ok);
     parts.push(

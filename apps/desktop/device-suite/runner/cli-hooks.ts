@@ -43,7 +43,7 @@ export function cliHooks(opts: RunOptions, d: CliDeps): NonNullable<RunDeps['hoo
       version: d.version(opts.appimage),
       gitSha: d.gitSha(),
       appImageSha256,
-    });
+    }, { partial: opts.only });
     built = { run, summary };
     return summary;
   }
@@ -60,7 +60,10 @@ export function cliHooks(opts: RunOptions, d: CliDeps): NonNullable<RunDeps['hoo
 
     async upload(run) {
       const summary = await summaryOf(run);
-      if (!SHA256.test(summary.appImageSha256)) {
+      if (summary.partial) {
+        // The gate treats the newest run for a sha as authoritative, so a subset must never be stored as a pass.
+        d.log('partial run (--only): not uploaded; the release gate needs a full run');
+      } else if (!SHA256.test(summary.appImageSha256)) {
         d.log('UPLOAD FAILED: the candidate AppImage could not be read, so the run has no sha256 to release against');
       } else {
         const sent = await uploadRun(summary, d.api);

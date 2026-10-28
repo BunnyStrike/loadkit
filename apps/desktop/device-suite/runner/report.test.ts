@@ -149,3 +149,8 @@ it('buildRunSummary: a runner error or failed cleanup is never a pass, and a run
   const dirty = buildRunSummary(suiteRun({ results: [result('a', 'pass')], blocking: [], cleanup: { ok: false, steps: [] } }), meta);
   expect(dirty.outcome).toBe('fail');
 });
+
+it('buildRunSummary: partial is recorded only when ids are given', () => {
+  expect(buildRunSummary(suiteRun(), meta, { partial: ['a'] }).partial).toEqual(['a']);
+  expect(buildRunSummary(suiteRun(), meta)).not.toHaveProperty('partial');
+});
