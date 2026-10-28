@@ -3,7 +3,7 @@
 import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { createSysfsOps } from './discovery';
 import { drainDevices, openDeviceNode } from './device';
-import { GamepadReader } from './reader';
+import { GamepadReader, type GamepadReaderDeps } from './reader';
 
 // ~60Hz tick for repeat-timing granularity — the cadence GamepadPoller gets for free from
 // requestAnimationFrame, reproduced here with setInterval since the main process has no rAF.
@@ -29,7 +29,10 @@ export interface EvdevGamepadReaderHandle {
  * Set LOADKIT_GAMEPAD_DEBUG=1 to log unrecognised evdev button/axis codes — useful for
  * verifying the BUTTON_INTENT/axis mapping in intent-state.ts against a real device.
  */
-export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void): EvdevGamepadReaderHandle {
+export function createEvdevGamepadReader(
+  onIntent: (intent: NavIntent) => void,
+  onDevicesChanged?: GamepadReaderDeps['onDevicesChanged'],
+): EvdevGamepadReaderHandle {
   const reader = new GamepadReader({
     platform: process.platform,
     sysfs: createSysfsOps(),
@@ -37,6 +40,7 @@ export function createEvdevGamepadReader(onIntent: (intent: NavIntent) => void):
     now: () => Date.now(),
     log: (msg) => console.error(msg),
     debug: process.env['LOADKIT_GAMEPAD_DEBUG'] === '1',
+    onDevicesChanged,
   });
   const unsubscribe = reader.subscribe(onIntent);
   reader.start();

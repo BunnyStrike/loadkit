@@ -156,6 +156,16 @@ describe('holdForGames', () => {
     forward('up');
     await vi.waitFor(() => expect(sent).toEqual(['down', 'up']));
   });
+  it('tells an observer about each press it drops', async () => {
+    const answers = [false, true];
+    const sent: string[] = [];
+    const held: string[] = [];
+    const forward = holdForGames({ suspended: async () => answers.shift() ?? false }, (i: string) => sent.push(i), (i) => held.push(i));
+    forward('down');
+    forward('confirm');
+    await vi.waitFor(() => expect(held).toEqual(['confirm']));
+    expect(sent).toEqual(['down']);
+  });
   it('keeps going after a press fails to forward', async () => {
     const sent: string[] = [];
     const forward = holdForGames({ suspended: async () => false }, (i: string) => { if (i === 'bad') throw new Error('gone'); sent.push(i); });

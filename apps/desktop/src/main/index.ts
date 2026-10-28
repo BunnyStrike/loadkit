@@ -174,6 +174,8 @@ import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
+import { createTestChannel } from './test-channel/index';
+import { TEST_CHANNEL_FLAG, testChannelSocketPath, type TestChannelEmit } from '../shared/test-channel';
 import { createGameGate, descendsFrom, holdForGames, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
@@ -1146,6 +1148,10 @@ const steamInputArbiter = createSteamInputArbiter({
   otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
 });
 
+// Report-only on-device test channel (src/main/test-channel): a no-op until whenReady creates it, and
+// forever when `<userData>/test-channel` is absent.
+let testChannelEmit: TestChannelEmit = () => undefined;
+
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
 function fireSteamForceInput(target: { url: string }): void {
@@ -1156,6 +1162,12 @@ function fireSteamForceInput(target: { url: string }): void {
       ok: result.ok,
       count: steamForceInputState.count + 1,
     };
+    testChannelEmit({
+      t: 'steamInput',
+      action: target.url === STEAM_FORCE_INPUT_RELEASE_URL ? 'release' : 'pin',
+      appId: steamForceInputPlanValue?.appId ?? '',
+      ok: result.ok,
+    });
     if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
   });
 }
@@ -2356,6 +2368,21 @@ if (!gotLock) {
       console.warn('[loadkit] diagnostics init failed', err);
     }
     app.on('before-quit', () => { void diagnostics.flush(); });
+    // The on-device controller test suite's channel; nothing opens unless the flag file exists (see
+    // test-channel/index.ts). Created before the updater, which it switches off.
+    const testChannelSocket = testChannelSocketPath(process.env.XDG_RUNTIME_DIR ?? '/tmp');
+    const testChannel = createTestChannel({
+      flagPath: join(app.getPath('userData'), TEST_CHANNEL_FLAG),
+      socketPath: testChannelSocket,
+      version: app.getVersion(),
+      log: (m) => diagnostics.log.warn('testChannel', { message: m }),
+    });
+    testChannelEmit = testChannel.emit;
+    if (testChannel.enabled) {
+      diagnostics.log.info('testChannel.open', { path: testChannelSocket });
+      console.warn(`[loadkit] test channel open at ${testChannelSocket}`);
+    }
+    app.on('before-quit', () => { void testChannel.close(); });
     // Telemetry (opt-in usage reporting, LOAD telemetry Tasks 1-9). Wrapped exactly like
     // diagnostics above: a throw building the schedule/reporter must not take the gamepad reader
     // (further down whenReady) down with it. Falls back to a no-op handle — decided:true,
@@ -2464,7 +2491,7 @@ if (!gotLock) {
       // call at all.
       // How "Restart to update" comes back, decided once here (steam/relaunch-target.ts).
       const updateRelaunch = currentRelaunchTarget();
-      updater = initUpdater({
+      updater = testChannel.enabled ? undefined : initUpdater({
         autoUpdater: electronUpdater.autoUpdater,
         logger: updaterLogger(diagnostics.log),
         platform: process.platform,
@@ -2511,6 +2538,10 @@ if (!gotLock) {
         scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId, { log: (m) => updateLog(m) }),
         beforeSelfRelaunch: () => adoptRelaunchEnv(process.env, updateRelaunch),
       });
+      if (testChannel.enabled) {
+        diagnostics.log.info('updater.off', { reason: 'test channel' });
+        console.warn('[loadkit] updater off: test channel');
+      }
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
     }
@@ -2571,6 +2602,7 @@ if (!gotLock) {
       steamInputReleasedForExit = true;
       steamInputArbiter.exiting();
       const released = releaseSteamInputBeforeExit();
+      testChannelEmit({ t: 'steamInput', action: 'release', appId: steamForceInputPlanValue.appId, ok: released.ok });
       updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
       // No `steam` on PATH (e.g. Flatpak): the old async path still has openExternal.
       if (!released.ok) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
@@ -2793,7 +2825,10 @@ if (!gotLock) {
       }),
       startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
       windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
-      log: (suspended, via) => diagnostics.log.info('gamepad.gate', { suspended, via }),
+      log: (suspended, via) => {
+        diagnostics.log.info('gamepad.gate', { suspended, via });
+        testChannelEmit({ t: 'gate', suspended, via });
+      },
     });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
@@ -2809,14 +2844,27 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    const evdevGamepadReader = createEvdevGamepadReader(holdForGames(gameGate, createGamepadIntentForwarder({
+    // The test channel sees each press's fate here: forwarded to the renderer ('acted') or dropped by the
+    // game gate ('held'). The device node is not known: the reader unions every pad's held intents.
+    const forwardEvdevIntent = createGamepadIntentForwarder({
       sendToRenderer: (intent) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent);
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
-    })));
+    });
+    const evdevGamepadReader = createEvdevGamepadReader(
+      holdForGames(
+        gameGate,
+        (intent) => {
+          testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'acted' });
+          forwardEvdevIntent(intent);
+        },
+        (intent) => testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'held' }),
+      ),
+      (devices) => testChannelEmit({ t: 'devices', devices }),
+    );
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never

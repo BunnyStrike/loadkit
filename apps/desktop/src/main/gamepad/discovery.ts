@@ -41,12 +41,17 @@ export interface SysfsOps {
   /** Reads that device's name, trimmed; null if the file is missing or unreadable (e.g. the
    *  device vanished between the directory listing and this read — a real race with hotplug). */
   readDeviceName(eventDir: string): string | null;
+  /** The device's USB vendor or product id (the 4-hex-digit text in /sys/class/input/eventN/device/id/),
+   *  null when missing. Optional: only the test channel reports it, so a sysfs without it is fine. */
+  readDeviceId?(eventDir: string, which: 'vendor' | 'product'): string | null;
 }
 
 export interface DiscoveredDevice {
   eventName: string; // "event256"
   name: string; // "Microsoft X-Box 360 pad 1"
   devicePath: string; // "/dev/input/event256"
+  vendor: string | null; // "045e"
+  product: string | null; // "028e"
 }
 
 /** Enumerates every input device and returns only the ones that look like a gamepad — ALL of
@@ -57,7 +62,14 @@ export function discoverGamepads(ops: SysfsOps): DiscoveredDevice[] {
   const found: DiscoveredDevice[] = [];
   for (const eventName of ops.listEventDirs()) {
     const name = ops.readDeviceName(eventName);
-    if (name && isGamepadName(name)) found.push({ eventName, name, devicePath: `/dev/input/${eventName}` });
+    if (!name || !isGamepadName(name)) continue;
+    found.push({
+      eventName,
+      name,
+      devicePath: `/dev/input/${eventName}`,
+      vendor: ops.readDeviceId?.(eventName, 'vendor') ?? null,
+      product: ops.readDeviceId?.(eventName, 'product') ?? null,
+    });
   }
   return found;
 }
@@ -79,6 +91,13 @@ export function createSysfsOps(): SysfsOps {
     readDeviceName: (eventDir) => {
       try {
         return readFileSync(`/sys/class/input/${eventDir}/device/name`, 'utf-8').trim();
+      } catch {
+        return null;
+      }
+    },
+    readDeviceId: (eventDir, which) => {
+      try {
+        return readFileSync(`/sys/class/input/${eventDir}/device/id/${which}`, 'utf-8').trim() || null;
       } catch {
         return null;
       }
