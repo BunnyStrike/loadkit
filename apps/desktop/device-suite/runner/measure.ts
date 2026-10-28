@@ -33,24 +33,29 @@ export async function probeHandback(
   const limitMs = o.limitMs ?? 500;
   const giveUpMs = o.giveUpMs ?? 5000;
   const leaks: string[] = [];
+  // Cumulative from startAt, so a leak reported late is still seen by a later look.
+  const lookForLeak = async (): Promise<boolean> => {
+    const leak = await o.elsewhere(o.startAt);
+    if (leak !== null) leaks.push(leak);
+    return leak !== null;
+  };
+  let ms: number | null = null;
   for (let offset = 0; offset <= giveUpMs; offset += intervalMs) {
-    const { at } = await h.request<{ at: number }>('pad.press', {
+    await h.request<{ at: number }>('pad.press', {
       tag: o.tag,
       button: 'down',
       at: o.startAt + offset,
     });
-    const leak = await o.elsewhere(at);
-    if (leak !== null) {
-      leaks.push(leak);
-      return { ms: null, pass: false, leaks };
-    }
+    if (await lookForLeak()) break;
     const landed = await o.lands(o.startAt);
     if (landed !== null) {
-      const ms = landed - o.startAt;
-      return { ms, pass: ms <= limitMs, leaks };
+      ms = landed - o.startAt;
+      break;
     }
   }
-  return { ms: null, pass: false, leaks };
+  // One last look, after the final press or the landing, for a leak that was reported late.
+  if (leaks.length === 0) await lookForLeak();
+  return { ms, pass: ms !== null && ms <= limitMs && leaks.length === 0, leaks };
 }
 
 export type Stats = { n: number; mean: number; median: number; p95: number };

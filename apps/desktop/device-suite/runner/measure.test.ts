@@ -63,15 +63,62 @@ it('probeHandback: a landing after the limit reports its ms but fails', async ()
 
 it('probeHandback: a press seen elsewhere is listed as a leak and fails', async () => {
   const { h, presses } = fakeHelper();
+  const sinces: number[] = [];
   const r = await probeHandback(h, {
-    startAt: 0,
+    startAt: 1000,
     tag: 'pad1',
     lands: landsOnPress(presses, 4, 5),
-    elsewhere: async (since) => (presses.length >= 2 && since === presses[1] ? 'game window got down' : null),
+    elsewhere: async (since) => {
+      sinces.push(since);
+      return presses.length >= 2 ? 'game window got down' : null;
+    },
   });
   expect(r.leaks).toEqual(['game window got down']);
   expect(r.pass).toBe(false);
   expect(presses).toHaveLength(2);
+  // Every check looks back to the start, so a slowly reported leak is never missed.
+  expect(new Set(sinces)).toEqual(new Set([1000]));
+});
+
+it('probeHandback: a leak reported only after the landing press still fails', async () => {
+  const { h, presses } = fakeHelper();
+  let calls = 0;
+  const r = await probeHandback(h, {
+    startAt: 0,
+    tag: 'pad1',
+    lands: landsOnPress(presses, 4, 12),
+    // Quiet after each of the four presses; the leak only shows up in the last look.
+    elsewhere: async () => (++calls > 4 ? 'late leak' : null),
+  });
+  expect(presses).toHaveLength(4);
+  expect(r).toEqual({ ms: 162, pass: false, leaks: ['late leak'] });
+});
+
+it('probeHandback: a leak reported only after the give-up window still fails', async () => {
+  const { h, presses } = fakeHelper();
+  let calls = 0;
+  const r = await probeHandback(h, {
+    startAt: 0,
+    tag: 'pad1',
+    giveUpMs: 100,
+    lands: async () => null,
+    elsewhere: async () => (++calls > 3 ? 'late leak' : null),
+  });
+  expect(presses).toEqual([0, 50, 100]);
+  expect(r).toEqual({ ms: null, pass: false, leaks: ['late leak'] });
+});
+
+it('probeHandback: exactly 500 ms passes, 501 ms fails', async () => {
+  for (const [delay, pass] of [[0, true], [1, false]] as const) {
+    const { h, presses } = fakeHelper();
+    const r = await probeHandback(h, {
+      startAt: 0,
+      tag: 'pad1',
+      lands: landsOnPress(presses, 11, delay),
+      elsewhere: async () => null,
+    });
+    expect(r).toEqual({ ms: 500 + delay, pass, leaks: [] });
+  }
 });
 
 it('latencyStats: mean, median (even and odd) and nearest-rank p95', () => {
