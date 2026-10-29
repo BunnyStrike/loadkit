@@ -60,6 +60,12 @@ export const NAV_SETTLE_MS = 400;
 export const NAV_REPORT_MS = 350;
 /** How long past the settle to wait for that report: the relay over SSH has delivered it more than 50 ms late. */
 const REPORT_WAIT_MS = 1500;
+/**
+ * How much earlier than NAV_REPORT_MS after its press a settled report may be stamped. Loadkit's main process stamps both as
+ * they arrive from the renderer, so a press held up on the way shortens the gap; measured on the device (2026-10-29, 219
+ * walker presses) it was 348.8-452.8 ms.
+ */
+const REPORT_EARLY_MS = 30;
 
 type Press = Extract<TestChannelEvent, { t: 'press' }>;
 
@@ -120,7 +126,7 @@ export async function navigateTo(
       const mine = log.filter((e): e is Press => e.t === 'press' && e.at >= downAt && !real(e));
       const acted = mine.filter((e) => e.fate === 'acted');
       const last = acted[acted.length - 1];
-      if (last && log.some((e) => e.t === 'nav' && e.at >= last.at + NAV_REPORT_MS - 10)) return;
+      if (last && log.some((e) => e.t === 'nav' && e.at >= last.at + NAV_REPORT_MS - REPORT_EARLY_MS)) return;
       // The game gate held it (Loadkit not in front yet): nothing moved, and no report is coming.
       if (!last && mine.some((e) => e.fate === 'held')) return;
       if (Date.now() >= deadline) {
@@ -138,12 +144,15 @@ export async function navigateTo(
   };
 
   // The press made just before this walk (the A that opened a page) may still have its report on the way: wait for it. With no
-  // such press, the last one Loadkit acted on is waited for as far as it goes; the walk's own presses are then checked strictly.
+  // such press, the last one this Loadkit acted on (since its hello: an earlier Loadkit's never reports again) is waited for.
   if (opts.after !== undefined) await reported(opts.after, 'previous');
   else {
-    const acted = ctx.h.channelLog().filter((e): e is Press => e.t === 'press' && e.fate === 'acted' && !real(e));
+    const log = ctx.h.channelLog();
+    let start = 0;
+    for (let i = log.length - 1; i >= 0; i--) if (log[i]!.t === 'hello') { start = i; break; }
+    const acted = log.slice(start).filter((e): e is Press => e.t === 'press' && e.fate === 'acted' && !real(e));
     const last = acted[acted.length - 1];
-    if (last) await reported(last.at, 'last').catch((e) => { if (!(e instanceof NoReportError)) throw e; });
+    if (last) await reported(last.at, 'last');
   }
   if (matched()) return;
   if (at().route === null) throw fail('Loadkit has reported no selection yet');

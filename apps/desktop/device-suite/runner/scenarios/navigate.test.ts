@@ -62,6 +62,12 @@ describe('navigateTo', () => {
     }
   });
 
+  it('takes a report that came a little early as the settled one (Loadkit stamps on receipt, so the gap is not exactly 350 ms)', async () => {
+    const { ctx, log } = grid(ROWS, { start: [1, 0] });
+    log.push({ t: 'press', at: 1000, path: 'evdev', intent: 'right', fate: 'acted' }, { t: 'nav', at: 1000 + NAV_REPORT_MS - 25, route: 'games', focus: 'tile-2', ring: true });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-2$/ }, 40, { settleMs: 0, reportWaitMs: 50, after: 1000 });
+  });
+
   it('waits for the report of where an acted press went, even when it is relayed late', async () => {
     const prompt = grid(ROWS, { start: [1, 0] });
     await navigateTo(prompt.ctx, { route: 'games', focusMatches: /^tile-3$/ }, 40, { settleMs: 0 });
@@ -78,6 +84,23 @@ describe('navigateTo', () => {
     log.push({ t: 'press', at: 100, path: 'evdev', intent: 'confirm', fate: 'acted' }, { t: 'nav', at: 101, route: 'games', focus: 'tile-1', ring: false });
     setTimeout(() => log.push({ t: 'nav', at: 100 + NAV_REPORT_MS, route: 'games', focus: 'tile-3', ring: true }), 30);
     await navigateTo(ctx, { route: 'games', focusMatches: /^tile-3$/ }, 40, { settleMs: 0, after: 99 });
+    expect(presses).toEqual([]);
+  });
+
+  it('with no A before it, a walk whose last press was never reported does not return the stale match', async () => {
+    // The last press (at 100) was acted on, and the only report after it is the one at the press, naming tile-2 where it started.
+    const { ctx, presses, log } = grid(ROWS, { start: [1, 2] });
+    log.push({ t: 'hello', at: 50, pid: 1, version: '0' }, { t: 'press', at: 100, path: 'evdev', intent: 'right', fate: 'acted' }, { t: 'nav', at: 101, route: 'games', focus: 'tile-2', ring: true });
+    const err = await navigateTo(ctx, { route: 'games', focusMatches: /^tile-2$/ }, 40, { settleMs: 0, reportWaitMs: 50 }).catch((e) => e);
+    expect(err).toBeInstanceOf(NoReportError);
+    expect(presses).toEqual([]);
+  });
+
+  it('a press made before Loadkit last started (its hello) never holds a walk up', async () => {
+    const { ctx, presses, log } = grid(ROWS, { start: [1, 0] });
+    log.unshift({ t: 'press', at: 0, path: 'evdev', intent: 'right', fate: 'acted' });
+    log.push({ t: 'hello', at: 2, pid: 2, version: '0' }, { t: 'nav', at: 3, route: 'games', focus: 'tile-1', ring: true });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-1$/ }, 40, { settleMs: 0, reportWaitMs: 50 });
     expect(presses).toEqual([]);
   });
 
