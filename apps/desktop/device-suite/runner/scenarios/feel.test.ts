@@ -119,6 +119,17 @@ describe('feel scenario', () => {
     expect(world.presses.filter((p) => p.button === 'down' || p.button === 'up').length).toBeGreaterThanOrEqual(60);
   });
 
+  it('does not leave the helper polling focus while it measures: the watch it needs to start Loadkit is switched off straight after', async () => {
+    const { ctx } = await run();
+    const ops = (ctx.h as unknown as { calls: { op: string }[] }).calls.map((c) => c.op);
+    const watching = ops.reduce((on, op) => (op === 'focus.watch' ? true : op === 'focus.unwatch' ? false : on), false);
+    expect(watching).toBe(false);
+    // And it was off before the first latency press: nothing polls xprop every 10 ms under a latency sample.
+    const firstSample = ops.indexOf('capture.start');
+    const stateAtSample = ops.slice(0, firstSample).reduce((on, op) => (op === 'focus.watch' ? true : op === 'focus.unwatch' ? false : on), false);
+    expect(stateAtSample).toBe(false);
+  });
+
   it('repeat: a 3 s hold repeats after 400 ms, then every 120 ms, and stops with the release', async () => {
     const { get } = await run();
     expect(get('feel.repeat')).toMatchObject({ status: 'pass' });

@@ -122,6 +122,21 @@ async function padPress(ctx: RunContext, t: Timing, button: string): Promise<num
   return at;
 }
 
+/**
+ * Runs `fn` with the helper's focus history on (it records every focus change, so a handback is timed from the change and not from
+ * when someone looked). The history costs an xprop every 10 ms, so it is off again afterwards, unless the scenario keeps it on for
+ * its whole run (`ctx.focusWatching`), as handoffs and crash do: latency samples must never be taken with it running.
+ */
+export async function withFocusWatch<T>(ctx: Pick<RunContext, 'h' | 'focusWatching'>, fn: () => Promise<T>): Promise<T> {
+  const own = ctx.focusWatching !== true;
+  await ctx.h.request('focus.watch');
+  try {
+    return await fn();
+  } finally {
+    if (own) await ctx.h.request('focus.unwatch').catch(() => {});
+  }
+}
+
 /** Evidence for a failure that has no better start than "recently". */
 export const recently = (ctx: RunContext) => (ctx.h.channelLog().at(-1)?.at ?? 10_000) - 10_000;
 
@@ -137,14 +152,15 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
     return left.length === 0;
   }, t.focusMs, t.pollMs);
   if (!clear) throw new Error(`Loadkit is still running (pids ${left.join(', ')}), so it was not started again`);
-  await ctx.h.request('focus.watch');
-  const since = await deviceNow(ctx);
-  await ctx.h.request('steam.url', { url: LOADKIT_RUNGAMEID_URL });
-  // `hello.pid` is Loadkit's main process, the owner of its window.
-  const { hello } = await openChannel(ctx, t.connectMs);
-  // From before the launch: the window may well have taken focus before the channel opened, and the clock starts then.
-  const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
-  return { pid: hello.pid, startAt: front.at, hello };
+  return withFocusWatch(ctx, async () => {
+    const since = await deviceNow(ctx);
+    await ctx.h.request('steam.url', { url: LOADKIT_RUNGAMEID_URL });
+    // `hello.pid` is Loadkit's main process, the owner of its window.
+    const { hello } = await openChannel(ctx, t.connectMs);
+    // From before the launch: the window may well have taken focus before the channel opened, and the clock starts then.
+    const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
+    return { pid: hello.pid, startAt: front.at, hello };
+  });
 }
 
 /**
@@ -183,6 +199,7 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verifi
   const results: CheckResult[] = [];
   // The helper records every focus change from here on, so handbacks are timed from the change itself and `lands` can ask who had focus when.
   await ctx.h.request('focus.watch');
+  ctx.focusWatching = true;
   const pad = await ctx.h.request<PadPlugResult>('pad.plug', { model: ctx.steamModel ?? FALLBACK_MODEL, tag: ctx.tag });
   try {
     const lk: Lk = { pid: 0, nodes: nodesOf(pad) };
@@ -205,14 +222,18 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verifi
     // A failed run must leave nothing in front for the next scenario; the runner's own cleanup is the backstop.
     await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
     await ctx.h.request('pad.unplug', { tag: ctx.tag }).catch(() => {});
+    ctx.focusWatching = false;
     await ctx.h.request('focus.unwatch').catch(() => {});
   }
   return results;
 }
 
 // ---- one game ---------------------------------------------------------------------------------------------
-export async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
-  await ctx.h.request('focus.watch');
+export function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
+  return withFocusWatch(ctx, () => launchWatched(ctx, t, spec));
+}
+
+async function launchWatched(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
   // The game's window may take focus while the last press is still settling; asking from before the walk keeps the clock on the change.
   const since = await deviceNow(ctx);
   for (const [i, step] of spec.launch.entries()) {
@@ -367,10 +388,11 @@ async function switchTo(
   // The handback's clock starts when the focus changed, as the helper's focus history saw it: no settle after the last press
   // (the change comes right after it), and the wait asks from just before that press, so a late look cannot start the clock late.
   for (const button of script.slice(0, -1)) await padPress(ctx, t, button);
-  await ctx.h.request('focus.watch');
-  const since = await deviceNow(ctx);
-  await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: script.at(-1)! });
-  const to = await ctx.h.request<FocusWaitResult>('focus.wait', { pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
+  const to = await withFocusWatch(ctx, async () => {
+    const since = await deviceNow(ctx);
+    await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: script.at(-1)! });
+    return ctx.h.request<FocusWaitResult>('focus.wait', { pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
+  });
   const mark = await steamMark(ctx);
   return handback(ctx, t, id, { startAt: to.at, mark, what: `switching to ${who}`, obs: observer(mark), model });
 }

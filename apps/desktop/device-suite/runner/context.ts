@@ -33,6 +33,8 @@ export interface RunContext {
   extras: RunExtras;
   /** Set by models and feel while they hold the launch lock: the tripwire their presses go through (scenarios/launch-safety.ts). */
   launchSafety?: LaunchSafety;
+  /** Set by a scenario that keeps the helper's focus watch on for its whole run (handoffs, crash): the helpers below then leave it on. */
+  focusWatching?: boolean;
   /** The run's `--only` entries (scenario ids or check-id prefixes); a scenario skips what they do not ask for. Undefined: everything. */
   only?: readonly string[];
 }
