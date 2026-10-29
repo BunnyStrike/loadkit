@@ -24,8 +24,12 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+const BOOT = '6c1f8a3e-0b1d-4c64-8a3f-1d2e3f4a5b6c';
+/** The flag file as the runner writes it: this boot's id. */
+const setFlag = () => writeFileSync(flagPath, `${BOOT}\n`);
+
 function channel(deps: Partial<Parameters<typeof createTestChannel>[0]> = {}) {
-  const c = createTestChannel({ flagPath, socketPath, log: () => undefined, now: () => 1234.5, ...deps });
+  const c = createTestChannel({ flagPath, socketPath, bootId: () => BOOT, log: () => undefined, now: () => 1234.5, ...deps });
   open.push(c);
   return c;
 }
@@ -59,6 +63,33 @@ async function client() {
   };
 }
 
+describe('createTestChannel and the boot id in the flag file', () => {
+  it('a flag file from another boot (or empty, or unreadable) is no flag: no socket, no channel, and it says why', async () => {
+    for (const content of ['another-boot', '']) {
+      const log = vi.fn();
+      writeFileSync(flagPath, content);
+      const c = channel({ log });
+      expect(c.enabled).toBe(false);
+      expect(existsSync(socketPath)).toBe(false);
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/ignoring.*another boot/));
+    }
+    expect(channel({ bootId: () => null }).enabled).toBe(false);
+  });
+
+  it('with no flag file the only file system access is the one failed read that existsSync was; the boot id is never asked for', () => {
+    const readFile = vi.fn((_path: string): string => { throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); });
+    const bootId = vi.fn(() => BOOT);
+    expect(channel({ readFile, bootId }).enabled).toBe(false);
+    expect(readFile.mock.calls).toEqual([[flagPath]]);
+    expect(bootId).not.toHaveBeenCalled();
+  });
+
+  it('a flag file holding this boot\'s id opens the channel', () => {
+    setFlag();
+    expect(channel().enabled).toBe(true);
+  });
+});
+
 describe('createTestChannel', () => {
   it('disabled without the flag file: emit is a no-op and no socket file exists', async () => {
     const c = channel();
@@ -68,7 +99,7 @@ describe('createTestChannel', () => {
   });
 
   it('enabled: a client receives hello, then each emitted event as one JSON line with at stamped', async () => {
-    writeFileSync(flagPath, '');
+    setFlag();
     const c = channel({ version: '9.9.9' });
     expect(c.enabled).toBe(true);
     const cl = await client();
@@ -82,7 +113,7 @@ describe('createTestChannel', () => {
   });
 
   it('a late client gets hello, the latest nav and the latest devices first', async () => {
-    writeFileSync(flagPath, '');
+    setFlag();
     const c = channel();
     c.emit({ t: 'nav', route: '/a', focus: null, ring: false });
     c.emit({ t: 'nav', route: '/b', focus: 'tile', ring: true });
@@ -97,7 +128,7 @@ describe('createTestChannel', () => {
   });
 
   it('socket file is created 0600 and a stale one is replaced', async () => {
-    writeFileSync(flagPath, '');
+    setFlag();
     // A stale socket: a server that was never cleaned up, left as a file at the path.
     const stale = createServer();
     await new Promise<void>((r) => stale.listen(socketPath, r));
@@ -111,7 +142,7 @@ describe('createTestChannel', () => {
   });
 
   it('a client that disconnects mid-stream does not throw from emit', async () => {
-    writeFileSync(flagPath, '');
+    setFlag();
     const log = vi.fn();
     const c = channel({ log });
     const gone = await client();
@@ -125,7 +156,7 @@ describe('createTestChannel', () => {
   });
 
   it('emit after close does nothing', async () => {
-    writeFileSync(flagPath, '');
+    setFlag();
     const c = channel();
     const cl = await client();
     await cl.next(1);

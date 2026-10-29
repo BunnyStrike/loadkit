@@ -85,6 +85,10 @@ describe('launch lock gates in main/index.ts', () => {
     expect(open).toEqual([]);
   });
 
+  it('the lock is wired to the same boot-scoped flag the channel honours, so a flag left by another boot enables neither', () => {
+    expect(source).toContain("const channelWanted = flagState(flagPath) === 'current';");
+  });
+
   it('launchBlocked is inert until whenReady wires it, and is wired before the first window is created', () => {
     expect(source).toMatch(/let launchBlocked: \(what: string\) => boolean = \(\) => false;/);
     const wired = source.indexOf('launchBlocked = createLaunchLock(');

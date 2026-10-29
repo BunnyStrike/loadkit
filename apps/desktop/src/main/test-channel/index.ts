@@ -2,9 +2,10 @@
 // Unix socket and broadcasts what Loadkit does with each press, one JSON line per event. Exists only
 // while `<userData>/test-channel` does: without that file `emit` is a no-op and no socket is opened,
 // so a normal install pays nothing and listens on nothing.
-import { chmodSync, existsSync, unlinkSync } from 'node:fs';
+import { chmodSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { TEST_CHANNEL_FEATURES, type TestChannelEmit, type TestChannelEvent } from '../../shared/test-channel';
+import { flagState } from './boot-id';
 
 /** CLOCK_MONOTONIC in milliseconds, microsecond resolution. */
 export function monotonicMs(): number {
@@ -12,7 +13,11 @@ export function monotonicMs(): number {
 }
 
 export interface TestChannelDeps {
+  /** `<userData>/test-channel`: honoured only while it holds this boot's id. */
   flagPath: string;
+  /** For tests: the flag file's text, and this boot's id. */
+  readFile?: (path: string) => string;
+  bootId?: () => string | null;
   socketPath: string;
   /** Sent in `hello`. */
   version?: string;
@@ -31,7 +36,13 @@ function disabled(): TestChannel {
 }
 
 export function createTestChannel(deps: TestChannelDeps): TestChannel {
-  if (!existsSync(deps.flagPath)) return disabled();
+  const state = flagState(deps.flagPath, { readFile: deps.readFile, bootId: deps.bootId });
+  if (state === 'absent') return disabled();
+  if (state === 'stale') {
+    // Left by a run that never cleaned up (a power loss, a crash): the id in it is from another boot, so it is not this run's.
+    deps.log('test channel: ignoring a flag file from another boot (or without this boot\'s id)');
+    return disabled();
+  }
   const now = deps.now ?? monotonicMs;
   const clients = new Set<Socket>();
   // What a late client needs to know where Loadkit is now; everything else is a moment, not a state.

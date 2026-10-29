@@ -175,6 +175,7 @@ import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
+import { flagState } from './test-channel/boot-id';
 import { createLaunchLock } from './test-channel/launch-lock';
 import {
   gateAddToSteam, gateApplyRecipe, gateBenchmarkStart, gateInstallApp, gateInstallChrome, gateLaunchApp, gateLaunchBattleNet, gateLaunchExternal, gateLaunchGame,
@@ -1371,10 +1372,10 @@ if (!gotLock) {
     Menu.setApplicationMenu(null);
     // The suite's launch lock is wired first, before any window exists or anything can ask to launch (see launchBlocked above).
     // Enabled exactly when createTestChannel will open the channel (the same flag file at the same startup moment); the
-    // channel's emit is looked up per call, because the channel is created later.
+    // channel's emit is looked up per call, because the channel is created later. A flag file counts only while it holds this boot's id.
     {
       const flagPath = join(app.getPath('userData'), TEST_CHANNEL_FLAG);
-      const channelWanted = existsSync(flagPath);
+      const channelWanted = flagState(flagPath) === 'current';
       launchBlocked = createLaunchLock({
         flagPath,
         lockPath: join(app.getPath('userData'), TEST_CHANNEL_NO_LAUNCH_FLAG),
