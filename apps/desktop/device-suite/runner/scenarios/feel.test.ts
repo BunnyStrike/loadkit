@@ -38,7 +38,7 @@ describe('feel scenario', () => {
 
   it('writes the exact timing keys: per side mean/median/p95 (and press-to-acted for Loadkit), vsSteam means and delta', async () => {
     const { get } = await run({ loadkitFrameMs: 12, steamFrameMs: 30 });
-    expect(get('feel.loadkit.latency').timings).toEqual({ meanMs: 12, medianMs: 12, p95Ms: 12, actedMeanMs: 3 });
+    expect(get('feel.loadkit.latency').timings).toEqual({ meanMs: 12, medianMs: 12, p95Ms: 12, actedMeanMs: 3, frameMeanMs: 12 });
     expect(get('feel.steam.latency').timings).toEqual({ meanMs: 30, medianMs: 30, p95Ms: 30 });
     expect(get('feel.vsSteam').timings).toEqual({ loadkitMeanMs: 12, steamMeanMs: 30, deltaMs: -18 });
   });
@@ -62,18 +62,30 @@ describe('feel scenario', () => {
     expect(get('feel.repeat').status).toBe('pass');
   });
 
-  it('a press with no frame event fails the Loadkit latency check, naming how many', async () => {
+  it('Loadkit is timed to the first changed pixel on gamescope\'s capture, exactly like Steam: its frame event is only a breakdown', async () => {
+    // Loadkit says it presented a frame 12 ms after the press, but the screen changes at 25 ms: the number is 25.
+    const { get, ctx } = await run({ loadkitFrameMs: 12, loadkitPixelMs: 25, steamFrameMs: 30 });
+    expect(get('feel.loadkit.latency').timings).toEqual({ meanMs: 25, medianMs: 25, p95Ms: 25, actedMeanMs: 3, frameMeanMs: 12 });
+    expect(get('feel.vsSteam').timings).toEqual({ loadkitMeanMs: 25, steamMeanMs: 30, deltaMs: -5 });
+    expect(ctx.extras.latency?.loadkit.mean).toBe(25);
+    // The capture runs for the Loadkit side (and is stopped), as it does for Steam's.
+    const ops = (ctx.h as unknown as { calls: { op: string }[] }).calls.map((c) => c.op);
+    expect(ops.filter((o) => o === 'capture.start')).toHaveLength(2);
+    expect(ops.filter((o) => o === 'capture.stop')).toHaveLength(2);
+  });
+
+  it('a press that changes no pixel of Loadkit\'s screen fails the Loadkit latency check, naming how many', async () => {
     const { get } = await run({ noFrames: true });
     expect(get('feel.loadkit.latency')).toMatchObject({ status: 'fail' });
-    expect(get('feel.loadkit.latency').detail).toMatch(/30 of 30 presses/);
+    expect(get('feel.loadkit.latency').detail).toMatch(/30 of 30 presses changed no frame of Loadkit's screen/);
     expect(get('feel.vsSteam').status).toBe('fail');
   });
 
-  it('a press whose frame event is missing is a missed sample, not borrowed from the next press\'s frame', async () => {
+  it('a press whose frame change is missing is a missed sample, not borrowed from the next press\'s frame', async () => {
     // One warm-up press acted first, so the 5th sample is the 6th acted press.
     const { get } = await run({ dropFrameAt: 1 + 5 });
     expect(get('feel.loadkit.latency').status).toBe('fail');
-    expect(get('feel.loadkit.latency').detail).toMatch(/1 of 30 presses had no acted press and frame event/);
+    expect(get('feel.loadkit.latency').detail).toMatch(/1 of 30 presses changed no frame of Loadkit's screen/);
     expect(get('feel.vsSteam').status).toBe('fail');
   });
 

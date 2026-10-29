@@ -47,8 +47,8 @@ const INITIAL_SLACK_MS = 50;
 const REPEAT_SLACK_MS = 20;
 /** The last repeat must come no later than one 60 Hz frame after the release. */
 const STOP_WITHIN_MS = 17;
-/** A press on Steam's home changes a frame within this long, or the sample is a miss. */
-const STEAM_FRAME_WAIT_MS = 400;
+/** A press changes a frame of Loadkit's screen or Steam's home within this long, or the sample is a miss. */
+const FRAME_WAIT_MS = 400;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const round = (n: number, places = 2) => Math.round(n * 10 ** places) / 10 ** places;
@@ -65,36 +65,54 @@ export const feel = createFeel();
 type Side = { result: CheckResult; samples: number[] };
 const pressGap = (cfg: FeelConfig) => cfg.minGapMs + cfg.random() * cfg.spanMs;
 
-/** Loadkit's side: each press to the `frame` event Loadkit reports after acting on it (two rAFs later), and press to acted. */
+/**
+ * Loadkit's side: each press to the first changed frame on gamescope's capture, measured exactly as Steam's side is. The
+ * `frame` event Loadkit reports (two rAFs after it acted) and the acted press are kept as a breakdown of where the time went.
+ */
 async function loadkitSide(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: string[]): Promise<Side> {
   const id = 'feel.loadkit.latency';
   await warmUp(ctx, t);
   const sent: number[] = [];
-  for (let i = 0; i < cfg.samples; i++) {
-    sent.push((await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: i % 2 === 0 ? 'down' : 'up' })).at);
-    await cfg.sleep(pressGap(cfg));
+  const samples: number[] = [];
+  await ctx.h.request('capture.start');
+  try {
+    for (let i = 0; i < cfg.samples; i++) {
+      const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: i % 2 === 0 ? 'down' : 'up' });
+      sent.push(at);
+      const changed = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt: at, timeoutMs: FRAME_WAIT_MS }, FRAME_WAIT_MS + 5000);
+      if (changed.at !== null) samples.push(changed.at - at);
+      await cfg.sleep(pressGap(cfg));
+    }
+  } finally {
+    await ctx.h.request('capture.stop').catch(() => {});
+  }
+  const missed = cfg.samples - samples.length;
+  if (samples.length === 0 || missed > 0) {
+    return { samples, result: await failed(ctx, id, `${missed} of ${cfg.samples} presses changed no frame of Loadkit's screen within ${FRAME_WAIT_MS} ms`, { since: sent[0]! }) };
   }
   await cfg.sleep(t.settleMs);
-  const samples: number[] = [];
   const actedMs: number[] = [];
+  const frameMs: number[] = [];
   const log = ctx.h.channelLog();
   sent.forEach((at, i) => {
     const until = sent[i + 1] ?? Infinity;
     const acted = suitePresses(ctx, nodes, at, until).find((e) => e.fate === 'acted');
-    const frame = acted && log.find((e) => e.t === 'frame' && e.at >= acted.at && e.at < until);
-    if (acted && frame) {
-      samples.push(frame.at - at);
-      actedMs.push(acted.at - at);
-    }
+    if (!acted) return;
+    actedMs.push(acted.at - at);
+    const frame = log.find((e) => e.t === 'frame' && e.at >= acted.at && e.at < until);
+    if (frame) frameMs.push(frame.at - at);
   });
-  const missed = cfg.samples - samples.length;
-  if (samples.length === 0 || missed > 0) {
-    const detail = `${missed} of ${cfg.samples} presses had no acted press and frame event from Loadkit`;
-    return { samples, result: await failed(ctx, id, detail, { since: sent[0]! }) };
-  }
   const stats = latencyStats(samples);
-  const timings = { ...sideTimings(stats), actedMeanMs: round(latencyStats(actedMs).mean) };
-  return { samples, result: check(id, 'pass', `${cfg.samples} presses: mean ${ms(stats.mean)}, median ${ms(stats.median)}, p95 ${ms(stats.p95)} to the frame (acted after ${ms(timings.actedMeanMs)})`, { timings }) };
+  const breakdown = {
+    ...(actedMs.length > 0 ? { actedMeanMs: round(latencyStats(actedMs).mean) } : {}),
+    ...(frameMs.length > 0 ? { frameMeanMs: round(latencyStats(frameMs).mean) } : {}),
+  };
+  const timings = { ...sideTimings(stats), ...breakdown };
+  const parts = [breakdown.actedMeanMs !== undefined ? `acted after ${ms(breakdown.actedMeanMs)}` : null, breakdown.frameMeanMs !== undefined ? `frame event after ${ms(breakdown.frameMeanMs)}` : null].filter(Boolean);
+  return {
+    samples,
+    result: check(id, 'pass', `${cfg.samples} presses: mean ${ms(stats.mean)}, median ${ms(stats.median)}, p95 ${ms(stats.p95)} to the changed frame${parts.length > 0 ? ` (${parts.join(', ')})` : ''}`, { timings }),
+  };
 }
 
 /** Steam's side: each press to the first changed frame of Steam's home. Loadkit is not running. */
@@ -108,7 +126,7 @@ async function steamSide(ctx: RunContext, t: Timing, cfg: FeelConfig): Promise<S
     for (let i = 0; i < cfg.samples; i++) {
       const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: i % 2 === 0 ? 'down' : 'up' });
       first ??= at;
-      const changed = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt: at, timeoutMs: STEAM_FRAME_WAIT_MS }, STEAM_FRAME_WAIT_MS + 5000);
+      const changed = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt: at, timeoutMs: FRAME_WAIT_MS }, FRAME_WAIT_MS + 5000);
       if (changed.at !== null) samples.push(changed.at - at);
       await cfg.sleep(pressGap(cfg));
     }
@@ -117,7 +135,7 @@ async function steamSide(ctx: RunContext, t: Timing, cfg: FeelConfig): Promise<S
   }
   const missed = cfg.samples - samples.length;
   if (samples.length === 0 || missed > 0) {
-    return { samples, result: await failed(ctx, id, `${missed} of ${cfg.samples} presses changed no frame of Steam's home within ${STEAM_FRAME_WAIT_MS} ms`, { since: first ?? recently(ctx) }) };
+    return { samples, result: await failed(ctx, id, `${missed} of ${cfg.samples} presses changed no frame of Steam's home within ${FRAME_WAIT_MS} ms`, { since: first ?? recently(ctx) }) };
   }
   const stats = latencyStats(samples);
   return { samples, result: check(id, 'pass', `${cfg.samples} presses: mean ${ms(stats.mean)}, median ${ms(stats.median)}, p95 ${ms(stats.p95)} to the changed frame`, { timings: sideTimings(stats) }) };

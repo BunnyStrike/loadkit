@@ -57,6 +57,8 @@ export type WorldOpts = {
   doubleTags?: string[];
   /** Press-to-frame times: Loadkit's `frame` event after an acted press, and Steam's changed frame after a press. */
   loadkitFrameMs?: number;
+  /** When the pixels of Loadkit's screen change after an acted press, if not together with its `frame` event (default: the same time). */
+  loadkitPixelMs?: number;
   steamFrameMs?: number;
   noFrames?: boolean;
   /** A held direction repeats this often (after 400 ms); `repeatStuckMs` adds one more repeat that long after the release. */
@@ -146,6 +148,8 @@ export class World {
   private buttonCounts = new Map<string, number>();
   private everPlugged = new Set<string>();
   steamPresses: number[] = [];
+  /** Times the capture of Loadkit's screen changes (after the presses it acted on). */
+  loadkitPixels: number[] = [];
   /** When real pads' buttons went down (the helper's live watch, `realpads.lastButtonAt`). */
   realPresses: number[] = [];
   private pressCount = 0;
@@ -331,7 +335,11 @@ export class World {
     if (this.opts.doubleAt === this.actedCount && pad.steamNode) this.emit(acted(at + 4, pad.steamNode));
     if (this.opts.doubleTags?.includes(pad.tag)) this.emit(acted(at + 5));
     if (this.opts.strayFrame) this.emit({ t: 'frame', at: at + 1, rendererAt: 0 });
-    if (!this.opts.noFrames && this.opts.dropFrameAt !== this.actedCount) this.emit({ t: 'frame', at: at + (this.opts.loadkitFrameMs ?? 12), rendererAt: 0 });
+    if (!this.opts.noFrames && this.opts.dropFrameAt !== this.actedCount) {
+      this.emit({ t: 'frame', at: at + (this.opts.loadkitFrameMs ?? 12), rendererAt: 0 });
+      // What gamescope's capture would see change on the screen.
+      this.loadkitPixels.push(at + (this.opts.loadkitPixelMs ?? this.opts.loadkitFrameMs ?? 12));
+    }
     if (this.hold) this.holdRepeats(button, at, pad, acted);
     const rows = this.screen().rows;
     const [r, c] = this.pos;
@@ -485,7 +493,9 @@ export class World {
         const drop = this.opts.steamDropFrame;
         const limit = drop === undefined ? Infinity : Number(a.afterAt) + Number(a.timeoutMs);
         const press = drop === 'all' ? undefined : this.steamPresses.find((at, i) => !drop?.includes(i) && at + frame >= Number(a.afterAt) && at + frame <= limit);
-        return press === undefined ? { at: null } : { at: press + frame };
+        const lk = this.loadkitPixels.find((c) => c >= Number(a.afterAt) && c <= Number(a.afterAt) + Number(a.timeoutMs));
+        const hits = [...(press === undefined ? [] : [press + frame]), ...(lk === undefined ? [] : [lk])];
+        return hits.length === 0 ? { at: null } : { at: Math.min(...hits) };
       },
       screenshot: (a) => (this.shots.push(String(a.path)), { path: a.path }),
     };
