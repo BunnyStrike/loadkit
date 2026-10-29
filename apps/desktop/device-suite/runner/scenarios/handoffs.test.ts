@@ -13,7 +13,10 @@ import { REAL_PAD_NODE, World, type WorldOpts } from './test-world';
 const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
 const order = (...ids: GameId[]) => ids.map((id) => GAMES.find((g) => g.id === id)!);
 
-async function run(opts: WorldOpts = {}, games = GAMES) {
+// The games as the scenario would run them with none parked, so every path stays covered.
+const UNPARKED: GameSpec[] = GAMES.map((g) => ({ ...g, parked: undefined }));
+
+async function run(opts: WorldOpts = {}, games = UNPARKED) {
   const world = new World(opts);
   const ctx = world.context();
   const results = await createHandoffs(FAST, games, true).run(ctx);
@@ -29,7 +32,7 @@ const FAST_TIMING = { ...REAL_TIMING, ...FAST };
 const only = (...ids: GameId[]) => GAMES.filter((g) => ids.includes(g.id));
 
 describe('handoff scenario with --only prefixes', () => {
-  const runOnly = (entries: string[], opts: WorldOpts = {}, games = GAMES) => run({ ...opts, only: entries }, games);
+  const runOnly = (entries: string[], opts: WorldOpts = {}, games = UNPARKED) => run({ ...opts, only: entries }, games);
 
   it('handoff.launch alone starts Loadkit, checks the handback and launches nothing, presses no Steam menu, quits no way but the cleanup', async () => {
     const { world, results } = await runOnly(['handoff.launch']);
@@ -155,7 +158,7 @@ describe('Steam UI scripts that are not verified on the device', () => {
 
   it('by default every check that presses a script into Steam\'s UI is skipped with that reason, and nothing is pressed into it', async () => {
     const world = new World({});
-    const results = await createHandoffs(FAST).run(world.context());
+    const results = await createHandoffs(FAST, UNPARKED).run(world.context());
     const skipped = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame', 'handoff.steamMenu.overLoadkit', 'handoff.quitLoadkit'];
     for (const id of skipped) expect(results.find((r) => r.id === id)).toMatchObject({ status: 'skipped', detail: STEAM_UI_UNVERIFIED });
     // The rest still runs and passes.
@@ -168,7 +171,7 @@ describe('Steam UI scripts that are not verified on the device', () => {
 
   it('with the flag set the Guide scripts run as before', async () => {
     const world = new World({});
-    const results = await createHandoffs(FAST, GAMES, true).run(world.context());
+    const results = await createHandoffs(FAST, UNPARKED, true).run(world.context());
     expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
     expect(world.presses.some((p) => p.button === 'guide')).toBe(true);
   });
@@ -224,6 +227,16 @@ describe('handback timing', () => {
 });
 
 describe('handoff scenario', () => {
+  it('a parked game is skipped with its reason and never walked to or launched', async () => {
+    const { world, get } = await run({}, GAMES);
+    expect(GAMES.find((g) => g.id === 'alanwake')?.parked).toBeTruthy();
+    for (const id of ['handoff.game.alanwake.held', 'handoff.gameQuit.alanwake']) {
+      expect(get(id).status).toBe('skipped');
+      expect(get(id).detail).toMatch(/^parked: /);
+    }
+    expect(world.launched).not.toContain('alanwake');
+  });
+
   it('passes every check, leaves nothing running and the pad unplugged', async () => {
     const { world, results, get } = await run();
     expect(results.filter((r) => r.status !== 'pass').map((r) => `${r.id}: ${r.status} ${r.detail}`)).toEqual([]);

@@ -51,6 +51,8 @@ export type GameSpec = {
   launch: NavTarget[];
   /** How to tell the game is in front: Steam's app id, or a command-line pattern whose lowest pid owns the window. */
   front: { app: number } | { process: string };
+  /** Set while the suite cannot run this game safely: its checks report skipped with this reason and nothing is launched. */
+  parked?: string;
 };
 const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$|^Play$/ };
 const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: name, tile: true });
@@ -81,6 +83,9 @@ export const GAMES: GameSpec[] = [
     launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,12}They Hunger/i), PLAY] },
   // Guesses for the two optional games; a miss only skips them.
   { id: 'alanwake', name: 'Alan Wake Remastered', required: false, ready: null, front: { process: 'AlanWake' },
+    // On the Steam Machine (2026-10-29) Loadkit started it through Heroic and Proton: slower than the focus wait, out of reach of
+    // the suite's process stops, and Loadkit's Steam launch stayed "running" with it, so Steam refused the next Loadkit start.
+    parked: 'an Epic game started through Heroic outlives the cleanup (the suite cannot stop it yet)',
     launch: [...filterGames('games', 'all'), gamesTile(/^.{0,12}Alan Wake Remastered/i), PLAY] },
   { id: 'probe', name: 'the probe game', required: true, ready: READY_CHECKS.probe, front: { process: 'probe_game\\.py' },
     launch: [...filterGames('games', 'manual'), gamesTile(/^.{0,12}Loadkit probe game/i), PLAY] },
@@ -296,6 +301,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
   const pending = new Set(checkIdsOf(spec).filter((id) => wanted(ctx, id)));
   const push = (r: CheckResult) => (pending.delete(r.id), results.push(r));
   const pushAll = (make: (id: string) => CheckResult) => [...pending].forEach((id) => push(make(id)));
+  if (spec.parked) return pushAll((id) => check(id, 'skipped', `parked: ${spec.parked}`));
   const model = ctx.steamModel;
   try {
     if (spec.ready) {
