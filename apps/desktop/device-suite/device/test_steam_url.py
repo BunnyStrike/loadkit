@@ -49,6 +49,14 @@ class SteamUrlTest(unittest.TestCase):
             'steam://runsafe/3219050300',
             'Steam://Launch/3219050300',
             'steam://rungameid/' + hex(3219050300),
+            # decimal with leading zeros (int(x, 0) refuses these), and extra slashes
+            'steam://rungameid/013825715762712543232',
+            'steam://rungameid/00013825715762712543232/',
+            'steam://launch/003219050300',
+            'steam:///rungameid/13825715762712543232',
+            'steam:////launch//3219050300',
+            'steam://rungameid//13825715762712543232',
+            'STEAM:///RunGameID/013825715762712543232',
         ]
         for url in forms:
             with self.assertRaises(SteamUrlRefused, msg=url):
@@ -58,6 +66,12 @@ class SteamUrlTest(unittest.TestCase):
         ran = []
         steam_url('STEAM://LAUNCH/3219050300', find_loadkit=lambda: [], run=ran.append)
         self.assertEqual(ran, ['STEAM://LAUNCH/3219050300'])
+
+    def test_numbers_with_leading_zeros_are_decimal_not_octal_and_other_ids_still_go_through(self):
+        ran = []
+        for url in ('steam://rungameid/070', 'steam://rungameid/0070/', 'steam:///rungameid/70', 'steam://launch/0003219050301'):
+            steam_url(url, find_loadkit=lambda: [4242], run=ran.append)
+        self.assertEqual(len(ran), 4)
 
     def test_launches_loadkit_knows_its_verbs(self):
         self.assertTrue(steam.launches_loadkit('steam://launch/3219050300'))

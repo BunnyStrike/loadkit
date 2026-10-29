@@ -7,6 +7,8 @@ gamepads are watched: a non-empty `uniq` (Steam's virtual pads and the fakes hav
 (which leaves out the touchpad, motion sensor and headset-jack nodes)."""
 import errno
 import fcntl
+import os
+import re
 import struct
 import threading
 import time
@@ -37,32 +39,60 @@ class Node:
     name: str
     uniq: str
     keys: frozenset
+    #: set when the node exists but could not be classified: a gap in the watch, never a node that is "not there"
+    error: str | None = None
 
 
 def is_real_gamepad(node: Node) -> bool:
-    return bool(node.uniq) and any(is_gamepad_key(k) for k in node.keys)
+    return not node.error and bool(node.uniq) and any(is_gamepad_key(k) for k in node.keys)
+
+
+SYSFS_INPUT = '/sys/class/input'
+_WORD_BITS = 64  # capabilities/key is printed in unsigned longs; the device is x86_64
+
+
+def parse_key_caps(text: str) -> frozenset:
+    """The key codes in a sysfs `capabilities/key` file: hex words, most significant first."""
+    words = text.split()
+    keys = set()
+    for index, word in enumerate(reversed(words)):
+        value = int(word, 16)
+        for bit in range(_WORD_BITS):
+            if value >> bit & 1:
+                keys.add(index * _WORD_BITS + bit)
+    return frozenset(keys)
 
 
 class EvdevBackend:
-    """python-evdev, imported lazily."""
+    """Nodes are classified from sysfs (world-readable), without opening them; python-evdev, imported lazily,
+    only opens the ones that are real gamepads. So a node that cannot be opened cannot vanish from the listing
+    on the way: it is listed, then fails to open, and that is a gap."""
 
-    def __init__(self):
-        import evdev  # noqa: F401  (raises here, not at import of this module, when it is missing)
+    def __init__(self, evdev_module=None, sysfs: str = SYSFS_INPUT):
+        if evdev_module is None:
+            import evdev as evdev_module  # raises here, not at import of this module, when it is missing
+        self._evdev = evdev_module
+        self._sysfs = sysfs
 
-        self._evdev = evdev
+    def _event_names(self) -> list[str]:
+        return sorted(n for n in os.listdir(self._sysfs) if re.fullmatch(r'event\d+', n))
+
+    def _read(self, name: str, rel: str) -> str:
+        with open(os.path.join(self._sysfs, name, 'device', rel), encoding='utf-8', errors='replace') as f:
+            return f.read().strip()
 
     def list_nodes(self) -> list[Node]:
         out = []
-        for path in self._evdev.list_devices():
+        for name in self._event_names():
+            path = f'/dev/input/{name}'
             try:
-                dev = self._evdev.InputDevice(path)
-            except OSError:
-                continue
-            try:
-                keys = frozenset(dev.capabilities().get(EV_KEY, []))
-                out.append(Node(path, dev.name or '', dev.uniq or '', keys))
-            finally:
-                dev.close()
+                out.append(Node(path, self._read(name, 'name'), self._read(name, 'uniq'), parse_key_caps(self._read(name, 'capabilities/key'))))
+            except FileNotFoundError as e:
+                if os.path.isdir(os.path.join(self._sysfs, name)):
+                    out.append(Node(path, '', '', frozenset(), error=f'{type(e).__name__}: {e}'))
+                # else it was unplugged between the listing and the read
+            except (OSError, ValueError) as e:
+                out.append(Node(path, '', '', frozenset(), error=f'{type(e).__name__}: {e}'))
         return out
 
     def open(self, node: Node):
@@ -105,16 +135,22 @@ class RealPads:
     # ---- ops
     def list(self) -> list[dict]:
         self._check()
-        return [{'node': n.path, 'name': n.name, 'uniq': n.uniq} for n in self._backend.list_nodes() if n.uniq]
+        nodes = self._backend.list_nodes()
+        bad = [n for n in nodes if n.error]
+        if bad:
+            raise WatchUnavailable('could not classify every input node (' + '; '.join(f'{n.path}: {n.error}' for n in bad) + ')')
+        return [{'node': n.path, 'name': n.name, 'uniq': n.uniq} for n in nodes if n.uniq]
 
     def last_button_at(self) -> dict:
         """Presses since the helper started. Raises unless every real gamepad node is being read: a node that
         could not be watched would make "no presses" mean nothing."""
         self._check()
         self.scan()
+        nodes = self._backend.list_nodes()
         with self._lock:
-            present = [n.path for n in self.watched_nodes()]
-            missing = [p for p in present if p not in self._readers or p in self._failed]
+            present = [n.path for n in nodes if is_real_gamepad(n)]
+            unclassified = [n.path for n in nodes if n.error]
+            missing = [p for p in present if p not in self._readers or p in self._failed] + unclassified
             if missing:
                 why = '; '.join(f'{p}: {self._errors.get(p, "not being read")}' for p in missing)
                 raise WatchUnavailable(f'could not watch every real controller ({why})')
@@ -131,9 +167,14 @@ class RealPads:
     def scan(self) -> None:
         """Starts a reader for every real gamepad node that has none yet. The node is opened here, so a failure
         is recorded against the node (and keeps `last_button_at` from answering) rather than lost in a thread."""
-        nodes = self.watched_nodes()
+        listed = self._backend.list_nodes()
+        nodes = [n for n in listed if is_real_gamepad(n)]
         with self._lock:
-            self._failed &= {n.path for n in nodes}  # a node that went away is not a gap in the watch
+            self._failed &= {n.path for n in listed}  # a node that went away is not a gap in the watch
+            for n in listed:
+                if n.error:  # it exists and could not be classified: it may be a gamepad nobody is reading
+                    self._errors[n.path] = n.error
+                    self._failed.add(n.path)
         for node in nodes:
             with self._lock:
                 if node.path in self._readers:

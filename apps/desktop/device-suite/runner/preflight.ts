@@ -93,5 +93,10 @@ export async function preflight(
     }
   }
 
-  return { ok: true, realPads: await h.request<RealPad[]>('realpads.list') };
+  // Also refused under --force: the suite must know which pads are real so it never presses or trusts them.
+  try {
+    return { ok: true, realPads: await h.request<RealPad[]>('realpads.list') };
+  } catch (e) {
+    return refuse(`could not list the real controllers (${e instanceof Error ? e.message : String(e)}); the suite will not run without knowing which pads are real`);
+  }
 }

@@ -286,20 +286,30 @@ def build(emit, start_services: bool = True):
 
 
 def make_signal_handler(svc, exit_fn=os._exit):
-    """TERM, HUP and INT restore the device (if armed) and exit. The work runs on its own thread: the handler
-    runs on the main thread, which may be inside a restore already, and a second restore waits for it."""
+    """TERM, HUP and INT restore the device (if armed) and exit. The restore runs on a thread started here, in
+    advance, that waits on a pipe; the handler only writes a byte to it. (Starting a thread inside a signal
+    handler can deadlock: Thread.start takes a lock that is not reentrant, and the signal may arrive while the
+    main thread holds it.) A second restore waits for one already in progress."""
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)  # the handler must never wait
+
+    def work():
+        os.read(wake_r, 1)
+        try:
+            svc.watchdog.restore('signal')
+        except Exception as e:  # noqa: BLE001
+            print(f'watchdog restore failed: {e}', file=sys.stderr)
+        finally:
+            svc.shutdown()
+            exit_fn(0)
+
+    threading.Thread(target=work, name='signal-restore', daemon=True).start()
 
     def handler(signum, frame):
-        def work():
-            try:
-                svc.watchdog.restore('signal')
-            except Exception as e:  # noqa: BLE001
-                print(f'watchdog restore failed: {e}', file=sys.stderr)
-            finally:
-                svc.shutdown()
-                exit_fn(0)
-
-        threading.Thread(target=work, name='signal-restore').start()
+        try:
+            os.write(wake_w, b'x')
+        except OSError:
+            pass
 
     return handler
 

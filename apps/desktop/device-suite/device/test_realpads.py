@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 
 import realpads
@@ -152,6 +154,109 @@ class RealPadsTest(unittest.TestCase):
         self.assertEqual([n.path for n in rp.watched_nodes()], [pad.path])
         rp.consume(pad, iter([(EV_KEY, 0x221, 1, 55.0)]))
         self.assertEqual(rp._last, 55.0)
+
+
+class FakeSysfs:
+    """/sys/class/input with eventN/device/{name,uniq,capabilities/key}, as the kernel writes them."""
+
+    def __init__(self):
+        self.root = tempfile.mkdtemp()
+
+    def add(self, n, name, uniq, key_words):
+        d = os.path.join(self.root, f'event{n}', 'device')
+        os.makedirs(os.path.join(d, 'capabilities'))
+        for rel, val in (('name', name), ('uniq', uniq), ('capabilities/key', key_words)):
+            with open(os.path.join(d, rel), 'w') as f:
+                f.write(val + '\n')
+        return f'/dev/input/event{n}'
+
+
+# BTN_SOUTH (0x130 = 304) is bit 48 of 64-bit word 4; the file lists words most significant first.
+GAMEPAD_CAPS = '0 1000000000000 0 0 0 0'
+KEYBOARD_CAPS = 'ffffffff'  # KEY_ESC.. in word 0 only
+
+
+class FakeEvdevModule:
+    """python-evdev as it behaves for a user who may not read the nodes: every InputDevice() is refused."""
+
+    def __init__(self, error=PermissionError(13, 'Permission denied')):
+        self.error = error
+        self.opened = []
+
+    def list_devices(self):
+        raise AssertionError('the real backend lists devices from sysfs, not through evdev')
+
+    def InputDevice(self, path):  # noqa: N802
+        self.opened.append(path)
+        raise self.error
+
+
+class SysfsBackendTest(unittest.TestCase):
+    """The real backend's shape: nodes are classified from sysfs without opening them, so a node that cannot be
+    opened is a gap, not a node that quietly is not there."""
+
+    def setUp(self):
+        self.sys = FakeSysfs()
+        self.evdev = FakeEvdevModule()
+        self.backend = realpads.EvdevBackend(evdev_module=self.evdev, sysfs=self.sys.root)
+
+    def test_a_dualsense_that_cannot_be_opened_is_still_listed_and_makes_the_watch_an_error(self):
+        node = self.sys.add(14, 'DualSense Wireless Controller', 'aa:bb:cc:dd:ee:ff', GAMEPAD_CAPS)
+        nodes = self.backend.list_nodes()
+        self.assertEqual([(n.path, n.uniq, n.error) for n in nodes], [(node, 'aa:bb:cc:dd:ee:ff', None)])
+        self.assertTrue(realpads.is_real_gamepad(nodes[0]))
+        self.assertEqual(self.evdev.opened, [])  # classifying did not open anything
+        rp = RealPads(self.backend, clock=lambda: 0.0)
+        with self.assertRaises(realpads.WatchUnavailable) as ctx:
+            rp.last_button_at()
+        self.assertIn(node, str(ctx.exception))
+        self.assertIn('PermissionError', str(ctx.exception))
+        self.assertEqual(rp.list(), [{'node': node, 'name': 'DualSense Wireless Controller', 'uniq': 'aa:bb:cc:dd:ee:ff'}])
+
+    def test_only_real_gamepads_are_watched_from_sysfs(self):
+        pad = self.sys.add(14, 'DualSense Wireless Controller', 'aa:bb', GAMEPAD_CAPS)
+        self.sys.add(15, 'Microsoft X-Box 360 pad 0', '', GAMEPAD_CAPS)  # Steam's virtual pad: no uniq
+        self.sys.add(16, 'DualSense Wireless Controller Touchpad', 'aa:bb', '400 0')  # BTN_TOUCH-ish, no gamepad key
+        self.sys.add(17, 'Keyboard', 'cc:dd', KEYBOARD_CAPS)
+        rp = RealPads(self.backend, clock=lambda: 0.0)
+        self.assertEqual([n.path for n in rp.watched_nodes()], [pad])
+
+    def test_a_node_whose_attributes_cannot_be_read_is_a_gap_not_a_missing_node(self):
+        self.sys.add(14, 'DualSense Wireless Controller', 'aa:bb', GAMEPAD_CAPS)
+        broken = self.sys.add(20, 'Mystery', 'x', GAMEPAD_CAPS)
+        uniq = os.path.join(self.sys.root, 'event20', 'device', 'uniq')
+        os.remove(uniq)
+        os.mkdir(uniq)  # reading it fails with something other than "not found"
+        rp = RealPads(self.backend, clock=lambda: 0.0)
+        with self.assertRaises(realpads.WatchUnavailable) as ctx:
+            rp.last_button_at()
+        self.assertIn(broken, str(ctx.exception))
+        with self.assertRaises(realpads.WatchUnavailable):
+            rp.list()
+
+    def test_an_event_node_with_no_device_directory_is_a_gap(self):
+        os.makedirs(os.path.join(self.sys.root, 'event30'))
+        nodes = self.backend.list_nodes()
+        self.assertEqual([(n.path, bool(n.error)) for n in nodes], [('/dev/input/event30', True)])
+
+    def test_a_node_that_vanished_between_listing_and_reading_is_skipped(self):
+        class Racy(realpads.EvdevBackend):
+            def _event_names(self):
+                return ['event99']  # listed, but gone by the time it is read
+
+        self.assertEqual(Racy(evdev_module=self.evdev, sysfs=self.sys.root).list_nodes(), [])
+
+    def test_key_capabilities_are_decoded_as_64_bit_words_most_significant_first(self):
+        self.assertEqual(realpads.parse_key_caps(GAMEPAD_CAPS), frozenset({0x130}))
+        self.assertEqual(realpads.parse_key_caps('0'), frozenset())
+        self.assertEqual(realpads.parse_key_caps('3 0 0 0 0 0 0 5'), frozenset({0, 2, 448, 449}))
+        with self.assertRaises(ValueError):
+            realpads.parse_key_caps('zz')
+
+    def test_open_opens_the_device_and_a_failure_reaches_the_caller(self):
+        node = realpads.Node('/dev/input/event14', 'x', 'u', frozenset({0x130}))
+        with self.assertRaises(PermissionError):
+            self.backend.open(node)
 
 
 class EvdevClockTest(unittest.TestCase):

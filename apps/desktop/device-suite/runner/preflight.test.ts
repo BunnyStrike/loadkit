@@ -101,6 +101,15 @@ it('force still goes ahead when the controllers could not be watched', async () 
   expect((await s.run(true)).ok).toBe(true);
 });
 
+it('refuses, even with force, when the real controllers cannot be listed', async () => {
+  const s = setup({ helper: { 'realpads.list': () => { throw new Error('could not classify every input node (/dev/input/event20: OSError)'); } } });
+  for (const force of [false, true]) {
+    const r = await s.run(force);
+    expect(r).toEqual({ ok: false, reason: expect.stringContaining('could not list the real controllers') });
+    expect((r as { reason: string }).reason).toContain('event20');
+  }
+});
+
 it('force skips the watch entirely', async () => {
   const s = setup();
   await s.run(true);

@@ -68,6 +68,9 @@ it('deploys the helper files and the session-env script, and nothing compiled', 
   writeFileSync(join(deviceDir, 'helper.py'), 'print(1)');
   writeFileSync(join(deviceDir, 'probe_game.py'), 'print(2)');
   writeFileSync(join(deviceDir, 'stale.pyc'), 'x');
+  // test-only code stays on the Mac
+  writeFileSync(join(deviceDir, 'test_pads.py'), 'x');
+  writeFileSync(join(deviceDir, 'fake_guard_deps.py'), 'x');
   mkdirSync(join(deviceDir, '__pycache__'));
   const sessionEnv = join(scratch(), 'session-env.sh');
   writeFileSync(sessionEnv, '#!/bin/bash');
@@ -78,6 +81,7 @@ it('deploys the helper files and the session-env script, and nothing compiled', 
   expect(d.files.get(`${dir}/probe_game.py`)).toBe('print(2)');
   expect(d.files.get(`${dir}/session-env.sh`)).toBe('#!/bin/bash');
   expect([...d.files.keys()].some((k) => k.includes('pyc') || k.includes('__pycache__'))).toBe(false);
+  expect([...d.files.keys()].some((k) => k.includes('test_') || k.includes('fake_guard_deps'))).toBe(false);
 });
 
 it('fails clearly when the device helper directory is missing', async () => {

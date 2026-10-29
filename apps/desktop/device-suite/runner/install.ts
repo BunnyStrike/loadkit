@@ -31,7 +31,8 @@ export async function deployHelperFiles(
   await execOk(ssh, `mkdir -p ${shq(DEVICE.helperDir)}`);
   const remoteDir = `${DEVICE.helperDir}/`;
   for (const entry of entries) {
-    if (entry === '__pycache__' || entry.endsWith('.pyc') || entry.startsWith('.')) continue;
+    // Compiled files, dotfiles, and test-only code (tests, and the fake restore steps they load) stay on the Mac.
+    if (entry === '__pycache__' || entry.endsWith('.pyc') || entry.startsWith('.') || entry.startsWith('test_') || entry === 'fake_guard_deps.py') continue;
     await ssh.copy(join(files.deviceDir, entry), remoteDir);
   }
   await ssh.copy(files.sessionEnvScript, `${remoteDir}session-env.sh`);

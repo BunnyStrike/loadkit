@@ -161,10 +161,12 @@ class Watchdog:
         validate_plan(plan, self._pins)
         if isinstance(graceMs, bool) or not isinstance(graceMs, (int, float)) or graceMs <= 0:
             raise ValueError('watchdog.arm needs graceMs > 0')
-        if self._guard is not None:
-            # The detached process gets the plan first: if it cannot start, the run must not begin unprotected.
-            self._guard.send({'t': 'arm', 'plan': plan, 'graceMs': graceMs})
         with self._lock:
+            # The guard is told under the same lock that changes the plan, so a concurrent arm and disarm cannot
+            # leave it armed while this process is not. It hears first: if it cannot start, the run must not
+            # begin unprotected.
+            if self._guard is not None:
+                self._guard.send({'t': 'arm', 'plan': plan, 'graceMs': graceMs})
             # Arming again is the keepalive: the plan is refreshed and the grace timer starts over.
             self._plan = dict(plan)
             self._grace_ms = float(graceMs)
@@ -175,8 +177,8 @@ class Watchdog:
         with self._lock:
             was = self._plan is not None
             self._plan = None
-        if was and self._guard is not None:
-            self._guard.send({'t': 'disarm'}, spawn=False)
+            if was and self._guard is not None:
+                self._guard.send({'t': 'disarm'}, spawn=False)
         return {}
 
     def touch(self) -> None:
@@ -251,7 +253,10 @@ class Watchdog:
             # A restore that finished tells the guard to stand down; one that failed leaves it armed, so it
             # gets another go when the helper goes away.
             if result['ok'] and self._guard is not None:
-                self._guard.send({'t': 'done'}, spawn=False)
+                with self._lock:
+                    # Not if the runner armed again while this ran: that plan still needs its guard.
+                    if self._plan is None:
+                        self._guard.send({'t': 'done'}, spawn=False)
             return result
 
 
@@ -261,11 +266,13 @@ class GuardProcess:
     away without having restored or disarmed: the pipe reaches EOF (any death, SIGKILL included) or the helper's
     pid is gone."""
 
-    def __init__(self, helper_pid=None, env=None, script=None, popen=subprocess.Popen):
+    def __init__(self, helper_pid=None, env=None, script=None, popen=subprocess.Popen, test_deps=None):
         self._pid = helper_pid or os.getpid()
         self._env = env
         self._script = script or os.path.abspath(__file__)
         self._popen = popen
+        #: "module:function" for the guard to take its restore steps from; only the tests pass it (never the environment)
+        self._test_deps = test_deps
         self._proc = None
         self._lock = threading.Lock()
 
@@ -277,9 +284,12 @@ class GuardProcess:
                 if not spawn:
                     return
                 env = {**os.environ, **(self._env or {})}
+                argv = [sys.executable, '-I', self._script, '--guard', str(self._pid)]
+                if self._test_deps:
+                    argv += ['--test-deps', self._test_deps]
                 try:
                     self._proc = self._popen(
-                        [sys.executable, '-I', self._script, '--guard', str(self._pid)],
+                        argv,
                         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         start_new_session=True, env=env,
                     )
@@ -322,17 +332,18 @@ def real_deps(pads=None) -> dict:
     }
 
 
-def _load_deps() -> dict:
-    spec = os.environ.get('LOADKIT_SUITE_GUARD_DEPS')  # tests: "module:function" returning the Watchdog's keyword arguments
+def _load_deps(spec=None) -> dict:
+    """The guard's restore steps: the real ones, unless the tests passed `--test-deps module:function` on its
+    command line. Nothing in the environment can change them."""
     if not spec:
         return real_deps()
     module, _, func = spec.partition(':')
     return getattr(importlib.import_module(module), func)()
 
 
-def guard_main(helper_pid: int, stdin_fd: int = 0, deps: dict | None = None) -> int:
+def guard_main(helper_pid: int, stdin_fd: int = 0, deps: dict | None = None, test_deps=None) -> int:
     """The guard's loop. Returns after it has restored (or had nothing to restore)."""
-    wd = Watchdog(**(deps if deps is not None else _load_deps()))
+    wd = Watchdog(**(deps if deps is not None else _load_deps(test_deps)))
     plan, grace = None, 0
     buf = b''
     eof = False
@@ -373,7 +384,7 @@ def guard_main(helper_pid: int, stdin_fd: int = 0, deps: dict | None = None) -> 
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 3 and sys.argv[1] == '--guard':
-        sys.exit(guard_main(int(sys.argv[2])))
+    if len(sys.argv) in (3, 5) and sys.argv[1] == '--guard' and (len(sys.argv) == 3 or sys.argv[3] == '--test-deps'):
+        sys.exit(guard_main(int(sys.argv[2]), test_deps=sys.argv[4] if len(sys.argv) == 5 else None))
     print('usage: watchdog.py --guard <helper pid> (started by helper.py)', file=sys.stderr)
     sys.exit(2)

@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 import fake_guard_deps
 import helper
@@ -16,7 +17,6 @@ import watchdog
 from watchdog import Watchdog, guard_main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GUARD_ENV = {'LOADKIT_SUITE_GUARD_DEPS': 'fake_guard_deps:make'}
 
 # A stand-in for the helper: armed with a guard, installs the real signal handlers, then waits to be killed.
 SCRIPT = '''
@@ -24,7 +24,7 @@ import os, sys, time
 sys.path.insert(0, {here!r})
 import fake_guard_deps, helper, watchdog
 d = os.environ["FAKE_GUARD_DIR"]
-guard = watchdog.GuardProcess(env={{"LOADKIT_SUITE_GUARD_DEPS": "fake_guard_deps:make", "FAKE_GUARD_DIR": d}}) if {guarded!r} else None
+guard = watchdog.GuardProcess(env={{"FAKE_GUARD_DIR": d}}, test_deps="fake_guard_deps:make") if {guarded!r} else None
 wd = watchdog.Watchdog(**fake_guard_deps.make(), guard=guard)
 class Svc:
     watchdog = wd
@@ -97,6 +97,31 @@ class SignalTest(DeviceCase):
         p.send_signal(signal.SIGHUP)
         self.assertEqual(p.wait(timeout=10), 0)
         self.assert_restored()
+
+    def test_the_handler_starts_no_thread_it_wakes_one_that_was_started_earlier(self):
+        # Thread.start takes a lock that is not reentrant: inside a signal handler it can deadlock
+        exits, calls = [], []
+
+        class Svc:
+            class watchdog:
+                @staticmethod
+                def restore(reason):
+                    calls.append(reason)
+
+            @staticmethod
+            def shutdown():
+                calls.append('shutdown')
+
+        handler = helper.make_signal_handler(Svc, exit_fn=exits.append)
+        with mock.patch.object(threading.Thread, 'start', side_effect=AssertionError('started a thread in the handler')):
+            handler(signal.SIGTERM, None)
+            handler(signal.SIGHUP, None)  # a second signal while the first is being handled
+        end = time.time() + 5
+        while not exits and time.time() < end:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        self.assertEqual(calls, ['signal', 'shutdown'])  # restored once
+        self.assertEqual(exits, [0])
 
     def test_the_handler_restores_only_while_armed(self):
         exits = []
@@ -199,6 +224,31 @@ class GuardProcessTest(DeviceCase):
             watchdog.GUARD_POLL_S = old
         self.assertEqual(code, 0)
         self.assert_restored()
+
+    def test_the_inherited_environment_alone_never_swaps_the_restore_steps(self):
+        os.environ['LOADKIT_SUITE_GUARD_DEPS'] = 'fake_guard_deps:make'
+        try:
+            with mock.patch.object(watchdog, 'real_deps', return_value={'real': True}) as real:
+                self.assertEqual(watchdog._load_deps(), {'real': True})
+            real.assert_called_once_with()
+        finally:
+            del os.environ['LOADKIT_SUITE_GUARD_DEPS']
+
+    def test_the_guard_is_started_with_test_deps_only_when_asked(self):
+        calls = []
+
+        class FakeProc:
+            stdin = mock.Mock()
+
+            def poll(self):
+                return None
+
+        for kwargs, want in (({}, False), ({'test_deps': 'fake_guard_deps:make'}, True)):
+            calls.clear()
+            g = watchdog.GuardProcess(helper_pid=1234, popen=lambda argv, **kw: (calls.append(argv), FakeProc())[1], **kwargs)
+            g.send({'t': 'arm'})
+            self.assertEqual('--test-deps' in calls[0], want)
+            self.assertEqual(calls[0][1:3], ['-I', os.path.abspath(watchdog.__file__)])
 
     def test_two_restores_do_not_overlap_and_the_second_finds_nothing(self):
         wd = Watchdog(**fake_guard_deps.make())

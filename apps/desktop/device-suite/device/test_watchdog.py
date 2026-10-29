@@ -1,6 +1,8 @@
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
 
 import fake_guard_deps
@@ -302,6 +304,41 @@ class GuardWiringTest(unittest.TestCase):
         self.wd.arm(self.plan, 1000)
         self.assertFalse(self.wd.on_stdin_closed()['ok'])
         self.assertEqual(self.guard.sent, ['arm'])
+
+    def test_a_concurrent_arm_and_disarm_never_leave_the_guard_armed_while_the_helper_is_not(self):
+        class SlowGuard(FakeGuard):
+            def send(self, message, spawn=True):
+                time.sleep(0.0005)  # long enough for the other thread to slip in between deciding and telling
+                super().send(message, spawn)
+
+        guard = SlowGuard()
+        wd = Watchdog(stop_processes=lambda: None, steam_url=lambda u: None, unplug_pads=lambda: None, pins=self.pins,
+                      cleanup_file=os.path.join(self.dir, 'c.json'), restore_lock_file=os.path.join(self.dir, 'r.lock'), guard=guard)
+        for _ in range(60):
+            wd.arm(self.plan, 1000)  # armed, as when the runner's keepalive and its cleanup's disarm cross
+            guard.sent.clear()
+            threads = [threading.Thread(target=lambda: wd.arm(self.plan, 1000)), threading.Thread(target=wd.disarm)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            helper_armed = wd._plan is not None
+            # the guard's last word must match the helper's state
+            guard_armed = bool(guard.sent) and guard.sent[-1] == 'arm'
+            self.assertEqual(guard_armed, helper_armed, guard.sent)
+
+    def test_a_done_after_a_restore_never_overrides_an_arm_that_came_in_meanwhile(self):
+        events = []
+
+        class Guard(FakeGuard):
+            def send(self, message, spawn=True):
+                events.append(message['t'])
+
+        wd = Watchdog(stop_processes=lambda: wd.arm(self.plan, 1000), steam_url=lambda u: None, unplug_pads=lambda: None, pins=self.pins,
+                      cleanup_file=os.path.join(self.dir, 'c.json'), restore_lock_file=os.path.join(self.dir, 'r.lock'), guard=Guard())
+        wd.arm(self.plan, 1000)  # a re-arm arrives during the restore (the runner's keepalive)
+        wd.restore('x')
+        self.assertEqual(events[-1], 'arm')  # no `done` after it: the new plan is still guarded
 
     def test_a_guard_that_cannot_start_stops_the_run_before_it_begins(self):
         class Broken:

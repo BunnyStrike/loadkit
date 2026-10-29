@@ -23,15 +23,17 @@ def launches_loadkit(url: str) -> bool:
     """Whether a steam:// URL would start Loadkit's own shortcut, whatever its case, verb or number form
     (decimal or 0x hex, its 64-bit game id or its 32-bit app id, extra path or query)."""
     text = unquote(url).strip().lower()
-    m = re.match(r'^steam://([a-z]+)/?(.*)$', text)
+    m = re.match(r'^steam:/+([a-z]+)/*(.*)$', text)
     if not m or m.group(1) not in _LAUNCH_VERBS:
         return False
     for token in re.split(r'[/?&#=\s]+', m.group(2)):
         if not token:
             continue
-        try:
-            value = int(token, 0)
-        except ValueError:
+        if re.fullmatch(r'0x[0-9a-f]+', token):
+            value = int(token, 16)
+        elif token.isdigit():
+            value = int(token, 10)  # base 10 whatever the leading zeros: int(token, 0) refuses '013825...'
+        else:
             continue
         if value in (LOADKIT_GAME_ID, LOADKIT_APP_ID):
             return True
