@@ -1,10 +1,17 @@
 // What a scenario is handed, and the device's fixed locations. Every path on the device is here.
 import { TEST_CHANNEL_FLAG } from '../../src/shared/test-channel';
 import type { HelperClient } from './helper-client';
+import type { Stats } from './measure';
 import type { KnownFailure } from './results';
 import type { Ssh } from './ssh';
 
 export type RealPad = { node: string; name: string; uniq: string };
+
+/** What scenarios hand the report besides check results: the run summary's latency block and its skipped-models line. */
+export type RunExtras = {
+  latency?: { loadkit: Stats; steam: Stats };
+  skippedModelsReason?: string;
+};
 
 export interface RunContext {
   h: HelperClient;
@@ -13,12 +20,16 @@ export interface RunContext {
   tag: string;
   /** Which Steam pad model the suite's fake pad pretends to be; null until a scenario sets it. */
   steamModel: string | null;
+  /** Every model Steam wraps in a virtual pad, when known per model (Task 1's facts); falls back to just `steamModel`. */
+  steamModels?: string[];
   knownFailures: KnownFailure[];
   /** Check ids that were flaky in the last run (empty with `--no-upload` or offline). */
   previousFlaky: string[];
   artifactsDir: string;
   /** Real controllers found at preflight; the suite must not press them or be fooled by them. */
   realPads: RealPad[];
+  /** Written by scenarios, read by the runner when it builds the summary; shared by every scenario's view of the run. */
+  extras: RunExtras;
 }
 
 const USER_DATA = '/home/deck/.config/@novalite/loadkit-desktop';

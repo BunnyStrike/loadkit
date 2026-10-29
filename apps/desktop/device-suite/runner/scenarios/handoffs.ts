@@ -7,6 +7,7 @@ import {
   ChannelNotReachableError,
   type FocusInfo,
   type FocusWaitResult,
+  type PadPlugResult,
   type PadPressResult,
   type ProcFindResult,
   type SteamLogMark,
@@ -19,12 +20,13 @@ import type { Scenario } from './index';
 import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
 import {
   actedSince, check, describeFocus, evidenceFor, failed, navChangesSince, openChannel, probeLines,
-  REAL_TIMING, strayUrl, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
+  REAL_TIMING, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
 } from './observe';
+import { nodesOf } from './pads';
 
 export const NO_STEAM_PAD = 'no fake pad Steam accepts';
 /** What the suite's pad poses as when no model is known to be wrapped by Steam. Loadkit reads it either way. */
-const FALLBACK_MODEL = 'xbox360';
+export const FALLBACK_MODEL = 'xbox360';
 
 // ---- Per-game config: the part that needs the real device -----------------------------------------
 // Loadkit gives library tiles Norigin's automatic keys (`sn:focusable-item-N`), which say nothing about
@@ -76,12 +78,13 @@ export const STEAM_UI = {
 /** Harmless presses sent into a game with no signal of its own. */
 const GAME_PRESSES = ['down', 'up', 'right', 'left'];
 /** In Steam's log: the pin released, and Loadkit's window going away. */
-const RELEASE_LINE = /forceinputappid\/0/i;
+export const RELEASE_LINE = /forceinputappid\/0/i;
 const CLOSE_LINE = /(?:removed|exited|closed|stopped).*3219050300|3219050300.*(?:removed|exited|closed|stopped)/i;
-const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
+export const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
 const MENU_OPEN_WAIT_MS = 3000;
 
-type Lk = { pid: number };
+/** Loadkit's main pid (0 before it starts), and the nodes of the suite's pad, which say whose presses count. */
+export type Lk = { pid: number; nodes: string[] };
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 class NotInLibrary extends Error {}
@@ -98,8 +101,8 @@ export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] =
 export const handoffs = createHandoffs();
 
 // ---- small device helpers ---------------------------------------------------------------------------
-const find = async (ctx: RunContext, pattern: string) => (await ctx.h.request<ProcFindResult>('proc.find', { pattern })).pids;
-const steamMark = (ctx: RunContext) => ctx.h.request<SteamLogMark>('steamlog.mark');
+export const find = async (ctx: RunContext, pattern: string) => (await ctx.h.request<ProcFindResult>('proc.find', { pattern })).pids;
+export const steamMark = (ctx: RunContext) => ctx.h.request<SteamLogMark>('steamlog.mark');
 
 /** A press, then a pause so Loadkit's nav report settles. Returns the key-down's time. */
 async function padPress(ctx: RunContext, t: Timing, button: string): Promise<number> {
@@ -109,7 +112,7 @@ async function padPress(ctx: RunContext, t: Timing, button: string): Promise<num
 }
 
 /** Evidence for a failure that has no better start than "recently". */
-const recently = (ctx: RunContext) => (ctx.h.channelLog().at(-1)?.at ?? 10_000) - 10_000;
+export const recently = (ctx: RunContext) => (ctx.h.channelLog().at(-1)?.at ?? 10_000) - 10_000;
 
 /**
  * Starts Loadkit through Steam. Steam's `rungameid` for a running Loadkit would not start a second one
@@ -131,7 +134,7 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
 }
 
 /** The result of probing the new owner for a press, with the evidence on a non-pass. */
-async function handback(
+export async function handback(
   ctx: RunContext, t: Timing, id: string,
   o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null },
 ): Promise<CheckResult> {
@@ -145,14 +148,19 @@ async function handback(
 }
 
 // ---- the scenario -------------------------------------------------------------------------------------
-async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promise<CheckResult[]> {
+/** Every scenario starts with Steam's home in front: nothing of Loadkit's or a game's may be running. */
+export async function assertIdle(ctx: RunContext): Promise<void> {
   const loadkit = await find(ctx, LOADKIT_PROCESS);
   const running = await find(ctx, RUNNING_GAME_PROCESS);
   if (loadkit.length > 0 || running.length > 0) throw new Error(`the device is not idle: pids ${[...loadkit, ...running].join(', ')} are running`);
+}
+
+async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promise<CheckResult[]> {
+  await assertIdle(ctx);
   const results: CheckResult[] = [];
-  await ctx.h.request('pad.plug', { model: ctx.steamModel ?? FALLBACK_MODEL, tag: ctx.tag });
+  const pad = await ctx.h.request<PadPlugResult>('pad.plug', { model: ctx.steamModel ?? FALLBACK_MODEL, tag: ctx.tag });
   try {
-    const lk: Lk = { pid: 0 };
+    const lk: Lk = { pid: 0, nodes: nodesOf(pad) };
     const started = await startLoadkit(ctx, t);
     lk.pid = started.pid;
     const mark = await steamMark(ctx);
@@ -173,7 +181,7 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promi
 }
 
 // ---- one game ---------------------------------------------------------------------------------------------
-async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
+export async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
   for (const [i, step] of spec.launch.entries()) {
     try {
       await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
@@ -216,7 +224,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       for (const button of GAME_PRESSES) await padPress(ctx, t, button);
     }
     await sleep(t.quietMs);
-    push(await heldCheck(ctx, spec, front, mark));
+    push(await heldCheck(ctx, spec, front, mark, lk.nodes));
 
     if (probe && model === null) for (const id of steamSide) push(check(id, 'skipped', NO_STEAM_PAD));
     if (probe && model !== null) {
@@ -254,7 +262,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
 }
 
 /** "Held": while the game is in front Loadkit acts on nothing, its selection stays put, and Steam runs no URL. */
-async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; pid: number }, mark: SteamLogMark): Promise<CheckResult> {
+async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; pid: number }, mark: SteamLogMark, nodes: string[]): Promise<CheckResult> {
   const id = `handoff.game.${spec.id}.held`;
   const problems = [
     ...actedSince(ctx, front.at).map((p) => `Loadkit acted on ${p.intent} (${p.path}) at ${p.at}`),
@@ -265,10 +273,11 @@ async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; p
   const f = await ctx.h.request<FocusInfo>('focus.read');
   if (f.pid !== front.pid) problems.push(`focus left the game: ${describeFocus(f)}`);
   if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since: front.at, mark, notes: problems });
-  const traffic = ctx.h.channelLog().filter((e) => e.at >= front.at);
-  const held = traffic.filter((e) => e.t === 'press' && e.fate === 'held').length;
   // Nothing acted because nothing arrived is not "held": a silent channel would pass every leak check.
-  if (held === 0 && traffic.length === 0) return failed(ctx, id, "no presses reached Loadkit's gate: channel silent?", { since: front.at, mark });
+  // Only a press event for the suite's pad shows the gate saw anything (a gate or nav event alone would let a dead evdev path through).
+  const presses = suitePresses(ctx, nodes, front.at);
+  const held = presses.filter((e) => e.fate === 'held').length;
+  if (presses.length === 0) return failed(ctx, id, "no presses reached Loadkit's gate: channel silent?", { since: front.at, mark });
   return check(id, 'pass', `${spec.name} stayed in front (pid ${front.pid}); Loadkit held ${held} press events and acted on none`);
 }
 

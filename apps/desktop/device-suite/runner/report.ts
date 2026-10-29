@@ -64,8 +64,8 @@ export function buildRunSummary(run: SuiteRun, meta: RunMeta, extra: { latency?:
     overrideReason: overridable && run.override ? run.override : null,
     cleanup: { ok: run.cleanup.ok, steps: run.cleanup.steps.map((s) => ({ ...s })) },
     results,
-    latency: extra.latency ?? null,
-    skippedModelsReason: extra.skippedModelsReason ?? null,
+    latency: extra.latency !== undefined ? extra.latency : run.latency ?? null,
+    skippedModelsReason: extra.skippedModelsReason !== undefined ? extra.skippedModelsReason : run.skippedModelsReason ?? null,
     ...(extra.partial ? { partial: extra.partial } : {}),
   };
 }

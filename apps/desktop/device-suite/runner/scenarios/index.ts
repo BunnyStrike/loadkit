@@ -1,6 +1,9 @@
 import type { RunContext } from '../context';
 import type { CheckResult } from '../results';
+import { crash } from './crash';
+import { feel } from './feel';
 import { handoffs } from './handoffs';
+import { models } from './models';
 
 export interface Scenario {
   id: string;
@@ -10,5 +13,5 @@ export interface Scenario {
   run(ctx: RunContext): Promise<CheckResult[]>;
 }
 
-/** Every scenario the suite runs, in order. Later tasks add theirs here. */
-export const scenarios: Scenario[] = [handoffs];
+/** Every scenario the suite runs, in spec order. */
+export const scenarios: Scenario[] = [handoffs, crash, models, feel];

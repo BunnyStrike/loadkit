@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import type { RunContext } from '../context';
-import { actedSince, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, type Timing } from './observe';
+import { actedSince, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, whose, type Timing } from './observe';
 
 const T: Timing = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 10, focusMs: 10, steamSettleMs: 250 };
 const REAL = '/dev/input/event12';
@@ -30,6 +30,19 @@ describe('observation', () => {
     expect(isRealPadPress(press(1, real) as never, ctxWith([]).realPads)).toBe(true);
     expect(isRealPadPress(press(1, `${real},/dev/input/event99`) as never, ctxWith([]).realPads)).toBe(false);
     expect(isRealPadPress(press(1) as never, ctxWith([]).realPads)).toBe(false);
+  });
+
+  it('whose: a press with no node or a suite node is the suite\'s, real pads only is real, anything else is unexpected', () => {
+    const { realPads } = ctxWith([]);
+    const suite = ['/dev/input/event99', '/dev/input/event150'];
+    const w = (node?: string) => whose(press(1, node) as never, suite, realPads);
+    expect(w()).toBe('suite');
+    expect(w('/dev/input/event99')).toBe('suite');
+    expect(w('/dev/input/event150')).toBe('suite');
+    expect(w(`${REAL},/dev/input/event99`)).toBe('suite');
+    expect(w(REAL)).toBe('real');
+    expect(w('/dev/input/event77')).toBe('other');
+    expect(w(`/dev/input/event77,${REAL}`)).toBe('other');
   });
 
   it('actedSince counts the fake pad\'s acted presses only, from the start of the window', () => {

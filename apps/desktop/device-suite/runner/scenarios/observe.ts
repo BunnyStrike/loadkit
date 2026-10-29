@@ -20,8 +20,6 @@ import type { CheckResult, CheckStatus } from '../results';
 import { shq } from '../ssh';
 import { sleep } from './navigate';
 
-export const SCENARIO = 'handoff';
-
 /** Waits and settle times. The tests shrink them; the device needs the real ones. */
 export type Timing = {
   /** After a pad press, before reading Loadkit's nav state (its renderer reports 350 ms later). */
@@ -41,7 +39,7 @@ export const REAL_TIMING: Timing = {
   settleMs: 400, landWaitMs: 60, pollMs: 20, quietMs: 800, connectMs: 30_000, focusMs: 20_000, steamSettleMs: 250,
 };
 
-type Press = Extract<TestChannelEvent, { t: 'press' }>;
+export type Press = Extract<TestChannelEvent, { t: 'press' }>;
 type Nav = Extract<TestChannelEvent, { t: 'nav' }>;
 export type Observer = {
   lands(since: number): Promise<number | null>;
@@ -69,6 +67,23 @@ export function isRealPadPress(e: Press, realPads: RunContext['realPads']): bool
   const nodes = e.node.split(',');
   return nodes.every((n) => realPads.some((p) => p.node === n));
 }
+
+/**
+ * Whose press: one with no node (Chromium's path) or a node of the suite's pads is the suite's; one on
+ * real pads' nodes only is a real pad's; anything else came from a device the suite did not plug in.
+ * `suiteNodes` are every raw and Steam-virtual node of the pads the scenario plugged.
+ */
+export function whose(e: Press, suiteNodes: string[], realPads: RunContext['realPads']): 'suite' | 'real' | 'other' {
+  if (!e.node) return 'suite';
+  if (e.node.split(',').some((n) => suiteNodes.includes(n))) return 'suite';
+  return isRealPadPress(e, realPads) ? 'real' : 'other';
+}
+
+/** The suite's presses (any fate) in [since, until), by node. */
+export const suitePresses = (ctx: Pick<RunContext, 'h' | 'realPads'>, suiteNodes: string[], since: number, until = Infinity): Press[] =>
+  ctx.h
+    .channelLog()
+    .filter((e): e is Press => e.t === 'press' && e.at >= since && e.at < until && whose(e, suiteNodes, ctx.realPads) === 'suite');
 
 export const actedSince = (ctx: Pick<RunContext, 'h' | 'realPads'>, since: number, until = Infinity): Press[] =>
   ctx.h
@@ -139,14 +154,14 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
 }
 
 /** Handback to the probe game: it logs a press. Elsewhere: Loadkit acts on one, or Steam runs a URL. */
-export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark }): Observer {
+export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark; ignoreUrls?: RegExp }): Observer {
   return {
     notes: [],
     lands: (since) => waitUntil(async () => (await probeLines(ctx, since))[0]?.at, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const acted = actedSince(ctx, since)[0];
       if (acted) return `Loadkit acted on ${acted.intent} at ${acted.at}`;
-      return strayUrl(ctx, o.mark);
+      return strayUrl(ctx, o.mark, o.ignoreUrls);
     },
   };
 }
@@ -168,10 +183,11 @@ export function toSteam(ctx: RunContext, t: Timing): Observer {
 
 // ---- results and evidence ----------------------------------------------------------------------
 
+/** The scenario is the id's first part (`handoff.`, `crash.`, `models.`, `feel.`). */
 export function check(id: string, status: CheckStatus, detail: string, extra: { evidence?: string[]; timings?: Record<string, number>; model?: string | null } = {}): CheckResult {
   const { evidence, timings, model } = extra;
   return {
-    id, scenario: SCENARIO, status, detail,
+    id, scenario: id.split('.')[0]!, status, detail,
     ...(model ? { model } : {}),
     ...(evidence && evidence.length > 0 ? { evidence } : {}),
     ...(timings && Object.keys(timings).length > 0 ? { timings } : {}),

@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { cleanup, type CleanupResult } from './cleanup';
 import { cliHooks, realDeps } from './cli-hooks';
-import { DEFAULT_SCENARIO_TIMEOUT_MS, DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext } from './context';
+import { DEFAULT_SCENARIO_TIMEOUT_MS, DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext, type RunExtras } from './context';
 import { ChannelNotReachableError, createHelperClient, type HelperClient, type RestorePlan } from './helper-client';
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
 import { addManualGame, PROBE_GAME_ID, probeGame } from './manual-games';
@@ -42,6 +42,9 @@ export interface SuiteRun {
   override?: string;
   results: CheckResult[];
   blocking: string[];
+  /** Latency numbers and the skipped-models line the scenarios reported (`ctx.extras`). */
+  latency?: RunExtras['latency'];
+  skippedModelsReason?: RunExtras['skippedModelsReason'];
   /** Why the run stopped early (setup failure, channel not reachable, Ctrl-C), or null. */
   runnerError: string | null;
   cleanup: CleanupResult;
@@ -188,6 +191,7 @@ async function runLocked(
   const results: CheckResult[] = [];
   let runnerError: string | null = null;
   let installed: Installed | null = null;
+  const extras: RunExtras = {};
   let keepalive: NodeJS.Timeout | undefined;
 
   const signal = deps.signal;
@@ -229,6 +233,8 @@ async function runLocked(
       previousFlaky: run.previousFlaky,
       artifactsDir,
       realPads: run.realPads,
+      // One object for the whole run: each scenario's gated view copies the reference.
+      extras,
     };
     for (const scenario of run.selected) {
       checkpoint();
@@ -283,6 +289,8 @@ async function runLocked(
     override: opts.override,
     results,
     blocking: failing,
+    latency: extras.latency,
+    skippedModelsReason: extras.skippedModelsReason,
     runnerError,
     cleanup: cleaned,
     exitCode,

@@ -44,6 +44,34 @@ export type WorldOpts = {
   /** Loadkit ignores presses this long after it takes focus. */
   loadkitDelayMs?: number;
   steamModel?: string | null;
+  steamModels?: string[];
+  /** Models Loadkit mis-maps: `<model>:<button>` -> the intent it reports instead. */
+  wrongIntent?: Record<string, string>;
+  /** Buttons a model does not have (by model). */
+  missingButtons?: Record<string, string[]>;
+  /** Steam makes a virtual node for each pad, and every press is reported on both nodes. */
+  steamNode?: boolean;
+  /** The n-th acted press (1-based, across the run) is reported a second time, on the Steam node only (needs steamNode). */
+  doubleAt?: number;
+  /** Pads (by tag) whose presses are each reported acted twice. */
+  doubleTags?: string[];
+  /** Press-to-frame times: Loadkit's `frame` event after an acted press, and Steam's changed frame after a press. */
+  loadkitFrameMs?: number;
+  steamFrameMs?: number;
+  noFrames?: boolean;
+  /** A held direction repeats this often (after 400 ms); `repeatStuckMs` adds one more repeat that long after the release. */
+  repeatEveryMs?: number;
+  repeatStuckMs?: number;
+  /** An unplugged pad's held direction keeps repeating (the hold is never cut). */
+  stuckAfterUnplug?: boolean;
+  /** SIGKILL of Loadkit's main process: the release watcher logs `forceinputappid/0` this long after (null: never; default 200). */
+  killReleaseMs?: number | null;
+  /** A real DualSense is attached; Loadkit lists it (`seen`) or does not (`unlisted`). */
+  dualSense?: 'seen' | 'unlisted';
+  /** Loadkit never reports `devices`. */
+  noDevicesEvents?: boolean;
+  /** A game in front reports no press events, only other traffic (a gate event). */
+  gateNoiseOnly?: boolean;
 };
 
 type Front = { kind: 'steam' } | { kind: 'loadkit' } | { kind: 'game'; id: GameId } | { kind: 'menu'; under: 'loadkit' | GameId };
@@ -61,9 +89,15 @@ const GAME_INFO: Record<GameId, { key: string; label: string; app: number; cmd: 
 const STEAM_PID = 900;
 const TABS = ['library', 'games', 'apps', 'guides'];
 const TAB_OF: Record<string, string> = { 'game-details': 'games', detail: 'apps', settings: 'settings' };
-const INTENT: Record<string, string> = { a: 'confirm', b: 'back', rb: 'tabNext', lb: 'tabPrev', start: 'menu' };
-const PAD_NODE = '/dev/input/event99';
+const INTENT: Record<string, string> = { a: 'confirm', b: 'back', x: 'altAction', y: 'search', rb: 'tabNext', lb: 'tabPrev', start: 'menu' };
+const ALL_BUTTONS = ['a', 'b', 'x', 'y', 'lb', 'rb', 'back', 'start', 'guide', 'up', 'down', 'left', 'right'];
+export const PAD_NODE = '/dev/input/event99';
 export const REAL_PAD_NODE = '/dev/input/event12';
+export const REAL_PAD_NAME = 'Sony Interactive Entertainment DualSense Wireless Controller';
+/** Pad n's nodes: the first is event99 (and event150 for Steam), later ones count down. */
+const rawNodeOf = (n: number) => (n === 0 ? PAD_NODE : `/dev/input/event${99 - n}`);
+const steamNodeOf = (n: number) => `/dev/input/event${150 + n}`;
+type Pad = { tag: string; model: string; index: number; rawNode: string; steamNode: string | null };
 const BUTTON_LABELS: Record<string, string> = { 'game-details::play': 'Play', 'detail::launch': 'Launch', 'settings-nav-quit': 'Quit Loadkit' };
 
 export class World {
@@ -76,7 +110,11 @@ export class World {
   procs = new Map<number, Proc>();
   presses: { button: string; at: number }[] = [];
   steamPresses: number[] = [];
-  plugged = false;
+  pads = new Map<string, Pad>();
+  private padCount = 0;
+  private actedCount = 0;
+  private holds: { tag: string; events: TestChannelEvent[] }[] = [];
+  get plugged() { return this.pads.size > 0; }
   shots: string[] = [];
   private prev: Front = { kind: 'steam' };
   private route = 'library';
@@ -142,7 +180,7 @@ export class World {
     this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/${GAME_INFO[id].app}`);
     this.setFront({ kind: 'game', id }, at + 600);
   }
-  private quit(pid: number, at: number) {
+  private quit(pid: number, at: number, signal = 'SIGTERM') {
     const p = this.procs.get(pid);
     if (!p || !p.alive) throw new Error(`no such process ${pid}`);
     p.alive = false;
@@ -154,22 +192,26 @@ export class World {
     if (pid === this.lkPid) {
       const reaper = this.procs.get(pid + 1000);
       if (reaper) reaper.alive = false;
-      this.setFront({ kind: 'steam' }, at + 150);
+      if (this.front.kind === 'loadkit') this.setFront({ kind: 'steam' }, at + 150);
+      const release = this.opts.killReleaseMs === undefined ? 200 : this.opts.killReleaseMs;
+      if (signal === 'SIGKILL' && release !== null) this.steamLines.push(`${at + release} ExecuteSteamURL steam://forceinputappid/0`);
     }
   }
 
   // ---- the pad
-  press(button: string, requested?: number): number {
+  press(button: string, requested?: number, tag?: string, holdMs?: number): number {
+    const pad = this.padFor(tag);
     const at = Math.max(this.now, requested ?? this.now);
     this.now = at;
     this.presses.push({ button, at });
     const f = this.effective(at);
     if (this.opts.realPadNoise) this.emit({ t: 'press', at: at + 1, path: 'evdev', intent: 'down', fate: 'acted', node: REAL_PAD_NODE });
+    this.hold = holdMs === undefined ? null : { tag: pad.tag, holdMs };
     if (button === 'guide' && (f.kind === 'loadkit' || f.kind === 'game')) {
       this.setFront({ kind: 'menu', under: f.kind === 'loadkit' ? 'loadkit' : f.id }, at + 80);
     } else if (f.kind === 'menu') {
       if (this.opts.menuLeaksToOwner) {
-        if (f.under === 'loadkit') this.loadkitPress(button, at);
+        if (f.under === 'loadkit') this.loadkitPress(button, at, pad);
         else if (f.under === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
       }
       if (button === 'b') this.setFront(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }, at + 120);
@@ -177,14 +219,23 @@ export class World {
     } else if (f.kind === 'steam') {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
-      if (this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at);
+      if (this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at, pad);
     } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
-      this.gamePress(f.id, button, at);
+      this.gamePress(f.id, button, at, pad);
     }
+    this.hold = null;
     this.now = at + (requested === undefined ? 120 : 10); // the scenario's pause between presses; a probe press is followed soon by the next
     return at;
   }
-  private gamePress(id: GameId, button: string, at: number) {
+  private hold: { tag: string; holdMs: number } | null = null;
+  private padFor(tag = 'suite'): Pad {
+    const pad = this.pads.get(tag);
+    if (!pad) throw new Error(`no fake pad ${tag} is plugged in`);
+    return pad;
+  }
+  private nodeOf = (pad: Pad) => [pad.rawNode, ...(pad.steamNode ? [pad.steamNode] : [])].sort().join(',');
+
+  private gamePress(id: GameId, button: string, at: number, pad: Pad) {
     if (this.opts.stealFocusFrom?.includes(id)) this.setFront({ kind: 'steam' }, at + 20);
     if (id === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
     if (this.opts.urlLeakFor?.includes(id) && !this.steamLines.some((l) => l.includes('rungameid/999'))) this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/999`);
@@ -193,13 +244,21 @@ export class World {
       this.pos = [0, 0];
       this.emit({ t: 'nav', at: at + 3, route: this.route, focus: rows[0]?.[0] ?? null, ring: true });
     }
-    if (this.opts.leakActedFor?.includes(id)) this.loadkitPress(button, at);
-    else if (!this.opts.silentGate) for (const path of ['chromium', 'evdev'] as const) this.emit({ t: 'press', at: at + 2, path, intent: button as never, fate: 'held', node: PAD_NODE });
+    if (this.opts.leakActedFor?.includes(id)) this.loadkitPress(button, at, pad);
+    else if (this.opts.gateNoiseOnly) this.emit({ t: 'gate', at: at + 2, suspended: true, via: 'gamescope' });
+    else if (!this.opts.silentGate) for (const path of ['chromium', 'evdev'] as const) this.emit({ t: 'press', at: at + 2, path, intent: button as never, fate: 'held', node: this.nodeOf(pad) });
   }
   private runningGame = () => [...this.procs.values()].find((p) => p.alive && p.game)?.game;
 
-  private loadkitPress(button: string, at: number) {
-    this.emit({ t: 'press', at: at + 3, path: 'evdev', intent: (INTENT[button] ?? button) as never, fate: 'acted', node: PAD_NODE });
+  private loadkitPress(button: string, at: number, pad: Pad) {
+    const intent = (this.opts.wrongIntent?.[`${pad.model}:${button}`] ?? INTENT[button] ?? button) as never;
+    const acted = (when: number, node = this.nodeOf(pad)): TestChannelEvent => ({ t: 'press', at: when, path: 'evdev', intent, fate: 'acted', node });
+    this.emit(acted(at + 3));
+    this.actedCount++;
+    if (this.opts.doubleAt === this.actedCount && pad.steamNode) this.emit(acted(at + 4, pad.steamNode));
+    if (this.opts.doubleTags?.includes(pad.tag)) this.emit(acted(at + 5));
+    if (!this.opts.noFrames) this.emit({ t: 'frame', at: at + (this.opts.loadkitFrameMs ?? 12), rendererAt: 0 });
+    if (this.hold) this.holdRepeats(button, at, pad, acted);
     const rows = this.screen().rows;
     const [r, c] = this.pos;
     const at4 = at + 4;
@@ -219,6 +278,25 @@ export class World {
     else if (button === 'a') this.confirm(at4);
     else this.nav(at4);
   }
+  /** A held direction: repeats from 400 ms, then every `repeatEveryMs`, until the hold ends. */
+  private holdRepeats(button: string, at: number, pad: Pad, acted: (when: number) => TestChannelEvent) {
+    if (!['up', 'down', 'left', 'right'].includes(button)) return;
+    const events: TestChannelEvent[] = [];
+    const every = this.opts.repeatEveryMs ?? 120;
+    for (let t = at + 400; t <= at + this.hold!.holdMs; t += every) events.push(acted(t + 3));
+    if (this.opts.repeatStuckMs) events.push(acted(at + this.hold!.holdMs + this.opts.repeatStuckMs));
+    this.channel.push(...events);
+    this.holds.push({ tag: pad.tag, events });
+  }
+  private emitDevices(at: number) {
+    if (this.opts.noDevicesEvents || !this.procs.get(this.lkPid)?.alive || !this.channelOpen) return;
+    const dev = (path: string, name: string) => ({ path, name, vendor: '045e', product: '028e' });
+    const pads = [...this.pads.values()].flatMap((p) => [dev(p.rawNode, `fake ${p.model}`), ...(p.steamNode ? [dev(p.steamNode, 'Microsoft X-Box 360 pad')] : [])]);
+    if (this.opts.dualSense === 'seen') pads.push(dev(REAL_PAD_NODE, REAL_PAD_NAME));
+    this.emit({ t: 'devices', at, devices: pads });
+  }
+  private channelOpen = false;
+
   private confirm(at: number) {
     const key = this.focusKey();
     const game = (Object.keys(GAME_INFO) as GameId[]).find((g) => GAME_INFO[g].key === key);
@@ -244,9 +322,25 @@ export class World {
   // ---- helper ops
   ops(): Record<string, (a: Record<string, unknown>) => unknown> {
     return {
-      'pad.plug': () => ((this.plugged = true), { tag: 'suite', rawNode: PAD_NODE, steamNode: null }),
-      'pad.unplug': () => void (this.plugged = false),
-      'pad.press': (a) => ({ at: this.press(String(a.button), a.at as number | undefined) }),
+      'pad.plug': (a) => {
+        const tag = String(a.tag);
+        const old = this.pads.get(tag);
+        const index = old?.index ?? this.padCount++;
+        const pad: Pad = { tag, model: String(a.model), index, rawNode: rawNodeOf(index), steamNode: this.opts.steamNode ? steamNodeOf(index) : null };
+        this.pads.set(tag, pad);
+        this.emitDevices(this.now + 50);
+        return { tag, rawNode: pad.rawNode, steamNode: pad.steamNode };
+      },
+      'pad.unplug': (a) => {
+        const tag = String(a.tag);
+        this.pads.delete(tag);
+        // A held direction ends with the pad, unless the fault is a latch.
+        if (!this.opts.stuckAfterUnplug) for (const h of this.holds.filter((h) => h.tag === tag)) this.channel = this.channel.filter((e) => !h.events.includes(e) || e.at <= this.now);
+        this.emitDevices(this.now + 10);
+        return { at: this.now };
+      },
+      'pad.buttons': (a) => ({ buttons: ALL_BUTTONS.filter((b) => !this.opts.missingButtons?.[this.padFor(String(a.tag)).model]?.includes(b)) }),
+      'pad.press': (a) => ({ at: this.press(String(a.button), a.at as number | undefined, String(a.tag), a.holdMs as number | undefined) }),
       'focus.read': () => ((this.now += 20), this.info()), // each look is a poll, 20 ms apart
       'focus.wait': (a) => {
         const i = this.info(this.front);
@@ -259,13 +353,14 @@ export class World {
         const re = new RegExp(String(a.pattern));
         return { pids: [...this.procs].filter(([, p]) => p.alive && re.test(p.cmd)).map(([pid]) => pid) };
       },
-      'proc.kill': (a) => void this.quit(Number(a.pid), this.now),
+      'proc.kill': (a) => void this.quit(Number(a.pid), this.now, String(a.signal)),
       'proc.exited': (a) => ({ at: this.procs.get(Number(a.pid))?.exitAt ?? this.now }),
       'steam.url': (a) => {
         if ([...this.procs.values()].some((p) => p.alive && /Loadkit-/.test(p.cmd))) throw new Error('Loadkit is already running');
         this.steamLines.push(`${this.now} ExecuteSteamURL ${a.url}`);
         this.lkPid = this.spawn('/home/deck/Applications/Loadkit-0.1.0-suite-abc.AppImage --user-data-dir=/home/deck/.config/@novalite/loadkit-desktop', undefined, 500 + this.launches++);
         this.procs.set(this.lkPid + 1000, { cmd: 'reaper SteamLaunch AppId=3219050300 -- /home/deck/Loadkit-0.1.0.AppImage', alive: true });
+        this.channelOpen = false;
         this.now += 1500;
         this.setFront({ kind: 'loadkit' }, this.now);
         this.route = 'library';
@@ -276,9 +371,19 @@ export class World {
         if (this.opts.noChannel) throw new Error('test channel not reachable');
         const hello = { t: 'hello' as const, at: this.now, pid: this.lkPid, version: '0.1.0' };
         this.channel.push(hello);
+        this.channelOpen = true;
+        this.emitDevices(this.now + 5);
         return { hello };
       },
       'steamlog.mark': () => ({ mark: this.steamLines.length }),
+      'steamlog.waitFor': (a) => {
+        const re = new RegExp(String(a.pattern), 'i');
+        const line = this.steamLines.slice(Number(a.mark)).find((l) => re.test(l));
+        return { at: line === undefined ? null : Number(line.split(' ')[0]) };
+      },
+      'realpads.list': () => (this.opts.dualSense
+        ? [{ node: REAL_PAD_NODE, name: REAL_PAD_NAME, uniq: 'aa:bb:cc' }, { node: '/dev/input/event13', name: `${REAL_PAD_NAME} Touchpad`, uniq: 'aa:bb:cc' }]
+        : []),
       'steamlog.since': (a) => {
         const lines = this.steamLines.slice(Number(a.mark));
         return { lines, urls: lines.filter((l) => l.includes('ExecuteSteamURL')).map((l) => l.split('ExecuteSteamURL ')[1]!), appErrors: [] };
@@ -287,8 +392,9 @@ export class World {
       'capture.start': () => ({}),
       'capture.stop': () => ({}),
       'capture.firstChange': (a) => {
-        const press = this.steamPresses.find((at) => at + 30 >= Number(a.afterAt));
-        return press === undefined ? { at: null } : { at: press + 30 };
+        const frame = this.opts.steamFrameMs ?? 30;
+        const press = this.steamPresses.find((at) => at + frame >= Number(a.afterAt));
+        return press === undefined ? { at: null } : { at: press + frame };
       },
       screenshot: (a) => (this.shots.push(String(a.path)), { path: a.path }),
     };
@@ -316,9 +422,10 @@ export class World {
 
   context(): RunContext {
     return {
-      h: this.helper(), ssh: this.ssh(), tag: 'suite', steamModel: this.opts.steamModel === undefined ? 'xbox360' : this.opts.steamModel,
+      h: this.helper(), ssh: this.ssh(), tag: 'suite', steamModel: this.opts.steamModel === undefined ? 'xbox360' : this.opts.steamModel, steamModels: this.opts.steamModels,
       knownFailures: [], previousFlaky: [], artifactsDir: mkdtempSync(join(tmpdir(), 'device-suite-world-')),
-      realPads: this.opts.realPadNoise ? [{ node: REAL_PAD_NODE, name: 'DualSense', uniq: 'aa:bb' }] : [],
+      realPads: this.opts.realPadNoise || this.opts.dualSense ? [{ node: REAL_PAD_NODE, name: REAL_PAD_NAME, uniq: 'aa:bb' }] : [],
+      extras: {},
     };
   }
   alive(): number[] {

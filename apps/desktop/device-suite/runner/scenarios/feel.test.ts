@@ -1,0 +1,133 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import type { CheckResult } from '../results';
+import { createFeel, seededRandom } from './feel';
+import { PAD_NODE, World, type WorldOpts } from './test-world';
+
+// Real waits shrunk to nothing: the world answers instantly on a fake clock.
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+
+type Cfg = NonNullable<Parameters<typeof createFeel>[1]>;
+/** The scenario's waits advance the world's clock instead of taking real time, and `onSleep` sees each one. */
+async function run(opts: WorldOpts = {}, cfg: Cfg = {}, onSleep: (ms: number) => void = () => {}) {
+  const world = new World(opts);
+  const ctx = world.context();
+  const sleep = async (ms: number) => {
+    onSleep(ms);
+    world.now += ms;
+  };
+  const results = await createFeel(FAST, { minGapMs: 200, spanMs: 0, random: seededRandom(1), sleep, ...cfg }).run(ctx);
+  const get = (id: string): CheckResult => {
+    const r = results.find((x) => x.id === id);
+    if (!r) throw new Error(`no result ${id}; have ${results.map((x) => x.id).join(', ')}`);
+    return r;
+  };
+  return { world, ctx, results, get };
+}
+
+describe('feel scenario', () => {
+  it('passes every check, fills the latency block, leaves nothing running and the pad unplugged', async () => {
+    const { world, ctx, results } = await run();
+    expect(results.map((r) => `${r.id}: ${r.status} ${r.detail}`).filter((l) => !/: pass /.test(l))).toEqual([]);
+    expect(results.map((r) => r.id)).toEqual(['feel.loadkit.latency', 'feel.steam.latency', 'feel.vsSteam', 'feel.repeat', 'feel.rapid']);
+    expect(new Set(results.map((r) => r.scenario))).toEqual(new Set(['feel']));
+    expect(ctx.extras.latency).toMatchObject({ loadkit: { n: 30, mean: 12 }, steam: { n: 30, mean: 30 } });
+    expect(world.alive()).toEqual([]);
+    expect(world.plugged).toBe(false);
+  });
+
+  it('writes the exact timing keys: per side mean/median/p95 (and press-to-acted for Loadkit), vsSteam means and delta', async () => {
+    const { get } = await run({ loadkitFrameMs: 12, steamFrameMs: 30 });
+    expect(get('feel.loadkit.latency').timings).toEqual({ meanMs: 12, medianMs: 12, p95Ms: 12, actedMeanMs: 3 });
+    expect(get('feel.steam.latency').timings).toEqual({ meanMs: 30, medianMs: 30, p95Ms: 30 });
+    expect(get('feel.vsSteam').timings).toEqual({ loadkitMeanMs: 12, steamMeanMs: 30, deltaMs: -18 });
+  });
+
+  it('vsSteam: Loadkit half a frame (8 ms) above Steam passes; 8.1 ms above fails', async () => {
+    const edge = await run({ loadkitFrameMs: 118, steamFrameMs: 110 });
+    expect(edge.get('feel.vsSteam')).toMatchObject({ status: 'pass', timings: { deltaMs: 8 } });
+    const over = await run({ loadkitFrameMs: 120, steamFrameMs: 111.9 });
+    expect(over.get('feel.vsSteam')).toMatchObject({ status: 'fail' });
+    expect(over.get('feel.vsSteam').detail).toMatch(/120 ms.*111\.9 ms/);
+    // The sides themselves still pass: only the comparison fails.
+    expect(over.get('feel.loadkit.latency').status).toBe('pass');
+    expect(over.get('feel.steam.latency').status).toBe('pass');
+  });
+
+  it('without a fake pad Steam accepts, the Steam side and the comparison are skipped with that reason and no latency is reported', async () => {
+    const { ctx, get } = await run({ steamModel: null });
+    expect(get('feel.loadkit.latency').status).toBe('pass');
+    for (const id of ['feel.steam.latency', 'feel.vsSteam']) expect(get(id)).toMatchObject({ status: 'skipped', detail: 'no fake pad Steam accepts' });
+    expect(ctx.extras.latency).toBeUndefined();
+    expect(get('feel.repeat').status).toBe('pass');
+  });
+
+  it('a press with no frame event fails the Loadkit latency check, naming how many', async () => {
+    const { get } = await run({ noFrames: true });
+    expect(get('feel.loadkit.latency')).toMatchObject({ status: 'fail' });
+    expect(get('feel.loadkit.latency').detail).toMatch(/30 of 30 presses/);
+    expect(get('feel.vsSteam').status).toBe('fail');
+  });
+
+  it('takes 30 samples per side, spaced 400 to 600 ms apart at seeded random offsets', async () => {
+    const gaps: number[] = [];
+    const { world } = await run({}, { minGapMs: 400, spanMs: 200 }, (ms) => void (ms >= 400 && ms <= 600 && gaps.push(ms)));
+    expect(gaps.length).toBeGreaterThanOrEqual(60);
+    expect(new Set(gaps).size).toBeGreaterThan(30);
+    const again: number[] = [];
+    await run({}, { minGapMs: 400, spanMs: 200 }, (ms) => void (ms >= 400 && ms <= 600 && again.push(ms)));
+    expect(again).toEqual(gaps);
+    expect(world.presses.filter((p) => p.button === 'down' || p.button === 'up').length).toBeGreaterThanOrEqual(60);
+  });
+
+  it('repeat: a 3 s hold repeats after 400 ms, then every 120 ms, and stops with the release', async () => {
+    const { get } = await run();
+    expect(get('feel.repeat')).toMatchObject({ status: 'pass' });
+    expect(get('feel.repeat').timings?.initialDelayMs).toBeCloseTo(400, -1);
+    expect(get('feel.repeat').timings?.repeatMs).toBeCloseTo(120, -1);
+  });
+
+  it('repeat: a repeat after the release, or a slow rate, fails', async () => {
+    const stuck = await run({ repeatStuckMs: 100 });
+    expect(stuck.get('feel.repeat')).toMatchObject({ status: 'fail' });
+    expect(stuck.get('feel.repeat').detail).toMatch(/after the release/);
+    const slow = await run({ repeatEveryMs: 200 });
+    expect(slow.get('feel.repeat')).toMatchObject({ status: 'fail' });
+    expect(slow.get('feel.repeat').detail).toMatch(/every 200 ms/);
+  });
+
+  it('rapid: exactly 200 acted presses, alternating up and down, timed 60 ms apart from the first press', async () => {
+    const { world, ctx, get } = await run();
+    expect(get('feel.rapid')).toMatchObject({ status: 'pass' });
+    // After the Loadkit side's 2 warm-up presses, 30 samples and the hold.
+    const rapid = world.presses.filter((p) => p.button === 'up' || p.button === 'down').slice(33, 233);
+    expect(rapid.slice(0, 4).map((p) => p.button)).toEqual(['up', 'down', 'up', 'down']);
+    // The helper is told when to press (the first press plus i * 60), so the spacing does not depend on round trips.
+    const asked = (ctx.h as unknown as { calls: { op: string; args: { at?: number } }[] }).calls
+      .filter((c) => c.op === 'pad.press' && c.args.at !== undefined).map((c) => c.args.at!);
+    expect(asked).toHaveLength(199);
+    expect(asked.map((at, i) => at - (rapid[0]!.at + (i + 1) * 60))).toEqual(new Array(199).fill(0));
+  });
+
+  it('rapid: 201 acted presses (one doubled via Steam\'s node) fails with the node named', async () => {
+    // One warm-up press, the 30 latency presses and the hold each acted once before the rapid run, so its 50th press is the 82nd acted press.
+    const { get } = await run({ steamNode: true, doubleAt: 1 + 30 + 1 + 50 });
+    const rapid = get('feel.rapid');
+    expect(rapid.status).toBe('fail');
+    expect(rapid.detail).toMatch(/201 acted presses, expected 200/);
+    expect(rapid.detail).toContain('/dev/input/event150');
+    expect(rapid.detail).toContain(PAD_NODE);
+  });
+
+  it('rapid: a press seen on both the raw and the Steam node is one acted press, not two', async () => {
+    const { get } = await run({ steamNode: true });
+    expect(get('feel.rapid')).toMatchObject({ status: 'pass' });
+  });
+
+  it('rapid: presses from a real pad are ignored', async () => {
+    const { get, ctx } = await run({ realPadNoise: true });
+    expect(ctx.realPads).toHaveLength(1);
+    expect(get('feel.rapid')).toMatchObject({ status: 'pass' });
+    expect(get('feel.loadkit.latency').status).toBe('pass');
+  });
+});

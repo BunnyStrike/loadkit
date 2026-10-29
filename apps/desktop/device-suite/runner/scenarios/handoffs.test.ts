@@ -129,6 +129,16 @@ describe('handoff scenario', () => {
     expect(get('handoff.game.halflife.held')).toMatchObject({ status: 'fail', detail: "no presses reached Loadkit's gate: channel silent?" });
   });
 
+  it('a held window needs a press event for the suite\'s pad: other channel traffic, or a real pad\'s presses, do not count', async () => {
+    const noise = await run({ gateNoiseOnly: true, steamModel: null }, only('halflife'));
+    expect(noise.get('handoff.game.halflife.held')).toMatchObject({ status: 'fail', detail: "no presses reached Loadkit's gate: channel silent?" });
+    const real = await run({ silentGate: true, realPadNoise: true, steamModel: null }, only('halflife'));
+    expect(real.get('handoff.game.halflife.held')).toMatchObject({ status: 'fail', detail: "no presses reached Loadkit's gate: channel silent?" });
+    // With the gate reporting its held presses it still passes.
+    const live = await run({ realPadNoise: true, steamModel: null }, only('halflife'));
+    expect(live.get('handoff.game.halflife.held').status).toBe('pass');
+  });
+
   it('presses that reach what is under Steam\'s menu fail the menu checks, and the rest of the game is not judged', async () => {
     const { get } = await run({ menuLeaksToOwner: true }, only('probe'));
     expect(get('handoff.steamMenu.overGame').status).toBe('fail');
@@ -229,7 +239,7 @@ describe('handoff scenario', () => {
   });
 
   it('is registered first in the suite', () => {
-    expect(scenarios.map((s) => s.id)).toEqual(['handoff']);
+    expect(scenarios.map((s) => s.id)).toEqual(['handoff', 'crash', 'models', 'feel']);
   });
 });
 

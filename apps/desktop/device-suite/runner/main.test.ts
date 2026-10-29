@@ -102,6 +102,18 @@ it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check,
   expect(s.uploads).toHaveLength(1);
 });
 
+it('what scenarios put in ctx.extras reaches the run, whichever scenario view wrote it', async () => {
+  const latency = { loadkit: { n: 30, mean: 12, median: 12, p95: 14 }, steam: { n: 30, mean: 30, median: 30, p95: 33 } };
+  const s = setup({
+    scenarios: [
+      scenario('one', async (ctx) => (ctx.extras.latency = latency, [pass('one.a', 'one')])),
+      scenario('two', async (ctx) => (ctx.extras.skippedModelsReason = 'no fake pad Steam accepts: ds4', [pass('two.a', 'two')])),
+    ],
+  });
+  expect(await s.run()).toBe(0);
+  expect(s.reports[0]).toMatchObject({ latency, skippedModelsReason: 'no fake pad Steam accepts: ds4' });
+});
+
 it('--no-upload still writes the report but does not upload', async () => {
   const s = setup({ opts: { noUpload: true } });
   expect(await s.run()).toBe(0);

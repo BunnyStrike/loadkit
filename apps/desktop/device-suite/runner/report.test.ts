@@ -150,6 +150,15 @@ it('buildRunSummary: a runner error or failed cleanup is never a pass, and a run
   expect(dirty.outcome).toBe('fail');
 });
 
+it('buildRunSummary: the run\'s latency and skipped-models line reach the summary', () => {
+  const latency = { loadkit: { n: 30, mean: 12, median: 12, p95: 14 }, steam: { n: 30, mean: 30, median: 30, p95: 33 } };
+  const s = buildRunSummary(suiteRun({ latency, skippedModelsReason: 'no fake pad Steam accepts: ds4' }), meta);
+  expect(s.latency).toEqual(latency);
+  expect(s.skippedModelsReason).toBe('no fake pad Steam accepts: ds4');
+  // An explicit extra still wins.
+  expect(buildRunSummary(suiteRun({ latency }), meta, { latency: null }).latency).toBeNull();
+});
+
 it('buildRunSummary: partial is recorded only when ids are given', () => {
   expect(buildRunSummary(suiteRun(), meta, { partial: ['a'] }).partial).toEqual(['a']);
   expect(buildRunSummary(suiteRun(), meta)).not.toHaveProperty('partial');
