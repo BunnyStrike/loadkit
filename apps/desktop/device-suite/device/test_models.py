@@ -63,6 +63,14 @@ class ModelsTest(unittest.TestCase):
 
         self.assertTrue(pads.phys_for('suite').startswith(pads.PHYS_PREFIX))
 
+    def test_the_ds4_face_buttons_follow_steams_sdl_ordering(self):
+        b = MODELS['ds4'].buttons
+        # cross, circle, square, triangle as Steam reads a uinput ds4 (measured on the device: the Xbox codes came out rotated)
+        self.assertEqual((b['a'], b['b'], b['x'], b['y']), (0x131, 0x133, 0x130, 0x134))
+        self.assertEqual(sorted(MODELS['ds4'].buttons.values()), sorted(MODELS['xbox360'].buttons.values()))
+        # the other Sony model keeps the Linux names
+        self.assertEqual(MODELS['dualsense'].buttons['a'], 0x130)
+
 
 if __name__ == '__main__':
     unittest.main()

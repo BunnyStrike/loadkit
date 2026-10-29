@@ -47,6 +47,22 @@ describe('models scenario', () => {
     expect(get('models.dualsense.buttons').status).toBe('pass');
   });
 
+  it('the first press that does the wrong thing ends the model\'s script: nothing else is pressed on a Loadkit in an unknown state', async () => {
+    // b acting as confirm on a tile opens its details; one more such press would launch a game.
+    const { get, world } = await run({ wrongIntent: { 'ds4:b': 'confirm' } });
+    const bad = get('models.ds4.buttons');
+    expect(bad.status).toBe('fail');
+    expect(bad.detail).toMatch(/b: expected back, got confirm/);
+    expect(bad.detail).toMatch(/stopped after b/);
+    expect(bad.detail.match(/b: expected back, got confirm/g)).toHaveLength(1);
+    // The ds4 script is cut at its first b: its y, second b, a and the Settings round never go out.
+    const healthy = await run();
+    const count = (w: typeof world, b: string) => w.presses.filter((p) => p.button === b).length;
+    expect(count(world, 'y')).toBe(count(healthy.world, 'y') - 1);
+    expect(count(world, 'a')).toBe(count(healthy.world, 'a') - 1);
+    expect(count(world, 'start')).toBe(count(healthy.world, 'start') - 2);
+  });
+
   it('a press acted on twice, or not at all, fails and says which', async () => {
     const doubled = await run({ doubleTags: ['suite'] });
     expect(doubled.get('models.xbox360.buttons').detail).toMatch(/up: 2 acted presses/);

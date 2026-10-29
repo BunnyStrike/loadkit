@@ -93,6 +93,22 @@ const where = (route: string | null) => route ?? 'an unknown screen (no nav repo
 async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: string[], navWaitMs = SETTINGS_NAV_WAIT_MS): Promise<string[]> {
   const sent: { step: Step; at: number }[] = [];
   const problems: string[] = [];
+  /** What a press did, judged by the acted presses between it and `until` (the next press, when there is one). */
+  const judge = ({ step, at }: { step: Step; at: number }, until?: number): string[] => {
+    const acted = suitePresses(ctx, allNodes, at, until).filter((e) => e.fate === 'acted');
+    const own = acted.filter((e: Press) => !e.node || e.node.split(',').some((n) => step.nodes.includes(n)));
+    const foreign = acted.filter((e) => !own.includes(e));
+    const name = `${step.button}`;
+    const found: string[] = [];
+    if (own.length === 0) found.push(`${name}: Loadkit acted on nothing`);
+    else if (own.length > 1) found.push(`${name}: ${own.length} acted presses (expected 1)`);
+    else if (own[0]!.intent !== step.expect) found.push(`${name}: expected ${step.expect}, got ${own[0]!.intent}`);
+    if (foreign.length > 0) found.push(`${name}: also acted on a press from another pad (${foreign.map((e) => e.node ?? 'no node').join(', ')})`);
+    return found;
+  };
+  // A press that did the wrong thing leaves Loadkit somewhere unknown (b acting as confirm opens a game's page; the next
+  // one would launch it), so the script stops at the first press that is not right and presses nothing else.
+  let stoppedAt = -1;
   for (const step of steps) {
     const route = routeNow(ctx);
     if (step.needs === 'settingsEntry') {
@@ -109,20 +125,21 @@ async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: str
     const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: step.tag, button: step.button });
     sent.push({ step, at });
     await sleep(t.settleMs);
+    // A press that did nothing leaves things as they were (the gates below handle that); one that did the wrong thing does not.
+    const wrong = judge(sent.at(-1)!).filter((p) => !p.endsWith('Loadkit acted on nothing'));
+    if (wrong.length > 0) {
+      stoppedAt = sent.length - 1;
+      problems.push(...wrong, `stopped after ${step.button}: nothing else was pressed on a Loadkit in an unknown state`);
+      break;
+    }
     if (step.then === 'home' && !atNeeded('home', routeNow(ctx))) {
       problems.push(`after the closing ${step.button} Loadkit is on ${where(routeNow(ctx))}, not a home screen`);
       break;
     }
   }
-  sent.forEach(({ step, at }, i) => {
-    const acted = suitePresses(ctx, allNodes, at, sent[i + 1]?.at).filter((e) => e.fate === 'acted');
-    const own = acted.filter((e: Press) => !e.node || e.node.split(',').some((n) => step.nodes.includes(n)));
-    const foreign = acted.filter((e) => !own.includes(e));
-    const name = `${step.button}`;
-    if (own.length === 0) problems.push(`${name}: Loadkit acted on nothing`);
-    else if (own.length > 1) problems.push(`${name}: ${own.length} acted presses (expected 1)`);
-    else if (own[0]!.intent !== step.expect) problems.push(`${name}: expected ${step.expect}, got ${own[0]!.intent}`);
-    if (foreign.length > 0) problems.push(`${name}: also acted on a press from another pad (${foreign.map((e) => e.node ?? 'no node').join(', ')})`);
+  // Late extras (a press acted on a second time after the next one went out) only show now.
+  sent.forEach((p, i) => {
+    if (i !== stoppedAt) problems.push(...judge(p, sent[i + 1]?.at));
   });
   return problems;
 }

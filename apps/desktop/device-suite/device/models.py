@@ -3,7 +3,7 @@
 No evdev import here: the key and axis codes are the numbers from linux/input-event-codes.h, so this loads on
 the Mac. `buttons` maps the runner's button names to key codes; directions are separate (`hat`, or `dpad`
 keys for a model whose d-pad is buttons)."""
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 EV_KEY = 1
 EV_ABS = 3
@@ -100,12 +100,16 @@ def _sony(vendor: int, product: int, name: str) -> Model:
     )
 
 
+_DS4_FACE = {'a': BTN_EAST, 'b': BTN_NORTH, 'x': BTN_SOUTH, 'y': BTN_WEST}
+
 _SWITCH_STICK: AbsSpec = (0, -32767, 32767, 250, 500, 0)
 
 MODELS: dict[str, Model] = {
     'xbox360': _xbox(0x045E, 0x028E, 'Microsoft X-Box 360 pad'),
     'xboxone': _xbox(0x045E, 0x0B12, 'Microsoft Xbox Controller', trigger_top=1023),
-    'ds4': _sony(0x054C, 0x09CC, 'Sony Interactive Entertainment Wireless Controller'),
+    # Steam reads a uinput "ds4" through SDL's PS4 mapping over the sorted key codes (0x130 square, 0x131 cross, 0x133 circle,
+    # 0x134 triangle), not the Xbox names: on the device the Xbox-named codes came out rotated (a as X, b as A, x as B).
+    'ds4': replace(_sony(0x054C, 0x09CC, 'Sony Interactive Entertainment Wireless Controller'), buttons={**_XBOX_BUTTONS, **_DS4_FACE}),
     'dualsense': _sony(0x054C, 0x0CE6, 'Sony Interactive Entertainment DualSense Wireless Controller'),
     # hid-nintendo's shape (d-pad as BTN_DPAD_* keys, no hat) is wrapped by Steam but its d-pad does nothing there:
     # Steam only reacts with a hat. So this one has both, and the presses use the hat.
