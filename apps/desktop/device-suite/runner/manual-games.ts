@@ -18,7 +18,7 @@ export function probeGame(): ManualGame {
   return {
     id: PROBE_GAME_ID,
     name: 'Loadkit probe game',
-    exec: 'python3',
+    exec: '/usr/bin/python3', // a path: Loadkit checks it exists before spawning (launchManualGame)
     args: ['-I', `${DEVICE.helperDir}/probe_game.py`, '--log', PROBE_LOG],
   };
 }

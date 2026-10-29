@@ -15,10 +15,12 @@ it('registers the probe game beside the games already there, leaving them untouc
 });
 
 it('the probe game runs the probe script under python and logs to the helper dir', () => {
+  // Loadkit checks the executable exists before it spawns a manual game (launchManualGame), so a bare
+  // `python3` is "missing-executable" and the tile says Couldn't launch: it must be a path.
   expect(probeGame()).toEqual({
     id: 'loadkit-device-suite-probe',
     name: 'Loadkit probe game',
-    exec: 'python3',
+    exec: '/usr/bin/python3',
     args: ['-I', '/tmp/loadkit-device-suite/probe_game.py', '--log', '/tmp/loadkit-device-suite/probe.log'],
   });
 });
