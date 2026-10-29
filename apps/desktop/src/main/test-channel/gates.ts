@@ -49,3 +49,74 @@ export async function gateMinecraftLaunch(blocked: Blocked, run: () => Promise<v
   if (blocked('minecraft')) return;
   await run();
 }
+
+// ---- Not launches, but they change Steam or the system, or open a page in the browser: a press that lands wrong on the
+// ---- suite's Loadkit must not do these either. Each answers with the shape its handler gives when the action fails.
+
+/** Battle.net's launcher is an app start like any other. */
+export function gateLaunchBattleNet<R>(blocked: Blocked, run: () => Promise<R>): Promise<R | { ok: false; reason: string }> {
+  return blocked('battlenet') ? Promise.resolve({ ok: false, reason: 'Battle.net could not start.' }) : run();
+}
+
+/** `steam://install/<appId>`. */
+export function gateSteamInstall<R>(blocked: Blocked, appId: unknown, run: () => Promise<R>): Promise<R | { ok: false; reason: string }> {
+  return blocked(`steamInstall:${appId}`) ? Promise.resolve({ ok: false, reason: 'Steam could not be asked to install it.' }) : run();
+}
+
+/** The link itself is still made (it is a request to Loadkit's own server); only the browser is not opened. */
+export function gateSteamStartLink<R>(blocked: Blocked, openBrowser: boolean, run: (openBrowser: boolean) => Promise<R>): Promise<R> {
+  return run(openBrowser && !blocked('browser:steamLink'));
+}
+
+/** Adds a Steam shortcut, which may ask for a Steam restart. */
+export function gateAddToSteam<R>(
+  blocked: Blocked, entry: { id?: unknown } | null | undefined, run: () => Promise<R>,
+): Promise<R | { added: false; needsSteamRestart: false; warnings: string[] }> {
+  return blocked(`addToSteam:${entry?.id}`)
+    ? Promise.resolve({ added: false, needsSteamRestart: false, warnings: ['Steam could not be changed.'] })
+    : run();
+}
+
+export async function gateRemoveFromSteam(blocked: Blocked, entry: { id?: unknown } | null | undefined, run: () => Promise<void>): Promise<void> {
+  if (blocked(`removeFromSteam:${entry?.id}`)) return;
+  await run();
+}
+
+export function gateInstallChrome<R>(blocked: Blocked, run: () => R): R | { ok: false; error: string } {
+  return blocked('installChrome') ? { ok: false, error: 'Chrome could not be installed.' } : run();
+}
+
+export function gateInstallApp<R>(
+  blocked: Blocked, kind: 'install' | 'update', entry: { id?: unknown } | null | undefined, run: () => Promise<R>,
+): Promise<R | { ok: false; error: string }> {
+  return blocked(`${kind}App:${entry?.id}`) ? Promise.resolve({ ok: false, error: `The app could not be ${kind === 'install' ? 'installed' : 'updated'}.` }) : run();
+}
+
+export async function gateRemoveApp(blocked: Blocked, entry: { id?: unknown } | null | undefined, run: () => Promise<void>): Promise<void> {
+  if (blocked(`uninstallApp:${entry?.id}`)) return;
+  await run();
+}
+
+/** Anything that opens a page in the browser (the account page, a download page): nothing opens, nothing is returned. */
+export async function gateOpenPage<R>(blocked: Blocked, page: string, run: () => R | Promise<R>): Promise<R | undefined> {
+  if (blocked(`browser:${page}`)) return undefined;
+  return run();
+}
+
+/** The mods service's own Steam changes (tile, compatibility setting, which may restart Steam) and its page opener. */
+export function gateModsExternal<
+  M extends {
+    addToSteam(modId: string, options?: never): Promise<unknown>;
+    removeFromSteam(modId: string, options?: never): Promise<unknown>;
+    configureSteam(id: string, modId: string, allowRestart?: boolean): Promise<unknown>;
+    openSource(modId: string): Promise<unknown>;
+  },
+>(mods: M, blocked: Blocked): M {
+  return {
+    ...mods,
+    addToSteam: (modId: string, options?: never) => (blocked(`mod:addToSteam:${modId}`) ? Promise.resolve({ ok: false, reason: 'The tile could not be added to Steam.' }) : mods.addToSteam(modId, options)),
+    removeFromSteam: (modId: string, options?: never) => (blocked(`mod:removeFromSteam:${modId}`) ? Promise.resolve({ ok: false, reason: 'The tile could not be removed from Steam.' }) : mods.removeFromSteam(modId, options)),
+    configureSteam: (id: string, modId: string, allowRestart?: boolean) => (blocked(`mod:configureSteam:${modId}`) ? Promise.resolve({ ok: false, reason: 'Steam settings could not be changed.' }) : mods.configureSteam(id, modId, allowRestart)),
+    openSource: (modId: string) => (blocked(`mod:openSource:${modId}`) ? Promise.reject(new Error('This mod has no web page to open.')) : mods.openSource(modId)),
+  };
+}

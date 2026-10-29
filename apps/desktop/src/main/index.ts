@@ -176,7 +176,10 @@ import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
 import { createLaunchLock } from './test-channel/launch-lock';
-import { gateApplyRecipe, gateBenchmarkStart, gateLaunchApp, gateLaunchExternal, gateLaunchGame, gateMinecraftLaunch, gateModsLaunch } from './test-channel/gates';
+import {
+  gateAddToSteam, gateApplyRecipe, gateBenchmarkStart, gateInstallApp, gateInstallChrome, gateLaunchApp, gateLaunchBattleNet, gateLaunchExternal, gateLaunchGame,
+  gateMinecraftLaunch, gateModsExternal, gateModsLaunch, gateOpenPage, gateRemoveApp, gateRemoveFromSteam, gateSteamInstall, gateSteamStartLink,
+} from './test-channel/gates';
 import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
 import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
@@ -227,7 +230,8 @@ const loadkitWindows = new Set<number>();
 const appDocument = rendererDocument(app.isPackaged, join(__dirname, '../renderer/index.html'), process.env.ELECTRON_RENDERER_URL);
 const rendererBoundary = createRendererBoundary(electronIpcMain, appDocument);
 const ipcMain = rendererBoundary.ipc;
-rendererBoundary.registerBrowserLinks(url => shell.openExternal(url));
+// A link the renderer opens is a page in the browser: the suite's launch lock holds it back like the rest.
+rendererBoundary.registerBrowserLinks(url => (launchBlocked('browser:link') ? Promise.resolve() : shell.openExternal(url)));
 
 function rendererAssetPath(relPath: string): string {
   return app.isPackaged
@@ -1000,7 +1004,7 @@ function buildAuthAndLibrary() {
     getToken: auth.getToken, getSession: auth.getSession,
     readCache: steamCache.read, writeCache: steamCache.write,
     clearCache: () => { try { rmSync(steamCachePath, { force: true }); } catch { /* offline cache is best-effort */ } },
-    openExternal: (url) => shell.openExternal(url),
+    openExternal: (url) => (launchBlocked('browser:steamAccount') ? Promise.resolve() : shell.openExternal(url)),
     steamInstalled: () => buildSteamService().getStatus().steamInstalled,
   });
   const gogStore = createGogAccountStore(join(dir, 'gog-account.bin'), safeStorage);
@@ -1104,7 +1108,7 @@ let activeWebContents: Electron.WebContents | null = null;
 function applyAppMenu(windowed: boolean): void {
   const template = buildAppMenuTemplate(windowed, {
     onBigPicture: () => applyPresentation('big-picture'),
-    onOpenSite: () => { shell.openExternal('https://getloadkit.com'); },
+    onOpenSite: () => { if (launchBlocked('browser:site')) return; shell.openExternal('https://getloadkit.com'); },
   });
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
@@ -1749,8 +1753,8 @@ if (!gotLock) {
       if (!loadkitWindows.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted game request.');
     };
     ipcMain.handle('loadkit:battleNetStatus', event => { guardGameRequest(event); return ({ supported: ['darwin', 'win32'].includes(process.platform), installed: !!battleNetLauncher(battleNetDeps()) }); });
-    ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
-    ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
+    ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return gateLaunchBattleNet(launchBlocked, async () => openBattleNet(battleNetDeps(), shell.openPath)); });
+    ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return gateOpenPage(launchBlocked, 'battleNetDownload', () => shell.openExternal('https://download.battle.net/en-us/desktop')); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
     // Managed Epic games are listed for the same owner their launch resolves (live session, or offline the stored account).
     const scanRecipeInstalls = (managedUserId?: string, epicOwnerId?: string) => {
@@ -2098,7 +2102,7 @@ if (!gotLock) {
       markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
       cancelLaunch: modLifetime.cancelLaunch,
       otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
-      openSource: url => shell.openExternal(url),
+      openSource: url => shell.openExternal(url), // gated by gateModsExternal below
       chooseSteamRoot: async () => {
         const result = await dialog.showOpenDialog({ title: 'Choose your Steam folder', properties: ['openDirectory'] });
         if (result.canceled || !result.filePaths[0]) return false;
@@ -2127,7 +2131,7 @@ if (!gotLock) {
       },
     });
     // Play (the button, a Steam tile's request): the lock is asked before the mods service does anything, video mode included.
-    registerModsIpc(ipcMain, gateModsLaunch(mods, launchBlocked), id => loadkitWindows.has(id), playRequests);
+    registerModsIpc(ipcMain, gateModsExternal(gateModsLaunch(mods, launchBlocked), launchBlocked), id => loadkitWindows.has(id), playRequests);
     const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
       ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({
@@ -2224,17 +2228,17 @@ if (!gotLock) {
     ipcMain.handle('loadkit:recipeApplyStatus', (event, input) => { guardGameRequest(event); return qualifiedRecipes.status(input); });
 
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
-    ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
-    ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
+    ipcMain.handle('loadkit:addToSteam', (_e, entry) => gateAddToSteam(launchBlocked, entry, async () => buildSteamService().addToSteam(entry)));
+    ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => gateRemoveFromSteam(launchBlocked, entry, async () => buildSteamService().removeFromSteam(entry)));
     ipcMain.handle('loadkit:launchExternal', (_e, entry) => gateLaunchExternal(launchBlocked, entry, () => launchExternal(entry, process.platform, spawn)));
-    ipcMain.handle('loadkit:installChrome', () => installChromeFlatpak((c, a) => spawnSync(c, a)));
+    ipcMain.handle('loadkit:installChrome', () => gateInstallChrome(launchBlocked, () => installChromeFlatpak((c, a) => spawnSync(c, a))));
     ipcMain.handle('loadkit:isInstalled', (_e, entry) => buildInstaller(() => {}).isInstalled(entry));
     ipcMain.handle('loadkit:installApp', (e, entry) =>
-      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry)
+      gateInstallApp(launchBlocked, 'install', entry, async () => buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry))
     );
-    ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
+    ipcMain.handle('loadkit:uninstallApp', (_e, entry) => gateRemoveApp(launchBlocked, entry, () => buildInstaller(() => {}).uninstall(entry).then(() => undefined)));
     ipcMain.handle('loadkit:updateApp', (e, entry) =>
-      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
+      gateInstallApp(launchBlocked, 'update', entry, async () => buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry))
     );
     ipcMain.handle('loadkit:launchApp', (_e, entry) => gateLaunchApp(launchBlocked, entry, () => { buildInstaller(() => {}).launch(entry); }));
     // Who is signed in may have changed (sign-in, sign-up, startup, sign-out): settle pins and mods, and tell the account what this device has installed.
@@ -2254,7 +2258,7 @@ if (!gotLock) {
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
     ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await modLibrary.forgetDevice().catch(e => warnModLibrary(`sign-out device removal failed: ${e instanceof Error ? e.message : String(e)}`)); await auth.signOut(); accountSessionChanged(); } } });
-    ipcMain.handle('loadkit:openAccountPage', () => shell.openExternal(auth.accountUrl()));
+    ipcMain.handle('loadkit:openAccountPage', () => gateOpenPage(launchBlocked, 'accountPage', () => shell.openExternal(auth.accountUrl())).then(() => undefined));
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
@@ -2270,13 +2274,13 @@ if (!gotLock) {
       });
     }
     ipcMain.handle('loadkit:steam:getLibrary', () => steamAccount.getLibrary());
-    ipcMain.handle('loadkit:steam:startLink', (_e, openBrowser: boolean) => steamAccount.startLink(openBrowser));
+    ipcMain.handle('loadkit:steam:startLink', (_e, openBrowser: boolean) => gateSteamStartLink(launchBlocked, openBrowser, (open) => steamAccount.startLink(open)));
     ipcMain.handle('loadkit:steam:getLink', (_e, id: string) => steamAccount.getLink(id));
     ipcMain.handle('loadkit:steam:confirmLink', (_e, id: string, replace: boolean) => steamAccount.confirmLink(id, replace));
     ipcMain.handle('loadkit:steam:cancelLink', (_e, id: string) => steamAccount.cancelLink(id));
     ipcMain.handle('loadkit:steam:refresh', () => steamAccount.refresh());
     ipcMain.handle('loadkit:steam:disconnect', () => steamAccount.disconnect());
-    ipcMain.handle('loadkit:steam:install', (_e, appId: string) => steamAccount.install(appId));
+    ipcMain.handle('loadkit:steam:install', (_e, appId: string) => gateSteamInstall(launchBlocked, appId, () => steamAccount.install(appId)));
     ipcMain.handle('loadkit:getLibrary', () => library.getLibrary());
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));

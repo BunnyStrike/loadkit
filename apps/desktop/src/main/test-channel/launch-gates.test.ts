@@ -25,6 +25,18 @@ describe('launch lock gates in main/index.ts', () => {
     ['loadkit:benchmark:start', 'gateBenchmarkStart'],
     ['loadkit:applyRecipe', 'gateApplyRecipe'],
     ['loadkit:minecraft:launch', 'gateMinecraftLaunch'],
+    // What changes Steam or the system, or opens a page, is held back too.
+    ['loadkit:openBattleNet', 'gateLaunchBattleNet'],
+    ['loadkit:getBattleNet', 'gateOpenPage'],
+    ['loadkit:addToSteam', 'gateAddToSteam'],
+    ['loadkit:removeFromSteam', 'gateRemoveFromSteam'],
+    ['loadkit:installChrome', 'gateInstallChrome'],
+    ['loadkit:installApp', 'gateInstallApp'],
+    ['loadkit:uninstallApp', 'gateRemoveApp'],
+    ['loadkit:updateApp', 'gateInstallApp'],
+    ['loadkit:openAccountPage', 'gateOpenPage'],
+    ['loadkit:steam:install', 'gateSteamInstall'],
+    ['loadkit:steam:startLink', 'gateSteamStartLink'],
   ];
   for (const [channel, gate] of handlers) {
     it(`${channel} returns ${gate}(...) with only the sender check ahead of it`, () => {
@@ -46,7 +58,31 @@ describe('launch lock gates in main/index.ts', () => {
   });
 
   it('the mods IPC gets the gated service', () => {
-    expect(source).toContain('registerModsIpc(ipcMain, gateModsLaunch(mods, launchBlocked)');
+    expect(source).toContain('registerModsIpc(ipcMain, gateModsExternal(gateModsLaunch(mods, launchBlocked), launchBlocked)');
+  });
+
+  it('every other place main opens a page in the browser asks the lock first', () => {
+    // Links the renderer opens, the application menu's site entry, and the Steam account service's own opener.
+    expect(source).toMatch(/registerBrowserLinks\(url => \(launchBlocked\(/);
+    expect(source).toMatch(/onOpenSite: \(\) => \{ if \(launchBlocked\(/);
+    expect(source).toMatch(/openExternal: \(url\) => \(launchBlocked\(/);
+  });
+
+  it('no handler registered in main/index.ts calls shell.openExternal, spawn or Steam changes without an entry in this file', () => {
+    // A new ipcMain.handle that opens something external has to be gated and listed above (or listed here as safe).
+    const SAFE = new Set<string>([
+      // Forces Steam Input for a launch already past its gate, and its release on quit: part of the pin, not a new launch.
+      'loadkit:launchGame',
+    ]);
+    const external = /shell\.openExternal|shell\.openPath|installChromeFlatpak|\.addToSteam\(|\.removeFromSteam\(|steamAccount\.install\(/;
+    const gated = new Set(handlers.map(([channel]) => channel));
+    const open: string[] = [];
+    // Each handler's own text: from its channel to the next handler (at most 700 characters).
+    for (const part of source.split('ipcMain.handle(').slice(1)) {
+      const channel = /^'([^']+)'/.exec(part)?.[1];
+      if (channel && external.test(part.slice(0, 700).replace(/^\s*\/\/.*$/gm, '')) && !gated.has(channel) && !SAFE.has(channel)) open.push(channel);
+    }
+    expect(open).toEqual([]);
   });
 
   it('launchBlocked is inert until whenReady wires it, and is wired before the first window is created', () => {
