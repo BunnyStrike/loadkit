@@ -316,6 +316,28 @@ it('a launch the lock refused or the tripwire caught is never rerun', async () =
   expect(statusesOf(s)).toEqual({ 'one.a': 'fail' });
 });
 
+it('a launch caught on the rerun fails and blocks, even for a check that passed first or is listed', async () => {
+  // Like crash, models and feel: the scenario ignores `only` and reruns every check.
+  const tripped = (id: string): CheckResult => ({ ...fail(id), scenario: 'one', evidence: ['launch refused by the lock: launchGame'] });
+  let n = 0;
+  const s = setup({
+    scenarios: [
+      scenario('one', async () =>
+        n++ === 0
+          ? [pass('one.a', 'one'), fail('one.b'), fail('one.k')]
+          : [tripped('one.a'), pass('one.b', 'one'), tripped('one.k'), tripped('one.new')],
+      ),
+    ],
+    deps: { knownFailures: [{ check: 'one.k', reason: 'r', ticket: 'T-1' }] },
+  });
+  expect(await s.run()).toBe(1);
+  expect(statusesOf(s)).toEqual({ 'one.a': 'fail', 'one.b': 'flaky', 'one.k': 'fail', 'one.new': 'fail' });
+  const a = s.reports[0]!.results.find((r) => r.id === 'one.a')!;
+  expect(a.detail).toMatch(/passed on the first run/);
+  expect(a.evidence).toEqual(['launch refused by the lock: launchGame']);
+  expect(s.reports[0]!.blocking).toEqual(expect.arrayContaining(['one.a', 'one.k', 'one.new']));
+});
+
 it('passing and skipped checks are not rerun', async () => {
   const seen: (readonly string[] | undefined)[] = [];
   const skipped: CheckResult = { id: 'one.s', scenario: 'one', status: 'skipped', detail: 'no fake pad Steam accepts' };

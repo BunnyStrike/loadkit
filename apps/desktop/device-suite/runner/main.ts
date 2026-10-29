@@ -135,16 +135,22 @@ async function lookUpPreviousFlaky(opts: RunOptions, deps: RunDeps): Promise<str
 
 /**
  * Decides each check's final status from its first run and its rerun. Only a `fail` that was rerun and a `pass` are
- * decided here (`classify`); skipped and the scenario's own error results stay as they are.
+ * decided here (`classify`); skipped and the scenario's own error results stay as they are. A launch caught on the rerun
+ * fails its check whatever the first run said: some scenarios rerun every check, not only the failing ones, and a press
+ * that launched a game is never excused by an earlier pass or a known-failures listing.
  */
 export function settle(first: CheckResult[], rerun: CheckResult[], rerunError: string | null, known: KnownFailure[]): CheckResult[] {
-  return first.map((r) => {
+  const settled = first.map((r) => {
+    const again = rerun.find((x) => x.id === r.id);
+    if (again && isLaunchTrip(again)) {
+      const before = r.status === 'pass' ? 'passed' : r.status === 'fail' ? `failed (${r.detail})` : `was ${r.status}`;
+      return { ...again, detail: `${before} on the first run; on rerun: ${again.detail}` };
+    }
     if (r.status === 'pass') {
       const status = classify(true, null, known, r.id);
       return status === 'pass' ? r : { ...r, status, detail: `${r.detail} (it is listed in known-failures.json and passed: remove it from the list)` };
     }
     if (r.status !== 'fail' || isScenarioFailure(r.id) || isLaunchTrip(r)) return r;
-    const again = rerun.find((x) => x.id === r.id);
     const status = classify(false, again?.status === 'pass', known, r.id);
     if (status === 'flaky') {
       return { ...again!, status, detail: `failed on the first run (${r.detail}) and passed on rerun`, evidence: r.evidence ?? again!.evidence };
@@ -152,6 +158,8 @@ export function settle(first: CheckResult[], rerun: CheckResult[], rerunError: s
     const why = again ? `failed again on rerun: ${again.detail}` : rerunError !== null ? `the rerun did not finish: ${rerunError}` : 'it was not rerun';
     return { ...r, status, detail: `${r.detail}; ${why}`, evidence: r.evidence ?? again?.evidence };
   });
+  const unseen = rerun.filter((x) => isLaunchTrip(x) && !first.some((r) => r.id === x.id));
+  return [...settled, ...unseen];
 }
 
 const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
@@ -286,8 +294,9 @@ async function runLocked(
       extras,
       only: opts.only,
     };
-    // Every scenario runs once; each of its failing checks then runs once more (the scenario again, narrowed to those ids), and the
-    // two outcomes decide pass / flaky / fail / known-fail / fixed.
+    // Every scenario runs once; a scenario with failing checks then runs once more, asked for just those ids (only handoffs narrows:
+    // the others run every check again, which `settle` reads for launch trips), and the two outcomes decide pass / flaky / fail /
+    // known-fail / fixed.
     const attempt = async (scenario: Scenario, only: readonly string[] | undefined): Promise<CheckResult[]> => {
       const view = gated({ ...baseCtx, only });
       const timeoutMs = scenario.timeoutMs ?? DEFAULT_SCENARIO_TIMEOUT_MS;
