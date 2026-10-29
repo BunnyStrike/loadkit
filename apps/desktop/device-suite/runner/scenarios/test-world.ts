@@ -142,7 +142,8 @@ export const REAL_PAD_NAME = 'Sony Interactive Entertainment DualSense Wireless 
 const rawNodeOf = (n: number) => (n === 0 ? PAD_NODE : `/dev/input/event${99 - n}`);
 const steamNodeOf = (n: number) => `/dev/input/event${150 + n}`;
 type Pad = { tag: string; model: string; index: number; rawNode: string; steamNode: string | null; swallow: number };
-const BUTTON_LABELS: Record<string, string> = { 'game-details::play': 'Play', 'detail::launch': 'Launch', 'settings-nav-quit': 'Quit Loadkit' };
+const MOD_PLAY = 'managed-mod-play-5288609';
+const BUTTON_LABELS: Record<string, string> = { 'game-details::play': 'Play', [MOD_PLAY]: 'Play They Hunger', 'detail::launch': 'Launch', 'settings-nav-quit': 'Quit Loadkit' };
 
 export class World {
   now = 1_000_000;
@@ -198,11 +199,13 @@ export class World {
         const shown = (['halflife', 'theyhunger', 'alanwake', 'probe'] as GameId[]).filter((g) =>
           (f.kind === 'all' || (STORE_OF[g] === 'mod') === (f.kind === 'mods')) && (f.store === 'all' || STORE_OF[g] === f.store));
         const grid = tiles(shown);
-        // Sort sits on its own row between the bar and the grid, as on the device.
-        return { rows: grid.length > 0 ? [bar, FILTER_ROW, ['games-bar::sort'], grid] : [bar, FILTER_ROW, ['games-bar::sort']], at: grid.length > 0 ? [3, 0] : [1, 0] };
+        // The bar wraps: Sort and info (and Clear, while a filter is on) sit on a second line above the grid, as on the device.
+        const second = ['games-bar::sort', 'games-bar::info'];
+        return { rows: grid.length > 0 ? [bar, FILTER_ROW, second, grid] : [bar, FILTER_ROW, second], at: grid.length > 0 ? [3, 0] : [1, 0] };
       }
       case 'apps': return { rows: [bar, tiles(['kiosk'])], at: [1, 0] };
-      case 'game-details': return { rows: [['game-details::back'], ['game-details::play']], at: [0, 0] };
+      // A mod's page has its own Play ("Play They Hunger", ModManagement.tsx), keyed by the installation, as on the device.
+      case 'game-details': return { rows: [['game-details::back'], [this.detailGame === 'theyhunger' ? MOD_PLAY : 'game-details::play']], at: [0, 0] };
       case 'detail': return { rows: [['detail::launch']], at: [0, 0] };
       case 'settings': return { rows: [['settings-nav-display'], ['settings-nav-quit']], at: this.opts.settingsOnQuit ? [1, 0] : [0, 0] };
       default: return { rows: [bar, ['shelf-recent::tile']], at: [1, 0] };
@@ -434,7 +437,7 @@ export class World {
       this.detailGame = game;
       return this.goto('game-details', at);
     }
-    if (key === 'game-details::play' && this.detailGame) return this.launch(this.detailGame, at);
+    if ((key === 'game-details::play' || key === MOD_PLAY) && this.detailGame) return this.launch(this.detailGame, at);
     if (key === 'detail::launch') return this.launch('kiosk', at);
     if (key === 'shelf-recent::tile' && this.opts.resume) return this.launch(this.opts.resume, at);
     if (key === 'settings-nav-quit') {

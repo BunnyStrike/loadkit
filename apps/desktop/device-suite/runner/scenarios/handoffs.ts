@@ -55,6 +55,8 @@ export type GameSpec = {
   parked?: string;
 };
 const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$|^Play$/ };
+/** A mod's page has its own Play: "Play <mod>", keyed `managed-mod-play-<installation>` (ModManagement.tsx ModPrimaryActions). */
+const MOD_PLAY: NavTarget = { route: 'game-details', focusMatches: /^managed-mod-play-|^Play They Hunger$/ };
 const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: name, tile: true });
 /**
  * A big library is too long to walk tile by tile, so each game first narrows the Games grid with the filter bar (GamesFilterBar.tsx:
@@ -64,12 +66,12 @@ const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: 
 /** The Store dropdown's options, top to bottom: All, then STORE_LABEL's stores without mods (GamesFilterBar.tsx STORE_OPTIONS). */
 export const STORE_OPTION_KEYS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'].map((s) => `games-bar::store::opt::${s}`);
 /**
- * The filter bar's row, left to right (GamesFilterBar.tsx). Sort and Clear (shown while a filter is on) are not in it: on the device
- * they sit on a row of their own between the bar and the grid (up from the grid lands on them, and left from them goes nowhere).
+ * The filter bar's first line, left to right (GamesFilterBar.tsx). The bar wraps on the device: Clear (while a filter is on), Sort and
+ * info sit on a second line between it and the grid, so up from the grid lands on them first.
  */
 export const FILTER_BAR_KEYS = [
   'kind::all', 'kind::games', 'kind::mods', 'status::all', 'status::installed', 'status::not-installed', 'status::has-fixes', 'status::pinned',
-  'store', 'platform', 'info',
+  'store', 'platform',
 ].map((k) => `games-bar::${k}`);
 const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
   { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`), row: FILTER_BAR_KEYS },
@@ -81,7 +83,7 @@ export const GAMES: GameSpec[] = [
     launch: [...filterGames('games', 'steam'), gamesTile(/^.{0,12}Half-Life(?!\s*[:\d])/i), PLAY] },
   { id: 'theyhunger', name: 'They Hunger', required: true, ready: READY_CHECKS.theyhunger, front: { app: 70 },
     // A mod tile's badge is longer: "THMod · Half-LifeThey Hunger…" on the device.
-    launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,24}They Hunger/i), PLAY] },
+    launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,24}They Hunger/i), MOD_PLAY] },
   // Guesses for the two optional games; a miss only skips them.
   { id: 'alanwake', name: 'Alan Wake Remastered', required: false, ready: null, front: { process: 'AlanWake' },
     // On the Steam Machine (2026-10-29) Loadkit started it through Heroic and Proton: slower than the focus wait, out of reach of
