@@ -198,6 +198,7 @@ async function runLocked(
   const plan: RestorePlan = {
     linkTarget: run.linkTarget,
     flagFile: DEVICE.flagFile,
+    noLaunchFile: DEVICE.noLaunchFile,
     manualGamesFile: DEVICE.manualGamesFile,
     probeGameId: PROBE_GAME_ID,
     lockFile: DEVICE.lockFile,

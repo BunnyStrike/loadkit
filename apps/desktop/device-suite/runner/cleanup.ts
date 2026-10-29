@@ -79,6 +79,7 @@ export async function cleanup(h: Pick<HelperClient, 'request'>, ssh: Ssh, plan: 
   // Loadkit pins Steam Input to itself; a Loadkit that died without letting go leaves the pin (what Loadkit sends on a clean quit).
   await step('release-steam-input', () => h.request('steam.url', { url: STEAM_INPUT_RELEASE_URL }));
   await step('unplug-fake-pads', () => h.request('pad.unplugAll'));
+  await step('remove-no-launch-file', () => execOk(ssh, `rm -f ${shq(plan.noLaunchFile)}`));
   await step('remove-flag-file', () => execOk(ssh, `rm -f ${shq(plan.flagFile)}`));
   await step('remove-probe-game', () => removeManualGame(ssh, plan.manualGamesFile, plan.probeGameId));
   await step('restore-app-link', () => execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`));

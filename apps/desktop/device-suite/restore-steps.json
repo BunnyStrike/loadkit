@@ -1,5 +1,5 @@
 {
   "comment": "The restore steps, in order. The helper's watchdog (device/watchdog.py) runs exactly these; the runner's cleanup (runner/cleanup.ts) runs them too, with `disarm-watchdog` (runner only) just before `remove-lock`. Both sides have a test that pins these names.",
-  "steps": ["stop-processes", "release-steam-input", "unplug-fake-pads", "remove-flag-file", "remove-probe-game", "restore-app-link", "remove-lock"],
+  "steps": ["stop-processes", "release-steam-input", "unplug-fake-pads", "remove-no-launch-file", "remove-flag-file", "remove-probe-game", "restore-app-link", "remove-lock"],
   "runnerOnly": ["disarm-watchdog"]
 }

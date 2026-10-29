@@ -30,7 +30,7 @@ from clock import mono_ms  # noqa: E402
 CLEANUP_FILE = '/tmp/loadkit-device-suite.cleanup.json'
 RESTORE_LOCK_FILE = '/tmp/loadkit-device-suite.restore.lock'
 RELEASE_URL = 'steam://forceinputappid/0'
-PLAN_KEYS = ('linkTarget', 'flagFile', 'manualGamesFile', 'probeGameId', 'lockFile')
+PLAN_KEYS = ('linkTarget', 'flagFile', 'noLaunchFile', 'manualGamesFile', 'probeGameId', 'lockFile')
 CHECK_S = 0.25
 GUARD_POLL_S = 1.0
 
@@ -50,6 +50,11 @@ class Pins:
         return f'{self.user_data}/test-channel'
 
     @property
+    def no_launch_file(self) -> str:
+        """While this and the flag file both exist, Loadkit refuses every launch (src/shared/test-channel.ts)."""
+        return f'{self.user_data}/test-channel-no-launch'
+
+    @property
     def manual_games_file(self) -> str:
         return f'{self.user_data}/loadkit/manual-games.json'
 
@@ -59,6 +64,7 @@ def validate_plan(plan, pins: Pins) -> None:
         raise ValueError(f'watchdog.arm needs a restore plan with {", ".join(PLAN_KEYS)}')
     for key, want in (
         ('flagFile', pins.flag_file),
+        ('noLaunchFile', pins.no_launch_file),
         ('lockFile', pins.lock_file),
         ('manualGamesFile', pins.manual_games_file),
         ('probeGameId', pins.probe_game_id),
@@ -232,6 +238,7 @@ class Watchdog:
             step('stop-processes', self._stop_processes)
             step('release-steam-input', lambda: self._steam_url(RELEASE_URL))
             step('unplug-fake-pads', self._unplug_pads)
+            step('remove-no-launch-file', lambda: _remove_file(pins.no_launch_file))
             step('remove-flag-file', lambda: _remove_file(pins.flag_file))
             step('remove-probe-game', lambda: _remove_probe_game(pins.manual_games_file, pins.probe_game_id))
             step('restore-app-link', lambda: _restore_link(pins.app_link, plan['linkTarget']))

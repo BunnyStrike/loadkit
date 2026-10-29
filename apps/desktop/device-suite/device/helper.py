@@ -25,6 +25,7 @@ import capture as capture_mod  # noqa: E402
 import channel as channel_mod  # noqa: E402
 import focus as focus_mod  # noqa: E402
 import models  # noqa: E402
+import nolaunch as nolaunch_mod  # noqa: E402
 import pads as pads_mod  # noqa: E402
 import procs  # noqa: E402
 import realpads as realpads_mod  # noqa: E402
@@ -160,6 +161,7 @@ class Services:
         self.steamlog = steamlog_mod.SteamLog()
         self.channel = channel_mod.Channel(channel_mod.socket_path(), emit=lambda event: emit({'ev': 'channel', 'event': event}))
         self.capture = capture_mod.Capture()
+        self.nolaunch = nolaunch_mod.NoLaunch()
         self.realpads = realpads_mod.create()
         extra = {k: v for k, v in (('pins', pins), ('cleanup_file', cleanup_file), ('restore_lock_file', restore_lock_file)) if v is not None}
         self.watchdog = watchdog_mod.Watchdog(
@@ -294,6 +296,9 @@ def build(emit, start_services: bool = True):
         'probe.log': lambda _: read_probe_log(),
         'clock.now': lambda _: {'at': mono_ms()},
         'models.info': lambda _: {'steamModels': list(models.STEAM_MODELS)},
+        # No path argument: they act on the one pinned file, whatever the request says.
+        'nolaunch.set': lambda _: svc.nolaunch.set() or {},
+        'nolaunch.clear': lambda _: svc.nolaunch.clear() or {},
         'watchdog.arm': watchdog_arm,
         'watchdog.disarm': lambda _: svc.watchdog.disarm(),
     }

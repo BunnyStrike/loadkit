@@ -12,6 +12,7 @@ const suite = '/home/deck/Applications/Loadkit-0.1.58-suite-abcdef123456.AppImag
 const plan: RestorePlan = {
   linkTarget: original,
   flagFile: DEVICE.flagFile,
+  noLaunchFile: DEVICE.noLaunchFile,
   manualGamesFile: DEVICE.manualGamesFile,
   probeGameId: probeGame().id,
   lockFile: DEVICE.lockFile,
@@ -23,6 +24,7 @@ const dirtyDevice = () =>
   fakeDevice({
     files: {
       [DEVICE.flagFile]: '',
+      [DEVICE.noLaunchFile]: '',
       [DEVICE.lockFile]: 'run',
       [DEVICE.manualGamesFile]: JSON.stringify([mine, probeGame()]),
       [suite]: 'candidate',
@@ -37,9 +39,10 @@ it('restores the device and reports every step', async () => {
   const r = await cleanup(h, d.ssh, plan);
   expect(r.ok).toBe(true);
   expect(r.steps.every((s) => s.ok)).toBe(true);
-  expect(names(r)).toEqual(['stop-processes', 'release-steam-input', 'unplug-fake-pads', 'remove-flag-file', 'remove-probe-game', 'restore-app-link', 'disarm-watchdog', 'remove-lock']);
+  expect(names(r)).toEqual(['stop-processes', 'release-steam-input', 'unplug-fake-pads', 'remove-no-launch-file', 'remove-flag-file', 'remove-probe-game', 'restore-app-link', 'disarm-watchdog', 'remove-lock']);
   expect(d.links.get(DEVICE.appLink)).toBe(original);
   expect(d.files.has(DEVICE.flagFile)).toBe(false);
+  expect(d.files.has(DEVICE.noLaunchFile)).toBe(false);
   expect(JSON.parse(d.files.get(DEVICE.manualGamesFile)!)).toEqual([mine]);
   expect(d.files.has(DEVICE.lockFile)).toBe(false);
   expect(h.calls.map((c) => c.op)).toContain('watchdog.disarm');

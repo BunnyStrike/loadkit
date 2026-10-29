@@ -11,6 +11,7 @@ export type RestorePlan = {
   /** What the app link pointed at before the run. */
   linkTarget: string;
   flagFile: string;
+  noLaunchFile: string;
   manualGamesFile: string;
   probeGameId: string;
   lockFile: string;

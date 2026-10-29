@@ -33,6 +33,7 @@ class WatchdogTest(unittest.TestCase):
         self.link = self.pins.app_link
         self.original = self.plan['linkTarget']
         self.flag = self.plan['flagFile']
+        self.no_launch = self.plan['noLaunchFile']
         self.games = self.plan['manualGamesFile']
         self.lock = self.plan['lockFile']
         self.mine = {'id': 'mine'}
@@ -96,7 +97,7 @@ class WatchdogTest(unittest.TestCase):
         self.assertTrue(result['ok'])
         self.assertEqual(
             [s['name'] for s in result['steps']],
-            ['stop-processes', 'release-steam-input', 'unplug-fake-pads', 'remove-flag-file', 'remove-probe-game', 'restore-app-link', 'remove-lock'],
+            ['stop-processes', 'release-steam-input', 'unplug-fake-pads', 'remove-no-launch-file', 'remove-flag-file', 'remove-probe-game', 'restore-app-link', 'remove-lock'],
         )
         self.device_restored()
         self.assertTrue(jload(self.cleanup_file)['ok'])
@@ -189,6 +190,17 @@ class WatchdogTest(unittest.TestCase):
         self.assertFalse(steps['remove-probe-game']['ok'])
         self.assertEqual(os.readlink(self.link), self.original)  # the rest still ran
 
+    def test_the_no_launch_file_is_removed_so_loadkit_can_launch_again(self):
+        self.assertTrue(os.path.exists(self.no_launch))
+        self.wd.arm(self.plan, 60_000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+        self.assertFalse(os.path.exists(self.no_launch))
+
+    def test_a_no_launch_file_that_is_already_gone_is_fine(self):
+        os.remove(self.no_launch)
+        self.wd.arm(self.plan, 60_000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+
     def test_a_flag_file_that_is_already_gone_is_fine(self):
         os.remove(self.flag)
         self.wd.arm(self.plan, 1000)
@@ -222,6 +234,8 @@ class WatchdogTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.wd.arm({'linkTarget': 'x'}, 1000)
         with self.assertRaises(ValueError):
+            self.wd.arm({k: v for k, v in self.plan.items() if k != 'noLaunchFile'}, 1000)
+        with self.assertRaises(ValueError):
             self.wd.arm(self.plan, 0)
         with self.assertRaises(ValueError):
             self.wd.arm(self.plan, 'soon')
@@ -245,6 +259,9 @@ class PinTest(unittest.TestCase):
     def test_every_pinned_path_must_be_exactly_the_expected_one(self):
         self.refuses(flagFile=os.path.join(self.dir, 'userdata', 'something-else'))
         self.refuses(flagFile='/home/deck/.bashrc')
+        self.refuses(noLaunchFile=os.path.join(self.dir, 'userdata', 'something-else'))
+        self.refuses(noLaunchFile='/home/deck/.bashrc')
+        self.refuses(noLaunchFile=self.plan['flagFile'])
         self.refuses(lockFile='/etc/passwd')
         self.refuses(manualGamesFile='/home/deck/.local/share/Steam/config/config.vdf')
         self.refuses(probeGameId='mine')
@@ -261,6 +278,7 @@ class PinTest(unittest.TestCase):
     def test_the_default_pins_are_the_suites_real_locations(self):
         p = Pins()
         self.assertEqual(p.flag_file, '/home/deck/.config/@novalite/loadkit-desktop/test-channel')
+        self.assertEqual(p.no_launch_file, '/home/deck/.config/@novalite/loadkit-desktop/test-channel-no-launch')
         self.assertEqual(p.manual_games_file, '/home/deck/.config/@novalite/loadkit-desktop/loadkit/manual-games.json')
         self.assertEqual((p.lock_file, p.app_link), ('/tmp/loadkit-device-suite.lock', '/home/deck/Loadkit-0.1.0.AppImage'))
 

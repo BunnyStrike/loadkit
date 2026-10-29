@@ -1,5 +1,5 @@
 // What a scenario is handed, and the device's fixed locations. Every path on the device is here.
-import { TEST_CHANNEL_FLAG } from '../../src/shared/test-channel';
+import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG } from '../../src/shared/test-channel';
 import type { HelperClient } from './helper-client';
 import type { Stats } from './measure';
 import type { KnownFailure } from './results';
@@ -42,6 +42,8 @@ export const DEVICE = {
   userData: USER_DATA,
   /** While this file exists in userData, Loadkit opens its test channel. */
   flagFile: `${USER_DATA}/${TEST_CHANNEL_FLAG}`,
+  /** While this exists next to the flag file, Loadkit refuses every launch. The helper's `nolaunch.set` / `nolaunch.clear` make and remove it at this path. */
+  noLaunchFile: `${USER_DATA}/${TEST_CHANNEL_NO_LAUNCH_FLAG}`,
   manualGamesFile: `${USER_DATA}/loadkit/manual-games.json`,
   /** Held for the length of a run; its presence refuses a second run. */
   lockFile: '/tmp/loadkit-device-suite.lock',

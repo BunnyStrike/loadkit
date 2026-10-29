@@ -185,6 +185,7 @@ class MainTest(unittest.TestCase):
         self.assertTrue(replies[0]['ok'], replies)
         self.assertEqual((code, exits, shutdowns), (0, [0], [True]))
         self.assertFalse(os.path.exists(self.pins.flag_file))
+        self.assertFalse(os.path.exists(self.pins.no_launch_file))
         self.assertFalse(os.path.exists(self.pins.lock_file))
         with open(os.path.join(self.dir, 'cleanup.json')) as f:
             self.assertEqual(json.load(f)['reason'], 'stdin-closed')
@@ -245,7 +246,7 @@ class OpsTableTest(unittest.TestCase):
             'pad.plug', 'pad.press', 'pad.unplug', 'pad.unplugAll', 'pad.buttons', 'focus.read', 'focus.wait', 'channel.connect',
             'steamlog.mark', 'steamlog.since', 'steamlog.waitFor', 'capture.start', 'capture.firstChange', 'capture.stop',
             'proc.find', 'proc.kill', 'proc.exited', 'steam.url', 'realpads.list', 'realpads.lastButtonAt', 'screenshot',
-            'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info', 'clock.now',
+            'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info', 'clock.now', 'nolaunch.set', 'nolaunch.clear',
         ]
         self.assertEqual([op for op in wanted if op not in ops], [])
 

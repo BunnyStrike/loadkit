@@ -62,6 +62,7 @@ type Setup = ReturnType<typeof setup>;
 const deviceRestored = (s: Setup) => {
   expect(s.device.links.get(DEVICE.appLink)).toBe(original);
   expect(s.device.files.has(DEVICE.flagFile)).toBe(false);
+  expect(s.device.files.has(DEVICE.noLaunchFile)).toBe(false);
   expect(JSON.parse(s.device.files.get(DEVICE.manualGamesFile)!)).toEqual([mine]);
   expect(s.device.files.has(DEVICE.lockFile)).toBe(false);
   expect(s.helper.calls.map((c) => c.op)).toContain('watchdog.disarm');
@@ -98,7 +99,7 @@ it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check,
     lock: true,
     flag: true,
     probe: [mine, probeGame()],
-    armed: { restore: { linkTarget: original, probeGameId: probeGame().id, lockFile: DEVICE.lockFile, flagFile: DEVICE.flagFile, manualGamesFile: DEVICE.manualGamesFile }, graceMs: 60_000 },
+    armed: { restore: { linkTarget: original, probeGameId: probeGame().id, lockFile: DEVICE.lockFile, flagFile: DEVICE.flagFile, noLaunchFile: DEVICE.noLaunchFile, manualGamesFile: DEVICE.manualGamesFile }, graceMs: 60_000 },
     ctx: { tag: 'suite', steamModel: 'xbox360', steamModels: ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'], previousFlaky: [] },
   });
   expect(during.link).toMatch(/Loadkit-0\.1\.58-suite-[0-9a-f]{12}\.AppImage$/);
