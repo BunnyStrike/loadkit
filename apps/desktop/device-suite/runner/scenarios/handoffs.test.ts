@@ -83,6 +83,22 @@ describe('handoff scenario with --only prefixes', () => {
     expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2 + 2);
   });
 
+  it('steamMenu.overGame after switchToLoadkit has the game in front: switchToGame runs first, unreported, and the press log shows it', async () => {
+    const { world, results } = await runOnly(['handoff.switchToLoadkit', 'handoff.steamMenu.overGame']);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToLoadkit:pass', 'handoff.steamMenu.overGame:pass']);
+    // The tile and Play on Loadkit (2 a), the switch to Loadkit (guide, down, a), the switch back, set up and not reported (guide, down, a), and the menu over the game (guide).
+    const count = (b: string) => world.presses.filter((p) => p.button === b).length;
+    expect(count('guide')).toBe(3);
+    expect(count('a')).toBe(2 + 2);
+    // overGame passed: the game was in front when the menu opened and again when it closed, which Loadkit in front would not give.
+  });
+
+  it('switchToLoadkit and switchToGame both asked for run once each, and overGame needs no extra switch after them', async () => {
+    const { world, results } = await runOnly(['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame']);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToLoadkit:pass', 'handoff.switchToGame:pass', 'handoff.steamMenu.overGame:pass']);
+    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(3);
+  });
+
   it('handoff runs with the launch lock clear: the lock is never set, and a launch from Loadkit goes through', async () => {
     const { world } = await runOnly(['handoff.game.probe']);
     expect(world.lockOps).toEqual([]);

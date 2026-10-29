@@ -262,16 +262,27 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
 
     if (probe && model === null) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', NO_STEAM_PAD));
     if (probe && model !== null) {
-      // `needs` is the one step that must have run just before it: switching back to the game starts from Loadkit in front.
-      // The menu over the game needs nothing (the game is in front after the launch), so it is never preceded by a switch.
-      const steps: { id: string; needs?: string; run: () => Promise<CheckResult> }[] = [
-        { id: 'handoff.switchToLoadkit', run: () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })) },
-        { id: 'handoff.switchToGame', needs: 'handoff.switchToLoadkit', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })) },
-        { id: 'handoff.steamMenu.overGame', run: () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }) },
+      // Each step starts with `from` in front and leaves `to` in front. A step asked for whose `from` is not what the steps before it left
+      // gets the switch that puts it right first, unreported: switchToGame needs Loadkit in front, overGame needs the game in front (so
+      // after switchToLoadkit it is preceded by switchToGame).
+      type Front = 'game' | 'loadkit';
+      const steps: { id: string; from: Front; to: Front; run: () => Promise<CheckResult> }[] = [
+        { id: 'handoff.switchToLoadkit', from: 'game', to: 'loadkit', run: () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })) },
+        { id: 'handoff.switchToGame', from: 'loadkit', to: 'game', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })) },
+        { id: 'handoff.steamMenu.overGame', from: 'game', to: 'game', run: () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }) },
       ];
-      const run = new Set(steps.filter((x) => wanted(ctx, x.id)).map((x) => x.id));
-      for (const x of steps) if (run.has(x.id) && x.needs) run.add(x.needs);
-      for (const { id, run: step } of steps.filter((x) => run.has(x.id))) {
+      const sequence: typeof steps = [];
+      let inFront: Front = 'game'; // the game is in front after the launch
+      for (const x of steps.filter((x) => wanted(ctx, x.id))) {
+        if (x.from !== inFront) {
+          const fix = steps.find((s) => s.from === inFront && s.to === x.from)!;
+          sequence.push(fix);
+          inFront = fix.to;
+        }
+        sequence.push(x);
+        inFront = x.to;
+      }
+      for (const { id, run: step } of sequence) {
         let r: CheckResult;
         try {
           r = await step();
