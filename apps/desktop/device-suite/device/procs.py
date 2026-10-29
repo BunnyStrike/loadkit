@@ -8,7 +8,10 @@ line; a process is only returned or signalled if it is also *ours*: it, or one o
     shortcut included, and everything those start (Half-Life's engine, a game Loadkit started under Steam);
   - a Loadkit AppImage (`Loadkit-*.AppImage`), or anything under its mount `/tmp/.mount_Loadki*/`: Loadkit's main
     process and its Chromium children, and everything Loadkit starts (the web-app kiosk, a manual or Epic game);
-  - `python` running a script named `probe_game.py` (the suite's probe game, however it was started).
+  - `python` running a script named `probe_game.py` (the suite's probe game, however it was started);
+  - one of Steam's own runtime programs (`steam-runtime-*`, `pressure-vessel*`: the launch client and supervisor a
+    Proton game runs under, with no `reaper` in the list) whose command line has `SteamLaunch AppId=<id>`, the id
+    not being Loadkit's own: that game, and everything it starts.
 
 So `readlink ~/Loadkit-0.1.0.AppImage`, `tail -f probe_game.py`, `watch ...`, `sudo ... bash -c ...` and
 `python3 -c "...Loadkit-0.1.0.AppImage..."` from someone's ssh session are never found, whatever their text says,
@@ -19,7 +22,8 @@ and never signalled. Shells and ssh wrappers are skipped on top of that. What ea
                        runtime, its main process and its Chromium children.
   GAME_PROCESS         the command line has `SteamLaunch AppId=` (any Steam launch, Loadkit's own included) or
                        `probe_game.py`, and the process is ours: Steam launchers and the probe game.
-  RUNNING_GAME_PROCESS GAME_PROCESS without Loadkit's own launch (`AppId=3219050300`).
+  RUNNING_GAME_PROCESS GAME_PROCESS without Loadkit's own launch (`AppId=3219050300`); a Proton game's runtime
+                       launcher and supervisor count as well as a `reaper`.
 """
 import os
 import re
@@ -41,6 +45,10 @@ PROC_ROOT = '/proc'
 _NEVER_MATCH = {'bash', 'sh', 'zsh', 'dash', 'sshd', 'sshd-session', 'tailscaled', 'ssh'}
 
 _LAUNCHERS = {'reaper', 'steam-launch-wrapper'}
+#: Steam's runtime programs that carry a Proton game's `SteamLaunch AppId=` instead of a `reaper`.
+_RUNTIME_PROGRAM = re.compile(r'(steam-runtime-|pressure-vessel|pv-)[\w.-]*')
+#: Loadkit's own Steam shortcut (runner/context.ts); its tree is Loadkit's, not "a game".
+_LOADKIT_APP_ID = '3219050300'
 # The only interpreter flags allowed before the script name; `-c` and `-m` run something that is not a script.
 _PYTHON_PLAIN_FLAGS = {'-I', '-E', '-s', '-S', '-u', '-B', '-O', '-OO', '-P', '-q', '-v', '-b', '-d'}
 _MAX_ANCESTORS = 32
@@ -115,9 +123,30 @@ def _runs_probe_game(argv) -> bool:
     return False
 
 
+def _steam_launch_app_id(argv):
+    """The id after `SteamLaunch AppId=`, as separate arguments or as one, else None."""
+    for i, arg in enumerate(argv):
+        if arg == 'SteamLaunch' and i + 1 < len(argv):
+            m = re.fullmatch(r'AppId=(\d+)', argv[i + 1])
+        else:
+            m = re.fullmatch(r'SteamLaunch AppId=(\d+)', arg)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _runs_steam_game(argv, exe) -> bool:
+    """One of Steam's runtime programs launching a game that is not Loadkit (see the module docstring)."""
+    names = (os.path.basename(argv[0]).lstrip('-'), os.path.basename(exe or ''))
+    if not any(_RUNTIME_PROGRAM.fullmatch(n) for n in names if n):
+        return False
+    app_id = _steam_launch_app_id(argv[1:])
+    return app_id is not None and app_id != _LOADKIT_APP_ID
+
+
 def executable_is_ours(argv, exe) -> bool:
     """The allowlist, for one process (see the module docstring)."""
-    return bool(argv) and (_path_is_ours(argv[0]) or _path_is_ours(exe) or _runs_probe_game(argv))
+    return bool(argv) and (_path_is_ours(argv[0]) or _path_is_ours(exe) or _runs_probe_game(argv) or _runs_steam_game(argv, exe))
 
 
 def is_ours(pid: int, proc_root=None) -> bool:

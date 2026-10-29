@@ -63,7 +63,9 @@ export const DEVICE = {
  * skipped as well. See device/procs.py. So:
  *   LOADKIT_PROCESS: Loadkit's reaper/wrapper, AppImage runtime, main process (only its mount path shows) and Chromium children.
  *   GAME_PROCESS: any Steam launch (`reaper SteamLaunch AppId=`, Loadkit's own included) and the probe game.
- *   RUNNING_GAME_PROCESS: GAME_PROCESS without Loadkit's own launch.
+ *   RUNNING_GAME_PROCESS: GAME_PROCESS without Loadkit's own launch. A Proton game that Steam runs under its runtime launcher
+ *     (`steam-runtime-launch-client`, `steam-runtime-supervisor`, pressure-vessel; no `reaper` in the list) is found too, through
+ *     the `SteamLaunch AppId=<id>` on that program's command line, and so is everything it started.
  */
 export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage|/tmp/\\.mount_[^ /]*/Loadkit( |$)';
 export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';

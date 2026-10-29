@@ -36,6 +36,14 @@ TAIL = 'tail -f /tmp/loadkit-device-suite/probe_game.py'
 VIM = 'vim /tmp/loadkit-device-suite/probe_game.py'
 PY_OTHER = 'python3 /tmp/other.py probe_game.py'
 EDEN = '/tmp/.mount_Eden9aZxQ/Eden --x --user-data-dir=/home/deck/.config/loadkit-desktop-not'
+# A Proton game Steam started (Castle Crashers, AppID 204360) as the device showed it in the first runs: no `reaper` in the
+# list, but Steam's runtime launcher carrying `SteamLaunch AppId=` and pressure-vessel's processes under it. The exact argv
+# is rebuilt from the run-3 report, not captured; what is pinned is its shape (the runtime launcher's name and the two tokens).
+STEAM_RT = '/home/deck/.local/share/Steam/ubuntu12_32/steam-runtime-sniper/pressure-vessel/bin'
+PROTON_LAUNCH_CLIENT = f'{STEAM_RT}/steam-runtime-launch-client --alongside-steam --host --bus-name=com.steampowered.App204360 -- reaper SteamLaunch AppId=204360 -- /home/deck/.local/share/Steam/compatibilitytools.d/proton/proton waitforexitandrun /home/deck/.local/share/Steam/steamapps/common/Castle Crashers/CastleCrashers.exe'
+PROTON_SUPERVISOR = f'{STEAM_RT}/steam-runtime-supervisor --subreaper --terminate-timeout=0.5 -- SteamLaunch AppId=204360 -- proton waitforexitandrun CastleCrashers.exe'
+PROTON_WINE = 'Z:\\home\\deck\\.local\\share\\Steam\\steamapps\\common\\Castle Crashers\\CastleCrashers.exe'
+LAUNCH_CLIENT_FOR_LOADKIT = f'{STEAM_RT}/steam-runtime-launch-client --alongside-steam -- reaper SteamLaunch AppId=3219050300 -- /home/deck/Loadkit-0.1.0.AppImage'
 
 
 def fake_proc(cmdlines, ancestors_of=None):
@@ -141,6 +149,54 @@ class FindTest(unittest.TestCase):
         finally:
             child.kill()
             child.wait()
+
+
+class ProtonGameTest(unittest.TestCase):
+    """A Steam game that runs under Steam's runtime launcher (Proton, pressure-vessel) has no `reaper` the helper recognises;
+    its command line says `SteamLaunch AppId=<id>`, and that, with the runtime's own executable, makes its tree ours."""
+
+    def find(self, pattern, cmds, ancestors_of=None):
+        return procs.find(pattern, proc_root=fake_proc(cmds, ancestors_of), exclude=set())
+
+    def test_the_running_game_pattern_sees_a_proton_game_and_its_supervisor(self):
+        cmds = {200: PROTON_LAUNCH_CLIENT, 201: PROTON_SUPERVISOR}
+        self.assertEqual(self.find(RUNNING_GAME_PROCESS, cmds), [200, 201])
+        self.assertEqual(self.find(GAME_PROCESS, cmds), [200, 201])
+
+    def test_the_whole_tree_under_it_is_ours_to_find_by_a_pattern_of_its_own(self):
+        cmds = {200: PROTON_LAUNCH_CLIENT, 202: PROTON_WINE}
+        self.assertEqual(self.find('CastleCrashers', cmds, ancestors_of={202: 200, 200: 1}), [200, 202])
+
+    def test_a_process_with_that_name_but_no_such_parent_is_not_ours(self):
+        self.assertEqual(self.find('CastleCrashers', {203: PROTON_WINE}, ancestors_of={203: 1}), [])
+
+    def test_loadkits_own_launch_through_the_runtime_launcher_is_not_a_running_game(self):
+        self.assertEqual(self.find(RUNNING_GAME_PROCESS, {204: LAUNCH_CLIENT_FOR_LOADKIT}), [])
+
+    def test_it_can_be_signalled(self):
+        root = fake_proc({205: PROTON_LAUNCH_CLIENT})
+        self.assertTrue(procs.is_ours(205, root))
+
+    def test_a_shell_or_a_viewer_that_only_mentions_the_launch_is_never_ours(self):
+        cmds = {
+            210: '/bin/bash -c steam-runtime-launch-client SteamLaunch AppId=204360',
+            211: 'tail -f /home/deck/steam.log SteamLaunch AppId=204360',
+            212: 'grep SteamLaunch AppId=204360 /home/deck/.local/share/Steam/logs/gameprocess_log.txt',
+            213: 'ssh steammachine-ts pgrep -f SteamLaunch AppId=204360',
+            214: 'steam-runtime-launch-client --help',
+            215: 'vim steam-runtime-launch-client SteamLaunch.txt',
+        }
+        self.assertEqual(self.find(RUNNING_GAME_PROCESS, cmds), [])
+        self.assertEqual(self.find('.*', cmds), [])
+        for pid in cmds:
+            self.assertFalse(procs.is_ours(pid, fake_proc(cmds)), pid)
+
+    def test_the_runtime_launcher_for_another_game_is_found_but_not_by_the_loadkit_pattern(self):
+        cmds = {220: PROTON_LAUNCH_CLIENT}
+        self.assertEqual(self.find(LOADKIT_PROCESS, cmds), [])
+
+    def test_a_runtime_launcher_that_names_no_steam_launch_is_not_ours(self):
+        self.assertEqual(self.find('.*', {230: f'{STEAM_RT}/steam-runtime-launch-client --alongside-steam -- /usr/bin/true'}), [])
 
 
 class KillTest(unittest.TestCase):
