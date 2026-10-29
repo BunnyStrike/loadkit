@@ -64,6 +64,8 @@ export type WorldOpts = {
   /** A held direction repeats this often (after 400 ms); `repeatStuckMs` adds one more repeat that long after the release. */
   repeatEveryMs?: number;
   repeatStuckMs?: number;
+  /** The helper's key-up comes this long after the hold was meant to end (reported as `upAt` when the press asks to `waitUp`). */
+  upLagMs?: number;
   /** An unplugged pad's held direction keeps repeating (the hold is never cut). */
   stuckAfterUnplug?: boolean;
   /** SIGKILL of Loadkit's main process: the release watcher logs `forceinputappid/0` this long after (null: never; default 200). */
@@ -425,7 +427,14 @@ export class World {
         return { at: this.now };
       },
       'pad.buttons': (a) => ({ buttons: ALL_BUTTONS.filter((b) => !this.opts.missingButtons?.[this.padFor(String(a.tag)).model]?.includes(b)) }),
-      'pad.press': (a) => ({ at: this.press(String(a.button), a.at as number | undefined, String(a.tag), a.holdMs as number | undefined) }),
+      'pad.press': (a) => {
+        const at = this.press(String(a.button), a.at as number | undefined, String(a.tag), a.holdMs as number | undefined);
+        if (a.waitUp !== true) return { at };
+        // The helper's answer comes after the key-up, so the world's clock is there too.
+        const upAt = at + (typeof a.holdMs === 'number' ? a.holdMs : 40) + (this.opts.upLagMs ?? 0);
+        this.now = Math.max(this.now, upAt);
+        return { at, upAt };
+      },
       'focus.read': () => ((this.now += 20), this.info()), // each look is a poll, 20 ms apart
       'focus.watch': () => ({ watching: true }),
       'focus.unwatch': () => ({ watching: false }),

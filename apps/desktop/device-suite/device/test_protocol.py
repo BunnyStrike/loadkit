@@ -268,6 +268,16 @@ class OpsTableTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             ops['focus.at']({})
 
+    def test_pad_press_passes_waitUp_through(self):
+        from helper import build
+
+        ops, svc = build(emit=lambda e: None, start_services=False)
+        seen = []
+        svc.pads.press = lambda tag, button, **kw: seen.append(kw) or {'at': 1.0, 'upAt': 2.0}
+        self.assertEqual(ops['pad.press']({'tag': 't', 'button': 'a', 'holdMs': 5, 'waitUp': True}), {'at': 1.0, 'upAt': 2.0})
+        ops['pad.press']({'tag': 't', 'button': 'a'})
+        self.assertEqual([kw['waitUp'] for kw in seen], [True, False])
+
     def test_shutdown_stops_the_focus_watch(self):
         from helper import build
 

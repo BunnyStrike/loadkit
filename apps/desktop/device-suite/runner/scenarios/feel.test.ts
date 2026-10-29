@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { CheckResult } from '../results';
-import { createFeel, seededRandom } from './feel';
+import { createFeel, seededRandom, windowVerdict } from './feel';
 import { PAD_NODE, World, type WorldOpts } from './test-world';
 
 // Real waits shrunk to nothing: the world answers instantly on a fake clock.
@@ -126,6 +126,17 @@ describe('feel scenario', () => {
     expect(get('feel.repeat').timings?.repeatMs).toBeCloseTo(120, -1);
   });
 
+  it('repeat: the release is the helper\'s real key-up time, not the time it was asked for', async () => {
+    // The key-up came 40 ms late; a repeat 30 ms after the asked-for release still happened while the key was down.
+    const late = await run({ repeatStuckMs: 30, upLagMs: 40 });
+    expect(late.get('feel.repeat')).toMatchObject({ status: 'pass' });
+    const stuck = await run({ repeatStuckMs: 30 });
+    expect(stuck.get('feel.repeat')).toMatchObject({ status: 'fail' });
+    // The hold is requested with waitUp, so the answer carries upAt.
+    const calls = (late.ctx.h as unknown as { calls: { op: string; args: { holdMs?: number; waitUp?: boolean } }[] }).calls;
+    expect(calls.find((c) => c.op === 'pad.press' && c.args.holdMs !== undefined)?.args.waitUp).toBe(true);
+  });
+
   it('repeat: a repeat after the release, or a slow rate, fails', async () => {
     const stuck = await run({ repeatStuckMs: 100 });
     expect(stuck.get('feel.repeat')).toMatchObject({ status: 'fail' });
@@ -156,6 +167,27 @@ describe('feel scenario', () => {
     expect(rapid.detail).toMatch(/201 acted presses, expected 200/);
     expect(rapid.detail).toContain('/dev/input/event150');
     expect(rapid.detail).toContain(PAD_NODE);
+  });
+
+  it('windowVerdict: each scheduled press must have exactly one acted press in its own window, so a drop and a double do not cancel out', () => {
+    const sent = [0, 60, 120, 180, 240];
+    expect(windowVerdict(sent, [3, 63, 123, 183, 243])).toEqual({ dropped: [], doubled: [] });
+    // Five acted presses in all, yet press 1 got none and press 3 got two.
+    expect(windowVerdict(sent, [3, 123, 183, 186, 243])).toEqual({ dropped: [1], doubled: [3] });
+    // The last press's window is open-ended.
+    expect(windowVerdict(sent, [3, 63, 123, 183, 243, 400])).toEqual({ dropped: [], doubled: [4] });
+    // A press acted on before the first scheduled one belongs to no window.
+    expect(windowVerdict(sent, [-5, 3, 63, 123, 183, 243])).toEqual({ dropped: [], doubled: [] });
+  });
+
+  it('rapid: one press dropped and another doubled are two failures, though the total is still 200', async () => {
+    // 'up' presses before the rapid run: 1 warm-up + 15 samples = 16, so the rapid run's 4th up (its press 6) is the 20th.
+    // The doubled press is the 150th acted press of the run (any other press in the run will do).
+    const { get } = await run({ steamNode: true, doubleAt: 150, dropPress: (b, n) => b === 'up' && n === 20 });
+    const rapid = get('feel.rapid');
+    expect(rapid.status).toBe('fail');
+    expect(rapid.detail).toMatch(/1 dropped/);
+    expect(rapid.detail).toMatch(/1 doubled/);
   });
 
   it('rapid: a press seen on both the raw and the Steam node is one acted press, not two', async () => {

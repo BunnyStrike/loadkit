@@ -77,6 +77,8 @@ class PadManager:
         self._sleep = sleep
         self._schedule = schedule
         self._models = models if models is not None else MODELS
+        #: how long past the hold `waitUp` waits for the key-up before giving up
+        self._up_wait_s = 2.0
         self._pads: dict[str, _Pad] = {}
         self._lock = threading.Lock()
 
@@ -177,7 +179,9 @@ class PadManager:
     def buttons(self, tag: str) -> dict:
         return {'buttons': models_mod.supported_buttons(self._pad(tag).model)}
 
-    def press(self, tag: str, button: str, holdMs=None, at=None) -> dict:
+    def press(self, tag: str, button: str, holdMs=None, at=None, waitUp=False) -> dict:
+        """Presses `button`: key down now (or at `at`), key up after `holdMs`. Returns `{at}`, the key-down time. With `waitUp`
+        it also waits for the key-up and adds `upAt`, when the key really went up (the timer can be late on a busy device)."""
         pad = self._pad(tag)
         if button not in BUTTON_NAMES:
             raise PadError(f'unknown button: {button}')
@@ -199,6 +203,8 @@ class PadManager:
         if target is not None:
             sleep_until(target, now=self._clock, sleep=self._sleep)
         token = object()
+        released = threading.Event() if waitUp else None
+        up_stamp: list[float] = []
         with pad.lock:
             if pad.closed:
                 raise PadError(f'no pad with tag {tag}')
@@ -208,8 +214,12 @@ class PadManager:
             pressed_at = self._clock()
             self._write(pad, control, down)
             pad.held[control] = token
-        pad.timers.append(self._schedule(hold / 1000.0, lambda: self._release(pad, control, up, token)))
-        return {'at': pressed_at}
+        pad.timers.append(self._schedule(hold / 1000.0, lambda: self._release(pad, control, up, token, released, up_stamp)))
+        if released is None:
+            return {'at': pressed_at}
+        if not released.wait(hold / 1000.0 + self._up_wait_s):
+            raise PadError(f'the {button} key-up never happened')
+        return {'at': pressed_at, 'upAt': up_stamp[0]}
 
     @staticmethod
     def _number(value, name: str) -> float:
@@ -232,12 +242,22 @@ class PadManager:
         pad.ui.write(control[0], control[1], value)
         pad.ui.syn()
 
-    def _release(self, pad: _Pad, control, release_value: int, token) -> None:
-        with pad.lock:
-            if pad.closed or pad.held.get(control) is not token:
-                return
-            del pad.held[control]
-            self._write(pad, control, release_value)
+    def _release(self, pad: _Pad, control, release_value: int, token, released=None, up_stamp=None) -> None:
+        try:
+            with pad.lock:
+                if pad.closed or pad.held.get(control) is not token:
+                    return
+                del pad.held[control]
+                # Stamped before the write, as the key-down is.
+                if up_stamp is not None:
+                    up_stamp.append(self._clock())
+                self._write(pad, control, release_value)
+        finally:
+            # A release that never wrote (the pad was closed, or a newer press took the key) is over as well.
+            if released is not None:
+                if up_stamp is not None and not up_stamp:
+                    up_stamp.append(self._clock())
+                released.set()
 
     def unplug(self, tag: str) -> dict:
         with self._lock:

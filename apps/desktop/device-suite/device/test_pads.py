@@ -147,6 +147,38 @@ class PadTest(unittest.TestCase):
         self.sched.fire_all()
         self.assertEqual(pad.events(), [(1, models.BTN_SOUTH, 1), (1, models.BTN_SOUTH, 0)])
 
+    def test_press_without_waitUp_has_no_upAt(self):
+        self.m.plug('dualsense', 'suite')
+        self.assertNotIn('upAt', self.m.press('suite', 'a', holdMs=60))
+
+    def test_press_with_waitUp_waits_for_the_key_up_and_returns_when_it_really_happened(self):
+        import threading
+
+        self.m.plug('dualsense', 'suite')
+
+        def late(delay_s, fn):
+            # The timer fires 10 ms after the hold was meant to end (a busy device).
+            def run():
+                self.now += delay_s * 1000 + 10
+                fn()
+            t = threading.Timer(0.005, run)
+            t.daemon = True
+            t.start()
+            return t
+
+        self.m._schedule = late
+        r = self.m.press('suite', 'a', holdMs=60, waitUp=True)
+        self.assertEqual(r['at'], 5000.0)
+        self.assertEqual(r['upAt'], 5070.0)
+        self.assertEqual(self.created[0].events(), [(1, models.BTN_SOUTH, 1), (1, models.BTN_SOUTH, 0)])
+
+    def test_waitUp_gives_up_with_an_error_when_the_release_never_comes(self):
+        self.m.plug('dualsense', 'suite')
+        self.m._schedule = lambda delay_s, fn: type('H', (), {'cancel': lambda self: None})()
+        self.m._up_wait_s = 0.05
+        with self.assertRaises(PadError):
+            self.m.press('suite', 'a', holdMs=10, waitUp=True)
+
     def test_press_returns_before_the_hold_ends(self):
         self.m.plug('dualsense', 'suite')
         self.m.press('suite', 'b', holdMs=5000)

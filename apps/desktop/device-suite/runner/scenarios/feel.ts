@@ -157,10 +157,10 @@ function compare(ctx: RunContext, l: Side, s: Side): CheckResult {
 /** Hold `down` for 3 s: the first repeat after Loadkit's initial delay, then at its repeat rate, and none after the release. */
 async function repeatCheck(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: string[]): Promise<CheckResult> {
   const id = 'feel.repeat';
-  // The helper returns at the key-down and lets go by itself after `holdMs`.
-  const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'down', holdMs: cfg.holdMs });
-  const releaseAt = at + cfg.holdMs;
-  await cfg.sleep(cfg.holdMs + t.settleMs);
+  // The helper lets go by itself after `holdMs` and, asked to `waitUp`, answers when it has: with the time the key really went up.
+  const { at, upAt } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'down', holdMs: cfg.holdMs, waitUp: true }, cfg.holdMs + 10_000);
+  const releaseAt = upAt ?? at + cfg.holdMs;
+  await cfg.sleep(t.settleMs);
   const acted = suitePresses(ctx, nodes, at).filter((e) => e.fate === 'acted');
   const problems: string[] = [];
   const gaps = acted.slice(1).map((e, i) => e.at - acted[i]!.at);
@@ -180,12 +180,32 @@ async function repeatCheck(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: s
     { timings: { initialDelayMs: round(initial), repeatMs: round(every), repeats: acted.length } });
 }
 
-/** Alternating `up` and `down` `rapidGapMs` apart (timed on the device from the first press): the channel must show each acted exactly once. */
+/**
+ * For each scheduled press, how many acted presses fall in its own window (from its time to the next press's): none is a drop,
+ * more than one a double. A total of 200 cannot hide a drop and a double that cancel out. `acted` presses before the first
+ * scheduled one belong to no window.
+ */
+export function windowVerdict(sent: number[], acted: number[]): { dropped: number[]; doubled: number[] } {
+  const dropped: number[] = [];
+  const doubled: number[] = [];
+  sent.forEach((at, i) => {
+    const until = sent[i + 1] ?? Infinity;
+    const n = acted.filter((x) => x >= at && x < until).length;
+    if (n === 0) dropped.push(i);
+    else if (n > 1) doubled.push(i);
+  });
+  return { dropped, doubled };
+}
+
+const listed = (indexes: number[]) => `${indexes.slice(0, 5).map((i) => i + 1).join(', ')}${indexes.length > 5 ? ', …' : ''}`;
+
+/** Alternating `up` and `down` `rapidGapMs` apart (timed on the device from the first press): the channel must show each acted exactly once, in its own window. */
 async function rapidCheck(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: string[]): Promise<CheckResult> {
   const id = 'feel.rapid';
   const first = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'up' })).at;
+  const sent = [first];
   for (let i = 1; i < cfg.rapidPresses; i++) {
-    await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: i % 2 === 0 ? 'up' : 'down', at: first + i * cfg.rapidGapMs });
+    sent.push((await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: i % 2 === 0 ? 'up' : 'down', at: first + i * cfg.rapidGapMs })).at);
   }
   await cfg.sleep(t.settleMs);
   const inWindow = ctx.h.channelLog().filter((e): e is Press => e.t === 'press' && e.fate === 'acted' && e.at >= first);
@@ -193,11 +213,15 @@ async function rapidCheck(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: st
   const unexpected = inWindow.filter((e) => whose(e, nodes, ctx.realPads) === 'other');
   const mine = suitePresses(ctx, nodes, first).filter((e) => e.fate === 'acted');
   const seen = [...new Set(mine.flatMap((e) => e.node?.split(',') ?? []))].sort();
+  const { dropped, doubled } = windowVerdict(sent, mine.map((e) => e.at));
   const problems: string[] = [];
   if (mine.length !== cfg.rapidPresses) {
     const diff = mine.length - cfg.rapidPresses;
     problems.push(`${mine.length} acted presses, expected ${cfg.rapidPresses} (${diff > 0 ? `${diff} doubled` : `${-diff} dropped`}; nodes seen: ${seen.join(', ') || 'none'})`);
   }
+  // Counted per press, so a drop and a double that cancel out in the total still fail.
+  if (dropped.length > 0) problems.push(`${dropped.length} dropped (presses ${listed(dropped)} had no acted press in their window)`);
+  if (doubled.length > 0) problems.push(`${doubled.length} doubled (presses ${listed(doubled)} were acted on more than once)`);
   if (unexpected.length > 0) problems.push(`${unexpected.length} acted presses came from unexpected nodes: ${[...new Set(unexpected.map((e) => e.node))].join(', ')}`);
   if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since: first });
   return check(id, 'pass', `${mine.length} presses ${cfg.rapidGapMs} ms apart each acted exactly once${seen.length > 0 ? ` (nodes ${seen.join(', ')})` : ''}`);

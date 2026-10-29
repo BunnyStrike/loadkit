@@ -209,7 +209,7 @@ def build(emit, start_services: bool = True):
 
     def pad_press(args):
         need(args, 'tag', 'button')
-        return svc.pads.press(args['tag'], args['button'], holdMs=a(args, 'holdMs'), at=a(args, 'at'))
+        return svc.pads.press(args['tag'], args['button'], holdMs=a(args, 'holdMs'), at=a(args, 'at'), waitUp=bool(a(args, 'waitUp', False)))
 
     def pad_unplug(args):
         need(args, 'tag')
