@@ -276,13 +276,26 @@ export async function screenshot(ctx: RunContext, id: string): Promise<string> {
 }
 
 const EVIDENCE_EVENTS = 60;
+
+/** Writes every event to `<id>.trail.txt` in the run's folder, one per line, and says where (or why it could not). */
+function saveTrail(ctx: RunContext, id: string, events: TestChannelEvent[]): string {
+  try {
+    mkdirSync(ctx.artifactsDir, { recursive: true });
+    const local = join(ctx.artifactsDir, `${safeName(id)}.trail.txt`);
+    writeFileSync(local, `${events.map(fmt).join('\n')}\n`);
+    return `the whole trail: ${local}`;
+  } catch (e) {
+    return `the whole trail could not be saved: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}
 const EVIDENCE_LOG_LINES = 30;
 
 /** What was happening: channel events since `since`, Steam's log lines since the mark, focus reads, and a screenshot. */
 export async function evidenceFor(ctx: RunContext, id: string, o: { since: number; mark?: SteamLogMark; notes?: string[] }): Promise<string[]> {
   const out: string[] = [];
   const events = ctx.h.channelLog().filter((e) => e.at >= o.since);
-  if (events.length > EVIDENCE_EVENTS) out.push(`channel: ${events.length - EVIDENCE_EVENTS} earlier events left out`);
+  // The report and the upload keep the last events; the whole trail (a walk can be hundreds of presses) goes beside the screenshot.
+  if (events.length > EVIDENCE_EVENTS) out.push(`channel: ${events.length - EVIDENCE_EVENTS} earlier events left out; ${saveTrail(ctx, id, events)}`);
   out.push(...events.slice(-EVIDENCE_EVENTS).map((e) => `channel ${fmt(e)}`));
   if (o.mark) {
     try {

@@ -310,6 +310,8 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
   const push = (r: CheckResult) => (pending.delete(r.id), results.push(r));
   const pushAll = (make: (id: string) => CheckResult) => [...pending].forEach((id) => push(make(id)));
   if (spec.parked) return pushAll((id) => check(id, 'skipped', `parked: ${spec.parked}`));
+  // A failed walk's evidence starts where this game's walk did, so the whole walk is in its trail.
+  const walkStart = ctx.h.channelLog().at(-1)?.at ?? 0;
   const model = ctx.steamModel;
   try {
     if (spec.ready) {
@@ -387,7 +389,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
     if (e instanceof NotInLibrary && !spec.required) pushAll((id) => check(id, 'skipped', `not ready: ${e.message}`));
     else {
       // The nav trail and the focus read show where the walk ended, whether or not it was "not ready".
-      const evidence = await evidenceFor(ctx, `handoff.game.${spec.id}`, { since: recently(ctx) });
+      const evidence = await evidenceFor(ctx, `handoff.game.${spec.id}`, { since: Math.min(walkStart, recently(ctx)) });
       const detail = e instanceof NotInLibrary ? `required game not ready: ${e.message}` : message(e);
       pushAll((id) => check(id, 'fail', detail, { evidence }));
     }

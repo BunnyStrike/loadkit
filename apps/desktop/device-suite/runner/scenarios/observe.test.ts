@@ -1,8 +1,11 @@
 // @vitest-environment node
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import type { RunContext } from '../context';
-import { actedSince, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, whose, type Timing } from './observe';
+import { actedSince, evidenceFor, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, whose, type Timing } from './observe';
 
 const T: Timing = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 10, focusMs: 10, steamSettleMs: 250 };
 const REAL = '/dev/input/event12';
@@ -136,5 +139,42 @@ describe('observation', () => {
     expect(await o.lands(20)).toBe(25);
     expect(await o.lands(26)).toBeNull();
     expect(await o.elsewhere(20)).toMatch(/Loadkit acted on down at 30/);
+  });
+});
+
+describe('evidenceFor', () => {
+  function evidenceCtx(events: TestChannelEvent[]) {
+    const artifactsDir = mkdtempSync(join(tmpdir(), 'suite-evidence-'));
+    const ctx = {
+      artifactsDir,
+      h: {
+        channelLog: () => events,
+        request: async (op: string) => {
+          if (op === 'focus.read') return { window: 1, app: 2, pid: 3 };
+          throw new Error(`${op} not faked`);
+        },
+      },
+      ssh: { exec: async () => ({ code: 1, stdout: '', stderr: 'no device' }) },
+    } as unknown as RunContext;
+    return { ctx, artifactsDir };
+  }
+  const nav = (at: number): TestChannelEvent => ({ t: 'nav', at, route: 'games', focus: `sn:focusable-item-${at}`, ring: true });
+
+  it('a trail longer than the evidence keeps the last events inline and writes the whole trail beside the screenshot', async () => {
+    const { ctx, artifactsDir } = evidenceCtx(Array.from({ length: 150 }, (_, i) => nav(1000 + i)));
+    const out = await evidenceFor(ctx, 'handoff.game.probe', { since: 0 });
+    const path = join(artifactsDir, 'handoff.game.probe.trail.txt');
+    expect(out[0]).toBe(`channel: 90 earlier events left out; the whole trail: ${path}`);
+    expect(out.filter((l) => l.startsWith('channel ')).length).toBe(60);
+    const trail = readFileSync(path, 'utf8').trim().split('\n');
+    expect(trail).toHaveLength(150);
+    expect(trail[0]).toContain('sn:focusable-item-1000');
+  });
+
+  it('a short trail stays inline and writes no file', async () => {
+    const { ctx } = evidenceCtx([nav(1), nav(2)]);
+    const out = await evidenceFor(ctx, 'x', { since: 0 });
+    expect(out.filter((l) => l.startsWith('channel ')).length).toBe(2);
+    expect(out.some((l) => l.includes('whole trail'))).toBe(false);
   });
 });
