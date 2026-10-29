@@ -59,10 +59,12 @@ const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: 
  * the Show segment, then the Store dropdown). The filter lives only for the Loadkit session the suite started, so nothing of the
  * user's changes; every game sets both, because the previous game's filter is still on.
  */
+/** The Store dropdown's options, top to bottom: All, then STORE_LABEL's stores without mods (GamesFilterBar.tsx STORE_OPTIONS). */
+export const STORE_OPTION_KEYS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'].map((s) => `games-bar::store::opt::${s}`);
 const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
   { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`) },
   { route: 'games', focusMatches: /^games-bar::store$/ },
-  { route: 'games', focusMatches: new RegExp(`^games-bar::store::opt::${store}$`), list: true },
+  { route: 'games', focusMatches: new RegExp(`^games-bar::store::opt::${store}$`), list: STORE_OPTION_KEYS },
 ];
 export const GAMES: GameSpec[] = [
   { id: 'halflife', name: 'Half-Life', required: true, ready: READY_CHECKS.halflife, front: { app: 70 },

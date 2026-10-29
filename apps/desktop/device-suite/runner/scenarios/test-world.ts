@@ -190,6 +190,7 @@ export class World {
     switch (route) {
       case 'games': {
         const f = this.filter;
+        // The open list's options; a press past either end leaves it, which closes it (FilterSelect's onLeave), as on the device.
         if (f.storeOpen) return { rows: STORE_OPTIONS.map((o) => [`games-bar::store::opt::${o}`]), at: [STORE_OPTIONS.indexOf(f.store), 0] };
         const shown = (['halflife', 'theyhunger', 'alanwake', 'probe'] as GameId[]).filter((g) =>
           (f.kind === 'all' || (STORE_OF[g] === 'mod') === (f.kind === 'mods')) && (f.store === 'all' || STORE_OF[g] === f.store));
@@ -360,6 +361,11 @@ export class World {
     const [r, c] = this.pos;
     const at4 = at + 4;
     const move = (nr: number, nc: number) => {
+      if (this.route === 'games' && this.filter.storeOpen && !rows[nr]) {
+        this.filter.storeOpen = false;
+        this.pos = [1, 0];
+        return this.nav(at4);
+      }
       if (rows[nr]) this.pos = [nr, Math.min(nc, rows[nr]!.length - 1)];
       this.nav(at4);
     };

@@ -7,8 +7,11 @@ export type NavTarget = {
   route?: string;
   /** Matched against the focused Norigin key (`nav.focus`) and against the focused element's label (`nav.label`: its aria-label, title or text); either matches. */
   focusMatches: RegExp;
-  /** An open dropdown's options, one under another: walk only down, then up, so the selection never leaves the list (which closes it). */
-  list?: boolean;
+  /**
+   * An open dropdown's option keys, top to bottom. The walk steps from the selected option straight to the target and no further:
+   * a press past either end leaves the list, which closes it.
+   */
+  list?: readonly string[];
   /** The step that finds the game's own tile: walking the whole list without it means "not in the library". */
   tile?: boolean;
 };
@@ -89,15 +92,16 @@ export async function navigateTo(
   }
 
   if (target.list) {
-    for (const dir of ['down', 'up'] as const) {
-      for (;;) {
-        const before = at().focus;
-        await press(dir);
-        if (matched()) return;
-        if (at().focus === before) break;
-      }
+    const index = (key: string | null) => (key === null ? -1 : target.list!.indexOf(key));
+    const goal = target.list.findIndex((k) => target.focusMatches.test(k));
+    if (goal === -1) throw fail('not in the list');
+    while (!matched()) {
+      const here = index(at().focus);
+      if (here === -1) throw fail(`the list is not open, at ${at().focus}`);
+      await press(goal > here ? 'down' : 'up');
+      if (index(at().focus) === here) throw fail(`the selection did not move from ${at().focus}`);
     }
-    throw fail(`not in the list, last at ${at().focus}`);
+    return;
   }
 
   // To the top-left corner: a direction that does not move the selection means that edge.

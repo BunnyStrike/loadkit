@@ -99,17 +99,21 @@ describe('navigateTo', () => {
     expect((wrong as CannotReachError).route).toBe('games');
   });
 
-  it('walks an open dropdown only down, then up, from the selected option', async () => {
+  it('steps through an open dropdown from the selected option straight to the target, never past it', async () => {
     const OPTS = [['opt-all'], ['opt-steam'], ['opt-manual']];
+    const list = OPTS.map(([k]) => k!);
     const below = grid(OPTS, { start: [0, 0] });
-    await navigateTo(below.ctx, { focusMatches: /^opt-manual$/, list: true }, 40, { settleMs: 0 });
+    await navigateTo(below.ctx, { focusMatches: /^opt-manual$/, list }, 40, { settleMs: 0 });
     expect(below.presses).toEqual(['down', 'down']);
     const above = grid(OPTS, { start: [2, 0] });
-    await navigateTo(above.ctx, { focusMatches: /^opt-all$/, list: true }, 40, { settleMs: 0 });
-    expect(above.presses).toEqual(['down', 'up', 'up']);
+    await navigateTo(above.ctx, { focusMatches: /^opt-all$/, list }, 40, { settleMs: 0 });
+    expect(above.presses).toEqual(['up', 'up']);
     const missing = grid(OPTS, { start: [1, 0] });
-    await expect(navigateTo(missing.ctx, { focusMatches: /^opt-gog$/, list: true }, 40, { settleMs: 0 })).rejects.toThrow(/not in the list/);
-    expect(missing.presses.every((p) => p === 'up' || p === 'down')).toBe(true);
+    await expect(navigateTo(missing.ctx, { focusMatches: /^opt-gog$/, list }, 40, { settleMs: 0 })).rejects.toThrow(/not in the list/);
+    expect(missing.presses).toEqual([]);
+    const closed = grid(ROWS, { start: [1, 0] });
+    await expect(navigateTo(closed.ctx, { focusMatches: /^opt-all$/, list }, 40, { settleMs: 0 })).rejects.toThrow(/the list is not open/);
+    expect(closed.presses).toEqual([]);
   });
 
   it('gives up at maxPresses', async () => {
