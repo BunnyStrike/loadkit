@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CheckResult } from '../results';
 import type { TestChannelEvent } from '../../../src/shared/test-channel';
-import { createModels, MODELS, settingsEntryShown } from './models';
+import { atNeeded, createModels, MODELS, settingsEntryShown } from './models';
 import { World, type WorldOpts } from './test-world';
 
 const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
@@ -19,6 +19,14 @@ async function run(opts: WorldOpts = {}) {
   return { world, ctx, results, get };
 }
 const notPass = (results: CheckResult[]) => results.filter((r) => r.status !== 'pass' && r.status !== 'skipped').map((r) => `${r.id}: ${r.status} ${r.detail}`);
+
+describe('atNeeded', () => {
+  it('fails closed for settingsEntry: only settingsEntryShown can say it is safe', () => {
+    expect(atNeeded('settingsEntry', 'settings')).toBe(false);
+    expect(atNeeded('settingsEntry', null)).toBe(false);
+    expect(atNeeded('any', null)).toBe(true);
+  });
+});
 
 describe('models scenario', () => {
   it('lists the seven models', () => {

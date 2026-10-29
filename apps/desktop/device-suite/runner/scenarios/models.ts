@@ -71,9 +71,9 @@ export const models = createModels();
 type Step = { tag: string; button: string; expect: string; nodes: string[]; needs?: Needs; then?: 'home' };
 
 const routeNow = (ctx: RunContext): string | null => lastNav(ctx.h.channelLog())?.route ?? null;
-/** `any` always; `home` and `settings` by the latest route (`settingsEntry` is judged by `settingsEntryShown`, not here). */
-const atNeeded = (needs: Needs, route: string | null) =>
-  needs === 'any' || needs === 'settingsEntry' || (route !== null && (needs === 'home' ? HOME_ROUTES.includes(route) : route === SETTINGS_ROUTE));
+/** `any` always; `home` and `settings` by the latest route. `settingsEntry` is judged by `settingsEntryShown`, never here, so this fails closed for it. */
+export const atNeeded = (needs: Needs, route: string | null) =>
+  needs === 'any' || (route !== null && needs !== 'settingsEntry' && (needs === 'home' ? HOME_ROUTES.includes(route) : route === SETTINGS_ROUTE));
 
 /**
  * True once the latest `nav` report is newer than the press that opened Settings (`openedAt`, the helper's key-down time,
