@@ -608,8 +608,18 @@ it('a candidate AppImage that changed during the run fails the run', async () =>
       }),
     ],
   });
-  expect(await s.run()).toBe(1);
+  // Like a runner error: nothing that was run can be trusted, so exit 3, and an override cannot excuse it.
+  expect(await s.run()).toBe(3);
   expect(s.reports[0]!.results.map((r) => [r.id, r.status])).toEqual([['a.ok', 'pass'], ['suite.candidate-unchanged', 'fail']]);
+});
+
+it('an override does not excuse a candidate that changed under the run', async () => {
+  const s = setup({
+    opts: { override: 'known quirk' },
+    scenarios: [scenario('a', async () => (s.device.files.set(s.device.links.get(DEVICE.appLink)!, 'swapped under us'), [pass('a.ok')]))],
+  });
+  expect(await s.run()).toBe(3);
+  expect(s.reports[0]!.exitCode).toBe(3);
 });
 
 it('exits 3 when the device could not be fully restored, even if every check passed', async () => {

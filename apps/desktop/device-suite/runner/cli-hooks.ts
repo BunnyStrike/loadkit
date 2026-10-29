@@ -26,7 +26,6 @@ export function versionOf(appimage: string, fallback: string): string {
   return basename(appimage).match(/^Loadkit-(\d+\.\d+\.\d+[^-]*)(?:-.*)?\.AppImage$/)?.[1] ?? fallback;
 }
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const SHA256 = /^[0-9a-f]{64}$/;
 
 export function cliHooks(opts: RunOptions, d: CliDeps): NonNullable<RunDeps['hooks']> {
@@ -87,8 +86,9 @@ export const realDeps = {
   gitSha: () => {
     try {
       return execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPO_ROOT, encoding: 'utf8' }).trim();
-    } catch (e) {
-      return `unknown (${message(e)})`;
+    } catch {
+      // Not the error text: rig-api caps the field at 64 characters and the publish gate compares it with the build record's commit.
+      return 'unknown';
     }
   },
   sha256OfFile: (path: string) =>

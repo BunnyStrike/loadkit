@@ -30,7 +30,7 @@ function setup(over: Partial<CliDeps> = {}, fetchFn?: typeof fetch, runOpts: Run
     outputRoot: mkdtempSync(join(tmpdir(), 'device-suite-cli-')),
     newRunId: () => 'uuid-1',
     version: () => '0.1.58',
-    gitSha: () => 'abc123',
+    gitSha: () => 'abc123def4560123456789abcdef0123456789ab',
     sha256OfFile: async () => 'e'.repeat(64),
     log: (line) => log.push(line),
     ...over,
@@ -45,7 +45,7 @@ it('report writes the folder under the output root and, with --no-upload, prints
   const html = line.slice('report: '.length);
   expect(html).toContain(join(s.deps.outputRoot, '0.1.58-dddddddddddd-20261028T120000'));
   const json = JSON.parse(readFileSync(html.replace('report.html', 'run.json'), 'utf8'));
-  expect(json).toMatchObject({ runId: 'uuid-1', version: '0.1.58', gitSha: 'abc123', appImageSha256: 'd'.repeat(64), outcome: 'pass' });
+  expect(json).toMatchObject({ runId: 'uuid-1', version: '0.1.58', gitSha: 'abc123def4560123456789abcdef0123456789ab', appImageSha256: 'd'.repeat(64), outcome: 'pass' });
 });
 
 it('upload sends the same summary the report wrote and prints the run id, then the report path', async () => {

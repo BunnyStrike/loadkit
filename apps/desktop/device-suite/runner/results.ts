@@ -12,6 +12,9 @@ export interface CheckResult {
   timings?: Record<string, number>;
 }
 
+/** The check the runner adds when the installed candidate changed during the run. It is treated like a runner error: exit 3, and no override excuses it. */
+export const CANDIDATE_UNCHANGED_CHECK = 'suite.candidate-unchanged';
+
 /** A check that is expected to fail until its ticket lands (see known-failures.json). */
 export type KnownFailure = { check: string; reason: string; ticket: string };
 

@@ -159,7 +159,63 @@ it('buildRunSummary: the run\'s latency and skipped-models line reach the summar
   expect(buildRunSummary(suiteRun({ latency }), meta, { latency: null }).latency).toBeNull();
 });
 
+it('buildRunSummary: a candidate that changed under the run is not overridable, like a runner error', () => {
+  const changed = suiteRun({ override: 'because', results: [result('a', 'pass'), result('suite.candidate-unchanged', 'fail')], blocking: ['suite.candidate-unchanged'] });
+  const s = buildRunSummary(changed, meta);
+  expect(s.outcome).toBe('fail');
+  expect(s.overrideReason).toBeNull();
+  expect(s.blocking).toEqual(['suite.candidate-unchanged']);
+  // Another failure beside it does not make the override apply either.
+  const both = suiteRun({ override: 'because', results: [result('x', 'fail'), result('suite.candidate-unchanged', 'fail')], blocking: ['x', 'suite.candidate-unchanged'] });
+  expect(buildRunSummary(both, meta).overrideReason).toBeNull();
+});
+
 it('buildRunSummary: partial is recorded only when ids are given', () => {
   expect(buildRunSummary(suiteRun(), meta, { partial: ['a'] }).partial).toEqual(['a']);
   expect(buildRunSummary(suiteRun(), meta)).not.toHaveProperty('partial');
+});
+
+// ---- what rig-api will take (apps/rig-api/src/loadkit/device-suite.ts) ----
+const LONG = 'x'.repeat(5000);
+
+it('buildRunSummary clamps what rig-api caps: evidence lines at 1000, the override reason at 2000, with a marker', () => {
+  const run = suiteRun({
+    override: 'r'.repeat(3000),
+    results: [result('crash.killGame', 'fail', { evidence: [LONG, 'short'], detail: 'd'.repeat(150_000) })],
+    blocking: ['crash.killGame'],
+    skippedModelsReason: 's'.repeat(3000),
+  });
+  const s = buildRunSummary(run, meta);
+  const evidence = s.results[0]!.evidence!;
+  expect(evidence[0]).toHaveLength(1000);
+  expect(evidence[0]!.endsWith('…[truncated]')).toBe(true);
+  expect(evidence[1]).toBe('short');
+  expect(s.overrideReason).toHaveLength(2000);
+  expect(s.overrideReason!.endsWith('…[truncated]')).toBe(true);
+  expect(s.results[0]!.detail).toHaveLength(100_000);
+  expect(s.skippedModelsReason).toHaveLength(2000);
+  // The run itself is untouched: only the summary is clamped.
+  expect(run.results[0]!.evidence![0]).toHaveLength(5000);
+});
+
+it('buildRunSummary keeps at most 100 evidence lines, always the last one (the screenshot) and a note of how many were left out', () => {
+  const evidence = [...Array.from({ length: 150 }, (_, i) => `line ${i}`), '/runs/shot.png'];
+  const s = buildRunSummary(suiteRun({ results: [result('a', 'fail', { evidence })], blocking: ['a'] }), meta);
+  const kept = s.results[0]!.evidence!;
+  expect(kept).toHaveLength(100);
+  expect(kept.at(-1)).toBe('/runs/shot.png');
+  expect(kept[0]).toBe('line 0');
+  expect(kept.some((l) => /52 more evidence lines/.test(l))).toBe(true);
+});
+
+it('buildRunSummary: gitSha is a 40-hex sha or "unknown", never an error text', () => {
+  const sha = 'a'.repeat(40);
+  expect(buildRunSummary(suiteRun(), { ...meta, gitSha: sha }).gitSha).toBe(sha);
+  expect(buildRunSummary(suiteRun(), { ...meta, gitSha: `unknown (${'git went away '.repeat(10)})` }).gitSha).toBe('unknown');
+  expect(buildRunSummary(suiteRun(), { ...meta, gitSha: 'abc123' }).gitSha).toBe('unknown');
+});
+
+it('buildRunSummary drops a timing that is not a finite number (JSON would turn it into null, which rig-api refuses)', () => {
+  const s = buildRunSummary(suiteRun({ results: [result('feel.repeat', 'pass', { timings: { initialDelayMs: NaN, repeatMs: 120, bad: Infinity } })] }), meta);
+  expect(s.results[0]!.timings).toEqual({ repeatMs: 120 });
 });

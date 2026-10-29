@@ -21,7 +21,7 @@ import { ChannelNotReachableError, createHelperClient, type HelperClient, type R
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
 import { addManualGame, PROBE_GAME_ID, probeGame, resetProbeLog } from './manual-games';
 import { preflight } from './preflight';
-import { blocking, classify, type CheckResult, type KnownFailure } from './results';
+import { blocking, CANDIDATE_UNCHANGED_CHECK, classify, type CheckResult, type KnownFailure } from './results';
 import { filterResults, isScenarioFailure, malformedEntries, scenarioRuns, unknownEntries, unmatchedEntries } from './select';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
 import { isLaunchTrip } from './scenarios/launch-safety';
@@ -341,7 +341,7 @@ async function runLocked(
     }
     if (!(await verifyUnchanged(deps.ssh, installed))) {
       results.push({
-        id: 'suite.candidate-unchanged',
+        id: CANDIDATE_UNCHANGED_CHECK,
         scenario: 'suite',
         status: 'fail',
         detail: `the installed AppImage ${installed.installedPath} changed during the run`,
@@ -359,7 +359,9 @@ async function runLocked(
   const cleaned = await cleanup(h, deps.ssh, plan);
 
   const failing = blocking(results, run.previousFlaky);
-  const exitCode = runnerError !== null || !cleaned.ok ? 3 : failing.length > 0 && !opts.override ? 1 : 0;
+  // A candidate that changed under the run means nothing that ran can be trusted: like a runner error, no override excuses it.
+  const unsound = runnerError !== null || !cleaned.ok || failing.includes(CANDIDATE_UNCHANGED_CHECK);
+  const exitCode = unsound ? 3 : failing.length > 0 && !opts.override ? 1 : 0;
   const summary: SuiteRun = {
     runId,
     startedAt,

@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import type { SuiteRun } from './main';
 import type { Stats } from './measure';
-import type { CheckResult, CheckStatus } from './results';
+import { CANDIDATE_UNCHANGED_CHECK, type CheckResult, type CheckStatus } from './results';
 
 /** What is stored in rig-api and read by the release gate. */
 export interface RunSummary {
@@ -41,6 +41,46 @@ export interface RunMeta {
 export const RUNNER_ERROR_CHECK = 'suite.runner-error';
 
 /**
+ * rig-api's limits on a summary (apps/rig-api/src/loadkit/device-suite.ts `runSummarySchema`). report-schema.test.ts parses
+ * summaries with the real schema, so a limit that moves fails there.
+ */
+export const LIMITS = {
+  runId: 100, version: 64, device: 64, gitSha: 64, id: 200, scenario: 200, model: 200, timingKey: 200, detail: 100_000,
+  evidenceLine: 1000, evidenceLines: 100, overrideReason: 2000, skippedModelsReason: 2000, stepName: 200, stepError: 10_000, steps: 500,
+  partialEntry: 200, results: 5000, blocking: 5000,
+} as const;
+const TRUNCATED = '…[truncated]';
+
+/** At most `max` characters, ending in a marker when something was cut. */
+export function clampText(text: string, max: number): string {
+  return text.length <= max ? text : text.slice(0, max - TRUNCATED.length) + TRUNCATED;
+}
+
+/** A full 40-hex commit, else `unknown`: an error text or a short sha would never match the build record's. */
+const commitOrUnknown = (sha: string): string => (/^[0-9a-f]{40}$/.test(sha) ? sha : 'unknown');
+
+/** The last line is kept (it is the screenshot), and a line says how many were left out. */
+function clampEvidence(lines: string[]): string[] {
+  const clamped = lines.map((l) => clampText(l, LIMITS.evidenceLine));
+  if (clamped.length <= LIMITS.evidenceLines) return clamped;
+  const keep = LIMITS.evidenceLines - 2;
+  return [...clamped.slice(0, keep), `… ${clamped.length - keep - 1} more evidence lines left out`, clamped[clamped.length - 1]!];
+}
+
+function clampResult(r: CheckResult): CheckResult {
+  const timings = r.timings && Object.fromEntries(Object.entries(r.timings).filter(([, v]) => Number.isFinite(v)).map(([k, v]) => [clampText(k, LIMITS.timingKey), v]));
+  return {
+    ...r,
+    id: clampText(r.id, LIMITS.id),
+    scenario: clampText(r.scenario, LIMITS.scenario),
+    detail: clampText(r.detail, LIMITS.detail),
+    ...(r.model !== undefined ? { model: clampText(r.model, LIMITS.model) } : {}),
+    ...(r.evidence ? { evidence: clampEvidence(r.evidence) } : {}),
+    ...(timings ? { timings } : {}),
+  };
+}
+
+/**
  * A run passes only if nothing blocks, it ran to the end and the device was put back. An override
  * (which only turns blocking failures into exit 0) is kept only for a run that is otherwise sound:
  * it must not excuse a runner error or a device left changed.
@@ -53,22 +93,34 @@ export function buildRunSummary(run: SuiteRun, meta: RunMeta, extra: { latency?:
     blocking.push(RUNNER_ERROR_CHECK);
   }
   const outcome = blocking.length === 0 && run.cleanup.ok ? 'pass' : 'fail';
-  const overridable = outcome === 'fail' && run.runnerError === null && run.cleanup.ok;
+  // A candidate that changed during the run is as unsound as a runner error: nothing that ran can be trusted.
+  const overridable = outcome === 'fail' && run.runnerError === null && run.cleanup.ok && !blocking.includes(CANDIDATE_UNCHANGED_CHECK);
   return {
     ...meta,
+    version: clampText(meta.version, LIMITS.version),
+    gitSha: commitOrUnknown(meta.gitSha),
     device: run.device,
     startedAt: new Date(run.startedAt).toISOString(),
     endedAt: new Date(run.finishedAt).toISOString(),
     outcome,
-    blocking,
-    overrideReason: overridable && run.override ? run.override : null,
-    cleanup: { ok: run.cleanup.ok, steps: run.cleanup.steps.map((s) => ({ ...s })) },
-    results,
+    blocking: blocking.map((id) => clampText(id, LIMITS.id)),
+    overrideReason: overridable && run.override ? clampText(run.override, LIMITS.overrideReason) : null,
+    cleanup: {
+      ok: run.cleanup.ok,
+      steps: run.cleanup.steps.slice(0, LIMITS.steps).map((s) => ({
+        ...s,
+        name: clampText(s.name, LIMITS.stepName),
+        ...(s.error !== undefined ? { error: clampText(s.error, LIMITS.stepError) } : {}),
+      })),
+    },
+    results: results.map(clampResult),
     latency: extra.latency !== undefined ? extra.latency : run.latency ?? null,
-    skippedModelsReason: extra.skippedModelsReason !== undefined ? extra.skippedModelsReason : run.skippedModelsReason ?? null,
-    ...(extra.partial ? { partial: extra.partial } : {}),
+    skippedModelsReason: clampMaybe(extra.skippedModelsReason !== undefined ? extra.skippedModelsReason : run.skippedModelsReason ?? null),
+    ...(extra.partial ? { partial: extra.partial.map((p) => clampText(p, LIMITS.partialEntry)) } : {}),
   };
 }
+
+const clampMaybe = (text: string | null): string | null => (text === null ? null : clampText(text, LIMITS.skippedModelsReason));
 
 /** `<root>/<version>-<sha12>-<UTC yyyymmddThhmmss>`. */
 export function reportDir(root: string, run: RunSummary): string {
