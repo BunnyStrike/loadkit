@@ -18,7 +18,9 @@ class NoLaunch:
         return self._pins.no_launch_file
 
     def set(self) -> None:
-        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT, 0o600)
+        # A symlink at the pinned path is refused (ELOOP), not followed: this runs as the device's user and must only ever
+        # create or touch this one file. The descriptor is not handed to children.
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
         try:
             os.fchmod(fd, 0o600)
         finally:
