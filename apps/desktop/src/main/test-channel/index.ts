@@ -4,7 +4,7 @@
 // so a normal install pays nothing and listens on nothing.
 import { chmodSync, existsSync, unlinkSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
-import type { TestChannelEmit, TestChannelEvent } from '../../shared/test-channel';
+import { TEST_CHANNEL_FEATURES, type TestChannelEmit, type TestChannelEvent } from '../../shared/test-channel';
 
 /** CLOCK_MONOTONIC in milliseconds, microsecond resolution. */
 export function monotonicMs(): number {
@@ -59,7 +59,7 @@ export function createTestChannel(deps: TestChannelDeps): TestChannel {
     clients.add(client);
     client.on('error', (err) => drop(client, err));
     client.on('close', () => drop(client));
-    write(client, { t: 'hello', at: now(), pid: process.pid, version: deps.version ?? 'unknown' });
+    write(client, { t: 'hello', at: now(), pid: process.pid, version: deps.version ?? 'unknown', features: [...TEST_CHANNEL_FEATURES] });
     if (latestNav) write(client, latestNav);
     if (latestDevices) write(client, latestDevices);
   });

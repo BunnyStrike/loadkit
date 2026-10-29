@@ -73,7 +73,7 @@ describe('createTestChannel', () => {
     expect(c.enabled).toBe(true);
     const cl = await client();
     const [hello] = await cl.next(1);
-    expect(hello).toEqual({ t: 'hello', at: 1234.5, pid: process.pid, version: '9.9.9' });
+    expect(hello).toEqual({ t: 'hello', at: 1234.5, pid: process.pid, version: '9.9.9', features: ['launchLock'] });
     c.emit({ t: 'gate', suspended: true, via: 'gamescope' });
     c.emit({ t: 'press', at: 50, path: 'evdev', intent: 'confirm', fate: 'acted' });
     const lines = await cl.next(3);

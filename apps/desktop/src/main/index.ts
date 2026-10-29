@@ -175,7 +175,8 @@ import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
-import { TEST_CHANNEL_FLAG, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
+import { createLaunchLock } from './test-channel/launch-lock';
+import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
 import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
@@ -1152,6 +1153,10 @@ const steamInputArbiter = createSteamInputArbiter({
 // Report-only on-device test channel (src/main/test-channel): a no-op until whenReady creates it, and
 // forever when `<userData>/test-channel` is absent.
 let testChannelEmit: TestChannelEmit = () => undefined;
+// The suite's launch lock (test-channel/launch-lock.ts): true means refuse this launch (already reported on the channel).
+// Every path that starts a game, mod, app or benchmark run asks it first, before anything external happens. Never true
+// until whenReady wires it, and never true without BOTH `<userData>/test-channel` and `<userData>/test-channel-no-launch`.
+let launchBlocked: (what: string) => boolean = () => false;
 
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
@@ -1386,7 +1391,10 @@ if (!gotLock) {
     gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:unpin',
       async (_e: unknown, key: string) => (await buildMinecraft()).unpin(key));
     gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:launch',
-      async (_e: unknown, tile: Tile) => { (await buildMinecraft()).launch(tile); });
+      async (_e: unknown, tile: Tile) => {
+        if (launchBlocked('minecraft')) return;
+        (await buildMinecraft()).launch(tile);
+      });
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     // Task 1: presentation (windowed-desktop vs. fullscreen-big-picture) manual override.
     // `setPresentation` persists then immediately applies to every live window (Loadkit only
@@ -2107,7 +2115,9 @@ if (!gotLock) {
           app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
       },
     });
-    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id), playRequests);
+    // Play (the button, a Steam tile's request): the lock is asked before the mods service does anything, video mode included.
+    const modsForIpc = { ...mods, launch: (id: string, modId: string) => launchBlocked(`mod:${modId}`) ? Promise.resolve({ ok: false, reason: 'The mod could not start.' }) : mods.launch(id, modId) };
+    registerModsIpc(ipcMain, modsForIpc, id => loadkitWindows.has(id), playRequests);
     const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
       ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({
@@ -2166,6 +2176,8 @@ if (!gotLock) {
     };
     ipcMain.handle('loadkit:applyRecipe', async (event, input) => {
       guardGameRequest(event);
+      // A fix applied before Play changes the game's files for a launch the lock is about to refuse; leave them be.
+      if (launchBlocked(`recipe:${input?.recipe?.id}`)) return { ok: false, reason: 'The fix could not be applied.' };
       const result = await qualifiedRecipes.apply(input);
       void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
       return result;
@@ -2204,7 +2216,10 @@ if (!gotLock) {
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
     ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
     ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
-    ipcMain.handle('loadkit:launchExternal', (_e, entry) => launchExternal(entry, process.platform, spawn));
+    ipcMain.handle('loadkit:launchExternal', (_e, entry) => {
+      if (launchBlocked(`external:${entry?.id}`)) throw new Error('The app could not start.');
+      return launchExternal(entry, process.platform, spawn);
+    });
     ipcMain.handle('loadkit:installChrome', () => installChromeFlatpak((c, a) => spawnSync(c, a)));
     ipcMain.handle('loadkit:isInstalled', (_e, entry) => buildInstaller(() => {}).isInstalled(entry));
     ipcMain.handle('loadkit:installApp', (e, entry) =>
@@ -2214,7 +2229,10 @@ if (!gotLock) {
     ipcMain.handle('loadkit:updateApp', (e, entry) =>
       buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
     );
-    ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
+    ipcMain.handle('loadkit:launchApp', (_e, entry) => {
+      if (launchBlocked(`app:${entry?.id}`)) throw new Error('The app could not start.');
+      buildInstaller(() => {}).launch(entry);
+    });
     // Who is signed in may have changed (sign-in, sign-up, startup, sign-out): settle pins and mods, and tell the account what this device has installed.
     const accountSessionChanged = () => {
       pinnedGames.sessionChanged().catch(() => {});
@@ -2283,6 +2301,7 @@ if (!gotLock) {
       bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
     });
     ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
+      if (launchBlocked(`benchmark:${gameSlug}`)) return { status: 'refused', reason: 'runner-unavailable', detail: 'The benchmark could not start.' };
       await limiterRestoreDone;
       // Remember which recipe this game's bundles will be filed under, so its results stay
       // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
@@ -2379,6 +2398,12 @@ if (!gotLock) {
       log: (m) => diagnostics.log.warn('testChannel', { message: m }),
     });
     testChannelEmit = testChannel.emit;
+    launchBlocked = createLaunchLock({
+      flagPath: join(app.getPath('userData'), TEST_CHANNEL_FLAG),
+      lockPath: join(app.getPath('userData'), TEST_CHANNEL_NO_LAUNCH_FLAG),
+      enabled: () => testChannel.enabled,
+      emit: testChannel.emit,
+    }).blocks;
     ipcMain.handle('loadkit:testChannelEnabled', () => testChannel.enabled);
     // The renderer sends these without awaiting (a handle, not an `on`, because every renderer IPC goes through
     // the guarded adapter). Main stamps the time; only the three event types the renderer owns get through.
@@ -2745,6 +2770,8 @@ if (!gotLock) {
     // the OS via shell.openExternal.
     ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
       guardGameRequest(_e);
+      // The test suite's launch lock: refused like a launch that did not go out, before Steam Input is touched or anything starts.
+      if (launchBlocked(`${installed?.store}:${installed?.appId}`)) return { ok: false, reason: 'open-failed' };
       // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
       if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
       const result = await launchInstalledGame(installed);
