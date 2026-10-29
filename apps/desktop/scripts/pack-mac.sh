@@ -20,16 +20,10 @@ xcrun notarytool history --keychain-profile "$APPLE_KEYCHAIN_PROFILE" >/dev/null
 
 cd "$APP_DIR"
 # `pnpm release build` leaves the Linux AppImage, its feed and the build record in release/, and
-# `publish` / `publish-mac` need them (the controller suite gate is keyed by the record). Wiping
-# release/ here would make the Mac build destroy the evidence the gate checks, so set them aside.
-keep="$(mktemp -d)"
-for f in release/Loadkit-*.AppImage release/latest-linux.yml release/build-record.json; do
-  if [ -f "$f" ]; then mv "$f" "$keep/"; fi
-done
-rm -rf release
+# `publish` / `publish-mac` need them (the controller suite gate is keyed by the record), so clear
+# release/ in place and keep those three rather than wiping the folder.
 mkdir -p release
-mv "$keep"/* release/ 2>/dev/null || true
-rmdir "$keep"
+find release -mindepth 1 -maxdepth 1 ! -name 'Loadkit-*.AppImage' ! -name latest-linux.yml ! -name build-record.json -exec rm -rf {} +
 pnpm exec electron-vite build
 # An .npmrc Electron mirror pin (the old castLabs 33.2.1+wvcus one shipped Node 20 and
 # crashed on startup, no node:sqlite) reaches electron-builder as npm_config_electron_*.
