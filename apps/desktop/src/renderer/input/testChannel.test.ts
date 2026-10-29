@@ -7,6 +7,20 @@ const apiWith = (testChannel: LoadkitApi['testChannel']) => ({ testChannel }) as
 
 afterEach(() => { vi.restoreAllMocks(); });
 
+describe('rendererTestChannel isOff', () => {
+  it('is true with no api, false while main\'s answer is pending, true after it says no, false after it says yes', async () => {
+    expect(rendererTestChannel(undefined).isOff?.()).toBe(true);
+    const no = rendererTestChannel(apiWith({ enabled: async () => false, emit: vi.fn() }));
+    expect(no.isOff?.()).toBe(false);
+    await flush();
+    expect(no.isOff?.()).toBe(true);
+    const yes = rendererTestChannel(apiWith({ enabled: async () => true, emit: vi.fn() }));
+    await flush();
+    expect(yes.isOff?.()).toBe(false);
+    expect(yes.isOn?.()).toBe(true);
+  });
+});
+
 describe('rendererTestChannel', () => {
   it('is a no-op when the api is absent', async () => {
     const raf = vi.spyOn(window, 'requestAnimationFrame');

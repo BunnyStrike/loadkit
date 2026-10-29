@@ -255,6 +255,33 @@ describe('NavTrace — the test channel', () => {
   });
 });
 
+describe('NavTrace — a channel that is off costs nothing', () => {
+  const countRingReads = (testChannel: NavTraceDeps['testChannel']) => {
+    const ring = vi.fn(() => true);
+    const trace = new NavTrace({
+      getCurrentFocusKey: () => 'tile-a', doesFocusableExist: () => true, setFocus: vi.fn(), ringVisible: ring,
+      nodeless: () => [], now: () => 1, setTimeout: () => 0, testChannel,
+    });
+    trace.setRoute('games');
+    return { ring, emit: (testChannel as { emit: ReturnType<typeof vi.fn> }).emit };
+  };
+
+  it('does not read the focus ring for an event nobody receives once main has said there is no channel', () => {
+    // The trail's own ringBefore read is the one that remains.
+    const off = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => false, isOff: () => true });
+    expect(off.ring).toHaveBeenCalledTimes(1);
+    expect(off.emit).not.toHaveBeenCalled();
+  });
+
+  it('still reports while main\'s answer is pending, and while the channel is on', () => {
+    const pending = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => false, isOff: () => false });
+    expect(pending.ring).toHaveBeenCalledTimes(2);
+    expect(pending.emit).toHaveBeenCalledWith({ t: 'nav', route: 'games', focus: 'tile-a', ring: true });
+    const on = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => true, isOff: () => false });
+    expect(on.ring).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('NavTrace — the focused label', () => {
   const labelled = (on: boolean | undefined) => {
     const testChannel = { emit: vi.fn(), afterNextFrame: vi.fn(), ...(on === undefined ? {} : { isOn: () => on }) };

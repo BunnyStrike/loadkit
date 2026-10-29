@@ -200,7 +200,8 @@ export class NavTrace {
 
   private emit(): void {
     const channel = this.deps.testChannel;
-    if (channel) {
+    // Once main has said there is no channel, the event (and the ring read it carries) goes nowhere: skip both.
+    if (channel && !channel.isOff?.()) {
       // The label is a DOM read, so it is skipped unless a test run is listening.
       const label = channel.isOn?.() ? this.deps.focusLabel?.() : null;
       channel.emit({ t: 'nav', route: this.route, focus: this.current(), ring: this.deps.ringVisible(), ...(label ? { label } : {}) });
