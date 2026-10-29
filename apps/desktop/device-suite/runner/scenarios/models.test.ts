@@ -300,14 +300,22 @@ describe('models scenario', () => {
       expect(world.noLaunch).toBe(false);
     });
 
-    it('a launch Steam logs no URL for is caught by the focus moving to something that is neither Loadkit nor Steam', async () => {
+    it('a launch Steam logs no URL for and that has not taken focus yet is caught by its process', async () => {
       const { world, results } = await run({ strayLaunch: { at: 8, game: 'halflife' }, lockBroken: true, silentLaunch: true });
       const failing = results.find((r) => r.status === 'fail' && r.id.endsWith('.buttons'))!;
-      expect(failing.detail).toMatch(/focus is app 70/);
+      expect(failing.detail).toMatch(/a game process is running.*pid 700/);
       expect(failing.detail).toMatch(/stopped/);
+      // At once: the very next look, long before the game's window takes focus 600 ms later.
+      expect(world.presses.filter((p) => p.button !== 'down' && p.button !== 'up').length).toBeLessThanOrEqual(8);
       expect(world.launched).toEqual(['halflife']);
       expect(world.alive()).toEqual([]);
       expect(world.noLaunch).toBe(false);
+    });
+
+    it('a launch with no URL and no process we can see is caught by the focus moving to something that is neither Loadkit nor Steam', async () => {
+      const { results } = await run({ strayLaunch: { at: 8, game: 'halflife' }, lockBroken: true, silentLaunch: true, hiddenProc: true });
+      const failing = results.find((r) => r.status === 'fail' && r.id.endsWith('.buttons'))!;
+      expect(failing.detail).toMatch(/focus is app 70/);
     });
 
     it('presses that launch nothing leave no trace: a healthy run has no refusal, no stopped game', async () => {

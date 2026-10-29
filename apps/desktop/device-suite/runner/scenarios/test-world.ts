@@ -96,6 +96,8 @@ export type WorldOpts = {
   lockBroken?: boolean;
   /** A launch starts the game but Steam logs no URL for it (a game Loadkit starts itself). */
   silentLaunch?: boolean;
+  /** The launched game's process matches no game pattern (so only the focus can show it). */
+  hiddenProc?: boolean;
   /** The n-th suite press (1-based, across the run) that reaches Loadkit makes it launch this game, whatever the button. */
   strayLaunch?: { at: number; game: GameId };
   /** Confirm on Home's Resume tile (the focused tile after Loadkit starts) launches this game. */
@@ -232,7 +234,7 @@ export class World {
   }
   private launchGame(id: GameId, at: number) {
     this.launched.push(id);
-    this.spawn(GAME_INFO[id].cmd, id, GAME_INFO[id].pid);
+    this.spawn(this.opts.hiddenProc ? 'hl2_linux -game hl' : GAME_INFO[id].cmd, id, GAME_INFO[id].pid);
     if (!this.opts.silentLaunch) this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/${GAME_INFO[id].app}`);
     this.setFront({ kind: 'game', id }, at + 600);
   }

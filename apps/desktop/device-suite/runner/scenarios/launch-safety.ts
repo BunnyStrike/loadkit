@@ -6,8 +6,8 @@
 //  1. a launch lock: the helper makes `<userData>/test-channel-no-launch` before the first press and removes it
 //     in a finally, and a Loadkit that has the lock refuses every launch and reports `launchBlocked`;
 //  2. a check that this Loadkit has the lock at all (its `hello` lists `launchLock`), made before any press;
-//  3. a tripwire after the presses, for a lock that did not hold: a new `rungameid` in Steam's log, or gamescope's
-//     focus on something that is neither Loadkit nor Steam's UI (app 769).
+//  3. a tripwire after the presses, for a lock that did not hold: a new `rungameid` in Steam's log, a running game process
+//     (`RUNNING_GAME_PROCESS`, Proton games included), or gamescope's focus on something that is neither Loadkit nor Steam's UI.
 //
 // Either a refusal or a tripwire hit ends the whole scenario: the check that was running fails with the evidence,
 // the checks after it are reported as not run, the launched game (if any) is stopped, and the scenario's own
@@ -94,6 +94,9 @@ export async function armSafety(ctx: RunContext, loadkitPid: number): Promise<La
     const since = await ctx.h.request<SteamLogSince>('steamlog.since', mark);
     const url = since.urls.find((u) => /rungameid/.test(u) && !OWN_LAUNCH_URL.test(u));
     if (url !== undefined) return trip('tripwire', `new ExecuteSteamURL ${url}: a game was started although the launch lock was set`);
+    // A game that is up but has no window in front yet, logged no URL, or was started by Loadkit itself: its process shows it at once.
+    const running = (await ctx.h.request<ProcFindResult>('proc.find', { pattern: RUNNING_GAME_PROCESS })).pids;
+    if (running.length > 0) return trip('tripwire', `a game process is running although the launch lock was set (pid ${running.join(', ')})`);
     const f = await ctx.h.request<FocusInfo>('focus.read');
     if (f.app !== null && f.app !== STEAM_UI_APP && f.app !== Number(LOADKIT_STEAM_APP_ID) && f.pid !== loadkitPid) {
       trip('tripwire', `focus is app ${f.app} (${describeFocus(f)}), neither Loadkit (pid ${loadkitPid}) nor Steam's UI (app ${STEAM_UI_APP}): a game has the pad`);

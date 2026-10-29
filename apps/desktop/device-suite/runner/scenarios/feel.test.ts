@@ -218,10 +218,12 @@ describe('feel scenario', () => {
       expect(world.alive()).toEqual([]);
     });
 
-    it('a launch Steam logs no URL for is caught by the focus', async () => {
-      const { world, results } = await run({ strayLaunch: { at: 10, game: 'halflife' }, lockBroken: true, silentLaunch: true });
-      expect(results.find((r) => r.status === 'fail')!.detail).toMatch(/focus is app 70/);
-      expect(world.alive()).toEqual([]);
+    it('a launch Steam logs no URL for is caught by its process, and one with no visible process by the focus', async () => {
+      const proc = await run({ strayLaunch: { at: 10, game: 'halflife' }, lockBroken: true, silentLaunch: true });
+      expect(proc.results.find((r) => r.status === 'fail')!.detail).toMatch(/a game process is running/);
+      expect(proc.world.alive()).toEqual([]);
+      const focus = await run({ strayLaunch: { at: 10, game: 'halflife' }, lockBroken: true, silentLaunch: true, hiddenProc: true });
+      expect(focus.results.find((r) => r.status === 'fail')!.detail).toMatch(/focus is app 70/);
     });
   });
 });
