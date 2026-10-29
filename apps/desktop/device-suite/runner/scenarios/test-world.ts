@@ -354,6 +354,8 @@ export class World {
     else if (button === 'down') move(r + 1, c);
     else if (button === 'left') move(r, Math.max(0, c - 1));
     else if (button === 'right') move(r, Math.min(c + 1, rows[r]!.length - 1));
+    // On a game's or an app's details page the bumper moves between that page's own tabs (Overview, Mods), as on the device.
+    else if ((button === 'rb' || button === 'lb') && (this.route === 'game-details' || this.route === 'detail')) this.nav(at4);
     else if (button === 'rb' || button === 'lb') {
       const tab = TAB_OF[this.route] ?? this.route;
       const i = TABS.indexOf(tab);
@@ -361,6 +363,7 @@ export class World {
     } else if (button === 'start') this.goto(this.route === 'settings' ? 'library' : 'settings', at4);
     else if (button === 'a') this.confirm(at4);
     else if (button === 'b' && this.route === 'settings' && !this.opts.backStuck) this.goto('library', at4);
+    else if (button === 'b' && (this.route === 'game-details' || this.route === 'detail')) this.goto(TAB_OF[this.route]!, at4);
     else this.nav(at4);
   }
   /** A held direction: repeats from 400 ms, then every `repeatEveryMs`, until the hold ends. */

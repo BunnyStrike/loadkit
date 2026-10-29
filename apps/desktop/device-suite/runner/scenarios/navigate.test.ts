@@ -4,7 +4,7 @@ import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import { CannotReachError, lastNav, navigateTo } from './navigate';
 
 // A pad that moves a selection around a small grid and reports it like Loadkit's nav events.
-function grid(rows: string[][], opts: { start: [number, number]; route?: string; labels?: Record<string, string> }) {
+function grid(rows: string[][], opts: { start: [number, number]; route?: string; labels?: Record<string, string>; backTo?: string }) {
   const log: TestChannelEvent[] = [];
   let [r, c] = opts.start;
   let route = opts.route ?? 'games';
@@ -27,7 +27,8 @@ function grid(rows: string[][], opts: { start: [number, number]; route?: string;
         if (args.button === 'left' && c > 0) c--;
         if (args.button === 'right' && c < rows[r]!.length - 1) c++;
         c = Math.min(c, rows[r]!.length - 1);
-        if (args.button === 'rb') route = route === 'library' ? 'games' : 'library';
+        if (args.button === 'rb') route = route === 'library' ? 'games' : route === 'games' ? 'library' : route;
+        if (args.button === 'b' && opts.backTo !== undefined) route = opts.backTo;
         report();
         return { at };
       },
@@ -56,6 +57,19 @@ describe('navigateTo', () => {
     const { ctx, presses } = grid(ROWS, { start: [1, 0], route: 'library' });
     await navigateTo(ctx, { route: 'games', focusMatches: /^tile-1$/ }, 40, { settleMs: 0 });
     expect(presses).toEqual(['rb']);
+  });
+
+  it('backs out of a page that is not a tab (a game\'s details) before using the bumper', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [1, 0], route: 'game-details', backTo: 'games' });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-1$/ }, 40, { settleMs: 0 });
+    expect(presses).toEqual(['b']);
+  });
+
+  it('says where it stuck when backing out does not reach a tab', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [1, 0], route: 'game-details' });
+    await expect(navigateTo(ctx, { route: 'games', focusMatches: /^tile-1$/ }, 40, { settleMs: 0 })).rejects.toThrow(/route stayed game-details/);
+    expect(presses.filter((b) => b === 'b')).toHaveLength(3);
+    expect(presses).not.toContain('rb');
   });
 
   it('throws cannot reach <target> when nothing matches', async () => {

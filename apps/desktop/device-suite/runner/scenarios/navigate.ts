@@ -19,6 +19,8 @@ export class CannotReachError extends Error {
 
 /** The top bar's bumper stops, in order (`lib/tabs.ts`); `rb` goes to the next one and wraps. */
 export const TABS = ['library', 'games', 'apps', 'guides'];
+/** How many B presses may back out of a page to reach a top-bar tab. */
+const MAX_BACKS = 3;
 /** Loadkit's renderer re-reports `nav` 350 ms after a press (FOCUS_SETTLE_MS), so wait a little longer before reading. */
 export const NAV_SETTLE_MS = 400;
 
@@ -37,7 +39,7 @@ export function lastNav(log: TestChannelEvent[]): Nav | null {
 }
 
 /**
- * Walks the selection to the target: bumper presses until the route is right (for a tab route),
+ * Walks the selection to the target: B presses back to a top-bar tab and then bumper presses until the route is right (for a tab route),
  * then up and left to the top-left corner, then a raster scan that visits every focusable a grid
  * or list has. Gives up with `cannot reach <target>` after `maxPresses` presses, or when the scan
  * runs off the bottom.
@@ -61,7 +63,7 @@ export async function navigateTo(
     return (target.route === undefined || route === target.route) && hit;
   };
   const fail = (why: string) => new CannotReachError(target, why, at().route);
-  const press = async (button: Dir | 'rb') => {
+  const press = async (button: Dir | 'rb' | 'b') => {
     if (presses >= maxPresses) throw fail(`gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
     presses++;
     await ctx.h.request('pad.press', { tag: ctx.tag, button });
@@ -71,6 +73,10 @@ export async function navigateTo(
   if (matched()) return;
 
   if (target.route !== undefined && TABS.includes(target.route)) {
+    // A page opened from a tab (a game's details, where Loadkit comes back to after a game quits) has its own tabs on the
+    // bumper, so back out to a top-bar tab first. B only goes back on those pages; it is never pressed on a tab.
+    for (let i = 0; i < MAX_BACKS && !TABS.includes(at().route ?? ''); i++) await press('b');
+    if (!TABS.includes(at().route ?? '')) throw fail(`route stayed ${at().route}`);
     for (let i = 0; i < TABS.length + 1 && at().route !== target.route; i++) await press('rb');
     if (at().route !== target.route) throw fail(`route stayed ${at().route}`);
     if (matched()) return;
