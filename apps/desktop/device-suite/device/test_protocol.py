@@ -243,12 +243,39 @@ class OpsTableTest(unittest.TestCase):
 
         ops = build_ops(emit=lambda e: None, start_services=False)
         wanted = [
-            'pad.plug', 'pad.press', 'pad.unplug', 'pad.unplugAll', 'pad.buttons', 'focus.read', 'focus.wait', 'channel.connect',
+            'pad.plug', 'pad.press', 'pad.unplug', 'pad.unplugAll', 'pad.buttons', 'focus.read', 'focus.wait', 'focus.watch', 'focus.unwatch', 'focus.at', 'channel.connect',
             'steamlog.mark', 'steamlog.since', 'steamlog.waitFor', 'capture.start', 'capture.firstChange', 'capture.stop',
             'proc.find', 'proc.kill', 'proc.exited', 'steam.url', 'realpads.list', 'realpads.lastButtonAt', 'screenshot',
             'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info', 'clock.now', 'nolaunch.set', 'nolaunch.clear',
         ]
         self.assertEqual([op for op in wanted if op not in ops], [])
+
+    def test_focus_ops_pass_since_and_the_watch_through(self):
+        from helper import build
+
+        ops, svc = build(emit=lambda e: None, start_services=False)
+        calls = []
+        svc.focus.wait = lambda **kw: calls.append(('wait', kw)) or {'pid': 1, 'at': 5.0}
+        svc.focus.watch = lambda: calls.append(('watch',)) or {'watching': True}
+        svc.focus.unwatch = lambda: calls.append(('unwatch',)) or {'watching': False}
+        svc.focus.at = lambda t: calls.append(('at', t)) or {'pid': 2, 'live': False}
+        self.assertEqual(ops['focus.wait']({'pid': 7, 'timeoutMs': 100, 'since': 42.5}), {'pid': 1, 'at': 5.0})
+        self.assertEqual(calls[0], ('wait', {'pid': 7, 'app': None, 'timeoutMs': 100, 'since': 42.5}))
+        self.assertEqual(ops['focus.watch']({}), {'watching': True})
+        self.assertEqual(ops['focus.unwatch']({}), {'watching': False})
+        self.assertEqual(ops['focus.at']({'at': 99}), {'pid': 2, 'live': False})
+        self.assertIn(('at', 99), calls)
+        with self.assertRaises(ValueError):
+            ops['focus.at']({})
+
+    def test_shutdown_stops_the_focus_watch(self):
+        from helper import build
+
+        _, svc = build(emit=lambda e: None, start_services=False)
+        stopped = []
+        svc.focus.unwatch = lambda: stopped.append(True)
+        svc.shutdown()
+        self.assertEqual(stopped, [True])
 
     def test_clock_now_is_the_helpers_monotonic_ms(self):
         import time

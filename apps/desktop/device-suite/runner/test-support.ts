@@ -11,6 +11,8 @@ export type OpHandler = (args: Record<string, unknown>) => unknown;
 export type FakeHelper = HelperClient & { calls: { op: string; args: Record<string, unknown> }[]; closed: boolean };
 
 const idle: Record<string, OpHandler> = {
+  'focus.watch': () => ({ watching: true }),
+  'focus.unwatch': () => ({ watching: false }),
   'nolaunch.set': () => ({}),
   'nolaunch.clear': () => ({}),
   'models.info': () => ({ steamModels: ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'] }),

@@ -419,6 +419,10 @@ export class World {
       'pad.buttons': (a) => ({ buttons: ALL_BUTTONS.filter((b) => !this.opts.missingButtons?.[this.padFor(String(a.tag)).model]?.includes(b)) }),
       'pad.press': (a) => ({ at: this.press(String(a.button), a.at as number | undefined, String(a.tag), a.holdMs as number | undefined) }),
       'focus.read': () => ((this.now += 20), this.info()), // each look is a poll, 20 ms apart
+      'focus.watch': () => ({ watching: true }),
+      'focus.unwatch': () => ({ watching: false }),
+      // Who had focus at a time, from the world's own timeline (the real helper answers from its watch's history).
+      'focus.at': (a) => ({ ...this.info(this.effective(Number(a.at))), live: false }),
       'focus.wait': (a) => {
         const i = this.info(this.front);
         const ok = (a.pid !== undefined && a.pid === i.pid) || (a.app !== undefined && a.app === i.app);

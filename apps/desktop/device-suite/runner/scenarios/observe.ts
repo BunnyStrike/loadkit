@@ -166,13 +166,19 @@ async function probeLineSince(ctx: Pick<RunContext, 'h'>, since: number): Promis
 }
 
 /**
- * Focus moves to the new owner some tens to hundreds of ms after the handoff starts, so a focus that is
- * not Loadkit's is only a leak once it has persisted for the whole limit: this many looks in a row
- * (one per probe press, 50 ms apart; 500 ms in all). Any look at Loadkit resets the count.
+ * Focus moves to the new owner some tens to hundreds of ms after the handoff starts, so a focus that is not Loadkit's is only a
+ * leak once it has persisted past the limit. The probe judges after its first stretch (which ends at the limit) and then every
+ * stretch after it, so this many looks in a row: the first at the limit, the second one stretch later. Any look at Loadkit resets the count.
  */
-export const FOREIGN_FOCUS_LOOKS = 10;
+export const FOREIGN_FOCUS_LOOKS = 2;
+/** A press is stamped by Loadkit a few ms after the pad made it, and focus by the history one poll after it changed: this much is allowed for. */
+export const FOCUS_AT_TOLERANCE_MS = 20;
 
-/** Handback to Loadkit: it acts on a press. Elsewhere: the probe game logged one, Steam ran a URL (both at once), or focus stayed off Loadkit for the whole limit. */
+/**
+ * Handback to Loadkit: it acts on a press while it has the focus. An acted press with Steam's UI (or anything else) in front
+ * is not a landing: the pad is not Loadkit's yet, however it came to act. Elsewhere: the probe game logged one, Steam ran a URL
+ * (both at once), or focus stayed off Loadkit past the limit.
+ */
 export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: SteamLogMark; ignoreUrls?: RegExp; foreignLooks?: number }): Observer {
   const notes: string[] = [];
   const limit = o.foreignLooks ?? FOREIGN_FOCUS_LOOKS;
@@ -180,7 +186,16 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
   return {
     notes,
     realPadSensitive: true,
-    lands: (since) => waitUntil(() => actedSince(ctx, since)[0]?.at, t.landWaitMs, t.pollMs),
+    lands: (since) =>
+      waitUntil(async () => {
+        for (const p of actedSince(ctx, since)) {
+          const f = await ctx.h.request<FocusInfo>('focus.at', { at: p.at + FOCUS_AT_TOLERANCE_MS });
+          if (f.pid === o.pid) return p.at;
+          const note = `Loadkit acted on ${p.intent} at ${p.at} while focus was ${describeFocus(f)}, not Loadkit (pid ${o.pid})`;
+          if (!notes.includes(note)) notes.push(note);
+        }
+        return null;
+      }, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const line = await probeLineSince(ctx, since);
       if (line) return line.text;

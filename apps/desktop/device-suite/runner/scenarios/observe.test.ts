@@ -9,15 +9,20 @@ const REAL = '/dev/input/event12';
 const press = (at: number, node?: string, fate: 'acted' | 'held' = 'acted'): TestChannelEvent =>
   ({ t: 'press', at, path: 'evdev', intent: 'down', fate, ...(node ? { node } : {}) });
 
-function ctxWith(log: TestChannelEvent[], extra: { probe?: { at: number; button: string; instance: number }[]; urls?: string[]; focusPid?: number } = {}): RunContext {
+function ctxWith(
+  log: TestChannelEvent[],
+  extra: { probe?: { at: number; button: string; instance: number }[]; urls?: string[]; focusPid?: number; focusAt?: (t: number) => number } = {},
+): RunContext {
   return {
     realPads: [{ node: REAL, name: 'DualSense', uniq: 'aa:bb' }],
     h: {
       channelLog: () => log,
-      request: async (op: string) => {
+      request: async (op: string, args?: object) => {
         if (op === 'probe.log') return { lines: extra.probe ?? [] };
         if (op === 'steamlog.since') return { lines: [], urls: extra.urls ?? [], appErrors: [] };
         if (op === 'focus.read') return { window: '1', app: '1', pid: extra.focusPid ?? 500 };
+        // Who had focus at a time: Loadkit (500) unless a test says otherwise.
+        if (op === 'focus.at') return { window: 1, app: 1, pid: extra.focusAt ? extra.focusAt((args as { at: number }).at) : 500, live: false };
         throw new Error(op);
       },
     },
@@ -94,6 +99,19 @@ describe('observation', () => {
     expect(seen.slice(0, 5)).toEqual([null, null, null, null, null]);
     expect(seen[5]).toMatch(/focus is .*pid 900, not Loadkit.* for 3 looks in a row/);
     expect(o.notes.length).toBeGreaterThan(0);
+  });
+
+  it('toLoadkit: an acted press only lands when Loadkit had the focus at that time (Steam\'s UI in front is a dead pad, not a landing)', async () => {
+    const log = [press(20, '/dev/input/event99'), press(120, '/dev/input/event99')];
+    // Steam's UI (pid 900) has focus until 100, then Loadkit (500).
+    const focusAt = (t: number) => (t < 100 ? 900 : 500);
+    const o = toLoadkit(ctxWith(log, { focusAt }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await o.lands(0)).toBe(120);
+    const never = toLoadkit(ctxWith(log, { focusAt: () => 900 }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await never.lands(0)).toBeNull();
+    // A moment of lag between the press and the focus read is allowed for: focus changed 5 ms after the press's stamp.
+    const lag = toLoadkit(ctxWith([press(20, '/dev/input/event99')], { focusAt: (t) => (t < 25 ? 900 : 500) }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await lag.lands(0)).toBe(20);
   });
 
   it('toLoadkit: lands waits for a press to take effect before answering null', async () => {

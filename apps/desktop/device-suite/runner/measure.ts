@@ -8,8 +8,8 @@ export type PadPresser = {
 export type HandbackProbe = {
   startAt: number;
   /**
-   * When a press since `since` handed the pad back to Loadkit (monotonic ms), or null. The probe asks
-   * right after each press, so this should wait briefly for the press to take effect before saying null.
+   * When a press since `since` handed the pad back to Loadkit (monotonic ms), or null. Judged from the timestamps of what
+   * the presses did, after they went out, so it may wait briefly for the last press to take effect before saying null.
    */
   lands: (since: number) => Promise<number | null>;
   /** What a press since `since` reached instead of Loadkit (for example a game window), or null. */
@@ -18,12 +18,18 @@ export type HandbackProbe = {
   intervalMs?: number;
   limitMs?: number;
   giveUpMs?: number;
+  /** How much train goes out between two judgements once the first (which covers the whole limit) found no landing. */
+  chunkMs?: number;
+  /** The device's clock now, so a train resumed after a judgement continues from the present instead of bursting the presses it is behind by. */
+  now?: () => Promise<number>;
 };
 
 /**
- * Presses `down` on the pad every `intervalMs` from `startAt` until a press lands in Loadkit,
- * one leaks somewhere else, or `giveUpMs` passes. A late landing still reports its `ms` but
- * fails; a leak stops the probe so it doesn't keep pressing into the wrong window.
+ * Presses `down` on the pad every `intervalMs` from `startAt`, each scheduled on the helper for `startAt + k * intervalMs`
+ * (the helper holds a press until its time, so the cadence is the helper's, not the round trips'). The first stretch covers
+ * the whole limit; then it is judged from the timestamps: the first press that took effect in Loadkit gives `ms`, and any
+ * press seen elsewhere is a leak. With no landing the train goes on in `chunkMs` stretches until `giveUpMs`; a leak or a
+ * landing ends it. A late landing still reports its `ms` but fails.
  */
 export async function probeHandback(
   h: PadPresser,
@@ -32,6 +38,7 @@ export async function probeHandback(
   const intervalMs = o.intervalMs ?? 50;
   const limitMs = o.limitMs ?? 500;
   const giveUpMs = o.giveUpMs ?? 5000;
+  const chunkMs = o.chunkMs ?? 200;
   const leaks: string[] = [];
   // Cumulative from startAt, so a leak reported late is still seen by a later look.
   const lookForLeak = async (): Promise<boolean> => {
@@ -40,18 +47,23 @@ export async function probeHandback(
     return leak !== null;
   };
   let ms: number | null = null;
-  for (let offset = 0; offset <= giveUpMs; offset += intervalMs) {
-    await h.request<{ at: number }>('pad.press', {
-      tag: o.tag,
-      button: 'down',
-      at: o.startAt + offset,
-    });
+  let offset = 0;
+  let sendUpTo = limitMs;
+  while (offset <= giveUpMs) {
+    for (; offset <= sendUpTo && offset <= giveUpMs; offset += intervalMs) {
+      await h.request<{ at: number }>('pad.press', { tag: o.tag, button: 'down', at: o.startAt + offset });
+    }
     if (await lookForLeak()) break;
     const landed = await o.lands(o.startAt);
     if (landed !== null) {
       ms = landed - o.startAt;
       break;
     }
+    if (o.now) {
+      const behind = (await o.now()) - (o.startAt + offset);
+      if (behind > 0) offset += Math.ceil(behind / intervalMs) * intervalMs;
+    }
+    sendUpTo = offset + chunkMs - intervalMs;
   }
   // One last look, after the final press or the landing, for a leak that was reported late.
   if (leaks.length === 0) await lookForLeak();

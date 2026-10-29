@@ -153,6 +153,7 @@ async function replug(ctx: RunContext, t: Timing, cfg: CrashConfig, lk: Lk, mode
 
 async function runCrash(ctx: RunContext, t: Timing, cfg: CrashConfig): Promise<CheckResult[]> {
   await assertIdle(ctx);
+  await ctx.h.request('focus.watch');
   const model = ctx.steamModel ?? FALLBACK_MODEL;
   const pad = await plug(ctx, model, ctx.tag);
   const lk: Lk = { pid: 0, nodes: nodesOf(pad) };
@@ -174,5 +175,6 @@ async function runCrash(ctx: RunContext, t: Timing, cfg: CrashConfig): Promise<C
   } finally {
     await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
     await unplug(ctx, ctx.tag).catch(() => {});
+    await ctx.h.request('focus.unwatch').catch(() => {});
   }
 }

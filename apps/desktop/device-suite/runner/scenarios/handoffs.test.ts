@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GAME_PROCESS, LOADKIT_PROCESS, RUNNING_GAME_PROCESS } from '../context';
 import type { CheckResult } from '../results';
-import { createHandoffs, GAMES, NO_STEAM_PAD, startLoadkit, type GameId, type GameSpec } from './handoffs';
+import { createHandoffs, GAMES, NO_STEAM_PAD, startLoadkit, STEAM_UI_UNVERIFIED, STEAM_UI_VERIFIED, type GameId, type GameSpec } from './handoffs';
 import { scenarios } from './index';
 import { REAL_TIMING } from './observe';
 import { REAL_PAD_NODE, World, type WorldOpts } from './test-world';
@@ -16,7 +16,7 @@ const order = (...ids: GameId[]) => ids.map((id) => GAMES.find((g) => g.id === i
 async function run(opts: WorldOpts = {}, games = GAMES) {
   const world = new World(opts);
   const ctx = world.context();
-  const results = await createHandoffs(FAST, games).run(ctx);
+  const results = await createHandoffs(FAST, games, true).run(ctx);
   const byId = new Map(results.map((r) => [r.id, r]));
   const get = (id: string): CheckResult => {
     const r = byId.get(id);
@@ -144,6 +144,82 @@ describe('handoff scenario with --only prefixes', () => {
   it('a required game that is not ready still fails only the checks asked for', async () => {
     const { results } = await runOnly(['handoff.game.halflife.held'], { library: ['probe'] });
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.game.halflife.held:fail']);
+  });
+});
+
+describe('Steam UI scripts that are not verified on the device', () => {
+  it('are off until an attended pass has tuned them', () => {
+    expect(STEAM_UI_VERIFIED).toBe(false);
+    expect(STEAM_UI_UNVERIFIED).toBe('Steam UI script not verified (attended pass pending)');
+  });
+
+  it('by default every check that presses a script into Steam\'s UI is skipped with that reason, and nothing is pressed into it', async () => {
+    const world = new World({});
+    const results = await createHandoffs(FAST).run(world.context());
+    const skipped = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame', 'handoff.steamMenu.overLoadkit', 'handoff.quitLoadkit'];
+    for (const id of skipped) expect(results.find((r) => r.id === id)).toMatchObject({ status: 'skipped', detail: STEAM_UI_UNVERIFIED });
+    // The rest still runs and passes.
+    expect(results.filter((r) => !skipped.includes(r.id) && r.status !== 'pass')).toEqual([]);
+    // No Guide ever, no `a` that reached Steam, and nothing went to Steam's home at all.
+    expect(world.presses.some((p) => p.button === 'guide')).toBe(false);
+    expect(world.steamPresses).toEqual([]);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('with the flag set the Guide scripts run as before', async () => {
+    const world = new World({});
+    const results = await createHandoffs(FAST, GAMES, true).run(world.context());
+    expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
+    expect(world.presses.some((p) => p.button === 'guide')).toBe(true);
+  });
+
+  it('without a Steam-accepted model the reason stays the missing pad', async () => {
+    const results = await createHandoffs(FAST).run(new World({ steamModel: null }).context());
+    expect(results.find((r) => r.id === 'handoff.steamMenu.overLoadkit')).toMatchObject({ status: 'skipped', detail: NO_STEAM_PAD });
+    expect(results.find((r) => r.id === 'handoff.quitLoadkit')).toMatchObject({ status: 'skipped', detail: NO_STEAM_PAD });
+  });
+});
+
+describe('handback timing', () => {
+  it('the probe presses go out on a 50 ms grid from the start, eleven to the limit, not paced by the looks between them', async () => {
+    const world = new World({ steamModel: null, only: ['handoff.launch'] });
+    const results = await createHandoffs(FAST, GAMES).run(world.context());
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.launch:pass']);
+    const at = world.presses.map((p) => p.at);
+    expect(at.length).toBeGreaterThanOrEqual(11);
+    at.slice(0, 11).forEach((x, i) => expect(x - at[0]!).toBe(i * 50));
+  });
+
+  it('a switch starts its handback clock from the focus change: no settle after the last press, and the wait asks from just before it', async () => {
+    const world = new World({ only: ['handoff.switchToLoadkit'] });
+    const ctx = world.context();
+    const stamps: { op: string; at: number; args: Record<string, unknown> }[] = [];
+    const real = ctx.h.request.bind(ctx.h);
+    ctx.h.request = (async (op: string, args: Record<string, unknown> = {}, timeoutMs?: number) => {
+      stamps.push({ op, at: Date.now(), args });
+      return real(op, args, timeoutMs);
+    }) as typeof ctx.h.request;
+    const results = await createHandoffs({ ...FAST, settleMs: 60 }, GAMES, true).run(ctx);
+    expect(results.find((r) => r.id === 'handoff.switchToLoadkit')?.status).toBe('pass');
+    // The last focus.wait with `since` is the switch's; the press right before it is the last of its script (`a`).
+    const waitIdx = stamps.length - 1 - [...stamps].reverse().findIndex((x) => x.op === 'focus.wait' && typeof x.args.since === 'number');
+    expect(waitIdx).toBeGreaterThan(0);
+    const lastPress = stamps.slice(0, waitIdx).reverse().find((x) => x.op === 'pad.press')!;
+    expect(lastPress.args.button).toBe('a');
+    expect(stamps[waitIdx]!.at - lastPress.at).toBeLessThan(40);
+    // `since` is the device clock read just before that press.
+    const clockBefore = stamps.slice(0, waitIdx).reverse().find((x) => x.op === 'clock.now')!;
+    expect(clockBefore.at).toBeLessThanOrEqual(lastPress.at);
+    expect(stamps.some((x) => x.op === 'focus.watch')).toBe(true);
+  });
+
+  it('the focus watch is switched on for the scenario and off again afterwards', async () => {
+    const world = new World({ steamModel: null, only: ['handoff.launch'] });
+    const ctx = world.context();
+    await createHandoffs(FAST, GAMES).run(ctx);
+    const ops = (ctx.h as unknown as { calls: { op: string }[] }).calls.map((c) => c.op);
+    expect(ops.indexOf('focus.watch')).toBeGreaterThanOrEqual(0);
+    expect(ops.lastIndexOf('focus.unwatch')).toBeGreaterThan(ops.indexOf('focus.watch'));
   });
 });
 
@@ -295,7 +371,8 @@ describe('handoff scenario', () => {
       expect(results.filter((r) => r.status === 'fail')).toEqual([]);
       const calls = (ctx.h as unknown as { calls: { op: string }[] }).calls;
       expect(calls.filter((c) => c.op === 'realpads.lastButtonAt').length).toBeGreaterThanOrEqual(3);
-      expect(calls.some((c) => c.op === 'clock.now')).toBe(false);
+      // Only the two `since` stamps (Loadkit's start, the game's launch): a repeated measurement would read the clock again.
+      expect(calls.filter((c) => c.op === 'clock.now')).toHaveLength(2);
       expect(get('handoff.launch').timings?.handbackMs).toBeDefined();
     });
 
@@ -310,7 +387,7 @@ describe('handoff scenario', () => {
       expect(launch.detail).toBe(REASON);
       expect(launch.timings).toBeUndefined();
       expect(launch.evidence?.some((l) => l.endsWith('.png'))).toBe(true);
-      expect(calls(ctx).some((c) => c.op === 'clock.now')).toBe(false);
+      expect(calls(ctx).filter((c) => c.op === 'clock.now')).toHaveLength(2);
       // The other checks are judged on their own.
       expect(get('handoff.game.probe.held').status).toBe('pass');
     });

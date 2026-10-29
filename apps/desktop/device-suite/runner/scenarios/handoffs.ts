@@ -68,6 +68,15 @@ export const GAMES: GameSpec[] = [
     launch: [{ route: 'apps', focusMatches: /kiosk/i }, { route: 'detail', focusMatches: /^Launch$/ }] },
 ];
 
+/**
+ * Whether the scripts below that press into Steam's own UI (the Guide menu, the switcher, closing it) and the log lines
+ * `quitLoadkit` waits for have been checked on the device. They have not: they are guesses until an attended pass tunes them
+ * (Guide + Down + A could land on Steam's Power menu). While this is false, every check that would press a script into Steam's
+ * UI reports `skipped` and presses nothing into it; checks that only read Steam's log still run. Flip it only after that pass.
+ */
+export const STEAM_UI_VERIFIED = false;
+export const STEAM_UI_UNVERIFIED = 'Steam UI script not verified (attended pass pending)';
+
 /** Steam's own UI as a pad drives it; to be tuned on the device (Task 1's facts), so they are data. */
 export const STEAM_UI = {
   menuOpen: 'guide',
@@ -91,13 +100,13 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 class NotInLibrary extends Error {}
 
-export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] = GAMES): Scenario {
+export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] = GAMES, steamUiVerified: boolean = STEAM_UI_VERIFIED): Scenario {
   const t: Timing = { ...REAL_TIMING, ...timing };
   return {
     id: 'handoff',
     title: 'Handoffs between Loadkit, games and Steam (spec 1-7)',
     timeoutMs: 25 * 60_000,
-    run: (ctx) => runHandoffs(ctx, t, games),
+    run: (ctx) => runHandoffs(ctx, t, games, steamUiVerified),
   };
 }
 export const handoffs = createHandoffs();
@@ -128,10 +137,13 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
     return left.length === 0;
   }, t.focusMs, t.pollMs);
   if (!clear) throw new Error(`Loadkit is still running (pids ${left.join(', ')}), so it was not started again`);
+  await ctx.h.request('focus.watch');
+  const since = await deviceNow(ctx);
   await ctx.h.request('steam.url', { url: LOADKIT_RUNGAMEID_URL });
   // `hello.pid` is Loadkit's main process, the owner of its window.
   const { hello } = await openChannel(ctx, t.connectMs);
-  const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  // From before the launch: the window may well have taken focus before the channel opened, and the clock starts then.
+  const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
   return { pid: hello.pid, startAt: front.at, hello };
 }
 
@@ -146,7 +158,7 @@ export async function handback(
   ctx: RunContext, t: Timing, id: string,
   o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null; realPadGuard?: boolean },
 ): Promise<CheckResult> {
-  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
+  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere, now: () => deviceNow(ctx) });
   if (o.obs.realPadSensitive && o.realPadGuard !== false && (await realPadPressedSince(ctx, o.startAt - REAL_PAD_MARGIN_MS))) {
     return failed(ctx, id, `${REAL_PAD_USED}; handback time not measured, rerun`, { since: o.startAt, mark: o.mark, notes: o.obs.notes, model: o.model });
   }
@@ -166,9 +178,11 @@ export async function assertIdle(ctx: RunContext): Promise<void> {
   if (loadkit.length > 0 || running.length > 0) throw new Error(`the device is not idle: pids ${[...loadkit, ...running].join(', ')} are running`);
 }
 
-async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promise<CheckResult[]> {
+async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verified: boolean): Promise<CheckResult[]> {
   await assertIdle(ctx);
   const results: CheckResult[] = [];
+  // The helper records every focus change from here on, so handbacks are timed from the change itself and `lands` can ask who had focus when.
+  await ctx.h.request('focus.watch');
   const pad = await ctx.h.request<PadPlugResult>('pad.plug', { model: ctx.steamModel ?? FALLBACK_MODEL, tag: ctx.tag });
   try {
     const lk: Lk = { pid: 0, nodes: nodesOf(pad) };
@@ -184,19 +198,23 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promi
     if (wanted(ctx, 'handoff.launch')) results.push(launch);
     await sleep(t.settleMs);
     // With `--only`, a game none of whose checks were asked for is not even walked to.
-    for (const spec of games) if (checkIdsOf(spec).some((id) => wanted(ctx, id))) await playGame(ctx, t, spec, lk, results);
-    if (wanted(ctx, 'handoff.steamMenu.overLoadkit')) await menuOverLoadkit(ctx, t, lk, results);
-    if (wanted(ctx, 'handoff.quitLoadkit')) await quitLoadkit(ctx, t, lk, results);
+    for (const spec of games) if (checkIdsOf(spec).some((id) => wanted(ctx, id))) await playGame(ctx, t, spec, lk, results, verified);
+    if (wanted(ctx, 'handoff.steamMenu.overLoadkit')) await menuOverLoadkit(ctx, t, lk, results, verified);
+    if (wanted(ctx, 'handoff.quitLoadkit')) await quitLoadkit(ctx, t, lk, results, verified);
   } finally {
     // A failed run must leave nothing in front for the next scenario; the runner's own cleanup is the backstop.
     await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
     await ctx.h.request('pad.unplug', { tag: ctx.tag }).catch(() => {});
+    await ctx.h.request('focus.unwatch').catch(() => {});
   }
   return results;
 }
 
 // ---- one game ---------------------------------------------------------------------------------------------
 export async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
+  await ctx.h.request('focus.watch');
+  // The game's window may take focus while the last press is still settling; asking from before the walk keeps the clock on the change.
+  const since = await deviceNow(ctx);
   for (const [i, step] of spec.launch.entries()) {
     try {
       await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
@@ -206,14 +224,14 @@ export async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSp
     }
     await padPress(ctx, t, 'a');
   }
-  if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs }, t.focusMs + 5000), spec.name);
+  if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs, since }, t.focusMs + 5000), spec.name);
   const front = spec.front;
   const pids = await waitUntil(async () => {
     const found = await find(ctx, front.process);
     return found.length > 0 && found;
   }, t.focusMs, t.pollMs);
   if (!pids) throw new Error(`${spec.name} did not start (nothing matches ${front.process})`);
-  return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { pid: Math.min(...pids), timeoutMs: t.focusMs }, t.focusMs + 5000), spec.name);
+  return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { pid: Math.min(...pids), timeoutMs: t.focusMs, since }, t.focusMs + 5000), spec.name);
 }
 
 /** Focus can name an app gamescope lists no pid for (a window still opening); the scenarios need the pid to signal and watch the game. */
@@ -230,7 +248,7 @@ const checkIdsOf = (spec: GameSpec): string[] => [
 /** Is this check asked for (`--only`)? Always, without it. */
 const wanted = (ctx: RunContext, id: string) => selects(ctx.only, id);
 
-async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[]): Promise<void> {
+async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
   const probe = spec.id === 'probe';
   const steamSide = STEAM_SIDE;
   // Only what was asked for is reported, and only that is filled in as failed when the game goes wrong.
@@ -261,7 +279,8 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
     if (wanted(ctx, `handoff.game.${spec.id}.held`)) push(await heldCheck(ctx, spec, front, mark, lk.nodes));
 
     if (probe && model === null) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', NO_STEAM_PAD));
-    if (probe && model !== null) {
+    if (probe && model !== null && !verified) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
+    if (probe && model !== null && verified) {
       // Each step starts with `from` in front and leaves `to` in front. A step asked for whose `from` is not what the steps before it left
       // gets the switch that puts it right first, unreported: switchToGame needs Loadkit in front, overGame needs the game in front (so
       // after switchToLoadkit it is preceded by switchToGame).
@@ -345,8 +364,13 @@ async function switchTo(
   ctx: RunContext, t: Timing, id: string, script: string[], pid: number, who: string, model: string,
   observer: (mark: SteamLogMark) => Observer,
 ): Promise<CheckResult> {
-  for (const button of script) await padPress(ctx, t, button);
-  const to = await ctx.h.request<FocusWaitResult>('focus.wait', { pid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  // The handback's clock starts when the focus changed, as the helper's focus history saw it: no settle after the last press
+  // (the change comes right after it), and the wait asks from just before that press, so a late look cannot start the clock late.
+  for (const button of script.slice(0, -1)) await padPress(ctx, t, button);
+  await ctx.h.request('focus.watch');
+  const since = await deviceNow(ctx);
+  await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: script.at(-1)! });
+  const to = await ctx.h.request<FocusWaitResult>('focus.wait', { pid, timeoutMs: t.focusMs, since }, t.focusMs + 5000);
   const mark = await steamMark(ctx);
   return handback(ctx, t, id, { startAt: to.at, mark, what: `switching to ${who}`, obs: observer(mark), model });
 }
@@ -377,7 +401,7 @@ async function steamMenuOnce(
   if (!away) return failed(ctx, id, `Steam's menu did not open: focus stayed on ${o.owner}`, { since: openAt, mark, model: o.model });
   for (const button of STEAM_UI.menuProbe) await padPress(ctx, t, button);
   const closeAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuClose })).at;
-  const back = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: o.ownerPid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  const back = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: o.ownerPid, timeoutMs: t.focusMs, since: closeAt }, t.focusMs + 5000);
 
   const got = o.owner === 'Loadkit'
     ? actedSince(ctx, openAt, closeAt).map((p) => `Loadkit acted on ${p.intent} at ${p.at}`)
@@ -416,9 +440,10 @@ async function recover(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk): Prom
 }
 
 // ---- Steam's menu over Loadkit, and quitting it --------------------------------------------------------------
-async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[]): Promise<void> {
+async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
   const id = 'handoff.steamMenu.overLoadkit';
   if (ctx.steamModel === null) return void results.push(check(id, 'skipped', NO_STEAM_PAD));
+  if (!verified) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   try {
     results.push(await steamMenu(ctx, t, id, { ownerPid: lk.pid, owner: 'Loadkit', model: ctx.steamModel }));
   } catch (e) {
@@ -428,9 +453,11 @@ async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: Chec
 }
 
 /** Loadkit's own menu, then Quit. With a Steam pad: Steam has the pad in 500 ms and the pin released before the window closed. */
-async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[]): Promise<void> {
+async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
   const id = 'handoff.quitLoadkit';
   const model = ctx.steamModel;
+  // The handback is probed with presses into Steam's home and the order is read from log lines nobody has checked on the device.
+  if (model !== null && !verified) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   let capturing = false;
   try {
     await padPress(ctx, t, 'start');

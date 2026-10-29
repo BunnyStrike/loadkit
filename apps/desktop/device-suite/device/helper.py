@@ -174,7 +174,7 @@ class Services:
         )
 
     def shutdown(self) -> None:
-        for fn in (self.capture.stop, self.channel.close, self.realpads.stop):
+        for fn in (self.capture.stop, self.channel.close, self.realpads.stop, self.focus.unwatch):
             try:
                 fn()
             except Exception:  # noqa: BLE001
@@ -221,7 +221,11 @@ def build(emit, start_services: bool = True):
 
     def focus_wait(args):
         need(args, 'timeoutMs')
-        return svc.focus.wait(pid=a(args, 'pid'), app=a(args, 'app'), timeoutMs=args['timeoutMs'])
+        return svc.focus.wait(pid=a(args, 'pid'), app=a(args, 'app'), timeoutMs=args['timeoutMs'], since=a(args, 'since'))
+
+    def focus_at(args):
+        need(args, 'at')
+        return svc.focus.at(args['at'])
 
     def channel_connect(args):
         need(args, 'timeoutMs')
@@ -279,6 +283,9 @@ def build(emit, start_services: bool = True):
         'pad.buttons': pad_buttons,
         'focus.read': lambda _: svc.focus.read(),
         'focus.wait': focus_wait,
+        'focus.watch': lambda _: svc.focus.watch(),
+        'focus.unwatch': lambda _: svc.focus.unwatch(),
+        'focus.at': focus_at,
         'channel.connect': channel_connect,
         'steamlog.mark': lambda _: svc.steamlog.mark(),
         'steamlog.since': steamlog_since,

@@ -25,7 +25,9 @@ const landsOnPress =
     return press !== undefined && press >= since ? press + delay : null;
   };
 
-it('probeHandback: lands on the 4th press, ms is 150 plus the land delay', async () => {
+const SPACING = [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500];
+
+it('probeHandback: the whole train to the limit is scheduled on the helper at 50 ms spacing, then judged from timestamps', async () => {
   const { h, presses } = fakeHelper();
   const r = await probeHandback(h, {
     startAt: 1000,
@@ -33,20 +35,40 @@ it('probeHandback: lands on the 4th press, ms is 150 plus the land delay', async
     lands: landsOnPress(presses, 4, 12),
     elsewhere: async () => null,
   });
-  expect(presses).toEqual([1000, 1050, 1100, 1150]);
+  // Eleven presses at exact 50 ms offsets (0..500), none of them waiting on a look at the previous one.
+  expect(presses).toEqual(SPACING.map((x) => 1000 + x));
+  // The 4th press landed 12 ms after it went out: 150 + 12.
   expect(r).toEqual({ ms: 162, pass: true, leaks: [] });
 });
 
-it('probeHandback: no landing within 500 ms fails', async () => {
+it('probeHandback: nothing is looked at while the train goes out', async () => {
+  const { h, presses } = fakeHelper();
+  const seen: number[] = [];
+  await probeHandback(h, {
+    startAt: 0,
+    tag: 'pad1',
+    lands: async () => (seen.push(presses.length), null),
+    elsewhere: async () => (seen.push(presses.length), null),
+    giveUpMs: 500,
+  });
+  // The first look comes after all eleven presses are out, never between them.
+  expect(seen[0]).toBe(11);
+});
+
+it('probeHandback: no landing within 500 ms fails; the train goes on in stretches to the give-up time', async () => {
   const { h, presses } = fakeHelper();
   const r = await probeHandback(h, {
     startAt: 0,
     tag: 'pad1',
     lands: async () => null,
     elsewhere: async () => null,
+    giveUpMs: 1000,
   });
   expect(r).toEqual({ ms: null, pass: false, leaks: [] });
-  expect(presses.at(-1)).toBeLessThanOrEqual(5000);
+  expect(presses[0]).toBe(0);
+  expect(presses.at(-1)).toBe(1000);
+  // Still on the 50 ms grid, with no press twice and none skipped.
+  expect(presses).toEqual(Array.from({ length: 21 }, (_, i) => i * 50));
 });
 
 it('probeHandback: a landing after the limit reports its ms but fails', async () => {
@@ -61,7 +83,7 @@ it('probeHandback: a landing after the limit reports its ms but fails', async ()
   expect(r).toEqual({ ms: 550, pass: false, leaks: [] });
 });
 
-it('probeHandback: a press seen elsewhere is listed as a leak and fails', async () => {
+it('probeHandback: a press seen elsewhere is listed as a leak and fails; the train stops at the end of the stretch it was seen in', async () => {
   const { h, presses } = fakeHelper();
   const sinces: number[] = [];
   const r = await probeHandback(h, {
@@ -70,27 +92,26 @@ it('probeHandback: a press seen elsewhere is listed as a leak and fails', async 
     lands: landsOnPress(presses, 4, 5),
     elsewhere: async (since) => {
       sinces.push(since);
-      return presses.length >= 2 ? 'game window got down' : null;
+      return 'game window got down';
     },
   });
   expect(r.leaks).toEqual(['game window got down']);
   expect(r.pass).toBe(false);
-  expect(presses).toHaveLength(2);
+  expect(presses).toHaveLength(11);
   // Every check looks back to the start, so a slowly reported leak is never missed.
   expect(new Set(sinces)).toEqual(new Set([1000]));
 });
 
-it('probeHandback: a leak reported only after the landing press still fails', async () => {
+it('probeHandback: a leak reported only after the landing still fails', async () => {
   const { h, presses } = fakeHelper();
   let calls = 0;
   const r = await probeHandback(h, {
     startAt: 0,
     tag: 'pad1',
     lands: landsOnPress(presses, 4, 12),
-    // Quiet after each of the four presses; the leak only shows up in the last look.
-    elsewhere: async () => (++calls > 4 ? 'late leak' : null),
+    // Quiet at the look before the landing; the leak only shows up in the last look.
+    elsewhere: async () => (++calls > 1 ? 'late leak' : null),
   });
-  expect(presses).toHaveLength(4);
   expect(r).toEqual({ ms: 162, pass: false, leaks: ['late leak'] });
 });
 
@@ -102,7 +123,7 @@ it('probeHandback: a leak reported only after the give-up window still fails', a
     tag: 'pad1',
     giveUpMs: 100,
     lands: async () => null,
-    elsewhere: async () => (++calls > 3 ? 'late leak' : null),
+    elsewhere: async () => (++calls > 1 ? 'late leak' : null),
   });
   expect(presses).toEqual([0, 50, 100]);
   expect(r).toEqual({ ms: null, pass: false, leaks: ['late leak'] });
@@ -119,6 +140,24 @@ it('probeHandback: exactly 500 ms passes, 501 ms fails', async () => {
     });
     expect(r).toEqual({ ms: 500 + delay, pass, leaks: [] });
   }
+});
+
+it('probeHandback: a train resumed after a slow judgement continues from the device clock instead of bursting', async () => {
+  const { h, presses } = fakeHelper();
+  let looks = 0;
+  const r = await probeHandback(h, {
+    startAt: 0,
+    tag: 'pad1',
+    giveUpMs: 1000,
+    chunkMs: 200,
+    // The first judgement took until 640 ms on the device.
+    now: async () => 640,
+    lands: async () => (++looks === 2 ? 700 : null),
+    elsewhere: async () => null,
+  });
+  // 550 and 600 are in the past by then, so the train picks up at 650 (the next grid time after "now").
+  expect(presses).toEqual([...SPACING, 650, 700, 750, 800]);
+  expect(r).toEqual({ ms: 700, pass: false, leaks: [] });
 });
 
 it('latencyStats: mean, median (even and odd) and nearest-rank p95', () => {
