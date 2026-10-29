@@ -21,9 +21,10 @@ import { ChannelNotReachableError, createHelperClient, type HelperClient, type R
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
 import { addManualGame, PROBE_GAME_ID, probeGame, resetProbeLog } from './manual-games';
 import { preflight } from './preflight';
-import { blocking, type CheckResult, type KnownFailure } from './results';
-import { filterResults, malformedEntries, scenarioRuns, unknownEntries, unmatchedEntries } from './select';
+import { blocking, classify, type CheckResult, type KnownFailure } from './results';
+import { filterResults, isScenarioFailure, malformedEntries, scenarioRuns, unknownEntries, unmatchedEntries } from './select';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
+import { isLaunchTrip } from './scenarios/launch-safety';
 import { createSsh, execOk, shq, type Ssh } from './ssh';
 import { apiOrigin, readSuiteToken } from './upload';
 
@@ -130,6 +131,27 @@ async function lookUpPreviousFlaky(opts: RunOptions, deps: RunDeps): Promise<str
     (deps.log ?? console.log)(`previous flaky lookup failed, continuing without it: ${message(e)}`);
     return [];
   }
+}
+
+/**
+ * Decides each check's final status from its first run and its rerun. Only a `fail` that was rerun and a `pass` are
+ * decided here (`classify`); skipped and the scenario's own error results stay as they are.
+ */
+export function settle(first: CheckResult[], rerun: CheckResult[], rerunError: string | null, known: KnownFailure[]): CheckResult[] {
+  return first.map((r) => {
+    if (r.status === 'pass') {
+      const status = classify(true, null, known, r.id);
+      return status === 'pass' ? r : { ...r, status, detail: `${r.detail} (it is listed in known-failures.json and passed: remove it from the list)` };
+    }
+    if (r.status !== 'fail' || isScenarioFailure(r.id) || isLaunchTrip(r)) return r;
+    const again = rerun.find((x) => x.id === r.id);
+    const status = classify(false, again?.status === 'pass', known, r.id);
+    if (status === 'flaky') {
+      return { ...again!, status, detail: `failed on the first run (${r.detail}) and passed on rerun`, evidence: r.evidence ?? again!.evidence };
+    }
+    const why = again ? `failed again on rerun: ${again.detail}` : rerunError !== null ? `the rerun did not finish: ${rerunError}` : 'it was not rerun';
+    return { ...r, status, detail: `${r.detail}; ${why}`, evidence: r.evidence ?? again?.evidence };
+  });
 }
 
 const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').replace(/\.\d+Z$/, 'Z');
@@ -259,9 +281,10 @@ async function runLocked(
       extras,
       only: opts.only,
     };
-    for (const scenario of run.selected) {
-      checkpoint();
-      const view = gated(baseCtx);
+    // Every scenario runs once; each of its failing checks then runs once more (the scenario again, narrowed to those ids), and the
+    // two outcomes decide pass / flaky / fail / known-fail / fixed.
+    const attempt = async (scenario: Scenario, only: readonly string[] | undefined): Promise<CheckResult[]> => {
+      const view = gated({ ...baseCtx, only });
       const timeoutMs = scenario.timeoutMs ?? DEFAULT_SCENARIO_TIMEOUT_MS;
       let timer: NodeJS.Timeout | undefined;
       const timedOut = new Promise<never>((_, reject) => {
@@ -269,17 +292,7 @@ async function runLocked(
       });
       timedOut.catch(() => {}); // only raced below
       try {
-        results.push(...filterResults(opts.only, await Promise.race([scenario.run(view.ctx), interrupted, timedOut])));
-      } catch (e) {
-        // These two end the run: Ctrl-C, and a candidate whose channel never opened (every later check would fail the same way).
-        if (e instanceof Interrupted || e instanceof ChannelNotReachableError) throw e;
-        const timeout = e instanceof ScenarioTimeout;
-        results.push({
-          id: `${scenario.id}.${timeout ? 'timeout' : 'error'}`,
-          scenario: scenario.id,
-          status: 'fail',
-          detail: message(e),
-        });
+        return filterResults(opts.only, await Promise.race([scenario.run(view.ctx), interrupted, timedOut]));
       } finally {
         clearTimeout(timer);
         view.close();
@@ -287,6 +300,39 @@ async function runLocked(
         // and its late requests are refused now. Every later scenario launches games on purpose, so none may start with it set.
         await h.request('nolaunch.clear').catch((e) => log(`could not clear the no-launch lock: ${message(e)}`));
       }
+    };
+    // These two end the run: Ctrl-C, and a candidate whose channel never opened (every later check would fail the same way).
+    const fatal = (e: unknown) => e instanceof Interrupted || e instanceof ChannelNotReachableError;
+    for (const scenario of run.selected) {
+      checkpoint();
+      let first: CheckResult[];
+      try {
+        first = await attempt(scenario, baseCtx.only);
+      } catch (e) {
+        if (fatal(e)) throw e;
+        const timeout = e instanceof ScenarioTimeout;
+        results.push({
+          id: `${scenario.id}.${timeout ? 'timeout' : 'error'}`,
+          scenario: scenario.id,
+          status: 'fail',
+          detail: message(e),
+        });
+        continue;
+      }
+      const failing = first.filter((r) => r.status === 'fail' && !isScenarioFailure(r.id)).map((r) => r.id);
+      let rerun: CheckResult[] = [];
+      let rerunError: string | null = null;
+      if (failing.length > 0 && !first.some(isLaunchTrip)) {
+        checkpoint();
+        log(`rerunning ${failing.length} failed check${failing.length === 1 ? '' : 's'} of ${scenario.id}: ${failing.join(', ')}`);
+        try {
+          rerun = await attempt(scenario, failing);
+        } catch (e) {
+          if (fatal(e)) throw e;
+          rerunError = message(e);
+        }
+      }
+      results.push(...settle(first, rerun, rerunError, deps.knownFailures));
     }
     if (!(await verifyUnchanged(deps.ssh, installed))) {
       results.push({
@@ -328,6 +374,10 @@ async function runLocked(
   for (const r of results) log(`${r.status.padEnd(10)} ${r.id}  ${r.detail}`);
   if (runnerError !== null) log(`runner error: ${runnerError}`);
   for (const s of cleaned.steps.filter((s) => !s.ok)) log(`cleanup step failed: ${s.name}: ${s.error ?? ''}`);
+  for (const status of ['flaky', 'known-fail', 'fixed'] as const) {
+    const ids = results.filter((r) => r.status === status).map((r) => r.id);
+    if (ids.length > 0) log(`${status}${status === 'fixed' ? ' (remove from known-failures.json)' : ''}: ${ids.join(', ')}`);
+  }
   if (failing.length > 0) log(`blocking: ${failing.join(', ')}${opts.override ? ` (override: ${opts.override})` : ''}`);
 
   for (const [name, hook] of [['report', hooks.report], ['upload', opts.noUpload ? undefined : hooks.upload]] as const) {

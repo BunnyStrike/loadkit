@@ -157,6 +157,10 @@ export async function tripResult(ctx: RunContext, id: string, trip: LaunchTrippe
   return failed(ctx, id, `${trip.detail}${prior}`, { since: trip.since, mark: trip.mark, notes, model });
 }
 
+/** Did this check fail because the launch lock refused a launch or the tripwire caught one? Such a run is never rerun: a second try could only press more. */
+export const isLaunchTrip = (r: CheckResult): boolean =>
+  r.status === 'fail' && (r.evidence ?? []).some((line) => line.startsWith('launch refused by the lock:') || line.startsWith('launch caught by the tripwire:'));
+
 /** Stops any game that is running (only our own processes can be signalled) and says so. Never throws. */
 export async function stopLaunched(ctx: RunContext): Promise<string> {
   try {

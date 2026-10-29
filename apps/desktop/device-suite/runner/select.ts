@@ -23,6 +23,9 @@ export function unknownEntries(only: readonly string[] | undefined, scenarioIds:
 /** What the scenario failing as a whole leaves behind (`<id>.error`, `<id>.timeout`): never hidden by a filter. */
 const SCENARIO_FAILURE = /\.(error|timeout)$/;
 
+/** Is this the id of a scenario's own error or timeout (`handoff.error`)? Those are not checks and are never rerun. */
+export const isScenarioFailure = (id: string): boolean => SCENARIO_FAILURE.test(id);
+
 /** Keeps the results that were asked for. A scenario's own error or timeout is kept: it explains the missing ones. */
 export function filterResults(only: readonly string[] | undefined, results: CheckResult[]): CheckResult[] {
   return only === undefined ? results : results.filter((r) => selects(only, r.id) || (r.status === 'fail' && SCENARIO_FAILURE.test(r.id)));

@@ -198,6 +198,106 @@ it('a flaky check blocks only when it was flaky last run too', async () => {
   expect(await again.run()).toBe(1);
 });
 
+// ---- reruns and the flaky / known-fail / fixed statuses ----
+/** A scenario whose checks follow `plan`: each run of the scenario takes the next outcome per check id ('pass' | 'fail'; the last one repeats). */
+function scripted(id: string, plan: Record<string, ('pass' | 'fail')[]>, seen: (readonly string[] | undefined)[] = []): Scenario {
+  const runs: Record<string, number> = {};
+  return scenario(id, async (ctx) => {
+    seen.push(ctx.only);
+    return Object.entries(plan)
+      .filter(([cid]) => ctx.only === undefined || ctx.only.some((o) => cid === o || cid.startsWith(`${o}.`)))
+      .map(([cid, outcomes]) => {
+        const n = runs[cid] ?? 0;
+        runs[cid] = n + 1;
+        const o = outcomes[Math.min(n, outcomes.length - 1)]!;
+        return o === 'pass' ? pass(cid, id) : { ...fail(cid), scenario: id, detail: `failed run ${n + 1}` };
+      });
+  });
+}
+const statusesOf = (s: Setup) => Object.fromEntries(s.reports[0]!.results.map((r) => [r.id, r.status]));
+
+it('reruns each failing check once, with just those ids; fail then pass is flaky and does not block', async () => {
+  const seen: (readonly string[] | undefined)[] = [];
+  const s = setup({ scenarios: [scripted('one', { 'one.a': ['pass'], 'one.b': ['fail', 'pass'] }, seen)] });
+  expect(await s.run()).toBe(0);
+  expect(seen).toEqual([undefined, ['one.b']]);
+  expect(statusesOf(s)).toEqual({ 'one.a': 'pass', 'one.b': 'flaky' });
+  const b = s.reports[0]!.results.find((r) => r.id === 'one.b')!;
+  expect(b.detail).toMatch(/failed run 1/);
+  expect(b.detail).toMatch(/passed on rerun/);
+  expect(s.reports[0]!.blocking).toEqual([]);
+  expect(s.log.join('\n')).toMatch(/flaky: one\.b/);
+});
+
+it('a check that fails twice fails, and is rerun only once', async () => {
+  const seen: (readonly string[] | undefined)[] = [];
+  const s = setup({ scenarios: [scripted('one', { 'one.b': ['fail'] }, seen)] });
+  expect(await s.run()).toBe(1);
+  expect(seen).toHaveLength(2);
+  expect(statusesOf(s)).toEqual({ 'one.b': 'fail' });
+  expect(s.reports[0]!.blocking).toEqual(['one.b']);
+});
+
+it('a flaky check that was also flaky last run blocks', async () => {
+  const s = setup({
+    scenarios: [scripted('one', { 'one.b': ['fail', 'pass'] })],
+    deps: { hooks: { previousFlaky: async () => ['one.b'] } },
+  });
+  expect(await s.run()).toBe(1);
+  expect(statusesOf(s)).toEqual({ 'one.b': 'flaky' });
+  expect(s.reports[0]!.blocking).toEqual(['one.b']);
+});
+
+it('a listed check that fails is known-fail and does not block; a listed one that passes is fixed', async () => {
+  const s = setup({
+    scenarios: [scripted('one', { 'one.known': ['fail'], 'one.gone': ['pass'], 'one.new': ['pass'] })],
+    deps: { knownFailures: [{ check: 'one.known', reason: 'r', ticket: 'T-1' }, { check: 'one.gone', reason: 'r', ticket: 'T-2' }] },
+  });
+  expect(await s.run()).toBe(0);
+  expect(statusesOf(s)).toEqual({ 'one.known': 'known-fail', 'one.gone': 'fixed', 'one.new': 'pass' });
+  expect(s.reports[0]!.blocking).toEqual([]);
+  const log = s.log.join('\n');
+  expect(log).toMatch(/known-fail: one\.known/);
+  expect(log).toMatch(/fixed.*one\.gone/);
+});
+
+it('a scenario error or timeout is not rerun, and a throwing rerun leaves the check failed', async () => {
+  const ran = vi.fn();
+  const boom = scenario('boom', async () => (ran(), Promise.reject(new Error('helper timeout: focus.wait'))));
+  let n = 0;
+  const flakyThrow = scenario('t', async () => (n++ === 0 ? [fail('t.a')] : Promise.reject(new Error('rerun blew up'))));
+  const s = setup({ scenarios: [boom, flakyThrow] });
+  expect(await s.run()).toBe(1);
+  expect(ran).toHaveBeenCalledTimes(1);
+  expect(statusesOf(s)).toEqual({ 'boom.error': 'fail', 't.a': 'fail' });
+  expect(s.reports[0]!.results.find((r) => r.id === 't.a')!.detail).toMatch(/rerun blew up/);
+});
+
+it('a real-pad failure is rerun like any other failure', async () => {
+  let n = 0;
+  const s = setup({ scenarios: [scenario('one', async () => [n++ === 0 ? { ...fail('one.a'), detail: 'a real pad was used during the measurement' } : pass('one.a')])] });
+  expect(await s.run()).toBe(0);
+  expect(statusesOf(s)).toEqual({ 'one.a': 'flaky' });
+});
+
+it('a launch the lock refused or the tripwire caught is never rerun', async () => {
+  const ran = vi.fn();
+  const tripped: CheckResult = { ...fail('one.a'), evidence: ['launch caught by the tripwire: a game started'] };
+  const s = setup({ scenarios: [scenario('one', async () => (ran(), [tripped]))] });
+  expect(await s.run()).toBe(1);
+  expect(ran).toHaveBeenCalledTimes(1);
+  expect(statusesOf(s)).toEqual({ 'one.a': 'fail' });
+});
+
+it('passing and skipped checks are not rerun', async () => {
+  const seen: (readonly string[] | undefined)[] = [];
+  const skipped: CheckResult = { id: 'one.s', scenario: 'one', status: 'skipped', detail: 'no fake pad Steam accepts' };
+  const s = setup({ scenarios: [scenario('one', async (ctx) => (seen.push(ctx.only), [pass('one.a', 'one'), skipped]))] });
+  expect(await s.run()).toBe(0);
+  expect(seen).toEqual([undefined]);
+  expect(statusesOf(s)).toEqual({ 'one.a': 'pass', 'one.s': 'skipped' });
+});
+
 it('--only runs just the named scenarios', async () => {
   const ran: string[] = [];
   const mk = (id: string) => scenario(id, async () => (ran.push(id), []));
