@@ -116,6 +116,34 @@ describe('navigateTo', () => {
     expect(closed.presses).toEqual([]);
   });
 
+  // A top bar, a long toolbar, and a grid of tiles with Norigin's automatic keys, as on the Games page.
+  const PAGE = [['top-home', 'top-games'], ['b-1', 'b-2', 'b-3', 'b-4', 'b-5', 'b-6'], ['sn:focusable-item-1', 'sn:focusable-item-2'], ['sn:focusable-item-3']];
+  const BAR = PAGE[1]!;
+
+  it('a tile step goes down into the grid and scans only the grid, never back up through the toolbar', async () => {
+    const { ctx, presses } = grid(PAGE, { start: [1, 4] });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^sn:focusable-item-3$/, tile: true }, 40, { settleMs: 0 });
+    expect(presses).not.toContain('up');
+    expect(presses).toEqual(['down', 'left', 'left', 'right', 'right', 'down']);
+  });
+
+  it('a tile step with no tiles below says so', async () => {
+    const { ctx } = grid(PAGE.slice(0, 2), { start: [1, 0] });
+    await expect(navigateTo(ctx, { route: 'games', focusMatches: /^sn:focusable-item-3$/, tile: true }, 40, { settleMs: 0 })).rejects.toThrow(/no tiles shown/);
+  });
+
+  it('a toolbar step goes up or down into the row, then steps along it by its order', async () => {
+    const fromGrid = grid(PAGE, { start: [2, 1] });
+    await navigateTo(fromGrid.ctx, { route: 'games', focusMatches: /^b-1$/, row: BAR }, 40, { settleMs: 0 });
+    expect(fromGrid.presses).toEqual(['up', 'left']);
+    const fromTop = grid(PAGE, { start: [0, 0] });
+    await navigateTo(fromTop.ctx, { route: 'games', focusMatches: /^b-3$/, row: BAR }, 40, { settleMs: 0 });
+    expect(fromTop.presses).toEqual(['up', 'down', 'right', 'right']);
+    const missing = grid(PAGE, { start: [1, 0] });
+    await expect(navigateTo(missing.ctx, { focusMatches: /^b-9$/, row: BAR }, 40, { settleMs: 0 })).rejects.toThrow(/not in the row/);
+    expect(missing.presses).toEqual([]);
+  });
+
   it('gives up at maxPresses', async () => {
     const { ctx, presses } = grid(ROWS, { start: [0, 0] });
     await expect(navigateTo(ctx, { focusMatches: /^tile-4$/ }, 3, { settleMs: 0 })).rejects.toThrow(/gave up after 3 presses/);

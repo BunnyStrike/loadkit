@@ -61,9 +61,14 @@ const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: 
  */
 /** The Store dropdown's options, top to bottom: All, then STORE_LABEL's stores without mods (GamesFilterBar.tsx STORE_OPTIONS). */
 export const STORE_OPTION_KEYS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'].map((s) => `games-bar::store::opt::${s}`);
+/** The filter bar, left to right (GamesFilterBar.tsx; Clear shows only while a filter is on). It is one row on the device's screen. */
+export const FILTER_BAR_KEYS = [
+  'kind::all', 'kind::games', 'kind::mods', 'status::all', 'status::installed', 'status::not-installed', 'status::has-fixes', 'status::pinned',
+  'store', 'platform', 'clear', 'sort', 'info',
+].map((k) => `games-bar::${k}`);
 const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
-  { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`) },
-  { route: 'games', focusMatches: /^games-bar::store$/ },
+  { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`), row: FILTER_BAR_KEYS },
+  { route: 'games', focusMatches: /^games-bar::store$/, row: FILTER_BAR_KEYS },
   { route: 'games', focusMatches: new RegExp(`^games-bar::store::opt::${store}$`), list: STORE_OPTION_KEYS },
 ];
 export const GAMES: GameSpec[] = [

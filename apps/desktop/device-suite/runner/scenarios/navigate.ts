@@ -12,7 +12,15 @@ export type NavTarget = {
    * a press past either end leaves the list, which closes it.
    */
   list?: readonly string[];
-  /** The step that finds the game's own tile: walking the whole list without it means "not in the library". */
+  /**
+   * A toolbar's keys, left to right (keys that are not always shown included). The walk goes up or down into the row, then
+   * steps along it straight to the target, instead of scanning everything above it from the top-left corner.
+   */
+  row?: readonly string[];
+  /**
+   * The step that finds the game's own tile: walking the whole grid without it means "not in the library". The walk goes down
+   * into the grid first and scans only the grid, so a long toolbar above it costs no presses.
+   */
   tile?: boolean;
 };
 
@@ -28,6 +36,10 @@ export class CannotReachError extends Error {
 export const TABS = ['library', 'games', 'apps', 'guides'];
 /** How many B presses may back out of a page to reach a top-bar tab. */
 const MAX_BACKS = 3;
+/** How many up or down presses may take the selection into a toolbar or into the grid below it. */
+const MAX_ENTER = 8;
+/** A grid tile's key: Norigin's automatic key (Games.tsx GameTile has no focusKey of its own). */
+const TILE_KEY = /^sn:focusable-item-\d+$/;
 /** Loadkit's renderer re-reports `nav` 350 ms after a press (FOCUS_SETTLE_MS), so wait a little longer before reading. */
 export const NAV_SETTLE_MS = 400;
 
@@ -104,13 +116,51 @@ export async function navigateTo(
     return;
   }
 
-  // To the top-left corner: a direction that does not move the selection means that edge.
-  for (const dir of ['up', 'left'] as const) {
-    for (;;) {
+  // Presses `dir` until `inside` holds for the selection; false when it stops moving or runs out of presses first.
+  const enter = async (dir: Dir, inside: (key: string | null) => boolean): Promise<boolean> => {
+    for (let i = 0; i < MAX_ENTER && !inside(at().focus); i++) {
       const before = at().focus;
       await press(dir);
-      if (matched()) return;
       if (at().focus === before) break;
+    }
+    return inside(at().focus);
+  };
+
+  if (target.row) {
+    const index = (key: string | null) => (key === null ? -1 : target.row!.indexOf(key));
+    const goal = target.row.findIndex((k) => target.focusMatches.test(k));
+    if (goal === -1) throw fail('not in the row');
+    const inRow = (key: string | null) => index(key) !== -1;
+    if (!(await enter('up', inRow)) && !(await enter('down', inRow))) throw fail(`did not reach the row, at ${at().focus}`);
+    while (!matched()) {
+      const here = index(at().focus);
+      if (here === -1) throw fail(`left the row, at ${at().focus}`);
+      await press(goal > here ? 'right' : 'left');
+      if (index(at().focus) === here) throw fail(`the selection did not move from ${at().focus}`);
+    }
+    return;
+  }
+
+  if (target.tile) {
+    // Into the grid, then to its left edge; the raster below only goes right, left and down, so it stays in the grid.
+    const isTile = (key: string | null) => key !== null && TILE_KEY.test(key);
+    if (!isTile(at().focus) && !(await enter('down', isTile))) throw fail(`no tiles shown, at ${at().focus}`);
+    if (matched()) return;
+    for (;;) {
+      const before = at().focus;
+      await press('left');
+      if (matched()) return;
+      if (at().focus === before || !isTile(at().focus)) break;
+    }
+  } else {
+    // To the top-left corner: a direction that does not move the selection means that edge.
+    for (const dir of ['up', 'left'] as const) {
+      for (;;) {
+        const before = at().focus;
+        await press(dir);
+        if (matched()) return;
+        if (at().focus === before) break;
+      }
     }
   }
 
