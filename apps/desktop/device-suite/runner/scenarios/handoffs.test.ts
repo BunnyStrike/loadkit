@@ -83,6 +83,12 @@ describe('handoff scenario with --only prefixes', () => {
     expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2 + 2);
   });
 
+  it('handoff runs with the launch lock clear: the lock is never set, and a launch from Loadkit goes through', async () => {
+    const { world } = await runOnly(['handoff.game.probe']);
+    expect(world.lockOps).toEqual([]);
+    expect(world.launched).toEqual(['probe']);
+  });
+
   it('a failing setup step makes the check asked for fail, naming the step, and nothing is reported for the step itself', async () => {
     const { results, world } = await runOnly(['handoff.switchToGame'], { switchFails: true });
     expect(results.map((r) => r.id)).toEqual(['handoff.switchToGame']);

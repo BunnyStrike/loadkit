@@ -8,6 +8,7 @@ import type { CheckResult } from '../results';
 import { assertIdle, FALLBACK_MODEL, NO_STEAM_PAD, recently, startLoadkit } from './handoffs';
 import type { Scenario } from './index';
 import { sleep } from './navigate';
+import { armSafety, guardPresses, LaunchTripped, notRun, requireLaunchLock, stopLaunched, tripResult, withLaunchLock } from './launch-safety';
 import { check, failed, REAL_TIMING, suitePresses, whose, type Press, type Timing } from './observe';
 import { nodesOf, plug, unplug, waitForSteam, warmUp } from './pads';
 
@@ -184,35 +185,75 @@ async function rapidCheck(ctx: RunContext, t: Timing, cfg: FeelConfig, nodes: st
   return check(id, 'pass', `${mine.length} presses ${cfg.rapidGapMs} ms apart each acted exactly once${seen.length > 0 ? ` (nodes ${seen.join(', ')})` : ''}`);
 }
 
-async function runFeel(ctx: RunContext, t: Timing, cfg: FeelConfig): Promise<CheckResult[]> {
-  await assertIdle(ctx);
-  const guard = async <T>(id: string, fn: () => Promise<T>, onError: (r: CheckResult) => T): Promise<T> => {
+/** Every check, in report order: what an aborted run reports as not run. */
+const ALL_IDS = ['feel.loadkit.latency', 'feel.steam.latency', 'feel.vsSteam', 'feel.repeat', 'feel.rapid'];
+
+async function runFeel(base: RunContext, t: Timing, cfg: FeelConfig): Promise<CheckResult[]> {
+  await assertIdle(base);
+  // Every press below is on Loadkit's home, where one wrong press can start a game: the launch lock is set for all of it.
+  return withLaunchLock(base, () => runLocked(base, t, cfg));
+}
+
+async function runLocked(base: RunContext, t: Timing, cfg: FeelConfig): Promise<CheckResult[]> {
+  /** The context the scenario presses through: the tripwire watches every press once Loadkit is up. */
+  let ctx = base;
+  /** Set by the first refusal or tripwire hit: nothing else is pressed and the checks left are reported as not run. */
+  let tripped: { id: string; error: LaunchTripped } | null = null;
+  const guard = async <T>(id: string, fn: () => Promise<T>, resultOf: (v: T) => CheckResult, onError: (r: CheckResult) => T): Promise<T> => {
+    let own: T | undefined;
     try {
-      return await fn();
+      own = await fn();
+      await ctx.launchSafety?.check(); // after the check's own settling, so a launch a late press started is seen
+      return own;
     } catch (e) {
       if (e instanceof ChannelNotReachableError) throw e;
-      return onError(await failed(ctx, id, message(e), { since: recently(ctx) }));
+      if (e instanceof LaunchTripped) {
+        tripped = { id, error: e };
+        return onError(await tripResult(base, id, e, own === undefined ? undefined : resultOf(own)));
+      }
+      return onError(await failed(base, id, message(e), { since: recently(base) }));
     }
   };
+  const side = { resultOf: (s: Side) => s.result, onError: (result: CheckResult): Side => ({ result, samples: [] }) };
+  const plain = { resultOf: (r: CheckResult) => r, onError: (r: CheckResult) => r };
   const skip = (id: string): CheckResult => check(id, 'skipped', NO_STEAM_PAD);
-  const pad = await plug(ctx, ctx.steamModel ?? FALLBACK_MODEL, ctx.tag);
+  const pad = await plug(base, base.steamModel ?? FALLBACK_MODEL, base.tag);
   const nodes = nodesOf(pad);
+  let done: CheckResult[] = [];
   try {
-    const lk = await startLoadkit(ctx, t);
-    const loadkit = await guard<Side>('feel.loadkit.latency', () => loadkitSide(ctx, t, cfg, nodes), (result) => ({ result, samples: [] }));
-    const repeat = await guard('feel.repeat', () => repeatCheck(ctx, t, cfg, nodes), (r) => r);
-    const rapid = await guard('feel.rapid', () => rapidCheck(ctx, t, cfg, nodes), (r) => r);
+    const lk = await startLoadkit(base, t);
+    // Before any press: a Loadkit that cannot hold the lock must not be pressed at all.
+    requireLaunchLock(lk.hello, 'feel');
+    ctx = guardPresses(base, await armSafety(base, lk.pid));
+    const loadkit = await guard('feel.loadkit.latency', () => loadkitSide(ctx, t, cfg, nodes), side.resultOf, side.onError);
+    const repeat = tripped ? null : await guard('feel.repeat', () => repeatCheck(ctx, t, cfg, nodes), plain.resultOf, plain.onError);
+    const rapid = tripped || !repeat ? null : await guard('feel.rapid', () => rapidCheck(ctx, t, cfg, nodes), plain.resultOf, plain.onError);
+    done = [loadkit.result, ...(repeat ? [repeat] : []), ...(rapid ? [rapid] : [])];
 
-    if (ctx.steamModel === null) return [loadkit.result, skip('feel.steam.latency'), skip('feel.vsSteam'), repeat, rapid];
-    // Steam's home is measured with Loadkit not running.
-    await stopAll(ctx.h, [LOADKIT_PROCESS]);
-    const steamFront = await waitForSteam(ctx, lk.pid, t);
-    const steam = !steamFront
-      ? { samples: [], result: check('feel.steam.latency', 'fail', "Steam's home never took focus after Loadkit stopped") }
-      : await guard<Side>('feel.steam.latency', () => steamSide(ctx, t, cfg), (result) => ({ result, samples: [] }));
-    return [loadkit.result, steam.result, compare(ctx, loadkit, steam), repeat, rapid];
+    if (!tripped && base.steamModel === null) return [loadkit.result, skip('feel.steam.latency'), skip('feel.vsSteam'), repeat!, rapid!];
+    if (!tripped) {
+      // Steam's home is measured with Loadkit not running.
+      await stopAll(base.h, [LOADKIT_PROCESS]);
+      const steamFront = await waitForSteam(base, lk.pid, t);
+      const steam = !steamFront
+        ? { samples: [], result: check('feel.steam.latency', 'fail', "Steam's home never took focus after Loadkit stopped") }
+        : await guard<Side>('feel.steam.latency', () => steamSide(ctx, t, cfg), side.resultOf, side.onError);
+      done.push(steam.result);
+      if (!tripped) return [loadkit.result, steam.result, compare(base, loadkit, steam), repeat!, rapid!];
+    }
   } finally {
-    await unplug(ctx, ctx.tag).catch(() => {});
-    await stopAll(ctx.h, [LOADKIT_PROCESS]).catch(() => {});
+    // The game first (only our own processes can be signalled), then Loadkit, so Steam's home is what is left in front.
+    const hit = tripped as { id: string; error: LaunchTripped } | null;
+    if (hit) {
+      const note = await stopLaunched(base);
+      const r = done.find((x) => x.id === hit.id);
+      if (r) r.detail += `; ${note}`;
+    }
+    await unplug(base, base.tag).catch(() => {});
+    await stopAll(base.h, [LOADKIT_PROCESS]).catch(() => {});
   }
+  // Only reached after a refusal or a tripwire hit: what ran, the failure, and the rest as not run.
+  const hit = tripped as unknown as { id: string; error: LaunchTripped };
+  return [...done, ...notRun(ALL_IDS, done, `${hit.id} ended the scenario (${hit.error.kind === 'refused' ? 'a launch was refused' : 'the tripwire fired'}), so nothing else was pressed`)]
+    .sort((x, y) => ALL_IDS.indexOf(x.id) - ALL_IDS.indexOf(y.id));
 }

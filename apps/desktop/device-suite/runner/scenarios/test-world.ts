@@ -90,6 +90,18 @@ export type WorldOpts = {
   gateNoiseOnly?: boolean;
   /** The run's `--only` entries, as the runner hands them to a scenario. */
   only?: string[];
+  /** This Loadkit has no launch lock: its hello lists no features and it launches whatever the no-launch file says. */
+  noLaunchLock?: boolean;
+  /** The lock is advertised but does not hold: Loadkit launches although the no-launch file exists. */
+  lockBroken?: boolean;
+  /** A launch starts the game but Steam logs no URL for it (a game Loadkit starts itself). */
+  silentLaunch?: boolean;
+  /** The n-th suite press (1-based, across the run) that reaches Loadkit makes it launch this game, whatever the button. */
+  strayLaunch?: { at: number; game: GameId };
+  /** Confirm on Home's Resume tile (the focused tile after Loadkit starts) launches this game. */
+  resume?: GameId;
+  /** `<model>:<button>` -> the button Loadkit really acts on: a pad whose face buttons are mapped wrong. */
+  behavesAs?: Record<string, string>;
   /** Called on every suite press, before it is delivered: `probe` is true for a handback probe's press (one sent for a given time). A test uses it to have a real pad pressed (`world.realPress()`) during a window. */
   onPress?: (info: { n: number; button: string; probe: boolean }, world: World) => void;
 };
@@ -141,6 +153,9 @@ export class World {
   private holds: { tag: string; events: TestChannelEvent[] }[] = [];
   get plugged() { return this.pads.size > 0; }
   shots: string[] = [];
+  /** The no-launch file exists (the helper's `nolaunch.set` / `nolaunch.clear`), and every change to it with the number of suite presses sent so far. */
+  noLaunch = false;
+  lockOps: { op: 'set' | 'clear'; presses: number }[] = [];
   /** Every game that was started, in order. */
   launched: GameId[] = [];
   private prev: Front = { kind: 'steam' };
@@ -207,10 +222,18 @@ export class World {
     if (f.kind === 'game') return { window: 0x20, app: GAME_INFO[f.id].app, pid: GAME_INFO[f.id].pid };
     return { window: 0x30, app: 769, pid: STEAM_PID };
   }
+  /** Loadkit's launch: refused (and reported) while the lock holds. */
+  private launch(id: GameId, at: number) {
+    if (this.noLaunch && !this.opts.noLaunchLock && !this.opts.lockBroken) {
+      this.emit({ t: 'launchBlocked', at: at + 1, what: `steam:${GAME_INFO[id].app}` });
+      return;
+    }
+    this.launchGame(id, at);
+  }
   private launchGame(id: GameId, at: number) {
     this.launched.push(id);
     this.spawn(GAME_INFO[id].cmd, id, GAME_INFO[id].pid);
-    this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/${GAME_INFO[id].app}`);
+    if (!this.opts.silentLaunch) this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/${GAME_INFO[id].app}`);
     this.setFront({ kind: 'game', id }, at + 600);
   }
   private quit(pid: number, at: number, signal = 'SIGTERM') {
@@ -241,7 +264,8 @@ export class World {
     const pad = this.padFor(tag);
     const at = Math.max(this.now, requested ?? this.now);
     this.now = at;
-    this.opts.onPress?.({ n: ++this.pressCount, button, probe: requested !== undefined }, this);
+    this.pressCount++;
+    this.opts.onPress?.({ n: this.pressCount, button, probe: requested !== undefined }, this);
     this.presses.push({ button, at, route: this.route });
     const nth = (this.buttonCounts.get(button) ?? 0) + 1;
     this.buttonCounts.set(button, nth);
@@ -261,7 +285,10 @@ export class World {
     } else if (f.kind === 'steam') {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
-      if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at, pad);
+      if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
+        if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
+        this.loadkitPress(button, at, pad);
+      }
     } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
       this.gamePress(f.id, button, at, pad);
     }
@@ -292,8 +319,10 @@ export class World {
   }
   private runningGame = () => [...this.procs.values()].find((p) => p.alive && p.game)?.game;
 
-  private loadkitPress(button: string, at: number, pad: Pad) {
-    const intent = (this.opts.wrongIntent?.[`${pad.model}:${button}`] ?? INTENT[button] ?? button) as never;
+  private loadkitPress(pressed: string, at: number, pad: Pad) {
+    // A pad mapped wrong: Loadkit acts on another button than the one pressed (and reports that one's intent).
+    const button = this.opts.behavesAs?.[`${pad.model}:${pressed}`] ?? pressed;
+    const intent = (this.opts.wrongIntent?.[`${pad.model}:${pressed}`] ?? INTENT[button] ?? button) as never;
     const acted = (when: number, node = this.nodeOf(pad)): TestChannelEvent => ({ t: 'press', at: when, path: 'evdev', intent, fate: 'acted', node });
     this.emit(acted(at + 3));
     this.actedCount++;
@@ -349,8 +378,9 @@ export class World {
       this.detailGame = game;
       return this.goto('game-details', at);
     }
-    if (key === 'game-details::play' && this.detailGame) return this.launchGame(this.detailGame, at);
-    if (key === 'detail::launch') return this.launchGame('kiosk', at);
+    if (key === 'game-details::play' && this.detailGame) return this.launch(this.detailGame, at);
+    if (key === 'detail::launch') return this.launch('kiosk', at);
+    if (key === 'shelf-recent::tile' && this.opts.resume) return this.launch(this.opts.resume, at);
     if (key === 'settings-nav-quit') {
       const release = `${at} ExecuteSteamURL steam://forceinputappid/0`;
       const close = `${at + 90} Game process removed AppID 3219050300`;
@@ -418,12 +448,14 @@ export class World {
       },
       'channel.connect': () => {
         if (this.opts.noChannel) throw new Error('test channel not reachable');
-        const hello = { t: 'hello' as const, at: this.now, pid: this.lkPid, version: '0.1.0' };
+        const hello = { t: 'hello' as const, at: this.now, pid: this.lkPid, version: '0.1.0', ...(this.opts.noLaunchLock ? {} : { features: ['launchLock'] }) };
         this.channel.push(hello);
         this.channelOpen = true;
         this.emitDevices(this.now + 5);
         return { hello };
       },
+      'nolaunch.set': () => ((this.noLaunch = true), this.lockOps.push({ op: 'set', presses: this.pressCount }), {}),
+      'nolaunch.clear': () => ((this.noLaunch = false), this.lockOps.push({ op: 'clear', presses: this.pressCount }), {}),
       'steamlog.mark': () => ({ mark: this.steamLines.length }),
       'steamlog.waitFor': (a) => {
         const re = new RegExp(String(a.pattern), 'i');

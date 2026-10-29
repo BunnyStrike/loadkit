@@ -227,4 +227,94 @@ describe('models scenario', () => {
     const none = await run();
     expect(none.get('models.realDualSense.seen')).toMatchObject({ status: 'skipped', detail: 'no real DualSense connected' });
   });
+
+  describe('the launch lock and the tripwire (Task 14b)', () => {
+    const ids = (results: CheckResult[]) => results.map((r) => r.id);
+    const opsOf = (world: World) => world.lockOps.map((o) => o.op);
+
+    it('sets the lock before the first press and clears it after the last, so the scenario ends with the lock clear', async () => {
+      const { world } = await run({ steamNode: true });
+      expect(opsOf(world)).toEqual(['set', 'clear']);
+      expect(world.lockOps[0]!.presses).toBe(0);
+      expect(world.lockOps[1]!.presses).toBe(world.presses.length);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('clears the lock even when the scenario throws', async () => {
+      const world = new World({ noChannel: true });
+      await expect(createModels(FAST, { navWaitMs: 20 }).run(world.context())).rejects.toThrow(/test channel not reachable/);
+      expect(opsOf(world)).toEqual(['set', 'clear']);
+      expect(world.presses).toEqual([]);
+    });
+
+    it('refuses to run against a Loadkit whose hello lists no launch lock, before any press, and leaves the lock clear', async () => {
+      const world = new World({ noLaunchLock: true });
+      await expect(createModels(FAST, { navWaitMs: 20 }).run(world.context())).rejects.toThrow(/launch lock/);
+      expect(world.presses).toEqual([]);
+      expect(world.noLaunch).toBe(false);
+      expect(world.alive()).toEqual([]);
+      expect(world.plugged).toBe(false);
+    });
+
+    it('a launch the lock refuses fails the check that caused it, with the event as evidence, and ends the whole scenario', async () => {
+      // ds4's b acts as confirm; the focus is on Home's Resume tile, which launches the last game.
+      const { world, results, get } = await run({ resume: 'probe', behavesAs: { 'ds4:b': 'a' }, steamNode: true });
+      const bad = get('models.ds4.buttons');
+      expect(bad.status).toBe('fail');
+      expect(bad.detail).toMatch(/refused a launch/);
+      expect(bad.evidence?.some((l) => /launchBlocked/.test(l) && /steam:0/.test(l))).toBe(true);
+      // The models before it ran; nothing after it did, and the rest is reported as not run, not left out or passed.
+      expect(get('models.xbox360.buttons').status).toBe('pass');
+      expect(get('models.xboxone.buttons').status).toBe('pass');
+      for (const id of ['models.xbox360.steam', 'models.dualsense.buttons', 'models.switchpro.buttons', 'models.8bitdo.buttons', 'models.generic.buttons', 'models.twoPads', 'models.realDualSense.seen']) {
+        expect(get(id)).toMatchObject({ status: 'fail' });
+        expect(get(id).detail).toMatch(/not run: models\.ds4\.buttons/);
+      }
+      expect(new Set(ids(results)).size).toBe(ids(results).length);
+      // Nothing launched, and everything is put back.
+      expect(world.launched).toEqual([]);
+      expect(world.presses.filter((p) => p.button === 'a').every((p) => p.route === 'settings')).toBe(true);
+      expect(world.alive()).toEqual([]);
+      expect(world.plugged).toBe(false);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('stops pressing at the refusal: the press after the one that was refused is never sent', async () => {
+      const { world } = await run({ resume: 'probe', behavesAs: { 'ds4:b': 'a' } });
+      const ds4 = world.presses.filter((p) => p.button === 'b');
+      // xbox360 and xboxone each pressed b twice; ds4's first b was refused and its second never went out.
+      expect(ds4).toHaveLength(2 + 2 + 1);
+    });
+
+    it('a launch that goes out although the lock is set is caught by the tripwire: fails with the URL, stops the game, ends the scenario', async () => {
+      const { world, results, get } = await run({ resume: 'probe', behavesAs: { 'ds4:b': 'a' }, lockBroken: true });
+      const bad = get('models.ds4.buttons');
+      expect(bad.status).toBe('fail');
+      expect(bad.detail).toMatch(/ExecuteSteamURL steam:\/\/rungameid\/0/);
+      expect(bad.detail).toMatch(/stopped/);
+      expect(bad.evidence?.some((l) => l.startsWith('steam log:') && /rungameid/.test(l))).toBe(true);
+      expect(world.launched).toEqual(['probe']);
+      expect(world.alive()).toEqual([]);
+      expect(get('models.generic.buttons').detail).toMatch(/not run/);
+      expect(ids(results)).toContain('models.twoPads');
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('a launch Steam logs no URL for is caught by the focus moving to something that is neither Loadkit nor Steam', async () => {
+      const { world, results } = await run({ strayLaunch: { at: 8, game: 'halflife' }, lockBroken: true, silentLaunch: true });
+      const failing = results.find((r) => r.status === 'fail' && r.id.endsWith('.buttons'))!;
+      expect(failing.detail).toMatch(/focus is app 70/);
+      expect(failing.detail).toMatch(/stopped/);
+      expect(world.launched).toEqual(['halflife']);
+      expect(world.alive()).toEqual([]);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('presses that launch nothing leave no trace: a healthy run has no refusal, no stopped game', async () => {
+      const { world, results } = await run({ resume: 'probe', steamNode: true });
+      expect(notPass(results)).toEqual([]);
+      expect(world.launched).toEqual([]);
+      expect(results.every((r) => !/refused|tripwire/.test(r.detail))).toBe(true);
+    });
+  });
 });

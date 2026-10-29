@@ -21,6 +21,14 @@ async function run(opts: WorldOpts = {}) {
 const IDS = ['crash.killLoadkit.idle', 'crash.killLoadkit.inGame', 'crash.killGame', 'crash.replug'];
 
 describe('crash scenario', () => {
+  it('runs with the launch lock clear: it launches a game on purpose, so the lock is never set', async () => {
+    const { world, results } = await run();
+    expect(world.lockOps).toEqual([]);
+    expect(world.noLaunch).toBe(false);
+    expect(world.launched.length).toBeGreaterThan(0);
+    expect(results.every((r) => r.status === 'pass')).toBe(true);
+  });
+
   it('passes every check, leaves nothing running and the pad unplugged', async () => {
     const { world, results } = await run();
     expect(results.map((r) => `${r.id}: ${r.status} ${r.detail}`).filter((l) => !/: pass /.test(l))).toEqual([]);

@@ -8,6 +8,7 @@ import type { CheckResult } from '../results';
 import { assertIdle, NO_STEAM_PAD, recently, startLoadkit } from './handoffs';
 import type { Scenario } from './index';
 import { lastNav, sleep, TABS } from './navigate';
+import { armSafety, guardPresses, LaunchTripped, notRun, requireLaunchLock, stopLaunched, tripResult, withLaunchLock } from './launch-safety';
 import { check, failed, REAL_TIMING, suitePresses, waitUntil, type Press, type Timing } from './observe';
 import { logMark, nodesOf, plug, unplug, waitForSteam, waitListed, warmUp, type DevicesEvent } from './pads';
 
@@ -256,27 +257,69 @@ function skippedLine(skips: { model: string; reason: string }[]): string | undef
   return skips.length === 0 ? undefined : reasons.map((r) => `${r}: ${skips.filter((s) => s.reason === r).map((s) => s.model).join(', ')}`).join('; ');
 }
 
-async function runModels(ctx: RunContext, t: Timing, navWaitMs: number): Promise<CheckResult[]> {
-  await assertIdle(ctx);
+/** Every check, in report order: what an aborted run reports as not run. */
+const ALL_IDS = [
+  ...MODELS.map((m) => `models.${m}.buttons`), 'models.twoPads', 'models.realDualSense.seen', ...MODELS.map((m) => `models.${m}.steam`),
+];
+
+async function runModels(base: RunContext, t: Timing, navWaitMs: number): Promise<CheckResult[]> {
+  await assertIdle(base);
+  // Every press below is on Loadkit's home, where one wrong press can start a game: the launch lock is set for all of it.
+  return withLaunchLock(base, () => runLocked(base, t, navWaitMs));
+}
+
+async function runLocked(base: RunContext, t: Timing, navWaitMs: number): Promise<CheckResult[]> {
+  /** The context the scenario presses through: the tripwire watches every press once Loadkit is up. */
+  let ctx = base;
+  /** Set by the first refusal or tripwire hit: nothing else is pressed and the checks left are reported as not run. */
+  let tripped: { id: string; error: LaunchTripped } | null = null;
   const guard = async (id: string, model: string | null, fn: () => Promise<CheckResult>): Promise<CheckResult> => {
+    let own: CheckResult | undefined;
     try {
-      return await fn();
+      own = await fn();
+      await ctx.launchSafety?.check(); // after the check's own settling, so a launch a late press started is seen
+      return own;
     } catch (e) {
       if (e instanceof ChannelNotReachableError) throw e;
-      return failed(ctx, id, message(e), { since: recently(ctx), model });
+      if (e instanceof LaunchTripped) {
+        tripped = { id, error: e };
+        return tripResult(base, id, e, own, model);
+      }
+      return failed(base, id, message(e), { since: recently(base), model });
     }
   };
   const results: CheckResult[] = [];
   const out: { listing: DevicesEvent | null } = { listing: null };
   try {
-    const lk = await startLoadkit(ctx, t);
-    for (const m of MODELS) results.push(await guard(`models.${m}.buttons`, m, () => buttonsCheck(ctx, t, m, navWaitMs)));
-    results.push(await guard('models.twoPads', null, () => twoPadsCheck(ctx, t, out)));
-    results.push(await guard('models.realDualSense.seen', null, () => realDualSenseCheck(ctx, out.listing)));
-    await steamPhase(ctx, t, lk.pid, results, guard);
+    const lk = await startLoadkit(base, t);
+    // Before any press: a Loadkit that cannot hold the lock must not be pressed at all.
+    requireLaunchLock(lk.hello, 'models');
+    ctx = guardPresses(base, await armSafety(base, lk.pid));
+    for (const m of MODELS) {
+      if (tripped) break;
+      results.push(await guard(`models.${m}.buttons`, m, () => buttonsCheck(ctx, t, m, navWaitMs)));
+    }
+    if (!tripped) results.push(await guard('models.twoPads', null, () => twoPadsCheck(ctx, t, out)));
+    if (!tripped) results.push(await guard('models.realDualSense.seen', null, () => realDualSenseCheck(ctx, out.listing)));
+    if (!tripped) await steamPhase(ctx, t, lk.pid, results, guard, () => tripped !== null);
   } finally {
-    for (const tag of [ctx.tag, `${ctx.tag}-2`]) await unplug(ctx, tag).catch(() => {});
-    await stopAll(ctx.h, [LOADKIT_PROCESS]).catch(() => {});
+    // The game first (only our own processes can be signalled), then Loadkit, so Steam's home is what is left in front.
+    const hit = tripped as { id: string; error: LaunchTripped } | null;
+    if (hit) {
+      const note = await stopLaunched(base);
+      const r = results.find((x) => x.id === hit.id);
+      if (r) r.detail += `; ${note}`;
+    }
+    for (const tag of [base.tag, `${base.tag}-2`]) await unplug(base, tag).catch(() => {});
+    await stopAll(base.h, [LOADKIT_PROCESS]).catch(() => {});
+  }
+  if (tripped) {
+    const hit = tripped as { id: string; error: LaunchTripped };
+    results.push(...notRun(ALL_IDS, results, `${hit.id} ended the scenario (${hit.error.kind === 'refused' ? 'a launch was refused' : 'the tripwire fired'}), so nothing else was pressed`, (id) => {
+      const m = id.match(/^models\.(.+)\.steam$/)?.[1];
+      return m === undefined ? null : steamSkip(base, m);
+    }));
+    results.sort((x, y) => ALL_IDS.indexOf(x.id) - ALL_IDS.indexOf(y.id));
   }
   return results;
 }
@@ -285,6 +328,7 @@ async function runModels(ctx: RunContext, t: Timing, navWaitMs: number): Promise
 async function steamPhase(
   ctx: RunContext, t: Timing, lkPid: number, results: CheckResult[],
   guard: (id: string, model: string | null, fn: () => Promise<CheckResult>) => Promise<CheckResult>,
+  stop: () => boolean,
 ): Promise<void> {
   const skips = MODELS.flatMap((model) => {
     const reason = steamSkip(ctx, model);
@@ -303,7 +347,10 @@ async function steamPhase(
   }
   await ctx.h.request('capture.start');
   try {
-    for (const m of run) results.push(await guard(`models.${m}.steam`, m, () => steamCheck(ctx, m)));
+    for (const m of run) {
+      if (stop()) break;
+      results.push(await guard(`models.${m}.steam`, m, () => steamCheck(ctx, m)));
+    }
   } finally {
     await ctx.h.request('capture.stop').catch(() => {});
   }

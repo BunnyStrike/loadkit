@@ -3,6 +3,7 @@ import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG } from '../../src/shared
 import type { HelperClient } from './helper-client';
 import type { Stats } from './measure';
 import type { KnownFailure } from './results';
+import type { LaunchSafety } from './scenarios/launch-safety';
 import type { Ssh } from './ssh';
 
 export type RealPad = { node: string; name: string; uniq: string };
@@ -30,6 +31,8 @@ export interface RunContext {
   realPads: RealPad[];
   /** Written by scenarios, read by the runner when it builds the summary; shared by every scenario's view of the run. */
   extras: RunExtras;
+  /** Set by models and feel while they hold the launch lock: the tripwire their presses go through (scenarios/launch-safety.ts). */
+  launchSafety?: LaunchSafety;
   /** The run's `--only` entries (scenario ids or check-id prefixes); a scenario skips what they do not ask for. Undefined: everything. */
   only?: readonly string[];
 }

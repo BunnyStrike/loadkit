@@ -5,6 +5,7 @@ import { LOADKIT_PROCESS, LOADKIT_RUNGAMEID_URL, RUNNING_GAME_PROCESS, type RunC
 import { stopAll } from '../cleanup';
 import {
   ChannelNotReachableError,
+  type ChannelHello,
   type FocusInfo,
   type FocusWaitResult,
   type PadPlugResult,
@@ -120,7 +121,7 @@ export const recently = (ctx: RunContext) => (ctx.h.channelLog().at(-1)?.at ?? 1
  * but switch to it (or do something else unplanned), so this only goes ahead once nothing matching
  * Loadkit is left (the reaper and AppImage children of a quit one can outlive its main process briefly).
  */
-export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: number; startAt: number }> {
+export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: number; startAt: number; hello: ChannelHello['hello'] }> {
   let left: number[] = [];
   const clear = await waitUntil(async () => {
     left = await find(ctx, LOADKIT_PROCESS);
@@ -131,7 +132,7 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
   // `hello.pid` is Loadkit's main process, the owner of its window.
   const { hello } = await openChannel(ctx, t.connectMs);
   const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs }, t.focusMs + 5000);
-  return { pid: hello.pid, startAt: front.at };
+  return { pid: hello.pid, startAt: front.at, hello };
 }
 
 /**

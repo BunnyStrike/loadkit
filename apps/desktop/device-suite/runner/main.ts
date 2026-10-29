@@ -283,6 +283,9 @@ async function runLocked(
       } finally {
         clearTimeout(timer);
         view.close();
+        // Models and feel hold the launch lock around their presses and clear it themselves; one that timed out or died cannot,
+        // and its late requests are refused now. Every later scenario launches games on purpose, so none may start with it set.
+        await h.request('nolaunch.clear').catch((e) => log(`could not clear the no-launch lock: ${message(e)}`));
       }
     }
     if (!(await verifyUnchanged(deps.ssh, installed))) {

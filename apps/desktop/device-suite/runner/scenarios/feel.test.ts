@@ -157,4 +157,71 @@ describe('feel scenario', () => {
     expect(get('feel.rapid')).toMatchObject({ status: 'pass' });
     expect(get('feel.loadkit.latency').status).toBe('pass');
   });
+
+  describe('the launch lock and the tripwire (Task 14b)', () => {
+    const opsOf = (world: World) => world.lockOps.map((o) => o.op);
+    const CANONICAL = ['feel.loadkit.latency', 'feel.steam.latency', 'feel.vsSteam', 'feel.repeat', 'feel.rapid'];
+
+    it('sets the lock before the first press and clears it after the last', async () => {
+      const { world } = await run();
+      expect(opsOf(world)).toEqual(['set', 'clear']);
+      expect(world.lockOps[0]!.presses).toBe(0);
+      expect(world.lockOps[1]!.presses).toBe(world.presses.length);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('refuses to run against a Loadkit whose hello lists no launch lock, before any press', async () => {
+      const world = new World({ noLaunchLock: true });
+      await expect(createFeel(FAST, { sleep: async () => {} }).run(world.context())).rejects.toThrow(/launch lock/);
+      expect(world.presses).toEqual([]);
+      expect(world.noLaunch).toBe(false);
+      expect(world.alive()).toEqual([]);
+      expect(world.plugged).toBe(false);
+    });
+
+    it('a refused launch in the latency samples fails that check with the event, presses nothing more, and reports the rest as not run in order', async () => {
+      const { world, results, get } = await run({ strayLaunch: { at: 10, game: 'probe' } });
+      expect(results.map((r) => r.id)).toEqual(CANONICAL);
+      expect(get('feel.loadkit.latency').status).toBe('fail');
+      expect(get('feel.loadkit.latency').detail).toMatch(/refused a launch/);
+      expect(get('feel.loadkit.latency').evidence?.some((l) => /launchBlocked/.test(l))).toBe(true);
+      for (const id of CANONICAL.slice(1)) {
+        expect(get(id)).toMatchObject({ status: 'fail' });
+        expect(get(id).detail).toMatch(/not run: feel\.loadkit\.latency/);
+      }
+      expect(world.presses.length).toBeLessThanOrEqual(11);
+      expect(world.launched).toEqual([]);
+      expect(world.alive()).toEqual([]);
+      expect(world.plugged).toBe(false);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('a refused launch during the rapid presses fails feel.rapid and stops the 200 presses early; the earlier checks keep their results', async () => {
+      // 2 warm-up + 30 samples + 1 hold = 33 presses before the rapid run.
+      const { world, get } = await run({ strayLaunch: { at: 40, game: 'probe' } });
+      expect(get('feel.loadkit.latency').status).toBe('pass');
+      expect(get('feel.repeat').status).toBe('pass');
+      expect(get('feel.rapid').status).toBe('fail');
+      expect(get('feel.rapid').detail).toMatch(/refused a launch/);
+      expect(get('feel.steam.latency').detail).toMatch(/not run: feel\.rapid/);
+      expect(world.presses.length).toBeLessThan(33 + 30);
+      expect(world.noLaunch).toBe(false);
+    });
+
+    it('a launch that goes out although the lock is set is caught by its URL: fails, the game is stopped, the scenario ends', async () => {
+      const { world, get } = await run({ strayLaunch: { at: 10, game: 'halflife' }, lockBroken: true });
+      expect(get('feel.loadkit.latency').status).toBe('fail');
+      expect(get('feel.loadkit.latency').detail).toMatch(/ExecuteSteamURL steam:\/\/rungameid\/70/);
+      expect(get('feel.loadkit.latency').detail).toMatch(/stopped/);
+      expect(get('feel.rapid').detail).toMatch(/not run/);
+      expect(world.launched).toEqual(['halflife']);
+      expect(world.alive()).toEqual([]);
+    });
+
+    it('a launch Steam logs no URL for is caught by the focus', async () => {
+      const { world, results } = await run({ strayLaunch: { at: 10, game: 'halflife' }, lockBroken: true, silentLaunch: true });
+      expect(results.find((r) => r.status === 'fail')!.detail).toMatch(/focus is app 70/);
+      expect(world.alive()).toEqual([]);
+    });
+  });
 });

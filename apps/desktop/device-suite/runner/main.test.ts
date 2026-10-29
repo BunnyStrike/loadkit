@@ -401,6 +401,28 @@ it('a scenario that never finishes fails with <id>.timeout and the run goes on t
   expect(afterTimeout).toBe('the runner has stopped this scenario');
 });
 
+it('a scenario that timed out holding the launch lock cannot leave it set for the next one: the runner clears it after every scenario', async () => {
+  let locked = false;
+  let lockWhenNextRan: boolean | null = null;
+  const stuck: Scenario = {
+    id: 'stuck',
+    title: 'stuck',
+    timeoutMs: 30,
+    run: async (ctx) => {
+      await ctx.h.request('nolaunch.set');
+      await new Promise(() => {});
+      return [];
+    },
+  };
+  const s = setup({
+    scenarios: [stuck, scenario('next', async () => ((lockWhenNextRan = locked), [pass('next.a')]))],
+    helper: { 'nolaunch.set': () => ((locked = true), {}), 'nolaunch.clear': () => ((locked = false), {}) },
+  });
+  expect(await s.run()).toBe(1);
+  expect(lockWhenNextRan).toBe(false);
+  expect(locked).toBe(false);
+});
+
 it('a scenario gets ten minutes unless it asks for another time', async () => {
   const timers: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
