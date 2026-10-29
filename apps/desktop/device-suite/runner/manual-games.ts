@@ -9,6 +9,8 @@ import { DEVICE } from './context';
 import { execOk, shq, type Ssh } from './ssh';
 
 export const PROBE_GAME_ID = 'loadkit-device-suite-probe';
+/** The probe game appends here; the helper's `probe.log` op reads it. */
+export const PROBE_LOG = `${DEVICE.helperDir}/probe.log`;
 
 /** A game that is only a window and a button logger, so scenarios can see what a launched game receives. */
 export function probeGame(): ManualGame {
@@ -16,8 +18,13 @@ export function probeGame(): ManualGame {
     id: PROBE_GAME_ID,
     name: 'Loadkit probe game',
     exec: 'python3',
-    args: ['-I', `${DEVICE.helperDir}/probe_game.py`, '--log', `${DEVICE.helperDir}/probe.log`],
+    args: ['-I', `${DEVICE.helperDir}/probe_game.py`, '--log', PROBE_LOG],
   };
+}
+
+/** Empties the probe log (creating it): the lines an earlier boot left have `at` values from another monotonic epoch. */
+export async function resetProbeLog(ssh: Ssh): Promise<void> {
+  await execOk(ssh, `mkdir -p ${shq(DEVICE.helperDir)} && : > ${shq(PROBE_LOG)}`);
 }
 
 /** null when the file does not exist. A file that is not a JSON list is an error, never overwritten. */

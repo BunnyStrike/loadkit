@@ -19,8 +19,8 @@ import type { CheckResult } from '../results';
 import type { Scenario } from './index';
 import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
 import {
-  actedSince, check, describeFocus, evidenceFor, failed, navChangesSince, openChannel, probeLines,
-  REAL_TIMING, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
+  actedSince, check, describeFocus, deviceNow, evidenceFor, failed, measureWithoutRealPad, navChangesSince, openChannel, probeLines,
+  REAL_PAD_USED, REAL_TIMING, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
 } from './observe';
 import { nodesOf } from './pads';
 
@@ -133,18 +133,37 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
   return { pid: hello.pid, startAt: front.at };
 }
 
-/** The result of probing the new owner for a press, with the evidence on a non-pass. */
+/**
+ * The result of probing the new owner for a press, with the evidence on a non-pass. An observer that reads the
+ * probe game's log is run through `measureWithoutRealPad` (one place for every such measurement): a real pad pressed
+ * during the window discards the sample, which is measured once more from now (so it has no handback time: the pad
+ * had already been there for a while), and a second real press fails the check. `realPadGuard: false` is for a caller
+ * that wraps the whole measurement itself.
+ */
 export async function handback(
   ctx: RunContext, t: Timing, id: string,
-  o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null },
+  o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null; realPadGuard?: boolean },
 ): Promise<CheckResult> {
-  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
-  const timings = r.ms === null ? undefined : { handbackMs: r.ms };
-  if (r.pass) return check(id, 'pass', `pad worked ${r.ms} ms after ${o.what}`, { timings, model: o.model });
+  const measure = (startAt: number) => probeHandback(ctx.h, { startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
+  let r: Awaited<ReturnType<typeof measure>>;
+  let retried = false;
+  if (o.obs.probe && o.realPadGuard !== false) {
+    const guarded = await measureWithoutRealPad(ctx, o.startAt, (startAt, retry) => {
+      if (retry) o.obs.reset?.();
+      return measure(startAt);
+    });
+    if (guarded === null) return failed(ctx, id, REAL_PAD_USED, { since: o.startAt, mark: o.mark, notes: o.obs.notes, model: o.model });
+    ({ value: r, retried } = guarded);
+  } else {
+    r = await measure(o.startAt);
+  }
+  const again = retried ? ' (a real pad was used during the first sample, so it was measured again from then)' : '';
+  const timings = r.ms === null || retried ? undefined : { handbackMs: r.ms };
+  if (r.pass) return check(id, 'pass', `pad worked${retried ? '' : ` ${r.ms} ms`} after ${o.what}${again}`, { timings, model: o.model });
   const detail = r.leaks.length > 0
     ? `a press went somewhere else: ${r.leaks[0]}`
     : r.ms === null ? `no press landed after ${o.what}${o.obs.notes.length > 0 ? ` (${o.obs.notes.at(-1)})` : ''}` : `pad worked only ${r.ms} ms after ${o.what} (limit 500)`;
-  return failed(ctx, id, detail, { since: o.startAt, mark: o.mark, notes: [...o.obs.notes, ...r.leaks.map((l) => `leak: ${l}`)], timings, model: o.model });
+  return failed(ctx, id, detail + again, { since: o.startAt, mark: o.mark, notes: [...o.obs.notes, ...r.leaks.map((l) => `leak: ${l}`)], timings, model: o.model });
 }
 
 // ---- the scenario -------------------------------------------------------------------------------------
@@ -297,8 +316,21 @@ async function switchTo(
   return handback(ctx, t, id, { startAt: to.at, mark, what: `switching to ${who}`, obs: observer(mark), model });
 }
 
-/** Steam's menu over `owner`: the menu opens, takes every press, and on close the pad is back with `owner` in 500 ms. */
+/**
+ * Steam's menu over `owner`: the menu opens, takes every press, and on close the pad is back with `owner` in 500 ms.
+ * It reads the probe game's log (and the handback does), so a real pad pressed meanwhile gets the whole check run once
+ * more; a second time fails it.
+ */
 async function steamMenu(
+  ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
+): Promise<CheckResult> {
+  const start = await deviceNow(ctx);
+  const guarded = await measureWithoutRealPad(ctx, start, () => steamMenuOnce(ctx, t, id, o));
+  if (guarded === null) return failed(ctx, id, REAL_PAD_USED, { since: start, mark: await steamMark(ctx), model: o.model });
+  return guarded.value;
+}
+
+async function steamMenuOnce(
   ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
 ): Promise<CheckResult> {
   const mark = await steamMark(ctx);
@@ -317,7 +349,7 @@ async function steamMenu(
     : (await probeLines(ctx, openAt, closeAt)).map((l) => `the game logged ${l.button} at ${l.at}`);
   const after = await steamMark(ctx);
   const result = await handback(ctx, t, id, {
-    startAt: back.at, mark: after, model: o.model, what: `closing Steam's menu over the ${o.owner}`,
+    startAt: back.at, mark: after, model: o.model, what: `closing Steam's menu over the ${o.owner}`, realPadGuard: false,
     obs: o.owner === 'Loadkit' ? toLoadkit(ctx, t, { pid: o.ownerPid, mark: after }) : toProbeGame(ctx, t, { mark: after }),
   });
   if (got.length === 0) return result;

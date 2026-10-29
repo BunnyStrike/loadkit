@@ -15,7 +15,7 @@ import { cliHooks, realDeps } from './cli-hooks';
 import { DEFAULT_SCENARIO_TIMEOUT_MS, DEVICE, outputRoot, WATCHDOG_GRACE_MS, WATCHDOG_KEEPALIVE_MS, type RunContext, type RunExtras } from './context';
 import { ChannelNotReachableError, createHelperClient, type HelperClient, type RestorePlan } from './helper-client';
 import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type Installed } from './install';
-import { addManualGame, PROBE_GAME_ID, probeGame } from './manual-games';
+import { addManualGame, PROBE_GAME_ID, probeGame, resetProbeLog } from './manual-games';
 import { preflight } from './preflight';
 import { blocking, type CheckResult, type KnownFailure } from './results';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
@@ -225,6 +225,7 @@ async function runLocked(
     await execOk(deps.ssh, `mkdir -p ${shq(DEVICE.userData)} && touch ${shq(plan.flagFile)}`);
     checkpoint();
     await addManualGame(deps.ssh, plan.manualGamesFile, probeGame());
+    await resetProbeLog(deps.ssh);
     checkpoint();
     installed = await installCandidate(deps.ssh, opts.appimage);
     checkpoint();

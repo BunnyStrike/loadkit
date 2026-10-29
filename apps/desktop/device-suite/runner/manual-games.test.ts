@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from 'vitest';
 import { DEVICE } from './context';
-import { addManualGame, probeGame, removeManualGame } from './manual-games';
+import { addManualGame, PROBE_LOG, probeGame, removeManualGame, resetProbeLog } from './manual-games';
 import { fakeDevice } from './test-support';
 
 const FILE = DEVICE.manualGamesFile;
@@ -88,4 +88,19 @@ it('makes no backup when there was no file, and leaves a file with no such entry
   await removeManualGame(untouched.ssh, FILE, probeGame().id);
   expect(untouched.copies).toEqual([]);
   expect(untouched.files.get(FILE)).toContain('[ {');
+});
+
+it('the probe game logs to PROBE_LOG, the file the helper reads', () => {
+  expect(PROBE_LOG).toBe(`${DEVICE.helperDir}/probe.log`);
+  expect(probeGame().args).toContain(PROBE_LOG);
+});
+
+it('empties an earlier boot\'s probe log (its `at` values are on another clock), creating the file and folder when absent', async () => {
+  const d = fakeDevice({ files: { [PROBE_LOG]: '{"at": 12.5, "button": "a", "instance": 1}\n' } });
+  await resetProbeLog(d.ssh);
+  expect(d.files.get(PROBE_LOG)).toBe('');
+  const fresh = fakeDevice();
+  await resetProbeLog(fresh.ssh);
+  expect(fresh.files.get(PROBE_LOG)).toBe('');
+  expect(fresh.commands[0]).toMatch(/^mkdir -p /);
 });

@@ -88,6 +88,8 @@ export type WorldOpts = {
   noDevicesEvents?: boolean;
   /** A game in front reports no press events, only other traffic (a gate event). */
   gateNoiseOnly?: boolean;
+  /** Called on every suite press, before it is delivered: `probe` is true for a handback probe's press (one sent for a given time). A test uses it to have a real pad pressed (`world.realPress()`) during a window. */
+  onPress?: (info: { n: number; button: string; probe: boolean }, world: World) => void;
 };
 
 type Front = { kind: 'steam' } | { kind: 'loadkit' } | { kind: 'game'; id: GameId } | { kind: 'menu'; under: 'loadkit' | GameId };
@@ -128,6 +130,9 @@ export class World {
   private buttonCounts = new Map<string, number>();
   private everPlugged = new Set<string>();
   steamPresses: number[] = [];
+  /** When real pads' buttons went down (the helper's live watch, `realpads.lastButtonAt`). */
+  realPresses: number[] = [];
+  private pressCount = 0;
   pads = new Map<string, Pad>();
   private padCount = 0;
   private actedCount = 0;
@@ -222,10 +227,16 @@ export class World {
   }
 
   // ---- the pad
+  /** A real pad's button goes down: the helper's watch records it and the probe game, which cannot tell it from the suite's pad, logs it. */
+  realPress(at = this.now + 1) {
+    this.realPresses.push(at);
+    this.probeLog.push({ at: at + 2, button: 'dpup', instance: 2, name: REAL_PAD_NAME, vendor: 0x54c, product: 0xce6 });
+  }
   press(button: string, requested?: number, tag?: string, holdMs?: number): number {
     const pad = this.padFor(tag);
     const at = Math.max(this.now, requested ?? this.now);
     this.now = at;
+    this.opts.onPress?.({ n: ++this.pressCount, button, probe: requested !== undefined }, this);
     this.presses.push({ button, at, route: this.route });
     const nth = (this.buttonCounts.get(button) ?? 0) + 1;
     this.buttonCounts.set(button, nth);
@@ -422,6 +433,8 @@ export class World {
         return { lines, urls: lines.filter((l) => l.includes('ExecuteSteamURL')).map((l) => l.split('ExecuteSteamURL ')[1]!), appErrors: [] };
       },
       'probe.log': () => ({ lines: [...this.probeLog] }),
+      'clock.now': () => ({ at: this.now }),
+      'realpads.lastButtonAt': () => ({ at: this.realPresses.length > 0 ? Math.max(...this.realPresses) : null, watching: 1 }),
       'capture.start': () => ({}),
       'capture.stop': () => ({}),
       'capture.firstChange': (a) => {

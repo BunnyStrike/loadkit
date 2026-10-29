@@ -3,6 +3,7 @@ import os
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import probe_game
 from probe_game import (
@@ -28,7 +29,7 @@ class FakeSdl:
     """The few SDL calls Probe makes, over a scripted event queue."""
 
     def __init__(self, pads=None):
-        self.pads = pads or {}  # device index -> (instance id, name)
+        self.pads = pads or {}  # device index -> (instance id, name[, vendor, product])
         self.opened = []
         self.closed = []
         self.queue = []
@@ -40,8 +41,9 @@ class FakeSdl:
         if index not in self.pads:
             return None
         self.opened.append(index)
-        instance, name = self.pads[index]
-        return (instance, name)
+        instance, name, *ids = self.pads[index]
+        vendor, product = ids if ids else (None, None)
+        return {'instance': instance, 'name': name, 'vendor': vendor, 'product': product}
 
     def close_controller(self, instance):
         self.closed.append(instance)
@@ -68,11 +70,11 @@ def make(pads=None, clock=None):
 
 class FormatTest(unittest.TestCase):
     def test_formats_a_controller_button_down_as_one_json_line_with_monotonic_at(self):
-        probe, sdl, lines = make({0: (7, 'Xbox 360 Controller')}, Clock(123456.789))
+        probe, sdl, lines = make({0: (7, 'Xbox 360 Controller', 0x45E, 0x28E)}, Clock(123456.789))
         probe.handle(event(DEVICE_ADDED, 0), 1.0)
         probe.handle(event(CONTROLLER_BUTTON_DOWN, 7, 14, 1), 123456.789)
         self.assertEqual(len(lines), 1)
-        self.assertEqual(json.loads(lines[0]), {'at': 123456.789, 'button': 'dpright', 'instance': 7, 'name': 'Xbox 360 Controller'})
+        self.assertEqual(json.loads(lines[0]), {'at': 123456.789, 'button': 'dpright', 'instance': 7, 'name': 'Xbox 360 Controller', 'vendor': 0x45E, 'product': 0x28E})
         self.assertNotIn('\n', lines[0])
 
     def test_uses_sdls_own_button_names(self):
@@ -99,7 +101,7 @@ class FormatTest(unittest.TestCase):
     def test_a_press_from_an_unopened_instance_still_logs_with_a_null_name(self):
         probe, _, lines = make()
         probe.handle(event(CONTROLLER_BUTTON_DOWN, 9, 0, 1), 5.0)
-        self.assertEqual(json.loads(lines[0]), {'at': 5.0, 'button': 'a', 'instance': 9, 'name': None})
+        self.assertEqual(json.loads(lines[0]), {'at': 5.0, 'button': 'a', 'instance': 9, 'name': None, 'vendor': None, 'product': None})
 
     def test_a_short_event_buffer_is_ignored(self):
         probe, _, lines = make()
@@ -113,17 +115,16 @@ class HotplugTest(unittest.TestCase):
         probe.handle(event(DEVICE_ADDED, 0), 0.0)
         probe.handle(event(DEVICE_ADDED, 1), 0.0)
         self.assertEqual(sdl.opened, [0, 1])
-        self.assertEqual(sorted(probe.names), [1, 2])
+        self.assertEqual(sorted(probe.pads), [1, 2])
         probe.handle(event(DEVICE_REMOVED, 1), 0.0)  # removed events carry the instance id
         self.assertEqual(sdl.closed, [1])
-        self.assertEqual(sorted(probe.names), [2])
+        self.assertEqual(sorted(probe.pads), [2])
 
-    def test_a_pad_seen_twice_is_tracked_once_and_the_extra_open_is_released(self):
+    def test_a_pad_seen_twice_is_tracked_once(self):
         probe, sdl, _ = make({0: (1, 'Pad A')})
         probe.open_all(1)  # the startup scan
         probe.handle(event(DEVICE_ADDED, 0), 0.0)  # and SDL's own added event for the same pad
-        self.assertEqual(sorted(probe.names), [1])
-        self.assertEqual(sdl.closed, [1])  # SDL refcounts opens: the second open is closed again
+        self.assertEqual(sorted(probe.pads), [1])
 
     def test_each_pad_logs_under_its_own_instance_and_name(self):
         probe, _, lines = make({0: (1, 'Pad A'), 1: (2, 'Pad B')})
@@ -137,7 +138,55 @@ class HotplugTest(unittest.TestCase):
     def test_a_controller_that_will_not_open_is_skipped(self):
         probe, _, lines = make({})
         probe.handle(event(DEVICE_ADDED, 3), 0.0)
-        self.assertEqual(probe.names, {})
+        self.assertEqual(probe.pads, {})
+
+
+class SdlWrapperTest(unittest.TestCase):
+    """The ctypes wrapper over a mock library: reference counting and the optional USB id calls."""
+
+    def make(self, instance=3, vendor=0x54C, product=0xCE6):
+        lib = mock.MagicMock()
+        lib.SDL_IsGameController.return_value = 1
+        lib.SDL_GameControllerOpen.return_value = 0xBEEF
+        lib.SDL_JoystickInstanceID.return_value = instance
+        lib.SDL_GameControllerName.return_value = b'DualSense Wireless Controller'
+        lib.SDL_GameControllerGetVendor.return_value = vendor
+        lib.SDL_GameControllerGetProduct.return_value = product
+        return probe_game.Sdl(lib), lib
+
+    def test_reports_name_vendor_and_product(self):
+        sdl, _ = self.make()
+        self.assertEqual(sdl.open_controller(0), {'instance': 3, 'name': 'DualSense Wireless Controller', 'vendor': 0x54C, 'product': 0xCE6})
+
+    def test_an_unknown_usb_id_is_null(self):
+        sdl, _ = self.make(vendor=0, product=0)
+        got = sdl.open_controller(0)
+        self.assertEqual((got['vendor'], got['product']), (None, None))
+
+    def test_an_sdl_without_the_usb_id_calls_gives_null(self):
+        lib = mock.Mock(spec=['SDL_Init', 'SDL_GetError', 'SDL_SetHint', 'SDL_PollEvent', 'SDL_NumJoysticks', 'SDL_IsGameController', 'SDL_GameControllerOpen',
+                              'SDL_GameControllerClose', 'SDL_GameControllerName', 'SDL_GameControllerGetJoystick', 'SDL_JoystickInstanceID',
+                              'SDL_GameControllerGetStringForButton', 'SDL_CreateWindow', 'SDL_CreateRenderer', 'SDL_GetRendererOutputSize',
+                              'SDL_SetRenderDrawColor', 'SDL_RenderClear', 'SDL_RenderFillRect', 'SDL_RenderPresent', 'SDL_ShowCursor',
+                              'SDL_DestroyRenderer', 'SDL_DestroyWindow', 'SDL_Quit'])
+        lib.SDL_IsGameController.return_value = 1
+        lib.SDL_GameControllerOpen.return_value = 0xBEEF
+        lib.SDL_JoystickInstanceID.return_value = 3
+        lib.SDL_GameControllerName.return_value = b'Pad'
+        got = probe_game.Sdl(lib).open_controller(0)
+        self.assertEqual((got['vendor'], got['product']), (None, None))
+
+    def test_a_second_open_of_one_pad_gives_the_extra_reference_back(self):
+        sdl, lib = self.make()
+        sdl.open_controller(0)
+        sdl.open_controller(0)
+        self.assertEqual(lib.SDL_GameControllerClose.call_count, 1)
+        sdl.close_controller(3)
+        self.assertEqual(lib.SDL_GameControllerClose.call_count, 2)
+        self.assertEqual(sdl._controllers, {})  # popped: a second close, or the shutdown sweep, must not close it again
+        sdl.close_controller(3)
+        sdl.shutdown()
+        self.assertEqual(lib.SDL_GameControllerClose.call_count, 2)
 
 
 class PumpTest(unittest.TestCase):
@@ -153,7 +202,7 @@ class PumpTest(unittest.TestCase):
     def test_open_all_opens_every_controller_sdl_reports(self):
         probe, sdl, _ = make({0: (4, 'A'), 1: (5, 'B')})
         probe.open_all(2)
-        self.assertEqual(sorted(probe.names), [4, 5])
+        self.assertEqual(sorted(probe.pads), [4, 5])
 
 
 class LogTest(unittest.TestCase):
@@ -170,6 +219,21 @@ class LogTest(unittest.TestCase):
             self.assertEqual(reader.read(), '{"n": 1}\n{"n": 2}\n')  # appended, not truncated
 
 
+class LoadTest(unittest.TestCase):
+    def test_fixed_library_names_are_tried_before_the_loaders_search(self):
+        order = []
+
+        def cdll(name):
+            order.append(name)
+            raise OSError('nope')
+
+        with mock.patch.object(probe_game.ctypes, 'CDLL', cdll), \
+                mock.patch.object(probe_game.ctypes.util, 'find_library', lambda n: order.append('find_library') or 'libfound.so'):
+            with self.assertRaises(probe_game.SdlUnavailable):
+                probe_game.Sdl.load()
+        self.assertEqual(order, list(probe_game.LIBRARY_NAMES) + ['find_library', 'libfound.so'])
+
+
 class ArgsTest(unittest.TestCase):
     def test_background_events_is_opt_in(self):
         self.assertFalse(probe_game.parse_args(['--log', '/x']).background_events)
@@ -180,6 +244,30 @@ class ArgsTest(unittest.TestCase):
         code = probe_game.main(['--log', '/x'], load_sdl=lambda: (_ for _ in ()).throw(probe_game.SdlUnavailable('no libSDL2')), stderr=errors.append)
         self.assertEqual(code, 2)
         self.assertIn('no libSDL2', errors[0])
+
+
+class FakeLifecycleSdl:
+    def __init__(self):
+        self.calls = []
+
+    def init(self, background_events=False):
+        self.calls.append('init')
+
+    def shutdown(self):
+        self.calls.append('shutdown')
+
+
+class LogFailureTest(unittest.TestCase):
+    def test_an_unopenable_log_prints_why_and_exits_1_with_sdl_shut_down(self):
+        d = tempfile.mkdtemp()
+        blocker = os.path.join(d, 'file')
+        open(blocker, 'w').close()
+        sdl, errors = FakeLifecycleSdl(), []
+        with mock.patch.object(probe_game.signal, 'signal'):
+            code = probe_game.main(['--log', os.path.join(blocker, 'probe.log')], load_sdl=lambda: sdl, stderr=errors.append)
+        self.assertEqual(code, 1)
+        self.assertEqual(sdl.calls, ['init', 'shutdown'])
+        self.assertIn('cannot open the log', errors[0])
 
 
 if __name__ == '__main__':

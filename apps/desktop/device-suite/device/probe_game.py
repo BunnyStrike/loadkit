@@ -3,12 +3,15 @@
 Loadkit launches it as a manual game (`python3 -I probe_game.py --log <path>`), so a scenario can tell whether a
 press landed in a game after handback. Each button-down is one JSON line, appended and flushed at once:
 
-    {"at": <CLOCK_MONOTONIC ms>, "button": "<sdl name>", "instance": <n>, "name": "<controller name>"}
+    {"at": <CLOCK_MONOTONIC ms>, "button": "<sdl name>", "instance": <n>, "name": "<controller name>",
+     "vendor": <usb vendor id or null>, "product": <usb product id or null>}
 
 `button` is SDL's own name for it (SDL_GameControllerGetStringForButton: a, b, x, y, back, guide, start,
 leftstick, rightstick, leftshoulder, rightshoulder, dpup, dpdown, dpleft, dpright). `instance` is SDL's joystick
-instance id and `name` the controller's name: real pads are opened and logged like the fake ones, so a reader
-filters by those, never by "the first controller".
+instance id; `name`, `vendor` and `product` say what the controller is. Real pads are opened and logged like the
+fake ones, so a reader must not assume the first line is the suite's pad. (Launched through Steam, real and fake
+pads can all look like Steam's virtual pad, so these fields cannot always tell them apart: the runner also asks the
+helper whether a real pad was pressed during a measurement.)
 
 It uses the system SDL2 through ctypes (no pygame, no pip). Event type codes and struct offsets are the ones
 measured on the Steam Machine (facts doc, section 5).
@@ -20,6 +23,7 @@ Exit codes: 0 on SIGTERM (or SIGINT / the window closing), 1 when SDL will not s
 """
 import argparse
 import ctypes
+import ctypes.util
 import json
 import os
 import signal
@@ -76,7 +80,7 @@ class Probe:
         self.sdl = sdl
         self.write = write
         self.now = now
-        self.names = {}  # joystick instance id -> controller name, for every controller held open
+        self.pads = {}  # joystick instance id -> {'name', 'vendor', 'product'}, for every controller held open
         self.quit = False
 
     def open_all(self, count):
@@ -87,12 +91,9 @@ class Probe:
         opened = self.sdl.open_controller(index)
         if opened is None:
             return
-        instance, name = opened
-        if instance in self.names:
-            # SDL refcounts opens of one pad: give back the extra one so a later close really closes it.
-            self.sdl.close_controller(instance)
-            return
-        self.names[instance] = name
+        # A pad seen twice (the startup scan, then SDL's own added event) is the same entry: `open_controller` has
+        # already given back the extra SDL reference.
+        self.pads[opened['instance']] = {k: opened[k] for k in ('name', 'vendor', 'product')}
 
     def pump(self):
         """Drains SDL's queue. Each event is stamped as it is polled."""
@@ -110,16 +111,19 @@ class Probe:
         etype, _, which, button, _state = _HEADER.unpack_from(raw)
         if etype == CONTROLLER_BUTTON_DOWN:
             name = self.sdl.button_name(button)
+            pad = self.pads.get(which) or {}
             self.write(json.dumps({
                 'at': at,
                 'button': name if name else str(button),
                 'instance': which,
-                'name': self.names.get(which),
+                'name': pad.get('name'),
+                'vendor': pad.get('vendor'),
+                'product': pad.get('product'),
             }))
         elif etype == DEVICE_ADDED:
             self._open(which)
         elif etype == DEVICE_REMOVED:
-            if self.names.pop(which, None) is not None:
+            if self.pads.pop(which, None) is not None:
                 self.sdl.close_controller(which)
         elif etype == QUIT:
             self.quit = True
@@ -134,21 +138,24 @@ class Sdl:
 
     @classmethod
     def load(cls):
-        names = list(LIBRARY_NAMES)
-        try:
-            import ctypes.util
-
-            found = ctypes.util.find_library('SDL2')
-            if found:
-                names.append(found)
-        except Exception:  # noqa: BLE001
-            pass
         tried = []
-        for name in names:
+
+        def attempt(name):
             try:
                 return cls(ctypes.CDLL(name))
             except OSError as e:
                 tried.append(f'{name}: {e}')
+                return None
+
+        for name in LIBRARY_NAMES:
+            sdl = attempt(name)
+            if sdl:
+                return sdl
+        # Only now the loader's own search (it can shell out to ldconfig or gcc).
+        found = ctypes.util.find_library('SDL2')
+        sdl = attempt(found) if found else None
+        if sdl:
+            return sdl
         raise SdlUnavailable('cannot load libSDL2 (' + '; '.join(tried) + ')')
 
     def __init__(self, lib):
@@ -213,19 +220,38 @@ class Sdl:
             return None
         return bytes(self._event)
 
+    def _usb_id(self, symbol, controller):
+        """The pad's USB vendor or product id; None when this SDL is too old to say (before 2.0.6) or it is unknown (0)."""
+        fn = getattr(self.lib, symbol, None)
+        if fn is None:
+            return None
+        fn.restype = ctypes.c_uint16
+        fn.argtypes = [ctypes.c_void_p]
+        return fn(controller) or None
+
     def open_controller(self, index):
+        """{'instance', 'name', 'vendor', 'product'} for the pad at this device index, or None if it is not a game controller."""
         if not self.lib.SDL_IsGameController(index):
             return None
         controller = self.lib.SDL_GameControllerOpen(index)
         if not controller:
             return None
         instance = self.lib.SDL_JoystickInstanceID(self.lib.SDL_GameControllerGetJoystick(controller))
+        if instance in self._controllers:
+            # SDL refcounts opens of one pad: give back the extra reference so a later close really closes it.
+            self.lib.SDL_GameControllerClose(controller)
+        else:
+            self._controllers[instance] = controller
         name = self.lib.SDL_GameControllerName(controller)
-        self._controllers[instance] = controller
-        return instance, name.decode('utf-8', 'replace') if name else ''
+        return {
+            'instance': instance,
+            'name': name.decode('utf-8', 'replace') if name else '',
+            'vendor': self._usb_id('SDL_GameControllerGetVendor', controller),
+            'product': self._usb_id('SDL_GameControllerGetProduct', controller),
+        }
 
     def close_controller(self, instance):
-        controller = self._controllers.get(instance)
+        controller = self._controllers.pop(instance, None)
         if controller:
             self.lib.SDL_GameControllerClose(controller)
 
@@ -289,7 +315,13 @@ def main(argv=None, load_sdl=Sdl.load, stderr=lambda text: print(text, file=sys.
     # After SDL_Init, which installs its own SIGTERM handler: ours replaces it, so SIGTERM ends the loop cleanly.
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(True))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(True))
-    with open_log(args.log) as log:
+    try:
+        log = open_log(args.log)
+    except OSError as e:
+        sdl.shutdown()
+        stderr(f'probe_game: cannot open the log {args.log}: {e}')
+        return 1
+    with log:
         probe = Probe(sdl, lambda line: (log.write(line + '\n'), log.flush()))
         probe.open_all(sdl.joystick_count())
         frame = 0

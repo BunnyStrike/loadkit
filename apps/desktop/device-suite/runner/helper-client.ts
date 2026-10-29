@@ -30,11 +30,13 @@ export type CaptureChange = { at: number; framePath: string } | { at: null };
 export type ProcFindResult = { pids: number[] };
 /** `proc.kill`: `at` is taken just before the signal is sent (monotonic ms). */
 export type ProcKillResult = { at: number };
-/** One button the probe game received, as it logs it (`{at, button, instance}` per line). */
-export type ProbeLogLine = { at: number; button: string; instance: unknown };
+/** One button the probe game received, as it logs it. `name`, `vendor` and `product` say which controller SDL saw it on (null when SDL does not know; absent from lines an older probe wrote). */
+export type ProbeLogLine = { at: number; button: string; instance: unknown; name?: string | null; vendor?: number | null; product?: number | null };
 export type ProbeLogResult = { lines: ProbeLogLine[] };
 export type SteamLogMark = { mark: string | number };
 /** `watching` is how many real controller nodes the helper is reading; the helper answers with an error instead when it could not read one. */
+/** `clock.now`: the device's CLOCK_MONOTONIC in ms, the clock every other `at` is on. */
+export type ClockNowResult = { at: number };
 export type LastButtonResult = { at: number | null; watching?: number };
 
 export interface HelperClient {

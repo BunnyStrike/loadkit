@@ -170,6 +170,60 @@ describe('handoff scenario', () => {
     expect(slow.get('handoff.launch').status).toBe('fail');
   });
 
+  describe('a real pad during a probe measurement', () => {
+    it('is looked for after every probe measurement, and a clean one is not repeated', async () => {
+      const { ctx, get, results } = await run({ steamModel: null }, only('probe'));
+      expect(results.filter((r) => r.status === 'fail')).toEqual([]);
+      const calls = (ctx.h as unknown as { calls: { op: string }[] }).calls;
+      expect(calls.filter((c) => c.op === 'realpads.lastButtonAt').length).toBeGreaterThanOrEqual(3);
+      expect(calls.some((c) => c.op === 'clock.now')).toBe(false);
+      expect(get('handoff.launch').timings?.handbackMs).toBeDefined();
+    });
+
+    it('discards the sample and measures once more, from now: it passes, without a handback time', async () => {
+      // The first probe press of the run (handoff.launch's window) comes with a real pad's press, which the probe game logs.
+      const { get, results, ctx } = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(); }, steamModel: null }, only('probe'));
+      const launch = get('handoff.launch');
+      expect(launch.status).toBe('pass');
+      expect(launch.detail).toMatch(/real pad was used during the first sample/);
+      expect(launch.timings).toBeUndefined();
+      expect(results.filter((r) => r.status === 'fail')).toEqual([]);
+      const calls = (ctx.h as unknown as { calls: { op: string }[] }).calls;
+      expect(calls.filter((c) => c.op === 'clock.now')).toHaveLength(1);
+    });
+
+    it('without the check a real press would have been read as a leak', async () => {
+      const { world } = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(); }, steamModel: null }, only('probe'));
+      expect(world.probeLog[0]).toMatchObject({ instance: 2, name: expect.stringMatching(/DualSense/) });
+    });
+
+    it('a second real press fails the check with the reason, and the other checks still run', async () => {
+      let windowStarts = 0;
+      const { get } = await run({
+        onPress: ({ probe, button }, w) => { if (probe && button === 'down' && w.realPresses.length < 2) { windowStarts++; w.realPress(); } },
+        steamModel: null,
+      }, only('probe'));
+      expect(windowStarts).toBeGreaterThanOrEqual(2);
+      const launch = get('handoff.launch');
+      expect(launch.status).toBe('fail');
+      expect(launch.detail).toBe('a real pad was used during the measurement');
+      expect(launch.evidence?.some((l) => l.endsWith('.png'))).toBe(true);
+      expect(get('handoff.game.probe.held').status).toBe('pass');
+    });
+
+    it('also guards the Steam menu over the game, which reads the probe log itself', async () => {
+      let first = true;
+      const once = await run({
+        onPress: ({ button }, w) => { if (first && button === 'down' && w.front.kind === 'menu') { first = false; w.realPress(); } },
+      }, only('probe'));
+      expect(once.get('handoff.steamMenu.overGame').status).toBe('pass');
+      expect(once.results.filter((r) => r.status !== 'pass')).toEqual([]);
+
+      const always = await run({ onPress: ({ button }, w) => { if (button === 'down' && w.front.kind === 'menu') w.realPress(); } }, only('probe'));
+      expect(always.get('handoff.steamMenu.overGame')).toMatchObject({ status: 'fail', detail: 'a real pad was used during the measurement' });
+    });
+  });
+
   it('a quit that lands on Steam is put right, so the next game still runs', async () => {
     const { get, world } = await run({ quitLandsOn: { probe: 'steam' }, steamModel: null }, order('probe', 'halflife'));
     expect(get('handoff.gameQuit.probe').status).toBe('fail');

@@ -205,9 +205,18 @@ class OpsTableTest(unittest.TestCase):
             'pad.plug', 'pad.press', 'pad.unplug', 'pad.unplugAll', 'pad.buttons', 'focus.read', 'focus.wait', 'channel.connect',
             'steamlog.mark', 'steamlog.since', 'steamlog.waitFor', 'capture.start', 'capture.firstChange', 'capture.stop',
             'proc.find', 'proc.kill', 'proc.exited', 'steam.url', 'realpads.list', 'realpads.lastButtonAt', 'screenshot',
-            'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info',
+            'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info', 'clock.now',
         ]
         self.assertEqual([op for op in wanted if op not in ops], [])
+
+    def test_clock_now_is_the_helpers_monotonic_ms(self):
+        import time
+        from helper import build_ops
+
+        ops = build_ops(emit=lambda e: None, start_services=False)
+        before = time.clock_gettime(time.CLOCK_MONOTONIC) * 1000.0
+        at = ops['clock.now']({})['at']
+        self.assertTrue(before <= at <= time.clock_gettime(time.CLOCK_MONOTONIC) * 1000.0)
 
     def test_models_info_lists_the_models_steam_wraps(self):
         from helper import build_ops

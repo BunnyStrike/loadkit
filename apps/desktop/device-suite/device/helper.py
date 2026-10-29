@@ -20,6 +20,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from clock import mono_ms  # noqa: E402
 import capture as capture_mod  # noqa: E402
 import channel as channel_mod  # noqa: E402
 import focus as focus_mod  # noqa: E402
@@ -120,7 +121,8 @@ class Server:
 
 
 def read_probe_log(path: str = PROBE_LOG) -> dict:
-    """The probe game's lines: `{at, button, instance}` each. Missing file: no lines. A line that is not JSON is skipped."""
+    """The probe game's lines: `{at, button, instance}` each, plus `name`, `vendor` and `product` (null when the probe
+    did not log them). Missing file: no lines. A line that is not JSON is skipped."""
     try:
         with open(path, encoding='utf-8', errors='replace') as f:
             text = f.read()
@@ -133,7 +135,10 @@ def read_probe_log(path: str = PROBE_LOG) -> dict:
         except ValueError:
             continue
         if isinstance(entry, dict) and 'at' in entry and 'button' in entry:
-            lines.append({'at': entry['at'], 'button': entry['button'], 'instance': entry.get('instance')})
+            lines.append({
+                'at': entry['at'], 'button': entry['button'], 'instance': entry.get('instance'),
+                'name': entry.get('name'), 'vendor': entry.get('vendor'), 'product': entry.get('product'),
+            })
     return {'lines': lines}
 
 
@@ -278,6 +283,7 @@ def build(emit, start_services: bool = True):
         'realpads.lastButtonAt': lambda _: svc.realpads.last_button_at(),
         'screenshot': screenshot,
         'probe.log': lambda _: read_probe_log(),
+        'clock.now': lambda _: {'at': mono_ms()},
         'models.info': lambda _: {'steamModels': list(models.STEAM_MODELS)},
         'watchdog.arm': watchdog_arm,
         'watchdog.disarm': lambda _: svc.watchdog.disarm(),

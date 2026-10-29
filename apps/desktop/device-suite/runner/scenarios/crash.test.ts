@@ -93,6 +93,11 @@ describe('crash scenario', () => {
     expect(world.probeLog.length).toBeGreaterThan(0);
   });
 
+  it('killGame: a real pad used during the measurement twice fails it with that reason instead of reading as a leak', async () => {
+    const { get } = await run({ onPress: ({ probe }, w) => { if (probe) w.realPress(); } });
+    expect(get('crash.killGame')).toMatchObject({ status: 'fail', detail: 'a real pad was used during the measurement' });
+  });
+
   it('killGame: a handback that lands on Steam instead of Loadkit fails', async () => {
     const { get } = await run({ quitLandsOn: { probe: 'steam' } });
     expect(get('crash.killGame').status).toBe('fail');

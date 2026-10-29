@@ -81,6 +81,7 @@ export function fakeDevice(initial: { files?: Record<string, string>; links?: Re
     if (cmd.startsWith('readlink ')) return dev.links.has(a!) ? ok(`${dev.links.get(a!)}\n`) : no();
     if (/^test -[efd] /.test(cmd)) return exists(a!) ? ok() : no();
     if (cmd.startsWith('mkdir -p ') || cmd.startsWith('chmod ')) return ok();
+    if (cmd.startsWith(': > ')) return dev.files.set(a!, ''), ok();
     if (cmd.startsWith('touch ')) return dev.files.set(a!, dev.files.get(a!) ?? ''), ok();
     if (cmd.startsWith('cat ')) return dev.files.has(a!) ? ok(dev.files.get(a!)) : no(`cat: ${a}: No such file`);
     if (cmd.startsWith('rm -f ')) return dev.files.delete(a!), dev.links.delete(a!), ok();

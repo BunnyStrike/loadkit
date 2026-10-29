@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { DEVICE, WATCHDOG_KEEPALIVE_MS } from './context';
 import { connectChannel } from './helper-client';
 import { parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
-import { probeGame } from './manual-games';
+import { PROBE_LOG, probeGame } from './manual-games';
 import type { CheckResult } from './results';
 import type { Scenario } from './scenarios';
 import { fakeDevice, fakeHelper, type OpHandler } from './test-support';
@@ -67,6 +67,14 @@ const deviceRestored = (s: Setup) => {
   expect(s.helper.calls.map((c) => c.op)).toContain('watchdog.disarm');
   expect(s.helper.closed).toBe(true);
 };
+
+it('starts the scenarios with an empty probe log: lines from an earlier boot are on another clock', async () => {
+  let during: string | undefined;
+  const s = setup({ scenarios: [scenario('one', async () => ((during = s.device.files.get(PROBE_LOG)), [pass('one.a', 'one')]))] });
+  s.device.files.set(PROBE_LOG, '{"at": 1.5, "button": "a", "instance": 1}\n');
+  expect(await s.run()).toBe(0);
+  expect(during).toBe('');
+});
 
 it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check, cleanup, report, upload', async () => {
   let during: Record<string, unknown> = {};

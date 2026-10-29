@@ -10,7 +10,9 @@ import {
   connectChannel,
   type CaptureChange,
   type ChannelHello,
+  type ClockNowResult,
   type FocusInfo,
+  type LastButtonResult,
   type ProbeLogLine,
   type ProbeLogResult,
   type SteamLogMark,
@@ -46,6 +48,10 @@ export type Observer = {
   elsewhere(since: number): Promise<string | null>;
   /** Focus reads and the like, kept for the evidence. */
   notes: string[];
+  /** Reads the probe game's log, which a real pad can write to too: a measurement with this observer goes through `measureWithoutRealPad`. */
+  probe?: boolean;
+  /** Forgets what looking has accumulated (called before a measurement is repeated). */
+  reset?: () => void;
 };
 
 /** Every scenario that reads channel events connects through here, so a candidate without a channel stops the run instead of reading as "no leaks". */
@@ -110,6 +116,41 @@ export async function strayUrl(ctx: Pick<RunContext, 'h'>, mark: SteamLogMark, i
   return url === undefined ? null : `new ExecuteSteamURL ${url}`;
 }
 
+// ---- a real pad in the way -----------------------------------------------------------------------
+// The probe game cannot always tell a real pad from the suite's fake one (launched through Steam both can look
+// like Steam's virtual pad), so a real press during a probe measurement can look like the suite's press landing
+// or leaking. The helper watches the real pads' evdev nodes, so the answer comes from there.
+
+export const REAL_PAD_USED = 'a real pad was used during the measurement';
+
+/** The device's CLOCK_MONOTONIC now. */
+export async function deviceNow(ctx: Pick<RunContext, 'h'>): Promise<number> {
+  return (await ctx.h.request<ClockNowResult>('clock.now')).at;
+}
+
+/** Whether a real pad's button went down after `since`. The helper refuses (an error, which propagates) when it cannot watch every real pad, so "no" is never a guess. */
+export async function realPadPressedSince(ctx: Pick<RunContext, 'h'>, since: number): Promise<boolean> {
+  const { at } = await ctx.h.request<LastButtonResult>('realpads.lastButtonAt');
+  return at !== null && at > since;
+}
+
+/**
+ * Runs a probe measurement whose window starts at `startAt`. If a real pad was pressed during it the sample is
+ * discarded and it runs once more, from now; a second real press gives null (the caller fails the check with
+ * `REAL_PAD_USED`). `retried` says the value is from the second run.
+ */
+export async function measureWithoutRealPad<T>(
+  ctx: Pick<RunContext, 'h'>, startAt: number, run: (startAt: number, retry: boolean) => Promise<T>,
+): Promise<{ value: T; retried: boolean } | null> {
+  let start = startAt;
+  for (const retry of [false, true]) {
+    const value = await run(start, retry);
+    if (!(await realPadPressedSince(ctx, start))) return { value, retried: retry };
+    if (!retry) start = await deviceNow(ctx);
+  }
+  return null;
+}
+
 /** The probe game's log lines in [since, until). */
 export async function probeLines(ctx: Pick<RunContext, 'h'>, since: number, until = Infinity): Promise<ProbeLogLine[]> {
   const { lines } = await ctx.h.request<ProbeLogResult>('probe.log');
@@ -135,6 +176,10 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
   let foreign = 0;
   return {
     notes,
+    probe: true,
+    reset: () => {
+      foreign = 0;
+    },
     lands: (since) => waitUntil(() => actedSince(ctx, since)[0]?.at, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const line = await probeLineSince(ctx, since);
@@ -157,6 +202,7 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
 export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark; ignoreUrls?: RegExp }): Observer {
   return {
     notes: [],
+    probe: true,
     lands: (since) => waitUntil(async () => (await probeLines(ctx, since))[0]?.at, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const acted = actedSince(ctx, since)[0];

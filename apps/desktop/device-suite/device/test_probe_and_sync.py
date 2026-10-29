@@ -65,7 +65,24 @@ class ProbeLogTest(unittest.TestCase):
             f.write('\n')
         self.assertEqual(
             helper.read_probe_log(path),
-            {'lines': [{'at': 10.5, 'button': 'down', 'instance': 3}, {'at': 20, 'button': 'a', 'instance': 'x'}]},
+            {'lines': [
+                {'at': 10.5, 'button': 'down', 'instance': 3, 'name': None, 'vendor': None, 'product': None},
+                {'at': 20, 'button': 'a', 'instance': 'x', 'name': None, 'vendor': None, 'product': None},
+            ]},
+        )
+
+    def test_passes_the_pad_identity_through_when_the_probe_logs_it(self):
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, 'probe.log')
+        with open(path, 'w') as f:
+            f.write('{"at": 1, "button": "a", "instance": 2, "name": "Xbox 360 Controller", "vendor": 1118, "product": 654, "extra": 1}\n')
+            f.write('{"at": 2, "button": "b", "instance": 2, "name": null, "vendor": null, "product": null}\n')
+        self.assertEqual(
+            helper.read_probe_log(path),
+            {'lines': [
+                {'at': 1, 'button': 'a', 'instance': 2, 'name': 'Xbox 360 Controller', 'vendor': 1118, 'product': 654},
+                {'at': 2, 'button': 'b', 'instance': 2, 'name': None, 'vendor': None, 'product': None},
+            ]},
         )
 
     def test_a_missing_file_is_no_lines(self):
