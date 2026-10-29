@@ -78,6 +78,14 @@ describe('navigateTo', () => {
     expect(row.presses).toEqual(['right', 'right']);
   });
 
+  it('starts from where an earlier acted press went once its late report comes, not from the stale one', async () => {
+    const { ctx, presses, log } = grid(ROWS, { start: [1, 2] });
+    log.push({ t: 'press', at: 100, path: 'evdev', intent: 'confirm', fate: 'acted' }, { t: 'nav', at: 101, route: 'games', focus: 'tile-1', ring: false });
+    setTimeout(() => log.push({ t: 'nav', at: 100 + NAV_REPORT_MS, route: 'games', focus: 'tile-3', ring: true }), 30);
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-3$/ }, 40, { settleMs: 0 });
+    expect(presses).toEqual([]);
+  });
+
   it('goes on after a while when the report of an acted press never comes', async () => {
     const { ctx, presses } = grid(ROWS, { start: [1, 0], late: 0, lost: true });
     const started = Date.now();

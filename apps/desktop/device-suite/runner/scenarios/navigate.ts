@@ -98,7 +98,7 @@ export async function navigateTo(
     await sleep(settleMs);
     await reported(from);
   };
-  // Waits, for a while, for the report of where the press Loadkit acted on (logged after `from`) took the selection. A press
+  // Waits, for a while, for the report of where the press Loadkit acted on (logged from `from` on) took the selection. A press
   // Loadkit held, folded or never saw gets no such report, so nothing is waited for then.
   const reported = async (from: number) => {
     const deadline = Date.now() + reportWaitMs;
@@ -110,6 +110,15 @@ export async function navigateTo(
     }
   };
 
+  // A press made before this walk (the A that opened a page) may still have its report on the way.
+  const log = ctx.h.channelLog();
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i]!;
+    if (e.t === 'press' && e.fate === 'acted') {
+      await reported(i);
+      break;
+    }
+  }
   if (matched()) return;
 
   if (target.route !== undefined && TABS.includes(target.route)) {
