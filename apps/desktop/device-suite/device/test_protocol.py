@@ -24,6 +24,46 @@ def run(lines, ops, drain_s=1.0):
     return replies, eof
 
 
+class OrderingTest(unittest.TestCase):
+    """Requests run on a pool, so a slow one must not be overtaken by the next one that changes the same state."""
+
+    def test_arm_then_disarm_run_in_the_order_they_were_sent_even_when_arm_is_slow(self):
+        for _ in range(20):
+            order = []
+
+            def arm(args):
+                order.append('arm-start')
+                time.sleep(0.002)
+                order.append('arm-end')
+                return {}
+
+            def disarm(args):
+                order.append('disarm')
+                return {}
+
+            lines = [json.dumps({'id': 1, 'op': 'watchdog.arm'}), json.dumps({'id': 2, 'op': 'watchdog.disarm'})]
+            run(lines, {'watchdog.arm': arm, 'watchdog.disarm': disarm})
+            self.assertEqual(order, ['arm-start', 'arm-end', 'disarm'])
+
+    def test_other_ops_still_run_side_by_side(self):
+        # A blocked focus.wait must not hold up the next request.
+        release = threading.Event()
+        order = []
+
+        def slow(args):
+            release.wait(2)
+            order.append('slow')
+            return {}
+
+        def fast(args):
+            order.append('fast')
+            release.set()
+            return {}
+
+        run([json.dumps({'id': 1, 'op': 'slow'}), json.dumps({'id': 2, 'op': 'fast'})], {'slow': slow, 'fast': fast})
+        self.assertEqual(order, ['fast', 'slow'])
+
+
 class ProtocolTest(unittest.TestCase):
     def test_unknown_op_replies_ok_false(self):
         replies, _ = run([json.dumps({'id': 1, 'op': 'nope'})], {})

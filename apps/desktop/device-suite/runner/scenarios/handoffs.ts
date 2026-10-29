@@ -20,7 +20,7 @@ import type { Scenario } from './index';
 import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
 import {
   actedSince, check, describeFocus, deviceNow, evidenceFor, failed, measureWithoutRealPad, navChangesSince, openChannel, probeLines,
-  REAL_PAD_USED, REAL_TIMING, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
+  REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
 } from './observe';
 import { nodesOf } from './pads';
 
@@ -134,36 +134,26 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
 }
 
 /**
- * The result of probing the new owner for a press, with the evidence on a non-pass. An observer that reads the
- * probe game's log is run through `measureWithoutRealPad` (one place for every such measurement): a real pad pressed
- * during the window discards the sample, which is measured once more from now (so it has no handback time: the pad
- * had already been there for a while), and a second real press fails the check. `realPadGuard: false` is for a caller
- * that wraps the whole measurement itself.
+ * The result of probing the new owner for a press, with the evidence on a non-pass. An observer a real pad can
+ * fool (the probe game's log, Steam's frames) is checked afterwards: a real pad pressed during the window fails
+ * the check at once, whatever the probe saw. The handback is not measured again, because the focus change it is
+ * timed from cannot be triggered again from here; a sample taken later could not show the 500 ms limit.
+ * `realPadGuard: false` is for a caller that wraps the whole measurement itself.
  */
 export async function handback(
   ctx: RunContext, t: Timing, id: string,
   o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null; realPadGuard?: boolean },
 ): Promise<CheckResult> {
-  const measure = (startAt: number) => probeHandback(ctx.h, { startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
-  let r: Awaited<ReturnType<typeof measure>>;
-  let retried = false;
-  if (o.obs.probe && o.realPadGuard !== false) {
-    const guarded = await measureWithoutRealPad(ctx, o.startAt, (startAt, retry) => {
-      if (retry) o.obs.reset?.();
-      return measure(startAt);
-    });
-    if (guarded === null) return failed(ctx, id, REAL_PAD_USED, { since: o.startAt, mark: o.mark, notes: o.obs.notes, model: o.model });
-    ({ value: r, retried } = guarded);
-  } else {
-    r = await measure(o.startAt);
+  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
+  if (o.obs.realPadSensitive && o.realPadGuard !== false && (await realPadPressedSince(ctx, o.startAt - REAL_PAD_MARGIN_MS))) {
+    return failed(ctx, id, `${REAL_PAD_USED}; handback time not measured, rerun`, { since: o.startAt, mark: o.mark, notes: o.obs.notes, model: o.model });
   }
-  const again = retried ? ' (a real pad was used during the first sample, so it was measured again from then)' : '';
-  const timings = r.ms === null || retried ? undefined : { handbackMs: r.ms };
-  if (r.pass) return check(id, 'pass', `pad worked${retried ? '' : ` ${r.ms} ms`} after ${o.what}${again}`, { timings, model: o.model });
+  const timings = r.ms === null ? undefined : { handbackMs: r.ms };
+  if (r.pass) return check(id, 'pass', `pad worked ${r.ms} ms after ${o.what}`, { timings, model: o.model });
   const detail = r.leaks.length > 0
     ? `a press went somewhere else: ${r.leaks[0]}`
     : r.ms === null ? `no press landed after ${o.what}${o.obs.notes.length > 0 ? ` (${o.obs.notes.at(-1)})` : ''}` : `pad worked only ${r.ms} ms after ${o.what} (limit 500)`;
-  return failed(ctx, id, detail + again, { since: o.startAt, mark: o.mark, notes: [...o.obs.notes, ...r.leaks.map((l) => `leak: ${l}`)], timings, model: o.model });
+  return failed(ctx, id, detail, { since: o.startAt, mark: o.mark, notes: [...o.obs.notes, ...r.leaks.map((l) => `leak: ${l}`)], timings, model: o.model });
 }
 
 // ---- the scenario -------------------------------------------------------------------------------------

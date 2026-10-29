@@ -34,9 +34,9 @@ export type ProcKillResult = { at: number };
 export type ProbeLogLine = { at: number; button: string; instance: unknown; name?: string | null; vendor?: number | null; product?: number | null };
 export type ProbeLogResult = { lines: ProbeLogLine[] };
 export type SteamLogMark = { mark: string | number };
-/** `watching` is how many real controller nodes the helper is reading; the helper answers with an error instead when it could not read one. */
 /** `clock.now`: the device's CLOCK_MONOTONIC in ms, the clock every other `at` is on. */
 export type ClockNowResult = { at: number };
+/** `watching` is how many real controller nodes the helper is reading; the helper answers with an error instead when it could not read one. */
 export type LastButtonResult = { at: number | null; watching?: number };
 
 export interface HelperClient {

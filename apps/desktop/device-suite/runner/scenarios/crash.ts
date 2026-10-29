@@ -98,7 +98,8 @@ async function killLoadkit(ctx: RunContext, t: Timing, lk: Lk, inGame: boolean):
       });
       if (hb.timings?.handbackMs !== undefined) timings.handbackMs = hb.timings.handbackMs;
       if (hb.status !== 'pass') problems.push(hb.detail);
-      where = `${inGame ? 'the game' : 'Steam'} had the pad ${hb.timings?.handbackMs ?? '?'} ms after`;
+      const ms = hb.timings?.handbackMs;
+      where = `${inGame ? 'the game' : 'Steam'} had the pad${ms === undefined ? '' : ` ${ms} ms after`}`;
     }
   } finally {
     if (steamChecked) await ctx.h.request('capture.stop').catch(() => {});

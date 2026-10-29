@@ -93,9 +93,14 @@ describe('crash scenario', () => {
     expect(world.probeLog.length).toBeGreaterThan(0);
   });
 
-  it('killGame: a real pad used during the measurement twice fails it with that reason instead of reading as a leak', async () => {
-    const { get } = await run({ onPress: ({ probe }, w) => { if (probe) w.realPress(); } });
-    expect(get('crash.killGame')).toMatchObject({ status: 'fail', detail: 'a real pad was used during the measurement' });
+  it('a real pad used during a handback fails it with that reason, whichever observer reads it, and never prints an unknown time', async () => {
+    const { results, get } = await run({ onPress: ({ probe }, w) => { if (probe) w.realPress(); } });
+    for (const id of ['crash.killLoadkit.idle', 'crash.killLoadkit.inGame', 'crash.killGame']) {
+      expect(get(id).status).toBe('fail');
+      expect(get(id).detail).toMatch(/a real pad was used during the measurement; handback time not measured, rerun/);
+      expect(get(id).detail).not.toMatch(/\?/);
+    }
+    expect(results.map((r) => r.detail).join('\n')).not.toMatch(/\? ms/);
   });
 
   it('killGame: a handback that lands on Steam instead of Loadkit fails', async () => {

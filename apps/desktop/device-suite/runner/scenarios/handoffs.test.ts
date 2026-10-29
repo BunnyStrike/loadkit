@@ -180,16 +180,25 @@ describe('handoff scenario', () => {
       expect(get('handoff.launch').timings?.handbackMs).toBeDefined();
     });
 
-    it('discards the sample and measures once more, from now: it passes, without a handback time', async () => {
+    const REASON = 'a real pad was used during the measurement; handback time not measured, rerun';
+    const calls = (ctx: { h: unknown }) => (ctx.h as { calls: { op: string }[] }).calls;
+
+    it('fails the handback at once: no second sample, no pass, no handback time', async () => {
       // The first probe press of the run (handoff.launch's window) comes with a real pad's press, which the probe game logs.
-      const { get, results, ctx } = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(); }, steamModel: null }, only('probe'));
+      const { get, ctx } = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(); }, steamModel: null }, only('probe'));
       const launch = get('handoff.launch');
-      expect(launch.status).toBe('pass');
-      expect(launch.detail).toMatch(/real pad was used during the first sample/);
+      expect(launch.status).toBe('fail');
+      expect(launch.detail).toBe(REASON);
       expect(launch.timings).toBeUndefined();
-      expect(results.filter((r) => r.status === 'fail')).toEqual([]);
-      const calls = (ctx.h as unknown as { calls: { op: string }[] }).calls;
-      expect(calls.filter((c) => c.op === 'clock.now')).toHaveLength(1);
+      expect(launch.evidence?.some((l) => l.endsWith('.png'))).toBe(true);
+      expect(calls(ctx).some((c) => c.op === 'clock.now')).toBe(false);
+      // The other checks are judged on their own.
+      expect(get('handoff.game.probe.held').status).toBe('pass');
+    });
+
+    it('a slow handback with a real press is not turned into a pass by a later sample', async () => {
+      const { get } = await run({ loadkitDelayMs: 800, onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(); }, steamModel: null }, only('probe'));
+      expect(get('handoff.launch')).toMatchObject({ status: 'fail', detail: REASON });
     });
 
     it('without the check a real press would have been read as a leak', async () => {
@@ -197,18 +206,16 @@ describe('handoff scenario', () => {
       expect(world.probeLog[0]).toMatchObject({ instance: 2, name: expect.stringMatching(/DualSense/) });
     });
 
-    it('a second real press fails the check with the reason, and the other checks still run', async () => {
-      let windowStarts = 0;
-      const { get } = await run({
-        onPress: ({ probe, button }, w) => { if (probe && button === 'down' && w.realPresses.length < 2) { windowStarts++; w.realPress(); } },
-        steamModel: null,
-      }, only('probe'));
-      expect(windowStarts).toBeGreaterThanOrEqual(2);
-      const launch = get('handoff.launch');
-      expect(launch.status).toBe('fail');
-      expect(launch.detail).toBe('a real pad was used during the measurement');
-      expect(launch.evidence?.some((l) => l.endsWith('.png'))).toBe(true);
-      expect(get('handoff.game.probe.held').status).toBe('pass');
+    it('also watches the capture-based handbacks: a real pad moving Steam\'s UI is not the pad landing', async () => {
+      const { get } = await run({ onPress: ({ probe }, w) => { if (probe && w.front.kind === 'steam') w.realPress(); } }, only('probe'));
+      expect(get('handoff.quitLoadkit')).toMatchObject({ status: 'fail', detail: REASON });
+    });
+
+    it('looks from 20 ms before the window starts: a press stamped just before it can be delivered just after', async () => {
+      const early = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(w.focusSince - 10); }, steamModel: null }, only('probe'));
+      expect(early.get('handoff.launch')).toMatchObject({ status: 'fail', detail: REASON });
+      const older = await run({ onPress: ({ n, probe }, w) => { if (probe && n <= 1) w.realPress(w.focusSince - 30); }, steamModel: null }, only('probe'));
+      expect(older.get('handoff.launch').status).toBe('pass');
     });
 
     it('also guards the Steam menu over the game, which reads the probe log itself', async () => {

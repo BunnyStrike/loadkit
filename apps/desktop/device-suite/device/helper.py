@@ -36,10 +36,17 @@ HELPER_DIR = '/tmp/loadkit-device-suite'
 PROBE_LOG = f'{HELPER_DIR}/probe.log'
 
 
-class Server:
-    """The JSON-lines loop. `ops` maps an op name to a function of the request's fields."""
+#: Ops that change the watchdog's state. They run one after another, in the order they were sent: on the shared pool a
+#: slow `watchdog.arm` (the runner's keepalive) could be overtaken by the `watchdog.disarm` sent after it, leaving the
+#: helper armed, so that stdin closing restored a device the runner had already handed back.
+ORDERED_OPS = frozenset({'watchdog.arm', 'watchdog.disarm'})
 
-    def __init__(self, ops, stdin, stdout, on_eof, on_request=None, drain_s: float = 0.2):
+
+class Server:
+    """The JSON-lines loop. `ops` maps an op name to a function of the request's fields. Requests run concurrently
+    (a blocked `focus.wait` must not hold up the next one), except `ordered` ones, which keep their order."""
+
+    def __init__(self, ops, stdin, stdout, on_eof, on_request=None, drain_s: float = 0.2, ordered=ORDERED_OPS):
         self._ops = ops
         self._in = stdin
         self._out = stdout
@@ -48,6 +55,8 @@ class Server:
         self._drain_s = drain_s
         self._write_lock = threading.Lock()
         self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix='op')
+        self._ordered = ordered
+        self._lane = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ordered-op')
         self._pending = set()
         self._pending_lock = threading.Lock()
 
@@ -90,7 +99,7 @@ class Server:
             self._reply(rid, False, 'malformed request: no op')
             return
         args = {k: v for k, v in msg.items() if k not in ('id', 'op')}
-        future = self._pool.submit(self._run, rid, op, args)
+        future = (self._lane if op in self._ordered else self._pool).submit(self._run, rid, op, args)
         with self._pending_lock:
             self._pending.add(future)
         future.add_done_callback(lambda f: self._discard(f))

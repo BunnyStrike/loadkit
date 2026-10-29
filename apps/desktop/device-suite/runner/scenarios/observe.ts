@@ -48,10 +48,11 @@ export type Observer = {
   elsewhere(since: number): Promise<string | null>;
   /** Focus reads and the like, kept for the evidence. */
   notes: string[];
-  /** Reads the probe game's log, which a real pad can write to too: a measurement with this observer goes through `measureWithoutRealPad`. */
-  probe?: boolean;
-  /** Forgets what looking has accumulated (called before a measurement is repeated). */
-  reset?: () => void;
+  /**
+   * A real pad can make this observer see something it should not: the probe game logs it, or it moves Steam's UI.
+   * `handback` fails a measurement with this observer if a real pad was pressed during it.
+   */
+  realPadSensitive?: boolean;
 };
 
 /** Every scenario that reads channel events connects through here, so a candidate without a channel stops the run instead of reading as "no leaks". */
@@ -122,6 +123,8 @@ export async function strayUrl(ctx: Pick<RunContext, 'h'>, mark: SteamLogMark, i
 // or leaking. The helper watches the real pads' evdev nodes, so the answer comes from there.
 
 export const REAL_PAD_USED = 'a real pad was used during the measurement';
+/** A press stamped just before a window starts can be delivered just after it, so the window is looked at from this far before. */
+export const REAL_PAD_MARGIN_MS = 20;
 
 /** The device's CLOCK_MONOTONIC now. */
 export async function deviceNow(ctx: Pick<RunContext, 'h'>): Promise<number> {
@@ -135,20 +138,20 @@ export async function realPadPressedSince(ctx: Pick<RunContext, 'h'>, since: num
 }
 
 /**
- * Runs a probe measurement whose window starts at `startAt`. If a real pad was pressed during it the sample is
- * discarded and it runs once more, from now; a second real press gives null (the caller fails the check with
- * `REAL_PAD_USED`). `retried` says the value is from the second run.
+ * Runs a measurement whose window starts at `startAt` and that can be repeated (the thing that triggers it
+ * happens again, as a Steam menu opening does). If a real pad was pressed during it, the sample is discarded
+ * and it runs once more from now; a second real press gives null (the caller fails the check with
+ * `REAL_PAD_USED`). The first window starts `REAL_PAD_MARGIN_MS` early; the second does not, or it would
+ * count the press that made it run again.
  */
 export async function measureWithoutRealPad<T>(
-  ctx: Pick<RunContext, 'h'>, startAt: number, run: (startAt: number, retry: boolean) => Promise<T>,
+  ctx: Pick<RunContext, 'h'>, startAt: number, run: () => Promise<T>,
 ): Promise<{ value: T; retried: boolean } | null> {
-  let start = startAt;
-  for (const retry of [false, true]) {
-    const value = await run(start, retry);
-    if (!(await realPadPressedSince(ctx, start))) return { value, retried: retry };
-    if (!retry) start = await deviceNow(ctx);
-  }
-  return null;
+  const value = await run();
+  if (!(await realPadPressedSince(ctx, startAt - REAL_PAD_MARGIN_MS))) return { value, retried: false };
+  const again = await deviceNow(ctx);
+  const second = await run();
+  return (await realPadPressedSince(ctx, again)) ? null : { value: second, retried: true };
 }
 
 /** The probe game's log lines in [since, until). */
@@ -176,10 +179,7 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
   let foreign = 0;
   return {
     notes,
-    probe: true,
-    reset: () => {
-      foreign = 0;
-    },
+    realPadSensitive: true,
     lands: (since) => waitUntil(() => actedSince(ctx, since)[0]?.at, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const line = await probeLineSince(ctx, since);
@@ -202,7 +202,7 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
 export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark; ignoreUrls?: RegExp }): Observer {
   return {
     notes: [],
-    probe: true,
+    realPadSensitive: true,
     lands: (since) => waitUntil(async () => (await probeLines(ctx, since))[0]?.at, t.landWaitMs, t.pollMs),
     elsewhere: async (since) => {
       const acted = actedSince(ctx, since)[0];
@@ -216,6 +216,7 @@ export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark;
 export function toSteam(ctx: RunContext, t: Timing): Observer {
   return {
     notes: [],
+    realPadSensitive: true,
     lands: async (since) => {
       const r = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt: since + t.steamSettleMs, timeoutMs: t.landWaitMs }, t.landWaitMs + 5000);
       return r.at;
