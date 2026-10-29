@@ -263,7 +263,7 @@ describe('NavTrace — a channel that is off costs nothing', () => {
       nodeless: () => [], now: () => 1, setTimeout: () => 0, testChannel,
     });
     trace.setRoute('games');
-    return { ring, emit: (testChannel as { emit: ReturnType<typeof vi.fn> }).emit };
+    return { ring, emit: (testChannel as unknown as { emit: ReturnType<typeof vi.fn> }).emit };
   };
 
   it('does not read the focus ring for an event nobody receives once main has said there is no channel', () => {
