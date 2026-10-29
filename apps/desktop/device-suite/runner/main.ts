@@ -2,6 +2,10 @@
 // Loadkit AppImage, runs the scenarios against it, and always puts the device back.
 //
 //   device-suite --device <alias> --appimage <path> [--override "<reason>"] [--force] [--only <ids,…>] [--no-upload]
+//   device-suite --help
+//
+// `--only` takes scenario ids (handoff, crash, models, feel) and check-id prefixes (handoff.game.probe, feel.rapid);
+// a run with it is partial, so it is never uploaded.
 //
 // Exit 0: pass (or fail with --override). 1: a blocking failure. 2: preflight refused. 3: runner error.
 // Ctrl-C restores the device before exiting 3; a second Ctrl-C stops at once and leaves the restore
@@ -18,6 +22,7 @@ import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type
 import { addManualGame, PROBE_GAME_ID, probeGame, resetProbeLog } from './manual-games';
 import { preflight } from './preflight';
 import { blocking, type CheckResult, type KnownFailure } from './results';
+import { filterResults, scenarioRuns, unknownEntries } from './select';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
 import { createSsh, execOk, shq, type Ssh } from './ssh';
 import { apiOrigin, readSuiteToken } from './upload';
@@ -132,12 +137,12 @@ const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').re
 export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number> {
   const log = deps.log ?? console.log;
 
-  const unknown = opts.only?.filter((id) => !deps.scenarios.some((s) => s.id === id)) ?? [];
+  const unknown = unknownEntries(opts.only, deps.scenarios.map((s) => s.id));
   if (unknown.length > 0) {
     log(`runner error: unknown scenario: ${unknown.join(', ')}`);
     return 3;
   }
-  const selected = opts.only ? deps.scenarios.filter((s) => opts.only!.includes(s.id)) : deps.scenarios;
+  const selected = deps.scenarios.filter((s) => scenarioRuns(opts.only, s.id));
 
   let h: HelperClient;
   let helperStartedAt: number;
@@ -246,6 +251,7 @@ async function runLocked(
       realPads: run.realPads,
       // One object for the whole run: each scenario's gated view copies the reference.
       extras,
+      only: opts.only,
     };
     for (const scenario of run.selected) {
       checkpoint();
@@ -257,7 +263,7 @@ async function runLocked(
       });
       timedOut.catch(() => {}); // only raced below
       try {
-        results.push(...(await Promise.race([scenario.run(view.ctx), interrupted, timedOut])));
+        results.push(...filterResults(opts.only, await Promise.race([scenario.run(view.ctx), interrupted, timedOut])));
       } catch (e) {
         // These two end the run: Ctrl-C, and a candidate whose channel never opened (every later check would fail the same way).
         if (e instanceof Interrupted || e instanceof ChannelNotReachableError) throw e;
@@ -322,7 +328,18 @@ async function runLocked(
   return exitCode;
 }
 
-const USAGE = 'usage: device-suite --device <alias> --appimage <path> [--override "<reason>"] [--force] [--only <ids,…>] [--no-upload]';
+const USAGE = [
+  'usage: device-suite --device <alias> --appimage <path> [--override "<reason>"] [--force] [--only <ids,…>] [--no-upload]',
+  '       device-suite --help',
+  '--only takes scenario ids (handoff, crash, models, feel) or check-id prefixes (e.g. handoff.launch,handoff.game.probe); a run with it is never uploaded.',
+].join('\n');
+
+/** `--help` asked for the usage: not a failure. */
+export class HelpRequested extends Error {
+  constructor() {
+    super(USAGE);
+  }
+}
 
 export function parseCliArgs(argv: string[]): RunOptions {
   const { values } = parseArgs({
@@ -334,9 +351,11 @@ export function parseCliArgs(argv: string[]): RunOptions {
       force: { type: 'boolean', default: false },
       only: { type: 'string' },
       'no-upload': { type: 'boolean', default: false },
+      help: { type: 'boolean', short: 'h', default: false },
     },
     strict: true,
   });
+  if (values.help) throw new HelpRequested();
   if (!values.device) throw new Error('--device <alias> is required');
   if (!values.appimage) throw new Error('--appimage <path> is required');
   return {
@@ -354,11 +373,15 @@ async function startHelperOnDevice(ssh: Ssh): Promise<HelperClient> {
   return createHelperClient(ssh.spawn(`python3 -I ${shq(DEVICE.helperEntry)}`));
 }
 
-async function main(): Promise<number> {
+export async function main(argv: string[] = process.argv.slice(2)): Promise<number> {
   let opts: RunOptions;
   try {
-    opts = parseCliArgs(process.argv.slice(2));
+    opts = parseCliArgs(argv);
   } catch (e) {
+    if (e instanceof HelpRequested) {
+      console.log(USAGE);
+      return 0;
+    }
     console.error(`${message(e)}\n${USAGE}`);
     return 3;
   }

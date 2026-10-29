@@ -23,6 +23,7 @@ import {
   REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
 } from './observe';
 import { nodesOf } from './pads';
+import { selects } from '../select';
 
 export const NO_STEAM_PAD = 'no fake pad Steam accepts';
 /** What the suite's pad poses as when no model is known to be wrapped by Steam. Loadkit reads it either way. */
@@ -173,14 +174,18 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promi
     const started = await startLoadkit(ctx, t);
     lk.pid = started.pid;
     const mark = await steamMark(ctx);
-    results.push(await handback(ctx, t, 'handoff.launch', {
+    // Always done: it is also what gets Loadkit to take presses (the first ones after it takes focus are ignored),
+    // which everything after it relies on. It is reported only when asked for.
+    const launch = await handback(ctx, t, 'handoff.launch', {
       startAt: started.startAt, mark, what: 'Loadkit took focus',
       obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: OWN_LAUNCH_URL }),
-    }));
+    });
+    if (wanted(ctx, 'handoff.launch')) results.push(launch);
     await sleep(t.settleMs);
-    for (const spec of games) await playGame(ctx, t, spec, lk, results);
-    await menuOverLoadkit(ctx, t, lk, results);
-    await quitLoadkit(ctx, t, lk, results);
+    // With `--only`, a game none of whose checks were asked for is not even walked to.
+    for (const spec of games) if (checkIdsOf(spec).some((id) => wanted(ctx, id))) await playGame(ctx, t, spec, lk, results);
+    if (wanted(ctx, 'handoff.steamMenu.overLoadkit')) await menuOverLoadkit(ctx, t, lk, results);
+    if (wanted(ctx, 'handoff.quitLoadkit')) await quitLoadkit(ctx, t, lk, results);
   } finally {
     // A failed run must leave nothing in front for the next scenario; the runner's own cleanup is the backstop.
     await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
@@ -216,10 +221,19 @@ function withPid(f: FocusWaitResult, what: string): { at: number; pid: number } 
   return { at: f.at, pid: f.pid };
 }
 
+const STEAM_SIDE = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame'];
+/** Every check a game's run produces. */
+const checkIdsOf = (spec: GameSpec): string[] => [
+  `handoff.game.${spec.id}.held`, ...(spec.id === 'probe' ? ['handoff.game.probe.lands', ...STEAM_SIDE] : []), `handoff.gameQuit.${spec.id}`,
+];
+/** Is this check asked for (`--only`)? Always, without it. */
+const wanted = (ctx: RunContext, id: string) => selects(ctx.only, id);
+
 async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[]): Promise<void> {
   const probe = spec.id === 'probe';
-  const steamSide = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame'];
-  const pending = new Set([`handoff.game.${spec.id}.held`, ...(probe ? ['handoff.game.probe.lands', ...steamSide] : []), `handoff.gameQuit.${spec.id}`]);
+  const steamSide = STEAM_SIDE;
+  // Only what was asked for is reported, and only that is filled in as failed when the game goes wrong.
+  const pending = new Set(checkIdsOf(spec).filter((id) => wanted(ctx, id)));
   const push = (r: CheckResult) => (pending.delete(r.id), results.push(r));
   const pushAll = (make: (id: string) => CheckResult) => [...pending].forEach((id) => push(make(id)));
   const model = ctx.steamModel;
@@ -232,25 +246,30 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
     const mark = await steamMark(ctx);
 
     if (probe) {
-      push(await handback(ctx, t, 'handoff.game.probe.lands', {
-        startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark }),
-      }));
+      if (wanted(ctx, 'handoff.game.probe.lands')) {
+        push(await handback(ctx, t, 'handoff.game.probe.lands', {
+          startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark }),
+        }));
+      }
     } else {
       for (const button of GAME_PRESSES) await padPress(ctx, t, button);
     }
     await sleep(t.quietMs);
-    push(await heldCheck(ctx, spec, front, mark, lk.nodes));
+    if (wanted(ctx, `handoff.game.${spec.id}.held`)) push(await heldCheck(ctx, spec, front, mark, lk.nodes));
 
-    if (probe && model === null) for (const id of steamSide) push(check(id, 'skipped', NO_STEAM_PAD));
+    if (probe && model === null) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', NO_STEAM_PAD));
     if (probe && model !== null) {
-      const steps = [
-        () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })),
-        () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })),
-        () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }),
+      const steps: [string, () => Promise<CheckResult>][] = [
+        ['handoff.switchToLoadkit', () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m }))],
+        ['handoff.switchToGame', () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m }))],
+        ['handoff.steamMenu.overGame', () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model })],
       ];
-      for (const step of steps) {
+      // The steps lead on from one another (the game is in front only after the second), so a later one asked for
+      // runs the earlier ones too, and none of them is run past the last one asked for.
+      const last = steps.reduce((n, [id], i) => (wanted(ctx, id) ? i : n), -1);
+      for (const [id, step] of steps.slice(0, last + 1)) {
         const r = await step();
-        push(r);
+        if (wanted(ctx, id)) push(r);
         if (r.status === 'pass') continue;
         // Where the pad and the windows are is now unknown, so the rest cannot be judged: put things back and say why.
         await recover(ctx, t, spec, lk);
@@ -259,6 +278,11 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       }
     }
 
+    if (!wanted(ctx, `handoff.gameQuit.${spec.id}`)) {
+      // Not asked for, but the game cannot be left running: stop it and get Loadkit back in front.
+      await recover(ctx, t, spec, lk);
+      return;
+    }
     const quit = await gameQuit(ctx, t, spec, front.pid, lk.pid);
     push(quit);
     // A quit that landed on Steam leaves Loadkit behind it; the next game must start from a clean state.

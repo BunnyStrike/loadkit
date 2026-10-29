@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEVICE, WATCHDOG_KEEPALIVE_MS } from './context';
 import { connectChannel } from './helper-client';
-import { parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
+import { HelpRequested, main, parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
 import { PROBE_LOG, probeGame } from './manual-games';
 import type { CheckResult } from './results';
 import type { Scenario } from './scenarios';
@@ -203,6 +203,54 @@ it('--only runs just the named scenarios', async () => {
   const s = setup({ scenarios: [mk('a'), mk('b'), mk('c')], opts: { only: ['c', 'a'] } });
   expect(await s.run()).toBe(0);
   expect(ran).toEqual(['a', 'c']);
+});
+
+it('--only accepts check-id prefixes: the scenario runs, and only the requested results are kept', async () => {
+  const seen: (readonly string[] | undefined)[] = [];
+  const result = (id: string): CheckResult => ({ id, scenario: id.split('.')[0]!, status: 'pass', detail: '' });
+  const hand = scenario('handoff', async (ctx) => (seen.push(ctx.only), [result('handoff.launch'), result('handoff.quitLoadkit')]));
+  const feelS = scenario('feel', async () => [result('feel.rapid'), result('feel.repeat')]);
+  const crashS = scenario('crash', async () => [result('crash.replug')]);
+  let reported: SuiteRun | undefined;
+  const s = setup({
+    scenarios: [hand, feelS, crashS],
+    opts: { only: ['handoff.launch', 'feel.rapid'] },
+    deps: { hooks: { report: async (r) => void (reported = r) } },
+  });
+  expect(await s.run()).toBe(0);
+  expect(reported?.results.map((r) => r.id)).toEqual(['handoff.launch', 'feel.rapid']);
+  expect(seen).toEqual([['handoff.launch', 'feel.rapid']]);
+});
+
+it('a scenario that fails keeps its error result even when --only names a prefix', async () => {
+  const boom = scenario('handoff', async () => {
+    throw new Error('boom');
+  });
+  let reported: SuiteRun | undefined;
+  const s = setup({ scenarios: [boom], opts: { only: ['handoff.launch'] }, deps: { hooks: { report: async (r) => void (reported = r) } } });
+  expect(await s.run()).toBe(1);
+  expect(reported?.results.map((r) => r.id)).toEqual(['handoff.error']);
+});
+
+it('an --only prefix under no scenario is a runner error before anything is started', async () => {
+  const s = setup({ scenarios: [scenario('a', async () => [])], opts: { only: ['a.x', 'b.y'] } });
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('unknown scenario: b.y');
+  expect(s.helperStarts()).toBe(0);
+});
+
+it('--help prints the usage and exits 0 without needing the other flags', async () => {
+  const out: string[] = [];
+  const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => void out.push(String(line)));
+  try {
+    expect(await main(['--help'])).toBe(0);
+    expect(await main(['-h'])).toBe(0);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(out.join('\n')).toMatch(/usage: device-suite --device/);
+  expect(out.join('\n')).toMatch(/--only/);
+  expect(() => parseCliArgs(['--help'])).toThrow(HelpRequested);
 });
 
 it('an unknown --only id is a runner error before anything is started', async () => {

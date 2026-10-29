@@ -89,6 +89,8 @@ export type WorldOpts = {
   /** A game in front reports no press events, only other traffic (a gate event). */
   gateNoiseOnly?: boolean;
   /** Called on every suite press, before it is delivered: `probe` is true for a handback probe's press (one sent for a given time). A test uses it to have a real pad pressed (`world.realPress()`) during a window. */
+  /** The run's `--only` entries, as the runner hands them to a scenario. */
+  only?: string[];
   onPress?: (info: { n: number; button: string; probe: boolean }, world: World) => void;
 };
 
@@ -139,6 +141,8 @@ export class World {
   private holds: { tag: string; events: TestChannelEvent[] }[] = [];
   get plugged() { return this.pads.size > 0; }
   shots: string[] = [];
+  /** Every game that was started, in order. */
+  launched: GameId[] = [];
   private prev: Front = { kind: 'steam' };
   private route = 'library';
   private pos: [number, number] = [0, 0];
@@ -204,6 +208,7 @@ export class World {
     return { window: 0x30, app: 769, pid: STEAM_PID };
   }
   private launchGame(id: GameId, at: number) {
+    this.launched.push(id);
     this.spawn(GAME_INFO[id].cmd, id, GAME_INFO[id].pid);
     this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/${GAME_INFO[id].app}`);
     this.setFront({ kind: 'game', id }, at + 600);
@@ -474,6 +479,7 @@ export class World {
       knownFailures: [], previousFlaky: [], artifactsDir: mkdtempSync(join(tmpdir(), 'device-suite-world-')),
       realPads: this.opts.realPadNoise || this.opts.dualSense ? [{ node: REAL_PAD_NODE, name: REAL_PAD_NAME, uniq: 'aa:bb' }] : [],
       extras: {},
+      only: this.opts.only,
     };
   }
   alive(): number[] {

@@ -30,6 +30,8 @@ export interface RunContext {
   realPads: RealPad[];
   /** Written by scenarios, read by the runner when it builds the summary; shared by every scenario's view of the run. */
   extras: RunExtras;
+  /** The run's `--only` entries (scenario ids or check-id prefixes); a scenario skips what they do not ask for. Undefined: everything. */
+  only?: readonly string[];
 }
 
 const USER_DATA = '/home/deck/.config/@novalite/loadkit-desktop';

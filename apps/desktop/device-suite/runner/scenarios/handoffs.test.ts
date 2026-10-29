@@ -28,6 +28,71 @@ async function run(opts: WorldOpts = {}, games = GAMES) {
 const FAST_TIMING = { ...REAL_TIMING, ...FAST };
 const only = (...ids: GameId[]) => GAMES.filter((g) => ids.includes(g.id));
 
+describe('handoff scenario with --only prefixes', () => {
+  const runOnly = (entries: string[], opts: WorldOpts = {}, games = GAMES) => run({ ...opts, only: entries }, games);
+
+  it('handoff.launch alone starts Loadkit, checks the handback and launches nothing, presses no Steam menu, quits no way but the cleanup', async () => {
+    const { world, results } = await runOnly(['handoff.launch']);
+    expect(results.map((r) => r.id)).toEqual(['handoff.launch']);
+    expect(results[0]!.status).toBe('pass');
+    expect(world.launched).toEqual([]);
+    expect(world.steamPresses).toEqual([]);
+    expect(world.alive()).toEqual([]);
+    expect(world.plugged).toBe(false);
+  });
+
+  it('a game that matches no requested prefix is never launched: no navigation, no press, no Steam URL', async () => {
+    const { world, results } = await runOnly(['handoff.game.probe']);
+    expect(world.launched).toEqual(['probe']);
+    expect(world.steamLines.filter((l) => /rungameid\/70\b/.test(l))).toEqual([]);
+    expect(results.map((r) => r.id).sort()).toEqual(['handoff.game.probe.held', 'handoff.game.probe.lands']);
+    expect(results.every((r) => r.status === 'pass')).toBe(true);
+    // Nothing for the other games was even walked to: the only a-presses are the probe's two (tile, Play).
+    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('the Steam-side steps of a game run only when asked for', async () => {
+    const withoutSteam = await runOnly(['handoff.game.probe']);
+    expect(withoutSteam.world.presses.some((p) => p.button === 'guide')).toBe(false);
+    const withSteam = await runOnly(['handoff.game.probe', 'handoff.steamMenu.overGame']);
+    expect(withSteam.results.map((r) => r.id).sort()).toEqual(['handoff.game.probe.held', 'handoff.game.probe.lands', 'handoff.steamMenu.overGame']);
+    expect(withSteam.results.every((r) => r.status === 'pass')).toBe(true);
+  });
+
+  it('a later Steam step is reached through the earlier ones, whose results are not reported', async () => {
+    const { world, results } = await runOnly(['handoff.switchToGame']);
+    expect(results.map((r) => r.id)).toEqual(['handoff.switchToGame']);
+    expect(results[0]!.status).toBe('pass');
+    expect(world.launched).toEqual(['probe']);
+  });
+
+  it('two games asked for are the only two launched, in table order', async () => {
+    const { world, results } = await runOnly(['handoff.game.halflife', 'handoff.gameQuit.probe']);
+    expect(world.launched).toEqual(['halflife', 'probe']);
+    expect(results.map((r) => r.id).sort()).toEqual(['handoff.game.halflife.held', 'handoff.gameQuit.probe']);
+    expect(results.every((r) => r.status === 'pass')).toBe(true);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('the scenario id form still runs every check, and the quit and the Steam menu over Loadkit only when selected', async () => {
+    const all = await runOnly(['handoff']);
+    expect(all.results.map((r) => r.id)).toContain('handoff.quitLoadkit');
+    expect(all.world.launched).toEqual(['halflife', 'theyhunger', 'alanwake', 'probe', 'kiosk']);
+    const menu = await runOnly(['handoff.steamMenu.overLoadkit']);
+    expect(menu.results.map((r) => r.id)).toEqual(['handoff.steamMenu.overLoadkit']);
+    expect(menu.world.launched).toEqual([]);
+    const quit = await runOnly(['handoff.quitLoadkit']);
+    expect(quit.results.map((r) => r.id)).toEqual(['handoff.quitLoadkit']);
+    expect(quit.results[0]!.status).toBe('pass');
+  });
+
+  it('a required game that is not ready still fails only the checks asked for', async () => {
+    const { results } = await runOnly(['handoff.game.halflife.held'], { library: ['probe'] });
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.game.halflife.held:fail']);
+  });
+});
+
 describe('handoff scenario', () => {
   it('passes every check, leaves nothing running and the pad unplugged', async () => {
     const { world, results, get } = await run();
