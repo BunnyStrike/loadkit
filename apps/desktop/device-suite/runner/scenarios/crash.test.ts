@@ -53,10 +53,32 @@ describe('crash scenario', () => {
     }
   });
 
-  it('killLoadkit.idle: records the release time; a release at 499 ms passes', async () => {
+  it('killLoadkit.idle: records the release time; a release at 470 ms passes', async () => {
     const { get } = await run({ killReleaseMs: 470 });
     expect(get('crash.killLoadkit.idle').status).toBe('pass');
-    expect(get('crash.killLoadkit.idle').timings?.releaseMs).toBe(440);
+    expect(get('crash.killLoadkit.idle').timings?.releaseMs).toBe(470);
+  });
+
+  it('killLoadkit: the release is timed from the kill itself, 500 ms inclusive', async () => {
+    const at = await run({ killReleaseMs: 500 });
+    expect(at.get('crash.killLoadkit.idle').status).toBe('pass');
+    expect(at.get('crash.killLoadkit.idle').timings?.releaseMs).toBe(500);
+    const over = await run({ killReleaseMs: 501 });
+    expect(over.get('crash.killLoadkit.idle').status).toBe('fail');
+    expect(over.get('crash.killLoadkit.idle').detail).toMatch(/released after 501 ms/);
+  });
+
+  it('killLoadkit: a release line from before the kill is not this kill\'s release', async () => {
+    const { get } = await run({ killReleaseMs: -100 });
+    for (const id of ['crash.killLoadkit.idle', 'crash.killLoadkit.inGame']) {
+      expect(get(id).status).toBe('fail');
+      expect(get(id).detail).toMatch(/no release within 500 ms \(a release line came 100 ms before the kill/);
+    }
+  });
+
+  it('replug: a pad that swallows its first presses after being plugged in does not fail the check', async () => {
+    const { get } = await run({ swallowAfterReplug: 2 });
+    expect(get('crash.replug').status).toBe('pass');
   });
 
   it('killLoadkit.idle without a fake pad Steam accepts still checks the release and says Steam was not checked', async () => {

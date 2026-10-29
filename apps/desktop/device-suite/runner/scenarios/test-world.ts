@@ -68,6 +68,20 @@ export type WorldOpts = {
   killReleaseMs?: number | null;
   /** A real DualSense is attached; Loadkit lists it (`seen`) or does not (`unlisted`). */
   dualSense?: 'seen' | 'unlisted';
+  /** Loadkit ignores this press (nothing acted, no nav): called with the button and how many times it has been pressed so far (1-based). */
+  dropPress?: (button: string, nth: number) => boolean;
+  /** Settings opens with the Quit item focused. */
+  settingsOnQuit?: boolean;
+  /** `b` no longer leaves Settings. */
+  backStuck?: boolean;
+  /** The frame event after the n-th acted press (1-based across the run) is never reported. */
+  dropFrameAt?: number;
+  /** A stray `frame` event 1 ms after every press, before Loadkit has acted on it. */
+  strayFrame?: boolean;
+  /** Steam's home does not change after these presses (0-based index into the presses it got), or after any; the capture then honours its timeout. */
+  steamDropFrame?: number[] | 'all';
+  /** A pad plugged in again after being unplugged ignores its first n presses. */
+  swallowAfterReplug?: number;
   /** Loadkit never reports `devices`. */
   noDevicesEvents?: boolean;
   /** A game in front reports no press events, only other traffic (a gate event). */
@@ -97,7 +111,7 @@ export const REAL_PAD_NAME = 'Sony Interactive Entertainment DualSense Wireless 
 /** Pad n's nodes: the first is event99 (and event150 for Steam), later ones count down. */
 const rawNodeOf = (n: number) => (n === 0 ? PAD_NODE : `/dev/input/event${99 - n}`);
 const steamNodeOf = (n: number) => `/dev/input/event${150 + n}`;
-type Pad = { tag: string; model: string; index: number; rawNode: string; steamNode: string | null };
+type Pad = { tag: string; model: string; index: number; rawNode: string; steamNode: string | null; swallow: number };
 const BUTTON_LABELS: Record<string, string> = { 'game-details::play': 'Play', 'detail::launch': 'Launch', 'settings-nav-quit': 'Quit Loadkit' };
 
 export class World {
@@ -108,7 +122,9 @@ export class World {
   probeLog: ProbeLogLine[] = [];
   steamLines: string[] = [];
   procs = new Map<number, Proc>();
-  presses: { button: string; at: number }[] = [];
+  presses: { button: string; at: number; route: string }[] = [];
+  private buttonCounts = new Map<string, number>();
+  private everPlugged = new Set<string>();
   steamPresses: number[] = [];
   pads = new Map<string, Pad>();
   private padCount = 0;
@@ -136,7 +152,7 @@ export class World {
       case 'apps': return { rows: [bar, tiles(['kiosk'])], at: [1, 0] };
       case 'game-details': return { rows: [['game-details::back'], ['game-details::play']], at: [0, 0] };
       case 'detail': return { rows: [['detail::launch']], at: [0, 0] };
-      case 'settings': return { rows: [['settings-nav-display'], ['settings-nav-quit']], at: [0, 0] };
+      case 'settings': return { rows: [['settings-nav-display'], ['settings-nav-quit']], at: this.opts.settingsOnQuit ? [1, 0] : [0, 0] };
       default: return { rows: [bar, ['shelf-recent::tile']], at: [1, 0] };
     }
   }
@@ -203,7 +219,10 @@ export class World {
     const pad = this.padFor(tag);
     const at = Math.max(this.now, requested ?? this.now);
     this.now = at;
-    this.presses.push({ button, at });
+    this.presses.push({ button, at, route: this.route });
+    const nth = (this.buttonCounts.get(button) ?? 0) + 1;
+    this.buttonCounts.set(button, nth);
+    const dropped = this.opts.dropPress?.(button, nth) === true || pad.swallow-- > 0;
     const f = this.effective(at);
     if (this.opts.realPadNoise) this.emit({ t: 'press', at: at + 1, path: 'evdev', intent: 'down', fate: 'acted', node: REAL_PAD_NODE });
     this.hold = holdMs === undefined ? null : { tag: pad.tag, holdMs };
@@ -219,7 +238,7 @@ export class World {
     } else if (f.kind === 'steam') {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
-      if (this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at, pad);
+      if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at, pad);
     } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
       this.gamePress(f.id, button, at, pad);
     }
@@ -257,7 +276,8 @@ export class World {
     this.actedCount++;
     if (this.opts.doubleAt === this.actedCount && pad.steamNode) this.emit(acted(at + 4, pad.steamNode));
     if (this.opts.doubleTags?.includes(pad.tag)) this.emit(acted(at + 5));
-    if (!this.opts.noFrames) this.emit({ t: 'frame', at: at + (this.opts.loadkitFrameMs ?? 12), rendererAt: 0 });
+    if (this.opts.strayFrame) this.emit({ t: 'frame', at: at + 1, rendererAt: 0 });
+    if (!this.opts.noFrames && this.opts.dropFrameAt !== this.actedCount) this.emit({ t: 'frame', at: at + (this.opts.loadkitFrameMs ?? 12), rendererAt: 0 });
     if (this.hold) this.holdRepeats(button, at, pad, acted);
     const rows = this.screen().rows;
     const [r, c] = this.pos;
@@ -276,6 +296,7 @@ export class World {
       this.goto(TABS[((i === -1 ? 0 : i) + (button === 'rb' ? 1 : -1) + TABS.length) % TABS.length]!, at4);
     } else if (button === 'start') this.goto(this.route === 'settings' ? 'library' : 'settings', at4);
     else if (button === 'a') this.confirm(at4);
+    else if (button === 'b' && this.route === 'settings' && !this.opts.backStuck) this.goto('library', at4);
     else this.nav(at4);
   }
   /** A held direction: repeats from 400 ms, then every `repeatEveryMs`, until the hold ends. */
@@ -326,7 +347,8 @@ export class World {
         const tag = String(a.tag);
         const old = this.pads.get(tag);
         const index = old?.index ?? this.padCount++;
-        const pad: Pad = { tag, model: String(a.model), index, rawNode: rawNodeOf(index), steamNode: this.opts.steamNode ? steamNodeOf(index) : null };
+        const pad: Pad = { tag, model: String(a.model), index, rawNode: rawNodeOf(index), steamNode: this.opts.steamNode ? steamNodeOf(index) : null, swallow: this.everPlugged.has(tag) ? this.opts.swallowAfterReplug ?? 0 : 0 };
+        this.everPlugged.add(tag);
         this.pads.set(tag, pad);
         this.emitDevices(this.now + 50);
         return { tag, rawNode: pad.rawNode, steamNode: pad.steamNode };
@@ -353,7 +375,11 @@ export class World {
         const re = new RegExp(String(a.pattern));
         return { pids: [...this.procs].filter(([, p]) => p.alive && re.test(p.cmd)).map(([pid]) => pid) };
       },
-      'proc.kill': (a) => void this.quit(Number(a.pid), this.now, String(a.signal)),
+      'proc.kill': (a) => {
+        const at = this.now;
+        this.quit(Number(a.pid), at, String(a.signal));
+        return { at };
+      },
       'proc.exited': (a) => ({ at: this.procs.get(Number(a.pid))?.exitAt ?? this.now }),
       'steam.url': (a) => {
         if ([...this.procs.values()].some((p) => p.alive && /Loadkit-/.test(p.cmd))) throw new Error('Loadkit is already running');
@@ -393,7 +419,9 @@ export class World {
       'capture.stop': () => ({}),
       'capture.firstChange': (a) => {
         const frame = this.opts.steamFrameMs ?? 30;
-        const press = this.steamPresses.find((at) => at + frame >= Number(a.afterAt));
+        const drop = this.opts.steamDropFrame;
+        const limit = drop === undefined ? Infinity : Number(a.afterAt) + Number(a.timeoutMs);
+        const press = drop === 'all' ? undefined : this.steamPresses.find((at, i) => !drop?.includes(i) && at + frame >= Number(a.afterAt) && at + frame <= limit);
         return press === undefined ? { at: null } : { at: press + frame };
       },
       screenshot: (a) => (this.shots.push(String(a.path)), { path: a.path }),

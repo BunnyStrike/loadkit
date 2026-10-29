@@ -61,6 +61,64 @@ describe('models scenario', () => {
     expect(world.presses.filter((p) => p.button === 'x').length).toBe(MODELS.length - 1);
   });
 
+  describe('the safe-state gate around a, x, y and start', () => {
+    const buttonsOf = (world: World) => world.presses.map((p) => p.button);
+
+    it('a is only ever pressed on the Settings route, and every model starts from a home route', async () => {
+      const { world, results } = await run({ steamNode: true });
+      expect(notPass(results)).toEqual([]);
+      const as = world.presses.filter((p) => p.button === 'a');
+      expect(as).toHaveLength(MODELS.length);
+      expect(as.every((p) => p.route === 'settings')).toBe(true);
+      // x and y (which open things) only on a home route.
+      expect(world.presses.filter((p) => p.button === 'x' || p.button === 'y').every((p) => ['library', 'games', 'apps', 'guides'].includes(p.route))).toBe(true);
+    });
+
+    it('start that does not open Settings: a is never pressed, and the check fails saying why', async () => {
+      const { world, get } = await run({ dropPress: (b) => b === 'start' });
+      expect(buttonsOf(world)).not.toContain('a');
+      const r = get('models.xbox360.buttons');
+      expect(r.status).toBe('fail');
+      expect(r.detail).toMatch(/not pressing a: Loadkit is on library, not on Settings/);
+    });
+
+    it('Settings that opens on Quit: a is not pressed', async () => {
+      const { world, get } = await run({ settingsOnQuit: true });
+      expect(buttonsOf(world)).not.toContain('a');
+      expect(get('models.xbox360.buttons').status).toBe('fail');
+      expect(get('models.xbox360.buttons').detail).toMatch(/not pressing a: Loadkit is on settings, not on Settings with a harmless item focused \(focus settings-nav-quit\)/);
+    });
+
+    it('a model without start cannot reach Settings: a (and start) are not pressed and the check fails', async () => {
+      const { world, get } = await run({ missingButtons: { generic: ['start'] } });
+      const r = get('models.generic.buttons');
+      expect(r.status).toBe('fail');
+      expect(r.detail).toMatch(/a: not pressed.*no start/);
+      expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(MODELS.length - 1);
+      expect(get('models.xbox360.buttons').status).toBe('pass');
+    });
+
+    it('Settings still open after the closing start: that model fails, nothing more is pressed on it, and the next one backs out first', async () => {
+      const { world, get } = await run({ dropPress: (b, n) => b === 'start' && n === 2 });
+      expect(get('models.xbox360.buttons').status).toBe('fail');
+      expect(get('models.xbox360.buttons').detail).toMatch(/after the closing start Loadkit is on settings, not a home screen/);
+      const second = world.presses.findIndex((p) => p.button === 'start' && p.route === 'settings');
+      // The next model: warm-up, then a back press to leave Settings, and then its own script from a home route.
+      expect(buttonsOf(world).slice(second + 1, second + 4)).toEqual(['down', 'up', 'b']);
+      expect(get('models.xboxone.buttons').status).toBe('pass');
+      expect(world.presses.filter((p) => p.button === 'a').every((p) => p.route === 'settings')).toBe(true);
+    });
+
+    it('cannot get back to a home route: the model fails and only back presses and directions are sent', async () => {
+      const { world, get } = await run({ dropPress: (b, n) => b === 'start' && n === 2, backStuck: true });
+      expect(get('models.xboxone.buttons').status).toBe('fail');
+      expect(get('models.xboxone.buttons').detail).toMatch(/Loadkit is on settings, not a home screen.*nothing else was pressed/);
+      const second = world.presses.findIndex((p) => p.button === 'start' && p.route === 'settings');
+      expect(buttonsOf(world).slice(second + 1).every((b) => ['down', 'up', 'b'].includes(b))).toBe(true);
+      expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(1);
+    });
+  });
+
   it('presses from a real pad are ignored by the button checks', async () => {
     const { results, get } = await run({ realPadNoise: true, steamModel: null });
     expect(notPass(results)).toEqual([]);

@@ -69,6 +69,33 @@ describe('feel scenario', () => {
     expect(get('feel.vsSteam').status).toBe('fail');
   });
 
+  it('a press whose frame event is missing is a missed sample, not borrowed from the next press\'s frame', async () => {
+    // One warm-up press acted first, so the 5th sample is the 6th acted press.
+    const { get } = await run({ dropFrameAt: 1 + 5 });
+    expect(get('feel.loadkit.latency').status).toBe('fail');
+    expect(get('feel.loadkit.latency').detail).toMatch(/1 of 30 presses had no acted press and frame event/);
+    expect(get('feel.vsSteam').status).toBe('fail');
+  });
+
+  it('a frame event from before Loadkit acted on the press does not count', async () => {
+    const { get } = await run({ strayFrame: true });
+    expect(get('feel.loadkit.latency').status).toBe('pass');
+    expect(get('feel.loadkit.latency').timings).toMatchObject({ meanMs: 12, medianMs: 12, p95Ms: 12 });
+    expect(get('feel.vsSteam').timings).toMatchObject({ loadkitMeanMs: 12 });
+  });
+
+  it('steam side: presses that change no frame of Steam\'s home fail the side and the comparison', async () => {
+    const some = await run({ steamDropFrame: [2 + 2] }, { minGapMs: 500 });
+    expect(some.get('feel.steam.latency').status).toBe('fail');
+    expect(some.get('feel.steam.latency').detail).toMatch(/1 of 30 presses changed no frame of Steam's home within 400 ms/);
+    expect(some.get('feel.vsSteam')).toMatchObject({ status: 'fail' });
+    expect(some.get('feel.vsSteam').detail).toMatch(/not compared/);
+    expect(some.ctx.extras.latency).toBeUndefined();
+    const all = await run({ steamDropFrame: 'all' });
+    expect(all.get('feel.steam.latency').detail).toMatch(/30 of 30 presses changed no frame/);
+    expect(all.get('feel.loadkit.latency').status).toBe('pass');
+  });
+
   it('takes 30 samples per side, spaced 400 to 600 ms apart at seeded random offsets', async () => {
     const gaps: number[] = [];
     const { world } = await run({}, { minGapMs: 400, spanMs: 200 }, (ms) => void (ms >= 400 && ms <= 600 && gaps.push(ms)));

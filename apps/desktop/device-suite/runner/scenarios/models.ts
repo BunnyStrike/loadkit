@@ -7,7 +7,7 @@ import { ChannelNotReachableError, type CaptureChange, type PadPressResult } fro
 import type { CheckResult } from '../results';
 import { assertIdle, NO_STEAM_PAD, recently, startLoadkit } from './handoffs';
 import type { Scenario } from './index';
-import { sleep } from './navigate';
+import { lastNav, sleep, TABS } from './navigate';
 import { check, failed, REAL_TIMING, suitePresses, type Press, type Timing } from './observe';
 import { logMark, nodesOf, plug, unplug, waitForSteam, waitListed, warmUp, type DevicesEvent } from './pads';
 
@@ -23,9 +23,24 @@ export const EXPECTED_INTENT: Record<string, string> = {
   a: 'confirm', b: 'back', x: 'altAction', y: 'search', lb: 'tabPrev', rb: 'tabNext', start: 'menu',
   up: 'up', down: 'down', left: 'left', right: 'right',
 };
-// Presses can change screens (Y searches, X opens a tile's actions, Start opens Settings), so each
-// opener is followed by its closer, and A is pressed only inside Settings, where the first item is harmless.
-const SEQUENCE = ['up', 'down', 'left', 'right', 'lb', 'rb', 'x', 'b', 'y', 'b', 'start', 'a', 'start'];
+
+// Presses can change screens (Y searches, X opens a tile's actions, Start opens Settings), and a stray A on a
+// library tile launches a game. So every press that is not harmless anywhere states which screen it needs, and
+// is sent only after the last `nav` report shows Loadkit there; otherwise the model fails and nothing more is pressed.
+// B (back) and the directions are harmless on any screen. A is pressed only inside Settings, where the first
+// item is harmless, so a model without Start (which cannot open Settings) cannot have A checked and fails.
+type Needs = 'any' | 'home' | 'settings';
+/** The top bar's routes (`lib/tabs.ts`): where Loadkit is at rest. */
+const HOME_ROUTES: readonly string[] = TABS;
+const SETTINGS_ROUTE = 'settings';
+const SCRIPT: { button: string; needs: Needs; then?: 'home' }[] = [
+  { button: 'up', needs: 'any' }, { button: 'down', needs: 'any' }, { button: 'left', needs: 'any' }, { button: 'right', needs: 'any' },
+  { button: 'lb', needs: 'any' }, { button: 'rb', needs: 'any' },
+  { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home' }, { button: 'b', needs: 'any' },
+  { button: 'start', needs: 'home' }, { button: 'a', needs: 'settings' }, { button: 'start', needs: 'settings', then: 'home' },
+];
+/** Back presses allowed to get Loadkit home before a model's script. */
+const RECOVER_PRESSES = 3;
 /** Steam's home must show a change within this long of a press on a pad it took. */
 const STEAM_REACT_MS = 500;
 const STEAM_TRIES = 3;
@@ -38,17 +53,41 @@ export function createModels(timing: Partial<Timing> = {}): Scenario {
 }
 export const models = createModels();
 
-type Step = { tag: string; button: string; expect: string; nodes: string[] };
+type Step = { tag: string; button: string; expect: string; nodes: string[]; needs?: Needs; then?: 'home' };
 
-/** Presses each step in order, then judges every press by the acted presses between it and the next. */
+/** Settings items A must never land on, by key or label. */
+const DESTRUCTIVE = /quit|exit|sign.?out|log.?out|delete|reset|uninstall/i;
+const routeNow = (ctx: RunContext): string | null => lastNav(ctx.h.channelLog())?.route ?? null;
+const harmless = (ctx: RunContext): boolean => {
+  const nav = lastNav(ctx.h.channelLog());
+  return !DESTRUCTIVE.test(`${nav?.focus ?? ''} ${nav?.label ?? ''}`);
+};
+const atNeeded = (ctx: RunContext, needs: Needs, route: string | null) =>
+  needs === 'any' || (route !== null && (needs === 'home' ? HOME_ROUTES.includes(route) : route === SETTINGS_ROUTE && harmless(ctx)));
+const where = (route: string | null) => route ?? 'an unknown screen (no nav report yet)';
+
+/**
+ * Presses each step in order, each only while Loadkit is on the screen it needs (see SCRIPT); a step that is
+ * not safe ends the run there. Then judges every press that was sent by the acted presses before the next one.
+ */
 async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: string[]): Promise<string[]> {
   const sent: { step: Step; at: number }[] = [];
+  const problems: string[] = [];
   for (const step of steps) {
+    const route = routeNow(ctx);
+    if (!atNeeded(ctx, step.needs ?? 'any', route)) {
+      const nav = lastNav(ctx.h.channelLog());
+      problems.push(`not pressing ${step.button}: Loadkit is on ${where(route)}, not on ${step.needs === 'settings' ? `Settings with a harmless item focused (focus ${nav?.focus ?? 'unknown'})` : 'a home screen'}`);
+      break;
+    }
     const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: step.tag, button: step.button });
     sent.push({ step, at });
     await sleep(t.settleMs);
+    if (step.then === 'home' && !atNeeded(ctx, 'home', routeNow(ctx))) {
+      problems.push(`after the closing ${step.button} Loadkit is on ${where(routeNow(ctx))}, not a home screen`);
+      break;
+    }
   }
-  const problems: string[] = [];
   sent.forEach(({ step, at }, i) => {
     const acted = suitePresses(ctx, allNodes, at, sent[i + 1]?.at).filter((e) => e.fate === 'acted');
     const own = acted.filter((e: Press) => !e.node || e.node.split(',').some((n) => step.nodes.includes(n)));
@@ -62,6 +101,17 @@ async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: str
   return problems;
 }
 
+/** Back out of whatever is open until a home screen shows. Returns what is wrong, or null; presses only B. */
+async function ensureHome(ctx: RunContext, t: Timing, tag: string): Promise<string | null> {
+  for (let presses = 0; ; presses++) {
+    const route = routeNow(ctx);
+    if (atNeeded(ctx, 'home', route)) return null;
+    if (presses === RECOVER_PRESSES) return `Loadkit is on ${where(route)}, not a home screen, and ${presses} back presses did not get it to one, so nothing else was pressed`;
+    await ctx.h.request<PadPressResult>('pad.press', { tag, button: 'b' });
+    await sleep(t.settleMs);
+  }
+}
+
 async function buttonsCheck(ctx: RunContext, t: Timing, model: string): Promise<CheckResult> {
   const id = `models.${model}.buttons`;
   const mark = logMark(ctx);
@@ -72,10 +122,17 @@ async function buttonsCheck(ctx: RunContext, t: Timing, model: string): Promise<
     if (!(await waitListed(ctx, nodes, mark, t))) return failed(ctx, id, `Loadkit's devices event never listed the ${model} pad (${nodes.join(', ')})`, { since, model });
     // A pad Loadkit has only just opened may swallow its first presses.
     await warmUp(ctx, t);
+    // The previous model may have left Loadkit anywhere; the script starts from a home screen or not at all.
+    const stuck = await ensureHome(ctx, t, ctx.tag);
+    if (stuck) return failed(ctx, id, stuck, { since, model });
     const { buttons } = await ctx.h.request<{ buttons: string[] }>('pad.buttons', { tag: ctx.tag });
-    const steps = SEQUENCE.filter((b) => buttons.includes(b)).map((button) => ({ tag: ctx.tag, button, expect: EXPECTED_INTENT[button]!, nodes }));
-    const skipped = [...new Set(SEQUENCE.filter((b) => !buttons.includes(b)))];
+    // A needs Settings, which only Start opens: without Start the script has no safe place for A.
+    const noSettings = !buttons.includes('start');
+    const steps = SCRIPT.filter((s) => buttons.includes(s.button) && !(noSettings && s.button === 'a'))
+      .map((s) => ({ ...s, tag: ctx.tag, expect: EXPECTED_INTENT[s.button]!, nodes }));
+    const skipped = [...new Set(SCRIPT.filter((s) => !buttons.includes(s.button)).map((s) => s.button))];
     const problems = await pressAll(ctx, t, steps, nodes);
+    if (noSettings && buttons.includes('a')) problems.push('a: not pressed (this model has no start, so Settings, the only screen where a is known to be safe, cannot be opened)');
     if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since, model });
     return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}`, { model });
   } finally {

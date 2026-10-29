@@ -2,7 +2,7 @@
 // running), a game killed from under Loadkit, and the pad unplugged during a held direction.
 import { LOADKIT_PROCESS, RUNNING_GAME_PROCESS, type RunContext } from '../context';
 import { stopAll } from '../cleanup';
-import { ChannelNotReachableError, type PadPressResult } from '../helper-client';
+import { ChannelNotReachableError, type PadPressResult, type ProcKillResult } from '../helper-client';
 import type { CheckResult } from '../results';
 import {
   assertIdle, FALLBACK_MODEL, GAMES, handback, launchFromLoadkit, OWN_LAUNCH_URL, recently, RELEASE_LINE, startLoadkit, steamMark,
@@ -78,13 +78,16 @@ async function killLoadkit(ctx: RunContext, t: Timing, lk: Lk, inGame: boolean):
   let exitAt: number;
   let where: string;
   try {
-    await ctx.h.request('proc.kill', { pid: lk.pid, signal: 'SIGKILL' });
+    const kill = await ctx.h.request<ProcKillResult>('proc.kill', { pid: lk.pid, signal: 'SIGKILL' });
     exitAt = (await ctx.h.request<{ at: number }>('proc.exited', { pid: lk.pid, timeoutMs: 15_000 }, 20_000)).at;
     const release = await ctx.h.request<{ at: number | null }>('steamlog.waitFor', { ...mark, pattern: RELEASE_LINE.source, timeoutMs: RELEASE_LIMIT_MS + 1500 }, RELEASE_LIMIT_MS + 6500);
-    const releaseMs = release.at === null ? null : Math.max(0, release.at - exitAt);
-    if (releaseMs !== null) timings.releaseMs = releaseMs;
-    if (releaseMs === null || releaseMs > RELEASE_LIMIT_MS) {
-      problems.push(`no release within ${RELEASE_LIMIT_MS} ms (${releaseMs === null ? "Steam's log never showed forceinputappid/0" : `released after ${releaseMs} ms`})`);
+    // From the kill, not the exit. The mark precedes the kill, so a release line older than it is some other release, not this kill's.
+    const releaseMs = release.at === null ? null : release.at - kill.at;
+    if (releaseMs !== null && releaseMs >= 0) timings.releaseMs = releaseMs;
+    if (releaseMs === null || releaseMs < 0 || releaseMs > RELEASE_LIMIT_MS) {
+      const why = releaseMs === null ? "Steam's log never showed forceinputappid/0"
+        : releaseMs < 0 ? `a release line came ${-releaseMs} ms before the kill, so it is not this kill's` : `released after ${releaseMs} ms`;
+      problems.push(`no release within ${RELEASE_LIMIT_MS} ms (${why})`);
     }
     // Where the pad went: the game still in front keeps it; with nothing else running, Steam takes it.
     where = "Steam taking the pad not checked: no fake pad Steam accepts";
@@ -115,7 +118,7 @@ async function killGame(ctx: RunContext, t: Timing, lk: Lk): Promise<CheckResult
   await freshLoadkit(ctx, t, lk);
   const front = await launchFromLoadkit(ctx, t, probe);
   const mark = await steamMark(ctx);
-  await ctx.h.request('proc.kill', { pid: front.pid, signal: 'SIGKILL' });
+  await ctx.h.request<ProcKillResult>('proc.kill', { pid: front.pid, signal: 'SIGKILL' });
   const { at } = await ctx.h.request<{ at: number }>('proc.exited', { pid: front.pid, timeoutMs: 15_000 }, 20_000);
   return handback(ctx, t, id, { startAt: at, mark, model: ctx.steamModel, what: 'the game was killed', obs: toLoadkit(ctx, t, { pid: lk.pid, mark }) });
 }
@@ -138,6 +141,7 @@ async function replug(ctx: RunContext, t: Timing, cfg: CrashConfig, lk: Lk, mode
   lk.nodes = nodesOf(pad);
   if (!(await waitListed(ctx, lk.nodes, mark, t))) problems.push(`Loadkit's devices event never listed the replugged pad (${lk.nodes.join(', ')})`);
   else {
+    await warmUp(ctx, t); // a pad that was only just plugged in may swallow its first presses
     const press = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'up' });
     await sleep(t.settleMs);
     if (!suitePresses(ctx, lk.nodes, press.at).some((e) => e.fate === 'acted')) problems.push('a press after the replug acted on nothing');

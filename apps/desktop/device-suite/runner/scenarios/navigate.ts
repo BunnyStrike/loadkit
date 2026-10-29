@@ -18,7 +18,7 @@ export class CannotReachError extends Error {
 }
 
 /** The top bar's bumper stops, in order (`lib/tabs.ts`); `rb` goes to the next one and wraps. */
-const TABS = ['library', 'games', 'apps', 'guides'];
+export const TABS = ['library', 'games', 'apps', 'guides'];
 /** Loadkit's renderer re-reports `nav` 350 ms after a press (FOCUS_SETTLE_MS), so wait a little longer before reading. */
 export const NAV_SETTLE_MS = 400;
 
