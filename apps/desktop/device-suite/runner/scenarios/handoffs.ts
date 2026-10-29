@@ -18,7 +18,7 @@ import { probeHandback } from '../measure';
 import { READY_CHECKS } from '../preflight';
 import type { CheckResult } from '../results';
 import type { Scenario } from './index';
-import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
+import { CannotReachError, isAt, navigateTo, sleep, type NavTarget } from './navigate';
 import {
   actedSince, check, describeFocus, deviceNow, evidenceFor, failed, measureWithoutRealPad, navChangesSince, openChannel, probeLines,
   LOADKIT_PIN_URL, REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
@@ -58,7 +58,7 @@ export type GameSpec = {
 };
 const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$|^Play$/ };
 /** A mod's page has its own Play: "Play <mod>", keyed `managed-mod-play-<installation>` (ModManagement.tsx ModPrimaryActions). */
-const MOD_PLAY: NavTarget = { route: 'game-details', focusMatches: /^managed-mod-play-|^Play They Hunger$/ };
+const MOD_PLAY: NavTarget = { route: 'game-details', focusMatches: /^managed-mod-play-[0-9a-f]+$|^Play They Hunger$/ };
 const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: name, tile: true });
 /**
  * A big library is too long to walk tile by tile, so each game first narrows the Games grid with the filter bar (GamesFilterBar.tsx:
@@ -266,21 +266,27 @@ export function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): P
 async function launchWatched(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
   // The game's window may take focus while the last press is still settling; asking from before the walk keeps the clock on the change.
   const since = await deviceNow(ctx);
+  // The A that confirmed the step before: each walk first waits for Loadkit's report of where it went.
+  let after: number | undefined;
+  let before: NavTarget | undefined;
   for (const step of spec.launch) {
     try {
       try {
-        await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+        await navigateTo(ctx, step, 100, { settleMs: t.settleMs, after });
       } catch (e) {
-        // A doubled press (a pad Steam wraps, read twice by Loadkit) opens the dropdown and closes it again: open it once more.
-        if (!(step.list && e instanceof CannotReachError && e.message.includes('the list is not open'))) throw e;
-        await padPress(ctx, t, 'a');
-        await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+        // A doubled press (a pad Steam wraps, read twice by Loadkit) opens the dropdown and closes it again, leaving the selection
+        // on what opened it: open it once more. Anywhere else, an A would land on something no step matched, so it is not pressed.
+        const reopen = step.list && before && e instanceof CannotReachError && e.message.includes('the list is not open') && isAt(ctx.h.channelLog(), before);
+        if (!reopen) throw e;
+        after = await padPress(ctx, t, 'a');
+        await navigateTo(ctx, step, 100, { settleMs: t.settleMs, after });
       }
     } catch (e) {
       // Only "walked the whole games list and it is not there" is not-ready; never getting to the list is a failure of its own.
       throw step.tile && e instanceof CannotReachError && e.route === step.route ? new NotInLibrary(e.message) : e;
     }
-    await padPress(ctx, t, 'a');
+    after = await padPress(ctx, t, 'a');
+    before = step;
   }
   if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs, since }, t.focusMs + 5000), spec.name);
   const front = spec.front;
@@ -522,8 +528,8 @@ async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckRes
   if (model !== null && !verified) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   let capturing = false;
   try {
-    await padPress(ctx, t, 'start');
-    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-quit$/ }, 30, { settleMs: t.settleMs });
+    const menuAt = await padPress(ctx, t, 'start');
+    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-quit$/ }, 30, { settleMs: t.settleMs, after: menuAt });
     const mark = await steamMark(ctx);
     if (model !== null) {
       await ctx.h.request('capture.start');

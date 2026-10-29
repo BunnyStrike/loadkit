@@ -85,6 +85,13 @@ describe('observation', () => {
     const own = toLoadkit(ctxWith([], { urls: ['steam://rungameid/13825715762712543232'] }), T, { pid: 500, mark: { mark: 0 }, ignoreUrls: /13825715762712543232/ });
     expect(await own.elsewhere(0)).toBeNull();
 
+    // Loadkit pinning Steam Input to itself is no leak; a pin to any other app (a game's config taken over) still is.
+    const pin = toLoadkit(ctxWith([], { urls: ['steam://forceinputappid/3219050300'] }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await pin.elsewhere(0)).toBeNull();
+    const other = toLoadkit(ctxWith([], { urls: ['steam://forceinputappid/3219050300', 'steam://forceinputappid/70'] }), T, { pid: 500, mark: { mark: 0 }, ignoreUrls: /13825715762712543232/ });
+    expect(await other.elsewhere(0)).toMatch(/new ExecuteSteamURL steam:\/\/forceinputappid\/70$/);
+    const longer = toLoadkit(ctxWith([], { urls: ['steam://forceinputappid/32190503001'] }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await longer.elsewhere(0)).toMatch(/forceinputappid\/32190503001/);
   });
 
   it('toLoadkit: a focus that is not Loadkit\'s is a leak only after it has lasted the whole limit', async () => {

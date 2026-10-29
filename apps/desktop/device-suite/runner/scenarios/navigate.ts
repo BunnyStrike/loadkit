@@ -32,6 +32,17 @@ export class CannotReachError extends Error {
   }
 }
 
+/**
+ * Loadkit's report of where a press took the selection never came. Nothing the walk reads after that can be trusted (it could
+ * be one press behind, and an A follows a match), so the walk stops. It is never "not in the library".
+ */
+export class NoReportError extends Error {
+  constructor(target: NavTarget, why: string) {
+    super(`no settled report while walking to ${target.route ? `${target.route}:` : ''}${target.focusMatches} (${why})`);
+    this.name = 'NoReportError';
+  }
+}
+
 /** The top bar's bumper stops, in order (`lib/tabs.ts`); `rb` goes to the next one and wraps. */
 export const TABS = ['library', 'games', 'apps', 'guides'];
 /** How many B presses may back out of a page to reach a top-bar tab. */
@@ -50,6 +61,8 @@ export const NAV_REPORT_MS = 350;
 /** How long past the settle to wait for that report: the relay over SSH has delivered it more than 50 ms late. */
 const REPORT_WAIT_MS = 1500;
 
+type Press = Extract<TestChannelEvent, { t: 'press' }>;
+
 type Nav = Extract<TestChannelEvent, { t: 'nav' }>;
 type Dir = 'up' | 'down' | 'left' | 'right';
 
@@ -64,6 +77,14 @@ export function lastNav(log: TestChannelEvent[]): Nav | null {
   return null;
 }
 
+/** Whether Loadkit's latest report has the selection on `target` (by key or label, on its route; a tile step only on a tile). */
+export function isAt(log: TestChannelEvent[], target: NavTarget): boolean {
+  const n = lastNav(log);
+  if (!n || (target.route !== undefined && n.route !== target.route)) return false;
+  if (target.tile && (n.focus === null || !TILE_KEY.test(n.focus))) return false;
+  return (n.focus !== null && target.focusMatches.test(n.focus)) || (n.label !== undefined && target.focusMatches.test(n.label));
+}
+
 /**
  * Walks the selection to the target: B presses back to a top-bar tab and then bumper presses until the route is right (for a tab route),
  * then up and left to the top-left corner, then a raster scan that visits every focusable a grid
@@ -71,10 +92,10 @@ export function lastNav(log: TestChannelEvent[]): Nav | null {
  * runs off the bottom.
  */
 export async function navigateTo(
-  ctx: Pick<RunContext, 'h' | 'tag'>,
+  ctx: Pick<RunContext, 'h' | 'tag'> & Partial<Pick<RunContext, 'realPads'>>,
   target: NavTarget,
   maxPresses = 40,
-  opts: { settleMs?: number; reportWaitMs?: number } = {},
+  opts: { settleMs?: number; reportWaitMs?: number; after?: number } = {},
 ): Promise<void> {
   const settleMs = opts.settleMs ?? NAV_SETTLE_MS;
   const reportWaitMs = opts.reportWaitMs ?? REPORT_WAIT_MS;
@@ -84,42 +105,48 @@ export async function navigateTo(
     const n = here();
     return { route: n?.route ?? null, focus: n?.focus ?? null, label: n?.label ?? null };
   };
-  const matched = () => {
-    const { route, focus, label } = at();
-    const hit = (focus !== null && target.focusMatches.test(focus)) || (label !== null && target.focusMatches.test(label));
-    return (target.route === undefined || route === target.route) && hit;
-  };
+  const matched = () => isAt(ctx.h.channelLog(), target);
   const fail = (why: string) => new CannotReachError(target, why, at().route);
-  const press = async (button: Dir | 'rb' | 'b') => {
-    if (presses >= maxPresses) throw fail(`gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
-    presses++;
-    const from = ctx.h.channelLog().length;
-    await ctx.h.request('pad.press', { tag: ctx.tag, button });
-    await sleep(settleMs);
-    await reported(from);
-  };
-  // Waits, for a while, for the report of where the press Loadkit acted on (logged from `from` on) took the selection. A press
-  // Loadkit held, folded or never saw gets no such report, so nothing is waited for then.
-  const reported = async (from: number) => {
+  // A real pad's press is someone else's; only the suite's pad (or one the channel names no node for) is waited on.
+  const real = (e: Press) => !!e.node && e.node.split(',').every((n) => ctx.realPads?.some((p) => p.node === n));
+  // Waits for Loadkit's report of where the press whose key went down at `downAt` took the selection: the nav it sends
+  // NAV_REPORT_MS after acting on it. Loadkit stamps events as it gets them, so that press's own is acted at `downAt` or
+  // later and anything older belongs to an earlier press. Every press that reaches Loadkit is reported (acted, folded or
+  // held), so no report in time means the walk cannot know where it is: throw rather than read a stale one.
+  const reported = async (downAt: number, what: string) => {
     const deadline = Date.now() + reportWaitMs;
     for (;;) {
-      const since = ctx.h.channelLog().slice(from);
-      const acted = since.find((e) => e.t === 'press' && e.fate === 'acted');
-      if (!acted || since.some((e) => e.t === 'nav' && e.at >= acted.at + NAV_REPORT_MS - 10) || Date.now() >= deadline) return;
+      const log = ctx.h.channelLog();
+      const mine = log.filter((e): e is Press => e.t === 'press' && e.at >= downAt && !real(e));
+      const acted = mine.filter((e) => e.fate === 'acted');
+      const last = acted[acted.length - 1];
+      if (last && log.some((e) => e.t === 'nav' && e.at >= last.at + NAV_REPORT_MS - 10)) return;
+      // The game gate held it (Loadkit not in front yet): nothing moved, and no report is coming.
+      if (!last && mine.some((e) => e.fate === 'held')) return;
+      if (Date.now() >= deadline) {
+        throw new NoReportError(target, `${last ? 'no report of where' : 'Loadkit did not act on'} the ${what} press at ${downAt}, last at ${JSON.stringify(at())}`);
+      }
       await sleep(20);
     }
   };
+  const press = async (button: Dir | 'rb' | 'b') => {
+    if (presses >= maxPresses) throw fail(`gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
+    presses++;
+    const { at: downAt } = await ctx.h.request<{ at: number }>('pad.press', { tag: ctx.tag, button });
+    await sleep(settleMs);
+    await reported(downAt, button);
+  };
 
-  // A press made before this walk (the A that opened a page) may still have its report on the way.
-  const log = ctx.h.channelLog();
-  for (let i = log.length - 1; i >= 0; i--) {
-    const e = log[i]!;
-    if (e.t === 'press' && e.fate === 'acted') {
-      await reported(i);
-      break;
-    }
+  // The press made just before this walk (the A that opened a page) may still have its report on the way: wait for it. With no
+  // such press, the last one Loadkit acted on is waited for as far as it goes; the walk's own presses are then checked strictly.
+  if (opts.after !== undefined) await reported(opts.after, 'previous');
+  else {
+    const acted = ctx.h.channelLog().filter((e): e is Press => e.t === 'press' && e.fate === 'acted' && !real(e));
+    const last = acted[acted.length - 1];
+    if (last) await reported(last.at, 'last').catch((e) => { if (!(e instanceof NoReportError)) throw e; });
   }
   if (matched()) return;
+  if (at().route === null) throw fail('Loadkit has reported no selection yet');
 
   if (target.route !== undefined && TABS.includes(target.route)) {
     // A page opened from a tab (a game's details, where Loadkit comes back to after a game quits) has its own tabs on the

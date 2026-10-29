@@ -251,10 +251,34 @@ describe('handback timing', () => {
 });
 
 describe('handoff scenario', () => {
+  it('a doubled Down that leaves the Store list fails the walk, and no A is pressed on where it went', async () => {
+    const { world, get } = await run({ storeOverrun: true, steamModel: null }, UNPARKED.filter((g) => g.id === 'probe'));
+    expect(get('handoff.game.probe.held')).toMatchObject({ status: 'fail' });
+    expect(get('handoff.game.probe.held').detail).toMatch(/the list is not open, at games-bar::sort/);
+    expect(world.presses.filter((p) => p.button === 'a' && p.focus === 'games-bar::sort')).toEqual([]);
+  });
+
+  it('with Loadkit\'s reports reaching the runner late, every A it presses is on what its step matched, never one step on', async () => {
+    const world = new World({ channelLagMs: 25 });
+    const results = await createHandoffs({ ...FAST, landWaitMs: 400, pollMs: 5, focusMs: 400 }, UNPARKED.filter((g) => g.id === 'theyhunger' || g.id === 'probe'), true).run(world.context());
+    // Both games were reached and quit (the walks worked), and Loadkit's own Quit is the only other A.
+    expect(results.filter((r) => r.id.startsWith('handoff.gameQuit.')).map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.gameQuit.theyhunger:pass', 'handoff.gameQuit.probe:pass']);
+    const steps = [...UNPARKED.flatMap((g) => g.launch), { route: 'settings', focusMatches: /^settings-nav-quit$/ }];
+    const confirms = world.presses.filter((p) => p.button === 'a' && p.route !== 'menu');
+    expect(confirms.length).toBeGreaterThanOrEqual(10);
+    for (const p of confirms) {
+      const ok = steps.some((s) => (s.route === undefined || s.route === p.route) && ((p.focus !== null && s.focusMatches.test(p.focus)) || (p.label !== null && s.focusMatches.test(p.label))));
+      expect(ok, `A on ${p.route}:${p.focus} (${p.label})`).toBe(true);
+    }
+  }, 30_000);
+
   it('a Store dropdown that a doubled press opened and closed again is opened once more', async () => {
-    const { world, get } = await run({ storeDoubleOpens: 1 });
-    expect(get('handoff.game.probe.held').status).toBe('pass');
-    expect(world.launched).toContain('probe');
+    // The first Store A is Half-Life's (table order), so it is Half-Life's walk that must open the list once more.
+    const { world, get } = await run({ storeDoubleOpens: 1 }, UNPARKED.filter((g) => g.id === 'halflife'));
+    expect(get('handoff.game.halflife.held').status).toBe('pass');
+    expect(world.launched).toEqual(['halflife']);
+    const storeAs = world.presses.filter((p) => p.button === 'a' && p.focus === 'games-bar::store');
+    expect(storeAs).toHaveLength(2);
   });
 
   it('a parked game is skipped with its reason and never walked to or launched', async () => {

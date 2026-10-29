@@ -19,6 +19,8 @@ export type WorldOpts = {
   library?: GameId[];
   /** How many A presses on the Store dropdown are acted on twice (it opens and closes at once), as a doubled press does. */
   storeDoubleOpens?: number;
+  /** A Down onto the open Store list's last option is acted on twice, so it goes past it and leaves the list. */
+  storeOverrun?: boolean;
   /** Shell commands (substring) whose ready check fails. */
   notReady?: string[];
   /** Loadkit acts on presses while this game is in front. */
@@ -48,7 +50,9 @@ export type WorldOpts = {
   noChannel?: boolean;
   /** The pin's release is logged after Loadkit's window closes. */
   releaseAfterClose?: boolean;
-  /** Loadkit ignores presses this long after it takes focus. */
+  /** The channel's events reach the runner this many real ms late (the relay over SSH, or a busy Loadkit). */
+  channelLagMs?: number;
+  /** Loadkit's game gate holds presses (reported `held`) this long after it takes focus. */
   loadkitDelayMs?: number;
   steamModel?: string | null;
   steamModels?: string[];
@@ -158,7 +162,8 @@ export class World {
   probeLog: ProbeLogLine[] = [];
   steamLines: string[] = [];
   procs = new Map<number, Proc>();
-  presses: { button: string; at: number; route: string }[] = [];
+  /** Every suite press, with what Loadkit had selected when it arrived (`focus`, `label`). */
+  presses: { button: string; at: number; route: string; focus: string | null; label: string | null }[] = [];
   private buttonCounts = new Map<string, number>();
   private everPlugged = new Set<string>();
   steamPresses: number[] = [];
@@ -218,11 +223,22 @@ export class World {
   }
   private focusKey = () => this.screen().rows[this.pos[0]]?.[this.pos[1]] ?? null;
   private emit(e: TestChannelEvent) {
-    this.channel.push(e);
+    if (e.t === 'nav' && this.navHeld) {
+      this.navHeld.went = e;
+      return;
+    }
+    if (e.t === 'nav') this.lastNav = e;
+    const lag = this.opts.channelLagMs;
+    if (lag === undefined) this.channel.push(e);
+    else setTimeout(() => this.channel.push(e), lag);
   }
+  private lastNav: Extract<TestChannelEvent, { t: 'nav' }> | null = null;
+  /** While a press is being handled: where it took the selection, reported only once the press settles. */
+  private navHeld: { went: Extract<TestChannelEvent, { t: 'nav' }> | null } | null = null;
+  private labelOf = (key: string): string | null => BUTTON_LABELS[key] ?? Object.values(GAME_INFO).find((g) => g.key === key)?.label ?? null;
   private nav(at: number) {
     const key = this.focusKey();
-    const label = key === null ? undefined : BUTTON_LABELS[key] ?? (Object.values(GAME_INFO).find((g) => g.key === key)?.label);
+    const label = key === null ? undefined : this.labelOf(key) ?? undefined;
     this.emit({ t: 'nav', at, route: this.route, focus: key, ring: true, ...(label ? { label } : {}) });
   }
   private goto(route: string, at: number) {
@@ -306,7 +322,8 @@ export class World {
     this.now = at;
     this.pressCount++;
     this.opts.onPress?.({ n: this.pressCount, button, probe: requested !== undefined }, this);
-    this.presses.push({ button, at, route: this.route });
+    const focus = this.focusKey();
+    this.presses.push({ button, at, route: this.route, focus, label: focus === null ? null : this.labelOf(focus) });
     const nth = (this.buttonCounts.get(button) ?? 0) + 1;
     this.buttonCounts.set(button, nth);
     const dropped = this.opts.dropPress?.(button, nth) === true || pad.swallow-- > 0;
@@ -330,6 +347,9 @@ export class World {
         this.pinPending = false;
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
         this.loadkitPress(button, at, pad);
+      } else if (!dropped && this.procs.get(this.lkPid)?.alive) {
+        // Too soon after Loadkit took focus: its game gate still holds the press, and says so.
+        this.emit({ t: 'press', at: at + 2, path: 'evdev', intent: (INTENT[button] ?? button) as never, fate: 'held', node: this.nodeOf(pad) });
       }
     } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
       this.gamePress(f.id, button, at, pad);
@@ -379,20 +399,36 @@ export class World {
       this.loadkitPixels.push(at + (this.opts.loadkitPixelMs ?? this.opts.loadkitFrameMs ?? 12));
     }
     if (this.hold) this.holdRepeats(button, at, pad, acted);
+    // As on the device (navTrace): the report at the press names the selection it started from; where it went comes once it settles.
+    const started = this.lastNav;
+    this.navHeld = { went: null };
+    try {
+      this.loadkitMove(button, at);
+    } finally {
+      const { went } = this.navHeld;
+      this.navHeld = null;
+      if (started) this.emit({ ...started, at: at + 4 });
+      const settled = went ?? started;
+      if (settled) this.emit({ ...settled, at: at + 3 + NAV_REPORT_MS });
+    }
+  }
+  private loadkitMove(button: string, at: number) {
     const rows = this.screen().rows;
     const [r, c] = this.pos;
     const at4 = at + 4;
     const move = (nr: number, nc: number) => {
       if (this.route === 'games' && this.filter.storeOpen && !rows[nr]) {
+        // Leaving the list only closes it; the selection goes where the D-pad went (FilterSelect's onLeave), as on the device:
+        // up to the Store button, down to the line below it.
         this.filter.storeOpen = false;
-        this.pos = [1, 0];
+        this.pos = nr < 0 ? [1, FILTER_ROW.indexOf('games-bar::store')] : [2, 0];
         return this.nav(at4);
       }
       if (rows[nr]) this.pos = [nr, Math.min(nc, rows[nr]!.length - 1)];
       this.nav(at4);
     };
     if (button === 'up') move(r - 1, c);
-    else if (button === 'down') move(r + 1, c);
+    else if (button === 'down') move(this.route === 'games' && this.filter.storeOpen && this.opts.storeOverrun && r + 2 === rows.length ? r + 2 : r + 1, c);
     else if (button === 'left') move(r, Math.max(0, c - 1));
     else if (button === 'right') move(r, Math.min(c + 1, rows[r]!.length - 1));
     // On a game's or an app's details page the bumper moves between that page's own tabs (Overview, Mods), as on the device.
@@ -406,9 +442,6 @@ export class World {
     else if (button === 'b' && this.route === 'settings' && !this.opts.backStuck) this.goto('library', at4);
     else if (button === 'b' && (this.route === 'game-details' || this.route === 'detail')) this.goto(TAB_OF[this.route]!, at4);
     else this.nav(at4);
-    // Loadkit reports the selection again once the press has settled (navTrace FOCUS_SETTLE_MS), and the walker waits for it.
-    const last = [...this.channel].reverse().find((e) => e.t === 'nav');
-    if (last) this.emit({ ...last, at: at + 3 + NAV_REPORT_MS });
   }
   /** A held direction: repeats from 400 ms, then every `repeatEveryMs`, until the hold ends. */
   private holdRepeats(button: string, at: number, pad: Pad, acted: (when: number) => TestChannelEvent) {
