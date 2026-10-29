@@ -1,0 +1,354 @@
+// Spec scenarios 1-7: the pad moves cleanly between Loadkit, games and Steam's menu. One run launches
+// Loadkit from Steam, launches each game from it with the fake pad, and checks that the pad is in the
+// right place within 500 ms after every handoff, and that nothing leaks to the window behind.
+import { LOADKIT_PROCESS, LOADKIT_RUNGAMEID_URL, RUNNING_GAME_PROCESS, type RunContext } from '../context';
+import { stopAll } from '../cleanup';
+import {
+  ChannelNotReachableError,
+  type FocusInfo,
+  type FocusWaitResult,
+  type PadPressResult,
+  type ProcFindResult,
+  type SteamLogMark,
+  type SteamLogSince,
+} from '../helper-client';
+import { probeHandback } from '../measure';
+import { READY_CHECKS } from '../preflight';
+import type { CheckResult } from '../results';
+import type { Scenario } from './index';
+import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
+import {
+  actedSince, check, describeFocus, evidenceFor, failed, navChangesSince, openChannel, probeLines,
+  REAL_TIMING, strayUrl, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
+} from './observe';
+
+export const NO_STEAM_PAD = 'no fake pad Steam accepts';
+/** What the suite's pad poses as when no model is known to be wrapped by Steam. Loadkit reads it either way. */
+const FALLBACK_MODEL = 'xbox360';
+
+// ---- Per-game config: the part that needs the real device -----------------------------------------
+// Loadkit gives library tiles Norigin's automatic keys (`sn:focusable-item-N`), which say nothing about
+// which game a tile is, so these patterns ASSUME stable keys, `games-tile::<store>:<appId>` (the same
+// `libraryGameKey` Games.tsx already uses for React keys and test ids). That one-line `focusKey` on
+// GameTile does not exist yet: until it does, or until these are filled in from a device nav trail,
+// the tile step cannot match and a required game fails with `cannot reach`. The Play button
+// (`game-details::play`), the Quit button (`settings-nav-quit`) and the routes are real.
+export type GameId = 'halflife' | 'theyhunger' | 'alanwake' | 'probe' | 'kiosk';
+export type GameSpec = {
+  id: GameId;
+  name: string;
+  /** Required and not ready fails; optional and not ready is skipped. A tile that is not in the library counts as not ready. */
+  required: boolean;
+  /** A device shell command whose exit code says it is installed; null when only the tile can tell. */
+  ready: string | null;
+  /** Each target is navigated to, then confirmed with `a`. */
+  launch: NavTarget[];
+  /** How to tell the game is in front: Steam's app id, or a command-line pattern whose lowest pid owns the window. */
+  front: { app: number } | { process: string };
+};
+const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$/ };
+export const GAMES: GameSpec[] = [
+  { id: 'halflife', name: 'Half-Life', required: true, ready: READY_CHECKS.halflife, front: { app: 70 },
+    launch: [{ route: 'games', focusMatches: /^games-tile::steam:70$/ }, PLAY] },
+  { id: 'theyhunger', name: 'They Hunger', required: true, ready: READY_CHECKS.theyhunger, front: { app: 70 },
+    launch: [{ route: 'games', focusMatches: /^games-tile::mod:they-hunger$/ }, PLAY] },
+  // Guesses for the two optional games; a miss only skips them.
+  { id: 'alanwake', name: 'Alan Wake Remastered', required: false, ready: null, front: { process: 'AlanWake' },
+    launch: [{ route: 'games', focusMatches: /^games-tile::epic:/ }, PLAY] },
+  { id: 'probe', name: 'the probe game', required: true, ready: READY_CHECKS.probe, front: { process: 'probe_game\\.py' },
+    launch: [{ route: 'games', focusMatches: /^games-tile::manual:loadkit-device-suite-probe$/ }, PLAY] },
+  { id: 'kiosk', name: 'the web-app kiosk', required: false, ready: null, front: { process: 'com\\.google\\.Chrome.*--kiosk' },
+    launch: [{ route: 'apps', focusMatches: /^apps-tile::.*kiosk/i }, { route: 'detail', focusMatches: /^detail::launch$/ }] },
+];
+
+/** Steam's own UI as a pad drives it; to be tuned on the device (Task 1's facts), so they are data. */
+export const STEAM_UI = {
+  menuOpen: 'guide',
+  menuClose: 'b',
+  /** Presses that must reach only the menu. */
+  menuProbe: ['down', 'down', 'up'],
+  switchToLoadkit: ['guide', 'down', 'a'],
+  switchToGame: ['guide', 'down', 'a'],
+};
+/** Harmless presses sent into a game with no signal of its own. */
+const GAME_PRESSES = ['down', 'up', 'right', 'left'];
+/** In Steam's log: the pin released, and Loadkit's window going away. */
+const RELEASE_LINE = /forceinputappid\/0/i;
+const CLOSE_LINE = /(?:removed|exited|closed|stopped).*3219050300|3219050300.*(?:removed|exited|closed|stopped)/i;
+const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
+const MENU_OPEN_WAIT_MS = 3000;
+
+type Lk = { pid: number };
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+class NotInLibrary extends Error {}
+
+export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] = GAMES): Scenario {
+  const t: Timing = { ...REAL_TIMING, ...timing };
+  return {
+    id: 'handoff',
+    title: 'Handoffs between Loadkit, games and Steam (spec 1-7)',
+    timeoutMs: 25 * 60_000,
+    run: (ctx) => runHandoffs(ctx, t, games),
+  };
+}
+export const handoffs = createHandoffs();
+
+// ---- small device helpers ---------------------------------------------------------------------------
+const find = async (ctx: RunContext, pattern: string) => (await ctx.h.request<ProcFindResult>('proc.find', { pattern })).pids;
+const steamMark = (ctx: RunContext) => ctx.h.request<SteamLogMark>('steamlog.mark');
+
+/** A press, then a pause so Loadkit's nav report settles. Returns the key-down's time. */
+async function padPress(ctx: RunContext, t: Timing, button: string): Promise<number> {
+  const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button });
+  await sleep(t.settleMs);
+  return at;
+}
+
+/** Evidence for a failure that has no better start than "recently". */
+const recently = (ctx: RunContext) => (ctx.h.channelLog().at(-1)?.at ?? 10_000) - 10_000;
+
+async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: number; startAt: number }> {
+  await ctx.h.request('steam.url', { url: LOADKIT_RUNGAMEID_URL });
+  // `hello.pid` is Loadkit's main process, the owner of its window.
+  const { hello } = await openChannel(ctx, t.connectMs);
+  const front = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: hello.pid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  return { pid: hello.pid, startAt: front.at };
+}
+
+/** The result of probing the new owner for a press, with the evidence on a non-pass. */
+async function handback(
+  ctx: RunContext, t: Timing, id: string,
+  o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null },
+): Promise<CheckResult> {
+  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere });
+  const timings = r.ms === null ? undefined : { handbackMs: r.ms };
+  if (r.pass) return check(id, 'pass', `pad worked ${r.ms} ms after ${o.what}`, { timings, model: o.model });
+  const detail = r.leaks.length > 0
+    ? `a press went somewhere else: ${r.leaks[0]}`
+    : r.ms === null ? `no press landed after ${o.what}` : `pad worked only ${r.ms} ms after ${o.what} (limit 500)`;
+  return failed(ctx, id, detail, { since: o.startAt, mark: o.mark, notes: [...o.obs.notes, ...r.leaks.map((l) => `leak: ${l}`)], timings, model: o.model });
+}
+
+// ---- the scenario -------------------------------------------------------------------------------------
+async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[]): Promise<CheckResult[]> {
+  const loadkit = await find(ctx, LOADKIT_PROCESS);
+  const running = await find(ctx, RUNNING_GAME_PROCESS);
+  if (loadkit.length > 0 || running.length > 0) throw new Error(`the device is not idle: pids ${[...loadkit, ...running].join(', ')} are running`);
+  const results: CheckResult[] = [];
+  await ctx.h.request('pad.plug', { model: ctx.steamModel ?? FALLBACK_MODEL, tag: ctx.tag });
+  try {
+    const lk: Lk = { pid: 0 };
+    const started = await startLoadkit(ctx, t);
+    lk.pid = started.pid;
+    const mark = await steamMark(ctx);
+    results.push(await handback(ctx, t, 'handoff.launch', {
+      startAt: started.startAt, mark, what: 'Loadkit took focus',
+      obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: OWN_LAUNCH_URL }),
+    }));
+    await sleep(t.settleMs);
+    for (const spec of games) await playGame(ctx, t, spec, lk, results);
+    await menuOverLoadkit(ctx, t, lk, results);
+    await quitLoadkit(ctx, t, lk, results);
+  } finally {
+    // A failed run must leave nothing in front for the next scenario; the runner's own cleanup is the backstop.
+    await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
+    await ctx.h.request('pad.unplug', { tag: ctx.tag }).catch(() => {});
+  }
+  return results;
+}
+
+// ---- one game ---------------------------------------------------------------------------------------------
+async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
+  for (const [i, step] of spec.launch.entries()) {
+    try {
+      await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+    } catch (e) {
+      throw i === 0 && e instanceof CannotReachError ? new NotInLibrary(e.message) : e;
+    }
+    await padPress(ctx, t, 'a');
+  }
+  if ('app' in spec.front) return ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  const front = spec.front;
+  const pids = await waitUntil(async () => {
+    const found = await find(ctx, front.process);
+    return found.length > 0 && found;
+  }, t.focusMs, t.pollMs);
+  if (!pids) throw new Error(`${spec.name} did not start (nothing matches ${front.process})`);
+  return ctx.h.request<FocusWaitResult>('focus.wait', { pid: Math.min(...pids), timeoutMs: t.focusMs }, t.focusMs + 5000);
+}
+
+async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[]): Promise<void> {
+  const probe = spec.id === 'probe';
+  const steamSide = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame'];
+  const pending = new Set([`handoff.game.${spec.id}.held`, ...(probe ? ['handoff.game.probe.lands', ...steamSide] : []), `handoff.gameQuit.${spec.id}`]);
+  const push = (r: CheckResult) => (pending.delete(r.id), results.push(r));
+  const pushAll = (make: (id: string) => CheckResult) => [...pending].forEach((id) => push(make(id)));
+  const model = ctx.steamModel;
+  try {
+    if (spec.ready) {
+      const r = await ctx.ssh.exec(spec.ready);
+      if (r.code !== 0) throw new NotInLibrary(`${spec.name} is not installed or not launchable (${spec.ready} exited ${r.code})`);
+    }
+    const front = await launchFromLoadkit(ctx, t, spec);
+    const mark = await steamMark(ctx);
+
+    if (probe) {
+      push(await handback(ctx, t, 'handoff.game.probe.lands', {
+        startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark }),
+      }));
+    } else {
+      for (const button of GAME_PRESSES) await padPress(ctx, t, button);
+    }
+    await sleep(t.quietMs);
+    push(await heldCheck(ctx, spec, front, mark));
+
+    if (probe && model === null) for (const id of steamSide) push(check(id, 'skipped', NO_STEAM_PAD));
+    if (probe && model !== null) {
+      push(await switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })));
+      push(await switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })));
+      push(await steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }));
+    }
+
+    push(await gameQuit(ctx, t, spec, front.pid, lk.pid));
+  } catch (e) {
+    if (e instanceof ChannelNotReachableError) throw e;
+    if (e instanceof NotInLibrary && !spec.required) pushAll((id) => check(id, 'skipped', `not ready: ${e.message}`));
+    else if (e instanceof NotInLibrary) pushAll((id) => check(id, 'fail', `required game not ready: ${e.message}`));
+    else {
+      const evidence = await evidenceFor(ctx, `handoff.game.${spec.id}`, { since: recently(ctx) });
+      pushAll((id) => check(id, 'fail', message(e), { evidence }));
+    }
+    await recover(ctx, t, spec, lk);
+  }
+}
+
+/** "Held": while the game is in front Loadkit acts on nothing, its selection stays put, and Steam runs no URL. */
+async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; pid: number }, mark: SteamLogMark): Promise<CheckResult> {
+  const id = `handoff.game.${spec.id}.held`;
+  const problems = [
+    ...actedSince(ctx, front.at).map((p) => `Loadkit acted on ${p.intent} (${p.path}) at ${p.at}`),
+    ...navChangesSince(ctx, front.at).map((n) => `Loadkit's selection moved to ${n.route}:${n.focus} at ${n.at}`),
+  ];
+  const url = await strayUrl(ctx, mark);
+  if (url) problems.push(url);
+  const f = await ctx.h.request<FocusInfo>('focus.read');
+  if (f.pid !== front.pid) problems.push(`focus left the game: ${describeFocus(f)}`);
+  if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since: front.at, mark, notes: problems });
+  const held = ctx.h.channelLog().filter((e) => e.t === 'press' && e.fate === 'held' && e.at >= front.at).length;
+  return check(id, 'pass', `${spec.name} stayed in front (pid ${front.pid}); Loadkit held ${held} press events and acted on none`);
+}
+
+async function switchTo(
+  ctx: RunContext, t: Timing, id: string, script: string[], pid: number, who: string, model: string,
+  observer: (mark: SteamLogMark) => Observer,
+): Promise<CheckResult> {
+  for (const button of script) await padPress(ctx, t, button);
+  const to = await ctx.h.request<FocusWaitResult>('focus.wait', { pid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  const mark = await steamMark(ctx);
+  return handback(ctx, t, id, { startAt: to.at, mark, what: `switching to ${who}`, obs: observer(mark), model });
+}
+
+/** Steam's menu over `owner`: the menu opens, takes every press, and on close the pad is back with `owner` in 500 ms. */
+async function steamMenu(
+  ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
+): Promise<CheckResult> {
+  const mark = await steamMark(ctx);
+  const openAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuOpen })).at;
+  const away = await waitUntil(async () => {
+    const f = await ctx.h.request<FocusInfo>('focus.read');
+    return f.pid !== o.ownerPid && f;
+  }, MENU_OPEN_WAIT_MS, t.pollMs);
+  if (!away) return failed(ctx, id, `Steam's menu did not open: focus stayed on ${o.owner}`, { since: openAt, mark, model: o.model });
+  for (const button of STEAM_UI.menuProbe) await padPress(ctx, t, button);
+  const closeAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuClose })).at;
+  const back = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: o.ownerPid, timeoutMs: t.focusMs }, t.focusMs + 5000);
+
+  const got = o.owner === 'Loadkit'
+    ? actedSince(ctx, openAt, closeAt).map((p) => `Loadkit acted on ${p.intent} at ${p.at}`)
+    : (await probeLines(ctx, openAt, closeAt)).map((l) => `the game logged ${l.button} at ${l.at}`);
+  const after = await steamMark(ctx);
+  const result = await handback(ctx, t, id, {
+    startAt: back.at, mark: after, model: o.model, what: `closing Steam's menu over the ${o.owner}`,
+    obs: o.owner === 'Loadkit' ? toLoadkit(ctx, t, { pid: o.ownerPid, mark: after }) : toProbeGame(ctx, t, { mark: after }),
+  });
+  if (got.length === 0) return result;
+  const leak = `${got.length} presses reached the ${o.owner} while Steam's menu was open: ${got[0]}`;
+  if (result.status !== 'pass') return { ...result, detail: `${result.detail}; ${leak}` };
+  return failed(ctx, id, leak, { since: openAt, mark, notes: got, timings: result.timings, model: o.model });
+}
+
+async function gameQuit(ctx: RunContext, t: Timing, spec: GameSpec, gamePid: number, lkPid: number): Promise<CheckResult> {
+  const mark = await steamMark(ctx);
+  await ctx.h.request('proc.kill', { pid: gamePid, signal: 'SIGTERM' });
+  const { at } = await ctx.h.request<{ at: number }>('proc.exited', { pid: gamePid, timeoutMs: 15_000 }, 20_000);
+  return handback(ctx, t, `handoff.gameQuit.${spec.id}`, {
+    startAt: at, mark, what: `${spec.name} quit`, obs: toLoadkit(ctx, t, { pid: lkPid, mark }),
+  });
+}
+
+/** After a game's checks went wrong: stop what it started and get Loadkit back in front (starting it again if it died). */
+async function recover(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk): Promise<void> {
+  const patterns = [RUNNING_GAME_PROCESS, ...('process' in spec.front ? [spec.front.process] : [])];
+  await stopAll(ctx.h, patterns).catch(() => {});
+  if ((await find(ctx, LOADKIT_PROCESS)).includes(lk.pid)) {
+    await ctx.h.request('focus.wait', { pid: lk.pid, timeoutMs: 8000 }, 13_000).catch(() => {});
+  } else {
+    lk.pid = (await startLoadkit(ctx, t)).pid;
+  }
+}
+
+// ---- Steam's menu over Loadkit, and quitting it --------------------------------------------------------------
+async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[]): Promise<void> {
+  const id = 'handoff.steamMenu.overLoadkit';
+  if (ctx.steamModel === null) return void results.push(check(id, 'skipped', NO_STEAM_PAD));
+  try {
+    results.push(await steamMenu(ctx, t, id, { ownerPid: lk.pid, owner: 'Loadkit', model: ctx.steamModel }));
+  } catch (e) {
+    if (e instanceof ChannelNotReachableError) throw e;
+    results.push(await failed(ctx, id, message(e), { since: recently(ctx), model: ctx.steamModel }));
+  }
+}
+
+/** Loadkit's own menu, then Quit. With a Steam pad: Steam has the pad in 500 ms and the pin released before the window closed. */
+async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[]): Promise<void> {
+  const id = 'handoff.quitLoadkit';
+  const model = ctx.steamModel;
+  let capturing = false;
+  try {
+    await padPress(ctx, t, 'start');
+    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-quit$/ }, 30, { settleMs: t.settleMs });
+    const mark = await steamMark(ctx);
+    if (model !== null) {
+      await ctx.h.request('capture.start');
+      capturing = true;
+    }
+    const quitAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'a' })).at;
+    const { at } = await ctx.h.request<{ at: number }>('proc.exited', { pid: lk.pid, timeoutMs: 15_000 }, 20_000);
+    if (model === null) return void results.push(check(id, 'skipped', NO_STEAM_PAD));
+
+    const back = await handback(ctx, t, id, { startAt: at, mark, model, what: 'Loadkit quit', obs: toSteam(ctx, t) });
+    const order = await releaseBeforeClose(ctx, mark, quitAt, at);
+    if (order === null) results.push(back);
+    else if (back.status !== 'pass') results.push({ ...back, detail: `${back.detail}; ${order}` });
+    else results.push(await failed(ctx, id, order, { since: quitAt, mark, timings: back.timings, model }));
+  } catch (e) {
+    if (e instanceof ChannelNotReachableError) throw e;
+    results.push(await failed(ctx, id, message(e), { since: recently(ctx), model }));
+  } finally {
+    if (capturing) await ctx.h.request('capture.stop').catch(() => {});
+  }
+}
+
+/** null when Steam's log (and the channel) show the pin released before the window closed; else what is wrong. */
+async function releaseBeforeClose(ctx: RunContext, mark: SteamLogMark, quitAt: number, exitAt: number): Promise<string | null> {
+  const { lines } = await ctx.h.request<SteamLogSince>('steamlog.since', mark);
+  const release = lines.findIndex((l) => RELEASE_LINE.test(l));
+  const close = lines.findIndex((l) => CLOSE_LINE.test(l));
+  const channel = ctx.h.channelLog().find((e) => e.t === 'steamInput' && e.action === 'release' && e.at >= quitAt);
+  if (release < 0 && !channel) return 'the pin was never released';
+  if (release >= 0 && close >= 0 && release > close) return `the pin was released after the window closed (Steam's log lines ${release + 1} and ${close + 1})`;
+  if (channel && channel.at > exitAt) return `the pin was released ${channel.at - exitAt} ms after Loadkit exited`;
+  if (close < 0 && !channel) return "Steam's log shows a release but no window close, and the channel saw none: the order cannot be checked";
+  return null;
+}

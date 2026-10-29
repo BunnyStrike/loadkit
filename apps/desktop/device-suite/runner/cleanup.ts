@@ -38,7 +38,7 @@ async function stopPid(h: Pick<HelperClient, 'request'>, pattern: string, pid: n
 }
 
 /** Stops everything matching each pattern. Every pid and every pattern is tried; the failures are reported together. */
-async function stopAll(h: Pick<HelperClient, 'request'>, patterns: string[]): Promise<void> {
+export async function stopAll(h: Pick<HelperClient, 'request'>, patterns: string[]): Promise<void> {
   const failures: string[] = [];
   for (const pattern of patterns) {
     try {

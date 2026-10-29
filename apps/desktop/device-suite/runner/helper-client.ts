@@ -27,6 +27,10 @@ export type ChannelHello = { hello: Extract<TestChannelEvent, { t: 'hello' }> };
 export type SteamLogSince = { lines: string[]; urls: string[]; appErrors: string[] };
 export type CaptureChange = { at: number; framePath: string } | { at: null };
 export type ProcFindResult = { pids: number[] };
+/** One button the probe game received, as it logs it (`{at, button, instance}` per line). */
+export type ProbeLogLine = { at: number; button: string; instance: unknown };
+export type ProbeLogResult = { lines: ProbeLogLine[] };
+export type SteamLogMark = { mark: string | number };
 export type LastButtonResult = { at: number | null };
 
 export interface HelperClient {

@@ -1,0 +1,157 @@
+// @vitest-environment node
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { GAME_PROCESS, LOADKIT_PROCESS, RUNNING_GAME_PROCESS } from '../context';
+import type { CheckResult } from '../results';
+import { createHandoffs, GAMES, NO_STEAM_PAD, type GameId } from './handoffs';
+import { scenarios } from './index';
+import { World, type WorldOpts } from './test-world';
+
+// Real waits shrunk to nothing: the world answers instantly on a fake clock.
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+
+async function run(opts: WorldOpts = {}, games = GAMES) {
+  const world = new World(opts);
+  const ctx = world.context();
+  const results = await createHandoffs(FAST, games).run(ctx);
+  const byId = new Map(results.map((r) => [r.id, r]));
+  const get = (id: string): CheckResult => {
+    const r = byId.get(id);
+    if (!r) throw new Error(`no result ${id}; have ${[...byId.keys()].join(', ')}`);
+    return r;
+  };
+  return { world, ctx, results, get };
+}
+const only = (...ids: GameId[]) => GAMES.filter((g) => ids.includes(g.id));
+
+describe('handoff scenario', () => {
+  it('passes every check, leaves nothing running and the pad unplugged', async () => {
+    const { world, results, get } = await run();
+    expect(results.filter((r) => r.status !== 'pass').map((r) => `${r.id}: ${r.status} ${r.detail}`)).toEqual([]);
+    for (const id of [
+      'handoff.launch', 'handoff.game.halflife.held', 'handoff.game.theyhunger.held', 'handoff.game.alanwake.held',
+      'handoff.game.probe.held', 'handoff.game.probe.lands', 'handoff.game.kiosk.held',
+      'handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame', 'handoff.steamMenu.overLoadkit',
+      'handoff.gameQuit.halflife', 'handoff.gameQuit.theyhunger', 'handoff.gameQuit.alanwake', 'handoff.gameQuit.probe',
+      'handoff.gameQuit.kiosk', 'handoff.quitLoadkit',
+    ]) expect(get(id).status).toBe('pass');
+    expect(new Set(results.map((r) => r.scenario))).toEqual(new Set(['handoff']));
+    // rig-admin's trend reads timings whose key mentions "handback".
+    expect(Object.keys(get('handoff.launch').timings ?? {})[0]).toMatch(/handback/i);
+    expect(get('handoff.gameQuit.probe').timings?.handbackMs).toBeLessThanOrEqual(500);
+    expect(world.alive()).toEqual([]);
+    expect(world.plugged).toBe(false);
+  });
+
+  it('a press acted on while the game is in front fails handoff.game.<x>.held with the press as evidence', async () => {
+    const { get, ctx } = await run({ leakActedFor: ['halflife'] });
+    const held = get('handoff.game.halflife.held');
+    expect(held.status).toBe('fail');
+    expect(held.detail).toMatch(/Loadkit acted on/);
+    expect(held.evidence?.some((l) => /press .*"acted"/.test(l))).toBe(true);
+    const shot = held.evidence?.find((l) => l.endsWith('.png'));
+    expect(shot && existsSync(join(ctx.artifactsDir, 'handoff.game.halflife.held.png'))).toBe(true);
+    // The leak is per game: the next one is judged on its own.
+    expect(get('handoff.game.theyhunger.held').status).toBe('pass');
+  });
+
+  it('focus leaving the game while it should be in front fails held', async () => {
+    const { get } = await run({ stealFocusFrom: ['halflife'], steamModel: null }, only('halflife'));
+    expect(get('handoff.game.halflife.held')).toMatchObject({ status: 'fail' });
+    expect(get('handoff.game.halflife.held').detail).toMatch(/focus left the game/);
+  });
+
+  it('game quit landing on Steam instead of Loadkit fails gameQuit', async () => {
+    const { get } = await run({ quitLandsOn: { probe: 'steam' }, steamModel: null }, only('probe'));
+    const quit = get('handoff.gameQuit.probe');
+    expect(quit.status).toBe('fail');
+    expect(quit.detail).toMatch(/focus is .*not Loadkit/);
+    expect(quit.evidence?.some((l) => l.startsWith('focus now:'))).toBe(true);
+    expect(get('handoff.game.probe.held').status).toBe('pass');
+  });
+
+  it('no Steam-accepted model skips steamMenu, the switches and quitLoadkit with the right reason', async () => {
+    const { world, results, get } = await run({ steamModel: null });
+    for (const id of ['handoff.steamMenu.overLoadkit', 'handoff.steamMenu.overGame', 'handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.quitLoadkit']) {
+      expect(get(id)).toMatchObject({ status: 'skipped', detail: 'no fake pad Steam accepts' });
+    }
+    expect(NO_STEAM_PAD).toBe('no fake pad Steam accepts');
+    // What needs no Steam pad still ran, and Loadkit was still quit through its own menu.
+    expect(get('handoff.launch').status).toBe('pass');
+    expect(get('handoff.gameQuit.probe').status).toBe('pass');
+    expect(results.filter((r) => r.status === 'fail')).toEqual([]);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('an optional game not ready is skipped, a required one fails', async () => {
+    const { get } = await run({ library: ['halflife', 'probe'] });
+    for (const id of ['handoff.game.alanwake.held', 'handoff.gameQuit.alanwake', 'handoff.game.kiosk.held', 'handoff.gameQuit.kiosk']) {
+      expect(get(id).status).toBe('skipped');
+      expect(get(id).detail).toMatch(/^not ready:/);
+    }
+    const required = await run({ library: ['halflife', 'probe'] });
+    expect(required.get('handoff.game.halflife.held').status).toBe('pass');
+
+    const missing = await run({ library: ['probe'] }, only('halflife', 'probe'));
+    expect(missing.get('handoff.game.halflife.held')).toMatchObject({ status: 'fail' });
+    expect(missing.get('handoff.game.halflife.held').detail).toMatch(/required game not ready/);
+    expect(missing.get('handoff.gameQuit.halflife').status).toBe('fail');
+    // A failed game does not stop the ones after it.
+    expect(missing.get('handoff.game.probe.held').status).toBe('pass');
+  });
+
+  it('a required game whose install check fails is a fail, not a skip', async () => {
+    const { get } = await run({ notReady: ['Hunger/liblist.gam'] }, only('theyhunger', 'probe'));
+    expect(get('handoff.game.theyhunger.held')).toMatchObject({ status: 'fail' });
+    expect(get('handoff.game.theyhunger.held').detail).toMatch(/not installed or not launchable/);
+    expect(get('handoff.game.probe.held').status).toBe('pass');
+  });
+
+  it('a missing test channel fails fast with that message, before any press', async () => {
+    const world = new World({ noChannel: true });
+    const ctx = world.context();
+    await expect(createHandoffs(FAST).run(ctx)).rejects.toThrow('test channel not reachable');
+    expect((ctx.h as ReturnType<World['helper']>).calls.some((c) => c.op === 'pad.press')).toBe(false);
+    expect(world.plugged).toBe(false);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('the pin released after the window closed fails quitLoadkit', async () => {
+    const { get } = await run({ releaseAfterClose: true }, only('probe'));
+    expect(get('handoff.quitLoadkit').status).toBe('fail');
+    expect(get('handoff.quitLoadkit').detail).toMatch(/released after the window closed/);
+  });
+
+  it('Loadkit that is slow to take the pad fails handoff.launch with its ms', async () => {
+    const { get } = await run({ loadkitDelayMs: 700 }, only('probe'));
+    const launch = get('handoff.launch');
+    expect(launch.status).toBe('fail');
+    expect(launch.detail).toMatch(/only \d+ ms/);
+    expect(launch.timings?.handbackMs).toBeGreaterThan(500);
+  });
+
+  it('refuses to start when something is already running', async () => {
+    const world = new World();
+    const ctx = world.context();
+    await ctx.h.request('steam.url', { url: 'steam://rungameid/13825715762712543232' });
+    await expect(createHandoffs(FAST).run(ctx)).rejects.toThrow(/not idle/);
+  });
+
+  it('is registered first in the suite', () => {
+    expect(scenarios.map((s) => s.id)).toEqual(['handoff']);
+  });
+});
+
+describe('game process patterns', () => {
+  const loadkitReaper = 'reaper SteamLaunch AppId=3219050300 -- /home/deck/Loadkit-0.1.0.AppImage';
+  const halflife = 'reaper SteamLaunch AppId=70 -- hl2_linux';
+  const probe = 'python3 -I /tmp/loadkit-device-suite/probe_game.py --log x';
+  it('RUNNING_GAME_PROCESS skips Loadkit\'s own launch; GAME_PROCESS still stops everything', () => {
+    const running = new RegExp(RUNNING_GAME_PROCESS);
+    expect([loadkitReaper, halflife, probe].map((c) => running.test(c))).toEqual([false, true, true]);
+    const all = new RegExp(GAME_PROCESS);
+    expect([loadkitReaper, halflife, probe].map((c) => all.test(c))).toEqual([true, true, true]);
+    expect(new RegExp(LOADKIT_PROCESS).test(loadkitReaper)).toBe(true);
+  });
+});

@@ -1,0 +1,75 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import type { TestChannelEvent } from '../../../src/shared/test-channel';
+import { CannotReachError, lastNav, navigateTo } from './navigate';
+
+// A pad that moves a selection around a small grid and reports it like Loadkit's nav events.
+function grid(rows: string[][], opts: { start: [number, number]; route?: string }) {
+  const log: TestChannelEvent[] = [];
+  let [r, c] = opts.start;
+  let route = opts.route ?? 'games';
+  let at = 0;
+  const report = () => log.push({ t: 'nav', at: ++at, route, focus: rows[r]?.[c] ?? null, ring: true });
+  report();
+  const presses: string[] = [];
+  const ctx = {
+    tag: 'suite',
+    h: {
+      channelLog: () => [...log],
+      request: async (_op: string, args: { button: string }) => {
+        presses.push(args.button);
+        if (args.button === 'up' && r > 0) r--;
+        if (args.button === 'down' && rows[r + 1]) r++;
+        if (args.button === 'left' && c > 0) c--;
+        if (args.button === 'right' && c < rows[r]!.length - 1) c++;
+        c = Math.min(c, rows[r]!.length - 1);
+        if (args.button === 'rb') route = route === 'library' ? 'games' : 'library';
+        report();
+        return { at };
+      },
+    },
+  } as unknown as Parameters<typeof navigateTo>[0];
+  return { ctx, presses, log };
+}
+const ROWS = [['bar-a', 'bar-b'], ['tile-1', 'tile-2', 'tile-3'], ['tile-4']];
+
+describe('navigateTo', () => {
+  it('does nothing when the target is already focused', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [1, 1] });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-2$/ }, 40, { settleMs: 0 });
+    expect(presses).toEqual([]);
+  });
+
+  it('walks the whole layout from wherever it starts', async () => {
+    for (const target of ['tile-1', 'tile-3', 'tile-4', 'bar-b']) {
+      const { ctx } = grid(ROWS, { start: [1, 2] });
+      await navigateTo(ctx, { focusMatches: new RegExp(`^${target}$`) }, 40, { settleMs: 0 });
+      expect(lastNav(ctx.h.channelLog())?.focus).toBe(target);
+    }
+  });
+
+  it('switches tabs with the bumper until the route matches', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [1, 0], route: 'library' });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-1$/ }, 40, { settleMs: 0 });
+    expect(presses).toEqual(['rb']);
+  });
+
+  it('throws cannot reach <target> when nothing matches', async () => {
+    const { ctx } = grid(ROWS, { start: [0, 0] });
+    const target = { route: 'games', focusMatches: /^nope$/ };
+    await expect(navigateTo(ctx, target, 40, { settleMs: 0 })).rejects.toThrow('cannot reach games:/^nope$/');
+    await expect(navigateTo(ctx, target, 40, { settleMs: 0 })).rejects.toBeInstanceOf(CannotReachError);
+  });
+
+  it('gives up at maxPresses', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [0, 0] });
+    await expect(navigateTo(ctx, { focusMatches: /^tile-4$/ }, 3, { settleMs: 0 })).rejects.toThrow(/gave up after 3 presses/);
+    expect(presses).toHaveLength(3);
+  });
+
+  it('does not press a d-pad to change a non-tab route', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [0, 0], route: 'games' });
+    await expect(navigateTo(ctx, { route: 'game-details', focusMatches: /^bar-a$/ }, 40, { settleMs: 0 })).rejects.toThrow(/cannot reach/);
+    expect(presses).toEqual([]);
+  });
+});

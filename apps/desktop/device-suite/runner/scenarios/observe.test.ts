@@ -1,0 +1,84 @@
+// @vitest-environment node
+import { describe, expect, it } from 'vitest';
+import type { TestChannelEvent } from '../../../src/shared/test-channel';
+import type { RunContext } from '../context';
+import { actedSince, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, type Timing } from './observe';
+
+const T: Timing = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 10, focusMs: 10, steamSettleMs: 250 };
+const REAL = '/dev/input/event12';
+const press = (at: number, node?: string, fate: 'acted' | 'held' = 'acted'): TestChannelEvent =>
+  ({ t: 'press', at, path: 'evdev', intent: 'down', fate, ...(node ? { node } : {}) });
+
+function ctxWith(log: TestChannelEvent[], extra: { probe?: { at: number; button: string; instance: number }[]; urls?: string[]; focusPid?: number } = {}): RunContext {
+  return {
+    realPads: [{ node: REAL, name: 'DualSense', uniq: 'aa:bb' }],
+    h: {
+      channelLog: () => log,
+      request: async (op: string) => {
+        if (op === 'probe.log') return { lines: extra.probe ?? [] };
+        if (op === 'steamlog.since') return { lines: [], urls: extra.urls ?? [], appErrors: [] };
+        if (op === 'focus.read') return { window: '1', app: '1', pid: extra.focusPid ?? 500 };
+        throw new Error(op);
+      },
+    },
+  } as unknown as RunContext;
+}
+
+describe('observation', () => {
+  it('a press from a real pad is not the suite\'s, alone or with the fake pad', () => {
+    const real = REAL;
+    expect(isRealPadPress(press(1, real) as never, ctxWith([]).realPads)).toBe(true);
+    expect(isRealPadPress(press(1, `${real},/dev/input/event99`) as never, ctxWith([]).realPads)).toBe(false);
+    expect(isRealPadPress(press(1) as never, ctxWith([]).realPads)).toBe(false);
+  });
+
+  it('actedSince counts the fake pad\'s acted presses only, from the start of the window', () => {
+    const log = [press(5, '/dev/input/event99'), press(10, REAL), press(11, '/dev/input/event99', 'held'), press(12, '/dev/input/event99')];
+    const ctx = ctxWith(log);
+    expect(actedSince(ctx, 0).map((p) => p.at)).toEqual([5, 12]);
+    expect(actedSince(ctx, 6).map((p) => p.at)).toEqual([12]);
+    expect(actedSince(ctx, 0, 12).map((p) => p.at)).toEqual([5]);
+  });
+
+  it('navChangesSince ignores re-reports of the same selection', () => {
+    const nav = (at: number, focus: string): TestChannelEvent => ({ t: 'nav', at, route: 'games', focus, ring: true });
+    const ctx = ctxWith([nav(1, 'a'), nav(10, 'a'), nav(11, 'b')]);
+    expect(navChangesSince(ctx, 5).map((n) => n.focus)).toEqual(['b']);
+  });
+
+  it('toLoadkit: lands on an acted press, ignores a real pad\'s, and reports a probe line, a URL and a foreign focus as elsewhere', async () => {
+    const quiet = toLoadkit(ctxWith([press(20, REAL)]), T, { pid: 500, mark: { mark: 0 } });
+    expect(await quiet.lands(0)).toBeNull();
+    expect(await quiet.elsewhere(0)).toBeNull();
+
+    const live = toLoadkit(ctxWith([press(20, '/dev/input/event99')]), T, { pid: 500, mark: { mark: 0 } });
+    expect(await live.lands(0)).toBe(20);
+    expect(await live.lands(21)).toBeNull();
+
+    const probe = toLoadkit(ctxWith([], { probe: [{ at: 8, button: 'dpad_down', instance: 1 }] }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await probe.elsewhere(5)).toMatch(/probe game logged dpad_down/);
+    expect(await probe.elsewhere(9)).toBeNull();
+
+    const url = toLoadkit(ctxWith([], { urls: ['steam://rungameid/70'] }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await url.elsewhere(0)).toMatch(/new ExecuteSteamURL steam:\/\/rungameid\/70/);
+    const own = toLoadkit(ctxWith([], { urls: ['steam://rungameid/13825715762712543232'] }), T, { pid: 500, mark: { mark: 0 }, ignoreUrls: /13825715762712543232/ });
+    expect(await own.elsewhere(0)).toBeNull();
+
+    const steam = toLoadkit(ctxWith([], { focusPid: 900 }), T, { pid: 500, mark: { mark: 0 } });
+    expect(await steam.elsewhere(0)).toMatch(/focus is .*pid 900, not Loadkit/);
+    expect(steam.notes).toHaveLength(1);
+  });
+
+  it('the answers are cumulative: asking again with the same window gives the same answer', async () => {
+    const o = toLoadkit(ctxWith([press(20, '/dev/input/event99')], { probe: [{ at: 8, button: 'x', instance: 1 }] }), T, { pid: 500, mark: { mark: 0 } });
+    expect([await o.lands(0), await o.lands(0)]).toEqual([20, 20]);
+    expect([await o.elsewhere(0), await o.elsewhere(0)]).toEqual([await o.elsewhere(0), await o.elsewhere(0)]);
+  });
+
+  it('toProbeGame: lands on a probe line since the start, elsewhere on an acted Loadkit press', async () => {
+    const o = toProbeGame(ctxWith([press(30, '/dev/input/event99')], { probe: [{ at: 25, button: 'dpad_down', instance: 1 }] }), T, { mark: { mark: 0 } });
+    expect(await o.lands(20)).toBe(25);
+    expect(await o.lands(26)).toBeNull();
+    expect(await o.elsewhere(20)).toMatch(/Loadkit acted on down at 30/);
+  });
+});

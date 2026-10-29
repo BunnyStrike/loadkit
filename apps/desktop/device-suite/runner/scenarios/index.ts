@@ -1,5 +1,6 @@
 import type { RunContext } from '../context';
 import type { CheckResult } from '../results';
+import { handoffs } from './handoffs';
 
 export interface Scenario {
   id: string;
@@ -10,4 +11,4 @@ export interface Scenario {
 }
 
 /** Every scenario the suite runs, in order. Later tasks add theirs here. */
-export const scenarios: Scenario[] = [];
+export const scenarios: Scenario[] = [handoffs];

@@ -1,0 +1,106 @@
+// Moves Loadkit's selection to a target with the fake pad, reading where it is from the test channel.
+import type { TestChannelEvent } from '../../../src/shared/test-channel';
+import type { RunContext } from '../context';
+
+export type NavTarget = {
+  /** The route Loadkit must be on (`nav.route`). Top-bar tabs are reached with the bumper; other routes are not navigated to. */
+  route?: string;
+  /** Matched against the focused Norigin key (`nav.focus`). */
+  focusMatches: RegExp;
+};
+
+export class CannotReachError extends Error {
+  constructor(target: NavTarget, why: string) {
+    super(`cannot reach ${target.route ? `${target.route}:` : ''}${target.focusMatches} (${why})`);
+    this.name = 'CannotReachError';
+  }
+}
+
+/** The top bar's bumper stops, in order (`lib/tabs.ts`); `rb` goes to the next one and wraps. */
+const TABS = ['library', 'games', 'apps', 'guides'];
+/** Loadkit's renderer re-reports `nav` 350 ms after a press (FOCUS_SETTLE_MS), so wait a little longer before reading. */
+export const NAV_SETTLE_MS = 400;
+
+type Nav = Extract<TestChannelEvent, { t: 'nav' }>;
+type Dir = 'up' | 'down' | 'left' | 'right';
+
+export const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** The latest `nav` the channel has relayed, or null before any. */
+export function lastNav(log: TestChannelEvent[]): Nav | null {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i]!;
+    if (e.t === 'nav') return e;
+  }
+  return null;
+}
+
+/**
+ * Walks the selection to the target: bumper presses until the route is right (for a tab route),
+ * then up and left to the top-left corner, then a raster scan that visits every focusable a grid
+ * or list has. Gives up with `cannot reach <target>` after `maxPresses` presses, or when the scan
+ * runs off the bottom.
+ */
+export async function navigateTo(
+  ctx: Pick<RunContext, 'h' | 'tag'>,
+  target: NavTarget,
+  maxPresses = 40,
+  opts: { settleMs?: number } = {},
+): Promise<void> {
+  const settleMs = opts.settleMs ?? NAV_SETTLE_MS;
+  let presses = 0;
+  const here = () => lastNav(ctx.h.channelLog());
+  const at = () => {
+    const n = here();
+    return { route: n?.route ?? null, focus: n?.focus ?? null };
+  };
+  const matched = () => {
+    const { route, focus } = at();
+    return (target.route === undefined || route === target.route) && focus !== null && target.focusMatches.test(focus);
+  };
+  const press = async (button: Dir | 'rb') => {
+    if (presses >= maxPresses) throw new CannotReachError(target, `gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
+    presses++;
+    await ctx.h.request('pad.press', { tag: ctx.tag, button });
+    await sleep(settleMs);
+  };
+
+  if (matched()) return;
+
+  if (target.route !== undefined && TABS.includes(target.route)) {
+    for (let i = 0; i < TABS.length + 1 && at().route !== target.route; i++) await press('rb');
+    if (at().route !== target.route) throw new CannotReachError(target, `route stayed ${at().route}`);
+    if (matched()) return;
+  } else if (target.route !== undefined && at().route !== target.route) {
+    throw new CannotReachError(target, `on route ${at().route}, which a d-pad cannot change`);
+  }
+
+  // To the top-left corner: a direction that does not move the selection means that edge.
+  for (const dir of ['up', 'left'] as const) {
+    for (;;) {
+      const before = at().focus;
+      await press(dir);
+      if (matched()) return;
+      if (at().focus === before) break;
+    }
+  }
+
+  // A raster scan: along the row to its right edge, one step down, back to the left edge (a step down
+  // can land mid-row), then along that row, and so on.
+  const edge = async (dir: 'left' | 'right') => {
+    for (;;) {
+      const before = at().focus;
+      await press(dir);
+      if (matched()) return true;
+      if (at().focus === before) return false;
+    }
+  };
+  for (;;) {
+    if (await edge('right')) return;
+    const row = at().focus;
+    await press('down');
+    if (matched()) return;
+    if (at().focus === row) throw new CannotReachError(target, `no more focusables, last at ${row}`);
+    if (await edge('left')) return;
+  }
+}

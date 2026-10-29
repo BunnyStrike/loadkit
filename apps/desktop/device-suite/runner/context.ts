@@ -45,6 +45,16 @@ export const DEVICE = {
 export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage';
 export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';
 
+/** Loadkit's own Steam shortcut: its app id, and the game id `steam://rungameid/` takes. */
+export const LOADKIT_STEAM_APP_ID = '3219050300';
+export const LOADKIT_RUNGAMEID_URL = 'steam://rungameid/13825715762712543232';
+/**
+ * `GAME_PROCESS` without Loadkit's own launch (`reaper SteamLaunch AppId=3219050300`, which it also
+ * matches): use this wherever a scenario needs "a game is running". It has a negative lookahead,
+ * so the helper must match with Python `re`, not grep or fnmatch. Cleanup keeps `GAME_PROCESS`, which stops everything.
+ */
+export const RUNNING_GAME_PROCESS = `SteamLaunch AppId=(?!${LOADKIT_STEAM_APP_ID}\\b)|probe_game\\.py`;
+
 /** The helper's watchdog restores the device if no request arrives for this long. */
 export const WATCHDOG_GRACE_MS = 60_000;
 /** The runner re-arms this often, so a quiet scenario is not mistaken for a dead runner. */

@@ -13,11 +13,18 @@ export const RECENT_INPUT_MS = 5 * 60_000;
 
 // Games a run cannot do without; an optional one (Alan Wake Remastered, the web-app kiosk) is not
 // listed here, because a scenario that needs it reports `skipped` instead of refusing the run.
-const REQUIRED_GAMES: { name: string; check: string }[] = [
-  { name: 'Half-Life', check: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/appmanifest_70.acf`)}` },
+/** Shell commands whose exit code says a required game is installed and launchable; the handoff scenarios re-check them. */
+export const READY_CHECKS = {
+  halflife: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/appmanifest_70.acf`)}`,
   // Loadkit's managed mod installs into Half-Life's folder as `Hunger` (liblist.gam is its marker file).
-  { name: 'They Hunger', check: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/common/Half-Life/Hunger/liblist.gam`)}` },
-  { name: 'the probe game files', check: `test -f ${shq(`${DEVICE.helperDir}/probe_game.py`)}` },
+  theyhunger: `test -f ${shq(`${DEVICE.steamRoot}/steamapps/common/Half-Life/Hunger/liblist.gam`)}`,
+  probe: `test -f ${shq(`${DEVICE.helperDir}/probe_game.py`)}`,
+} as const;
+
+const REQUIRED_GAMES: { name: string; check: string }[] = [
+  { name: 'Half-Life', check: READY_CHECKS.halflife },
+  { name: 'They Hunger', check: READY_CHECKS.theyhunger },
+  { name: 'the probe game files', check: READY_CHECKS.probe },
 ];
 
 /** The device's CLOCK_MONOTONIC in ms, the clock `realpads.lastButtonAt` and every other `at` is on. */
