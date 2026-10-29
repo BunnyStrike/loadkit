@@ -239,6 +239,29 @@ it('an --only prefix under no scenario is a runner error before anything is star
   expect(s.helperStarts()).toBe(0);
 });
 
+it('an --only prefix that matches no check exits 3 with a clear message, after the run, with the device cleaned up', async () => {
+  const hand = scenario('handoff', async () => [pass('handoff.launch', 'handoff')]);
+  const s = setup({ scenarios: [hand], opts: { only: ['handoff.lanch'] } });
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('--only matched no check: handoff.lanch');
+});
+
+it('a good prefix next to a mistyped one still runs, and is still exit 3', async () => {
+  const hand = scenario('handoff', async () => [pass('handoff.launch', 'handoff')]);
+  const s = setup({ scenarios: [hand], opts: { only: ['handoff.launch', 'handoff.gamme'] } });
+  expect(await s.run()).toBe(3);
+  expect(s.log.join('\n')).toContain('--only matched no check: handoff.gamme');
+});
+
+it('empty or malformed --only entries are refused before anything is started', async () => {
+  expect(() => parseCliArgs(['--device', 'd', '--appimage', 'a', '--only', ''])).toThrow('--only needs');
+  expect(() => parseCliArgs(['--device', 'd', '--appimage', 'a', '--only', ' , '])).toThrow('--only needs');
+  expect(() => parseCliArgs(['--device', 'd', '--appimage', 'a', '--only', 'handoff.'])).toThrow('handoff.');
+  const s = setup({ scenarios: [scenario('handoff', async () => [])], opts: { only: ['handoff.'] } });
+  expect(await s.run()).toBe(3);
+  expect(s.helperStarts()).toBe(0);
+});
+
 it('--help prints the usage and exits 0 without needing the other flags', async () => {
   const out: string[] = [];
   const spy = vi.spyOn(console, 'log').mockImplementation((line: string) => void out.push(String(line)));

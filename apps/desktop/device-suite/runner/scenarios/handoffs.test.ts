@@ -67,6 +67,38 @@ describe('handoff scenario with --only prefixes', () => {
     expect(world.launched).toEqual(['probe']);
   });
 
+  it('steamMenu.overGame alone needs no switching: no setup guide or a is sent to Steam, only the launch and the menu themselves', async () => {
+    const { world, results } = await runOnly(['handoff.steamMenu.overGame']);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.steamMenu.overGame:pass']);
+    const count = (b: string) => world.presses.filter((p) => p.button === b).length;
+    // `a`: the probe's tile and Play on Loadkit, nothing else. `guide`: the one that opens the menu under test.
+    expect(count('a')).toBe(2);
+    expect(count('guide')).toBe(1);
+  });
+
+  it('switchToGame alone runs switchToLoadkit first (two switches), unreported', async () => {
+    const { world, results } = await runOnly(['handoff.switchToGame']);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToGame:pass']);
+    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(2);
+    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2 + 2);
+  });
+
+  it('a failing setup step makes the check asked for fail, naming the step, and nothing is reported for the step itself', async () => {
+    const { results, world } = await runOnly(['handoff.switchToGame'], { switchFails: true });
+    expect(results.map((r) => r.id)).toEqual(['handoff.switchToGame']);
+    expect(results[0]).toMatchObject({ status: 'fail' });
+    expect(results[0]!.detail).toMatch(/handoff\.switchToLoadkit \(setup for a later check\) failed/);
+    // The second switch was never attempted on top of a failed first one.
+    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(1);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('probe.held alone still has the handback press it needs, and reports only held', async () => {
+    const { results } = await runOnly(['handoff.game.probe.held']);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.game.probe.held:pass']);
+    expect(results[0]!.detail).not.toMatch(/channel silent/);
+  });
+
   it('two games asked for are the only two launched, in table order', async () => {
     const { world, results } = await runOnly(['handoff.game.halflife', 'handoff.gameQuit.probe']);
     expect(world.launched).toEqual(['halflife', 'probe']);

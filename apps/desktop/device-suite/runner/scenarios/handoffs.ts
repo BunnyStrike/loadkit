@@ -246,10 +246,12 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
     const mark = await steamMark(ctx);
 
     if (probe) {
-      if (wanted(ctx, 'handoff.game.probe.lands')) {
-        push(await handback(ctx, t, 'handoff.game.probe.lands', {
+      // The press that handback sends is the only one the game gets, so `held` needs it too; it is reported only when asked for.
+      if (wanted(ctx, 'handoff.game.probe.lands') || wanted(ctx, 'handoff.game.probe.held')) {
+        const lands = await handback(ctx, t, 'handoff.game.probe.lands', {
           startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark }),
-        }));
+        });
+        if (wanted(ctx, 'handoff.game.probe.lands')) push(lands);
       }
     } else {
       for (const button of GAME_PRESSES) await padPress(ctx, t, button);
@@ -259,16 +261,23 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
 
     if (probe && model === null) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', NO_STEAM_PAD));
     if (probe && model !== null) {
-      const steps: [string, () => Promise<CheckResult>][] = [
-        ['handoff.switchToLoadkit', () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m }))],
-        ['handoff.switchToGame', () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m }))],
-        ['handoff.steamMenu.overGame', () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model })],
+      // `needs` is the one step that must have run just before it: switching back to the game starts from Loadkit in front.
+      // The menu over the game needs nothing (the game is in front after the launch), so it is never preceded by a switch.
+      const steps: { id: string; needs?: string; run: () => Promise<CheckResult> }[] = [
+        { id: 'handoff.switchToLoadkit', run: () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })) },
+        { id: 'handoff.switchToGame', needs: 'handoff.switchToLoadkit', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })) },
+        { id: 'handoff.steamMenu.overGame', run: () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }) },
       ];
-      // The steps lead on from one another (the game is in front only after the second), so a later one asked for
-      // runs the earlier ones too, and none of them is run past the last one asked for.
-      const last = steps.reduce((n, [id], i) => (wanted(ctx, id) ? i : n), -1);
-      for (const [id, step] of steps.slice(0, last + 1)) {
-        const r = await step();
+      const run = new Set(steps.filter((x) => wanted(ctx, x.id)).map((x) => x.id));
+      for (const x of steps) if (run.has(x.id) && x.needs) run.add(x.needs);
+      for (const { id, run: step } of steps.filter((x) => run.has(x.id))) {
+        let r: CheckResult;
+        try {
+          r = await step();
+        } catch (e) {
+          if (e instanceof ChannelNotReachableError || wanted(ctx, id)) throw e;
+          throw new Error(`${id} (setup for a later check) failed: ${message(e)}`);
+        }
         if (wanted(ctx, id)) push(r);
         if (r.status === 'pass') continue;
         // Where the pad and the windows are is now unknown, so the rest cannot be judged: put things back and say why.

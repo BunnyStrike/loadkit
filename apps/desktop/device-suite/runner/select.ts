@@ -27,3 +27,23 @@ const SCENARIO_FAILURE = /\.(error|timeout)$/;
 export function filterResults(only: readonly string[] | undefined, results: CheckResult[]): CheckResult[] {
   return only === undefined ? results : results.filter((r) => selects(only, r.id) || (r.status === 'fail' && SCENARIO_FAILURE.test(r.id)));
 }
+
+/** A scenario id or check-id prefix is dotted words: `handoff.` , `.x`, `a..b` and blanks are typos, not prefixes. */
+const WELL_FORMED = /^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z0-9]+)*$/;
+
+export function malformedEntries(only: readonly string[] | undefined): string[] {
+  return (only ?? []).filter((entry) => !WELL_FORMED.test(entry));
+}
+
+/**
+ * Entries that selected nothing in what the run produced: a mistyped prefix (`handoff.lanch`) would otherwise pass
+ * with no result. An entry whose scenario failed as a whole (`<id>.error` / `<id>.timeout`) is not reported, because
+ * that failure is the explanation and is already in the results. A scenario id that ran is matched even with no results.
+ */
+export function unmatchedEntries(only: readonly string[] | undefined, results: CheckResult[], ranScenarios: readonly string[] = []): string[] {
+  return (only ?? []).filter((entry) => {
+    if (ranScenarios.includes(entry)) return false;
+    if (results.some((r) => under(entry, r.id))) return false;
+    return !results.some((r) => SCENARIO_FAILURE.test(r.id) && r.status === 'fail' && entry.startsWith(`${r.id.replace(SCENARIO_FAILURE, '')}.`));
+  });
+}

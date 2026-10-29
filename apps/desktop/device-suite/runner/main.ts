@@ -22,7 +22,7 @@ import { deployHelperFiles, installCandidate, readAppLink, verifyUnchanged, type
 import { addManualGame, PROBE_GAME_ID, probeGame, resetProbeLog } from './manual-games';
 import { preflight } from './preflight';
 import { blocking, type CheckResult, type KnownFailure } from './results';
-import { filterResults, scenarioRuns, unknownEntries } from './select';
+import { filterResults, malformedEntries, scenarioRuns, unknownEntries, unmatchedEntries } from './select';
 import { scenarios as allScenarios, type Scenario } from './scenarios';
 import { createSsh, execOk, shq, type Ssh } from './ssh';
 import { apiOrigin, readSuiteToken } from './upload';
@@ -137,6 +137,11 @@ const runIdOf = (ms: number) => new Date(ms).toISOString().replace(/:/g, '-').re
 export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number> {
   const log = deps.log ?? console.log;
 
+  const malformed = malformedEntries(opts.only);
+  if (malformed.length > 0) {
+    log(`runner error: malformed --only entry: ${malformed.map((e) => JSON.stringify(e)).join(', ')}`);
+    return 3;
+  }
   const unknown = unknownEntries(opts.only, deps.scenarios.map((s) => s.id));
   if (unknown.length > 0) {
     log(`runner error: unknown scenario: ${unknown.join(', ')}`);
@@ -287,6 +292,9 @@ async function runLocked(
         detail: `the installed AppImage ${installed.installedPath} changed during the run`,
       });
     }
+    // A mistyped prefix would otherwise be a quiet pass with nothing checked.
+    const unmatched = unmatchedEntries(opts.only, results, run.selected.map((s) => s.id));
+    if (unmatched.length > 0) throw new Error(`--only matched no check: ${unmatched.join(', ')}`);
   } catch (e) {
     runnerError = message(e);
   } finally {
@@ -356,6 +364,12 @@ export function parseCliArgs(argv: string[]): RunOptions {
     strict: true,
   });
   if (values.help) throw new HelpRequested();
+  if (values.only !== undefined) {
+    const entries = values.only.split(',').map((id) => id.trim()).filter(Boolean);
+    if (entries.length === 0) throw new Error('--only needs at least one scenario id or check-id prefix');
+    const bad = malformedEntries(entries);
+    if (bad.length > 0) throw new Error(`--only entry is not a scenario id or check-id prefix: ${bad.join(', ')}`);
+  }
   if (!values.device) throw new Error('--device <alias> is required');
   if (!values.appimage) throw new Error('--appimage <path> is required');
   return {

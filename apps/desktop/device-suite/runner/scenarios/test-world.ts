@@ -88,9 +88,9 @@ export type WorldOpts = {
   noDevicesEvents?: boolean;
   /** A game in front reports no press events, only other traffic (a gate event). */
   gateNoiseOnly?: boolean;
-  /** Called on every suite press, before it is delivered: `probe` is true for a handback probe's press (one sent for a given time). A test uses it to have a real pad pressed (`world.realPress()`) during a window. */
   /** The run's `--only` entries, as the runner hands them to a scenario. */
   only?: string[];
+  /** Called on every suite press, before it is delivered: `probe` is true for a handback probe's press (one sent for a given time). A test uses it to have a real pad pressed (`world.realPress()`) during a window. */
   onPress?: (info: { n: number; button: string; probe: boolean }, world: World) => void;
 };
 

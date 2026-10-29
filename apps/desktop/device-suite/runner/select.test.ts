@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { filterResults, scenarioRuns, selects, unknownEntries } from './select';
+import { filterResults, malformedEntries, scenarioRuns, selects, unknownEntries, unmatchedEntries } from './select';
 
 describe('--only selection', () => {
   it('selects everything when nothing was asked for', () => {
@@ -38,5 +38,19 @@ describe('--only selection', () => {
     ]);
     expect(filterResults(undefined, all)).toHaveLength(6);
     expect(filterResults(['handoff'], all)).toHaveLength(5);
+  });
+
+  it('finds entries that matched no result: a mistyped prefix, but not one whose scenario failed as a whole', () => {
+    const r = (id: string, status: 'pass' | 'fail' = 'pass') => ({ id, scenario: id.split('.')[0]!, status, detail: '' });
+    const results = [r('handoff.launch'), r('handoff.game.probe.held'), r('feel.rapid')];
+    expect(unmatchedEntries(['handoff.launch', 'handoff.game.probe', 'feel'], results)).toEqual([]);
+    expect(unmatchedEntries(['handoff.lanch', 'feel.rapd', 'handoff'], results)).toEqual(['handoff.lanch', 'feel.rapd']);
+    expect(unmatchedEntries(['handoff.lanch'], [r('handoff.error', 'fail')])).toEqual([]);
+    expect(unmatchedEntries(undefined, results)).toEqual([]);
+  });
+
+  it('rejects empty or malformed entries', () => {
+    expect(malformedEntries(['handoff', 'handoff.game.probe', 'feel.rapid'])).toEqual([]);
+    expect(malformedEntries(['handoff.', '.x', 'a..b', 'a b', '', 'ha/ndoff'])).toEqual(['handoff.', '.x', 'a..b', 'a b', '', 'ha/ndoff']);
   });
 });
