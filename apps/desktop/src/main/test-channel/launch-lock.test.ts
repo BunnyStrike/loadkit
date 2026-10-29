@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -87,9 +87,39 @@ describe('createLaunchLock', () => {
     expect(l.blocks('a')).toBe(false);
   });
 
-  it('a file check that throws does not block and does not throw', () => {
-    const { l } = lock({ exists: () => { throw new Error('EACCES'); } });
+  const failing = (code: string, bad: string, other?: string) => (path: string) => {
+    if (path === bad) throw Object.assign(new Error(code), { code });
+    if (path === other) return {};
+    throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  };
+
+  it('fails closed: a file that cannot be read (EACCES, EIO) blocks and says the lock was unreadable', () => {
+    writeFileSync(flagPath, '');
+    for (const code of ['EACCES', 'EIO', 'ENOTDIR']) {
+      const lockBad = lock({ stat: failing(code, lockPath, flagPath) });
+      expect(lockBad.l.blocks('steam:1')).toBe(true);
+      expect(lockBad.events).toEqual([{ t: 'launchBlocked', what: 'steam:1 (lock unreadable)' }]);
+      const flagBad = lock({ stat: failing(code, flagPath, lockPath) });
+      expect(flagBad.l.blocks('steam:1')).toBe(true);
+      expect(flagBad.events).toEqual([{ t: 'launchBlocked', what: 'steam:1 (lock unreadable)' }]);
+    }
+  });
+
+  it('ENOENT on either file is not locked, even when the other cannot be read', () => {
+    const { l, events } = lock({ stat: failing('EACCES', flagPath) }); // lock file ENOENT, flag unreadable
     expect(l.blocks('a')).toBe(false);
+    const other = lock({ stat: failing('EACCES', lockPath) }); // flag file ENOENT, lock unreadable
+    expect(other.l.blocks('a')).toBe(false);
+    expect(events).toEqual([]);
+    expect(other.events).toEqual([]);
+  });
+
+  it('with the channel off it never touches the file system', () => {
+    const stat = vi.fn(() => { throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); });
+    const { l, events } = lock({ enabled: () => false, stat });
+    expect(l.blocks('a')).toBe(false);
+    expect(stat).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
   });
 
   it('an emit that throws still blocks', () => {
