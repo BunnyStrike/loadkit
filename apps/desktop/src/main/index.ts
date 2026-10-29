@@ -180,7 +180,7 @@ import {
   gateAddToSteam, gateApplyRecipe, gateBenchmarkStart, gateInstallApp, gateInstallChrome, gateLaunchApp, gateLaunchBattleNet, gateLaunchExternal, gateLaunchGame,
   gateMinecraftLaunch, gateModsExternal, gateModsLaunch, gateOpenPage, gateRemoveApp, gateRemoveFromSteam, gateSteamInstall, gateSteamStartLink,
 } from './test-channel/gates';
-import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
+import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelRuntimeDir, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
 import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
@@ -2397,7 +2397,7 @@ if (!gotLock) {
     app.on('before-quit', () => { void diagnostics.flush(); });
     // The on-device controller test suite's channel; nothing opens unless the flag file exists (see
     // test-channel/index.ts). Created before the updater, which it switches off.
-    const testChannelSocket = testChannelSocketPath(process.env.XDG_RUNTIME_DIR ?? '/tmp');
+    const testChannelSocket = testChannelSocketPath(testChannelRuntimeDir(process.env, process.getuid?.() ?? 0));
     const testChannel = createTestChannel({
       flagPath: join(app.getPath('userData'), TEST_CHANNEL_FLAG),
       socketPath: testChannelSocket,

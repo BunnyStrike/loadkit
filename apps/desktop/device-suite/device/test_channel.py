@@ -166,6 +166,14 @@ class PathTest(unittest.TestCase):
 
         self.assertEqual(socket_path({'XDG_RUNTIME_DIR': '/run/user/1000'}), '/run/user/1000/loadkit-test-channel.sock')
 
+    def test_without_a_runtime_dir_it_is_run_user_uid_like_loadkits_own_fallback(self):
+        import os
+        from channel import socket_path
+
+        # src/shared/test-channel.ts testChannelRuntimeDir makes the same choice (and has the same test).
+        self.assertEqual(socket_path({}), f'/run/user/{os.getuid()}/loadkit-test-channel.sock')
+        self.assertEqual(socket_path({'XDG_RUNTIME_DIR': ''}), f'/run/user/{os.getuid()}/loadkit-test-channel.sock')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -18,6 +18,14 @@ export const TEST_CHANNEL_NO_LAUNCH_FLAG = 'test-channel-no-launch';
 /** What this build of the channel can do, sent in `hello` so a runner can refuse to rely on a feature an older build lacks. */
 export const TEST_CHANNEL_FEATURES: readonly string[] = ['launchLock'];
 
+/**
+ * The directory the socket lives in: `XDG_RUNTIME_DIR`, else `/run/user/<uid>`. The device helper (device-suite/device/channel.py
+ * `socket_path`) makes the same choice, so the two always agree where to meet.
+ */
+export function testChannelRuntimeDir(env: Record<string, string | undefined>, uid: number): string {
+  return env.XDG_RUNTIME_DIR || `/run/user/${uid}`;
+}
+
 export function testChannelSocketPath(runtimeDir: string): string {
   return `${runtimeDir}/loadkit-test-channel.sock`;
 }
