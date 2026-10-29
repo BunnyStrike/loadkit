@@ -43,8 +43,13 @@ async function freshLoadkit(ctx: RunContext, t: Timing, lk: Lk): Promise<{ pid: 
   await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
   const started = await startLoadkit(ctx, t);
   lk.pid = started.pid;
-  await untilLoadkitTakesPresses(ctx, t);
   return started;
+}
+
+/** A walk right after a fresh start: first until Loadkit takes presses, which it drops (reporting nothing) at first. */
+async function launchFromFresh(ctx: RunContext, t: Timing, spec: typeof probe): Promise<{ at: number; pid: number }> {
+  await untilLoadkitTakesPresses(ctx, t);
+  return launchFromLoadkit(ctx, t, spec);
 }
 
 /** Loadkit started again after a kill must work: the pad acts in it within 500 ms. Returns what is wrong, or null, and the handback time. */
@@ -70,7 +75,7 @@ async function killLoadkit(ctx: RunContext, t: Timing, lk: Lk, inGame: boolean):
   const id = inGame ? 'crash.killLoadkit.inGame' : 'crash.killLoadkit.idle';
   const model = ctx.steamModel;
   await freshLoadkit(ctx, t, lk);
-  if (inGame) await launchFromLoadkit(ctx, t, probe);
+  if (inGame) await launchFromFresh(ctx, t, probe);
   const steamChecked = !inGame && model !== null;
   const mark = await steamMark(ctx);
   if (steamChecked) await ctx.h.request('capture.start');
@@ -118,7 +123,7 @@ async function killLoadkit(ctx: RunContext, t: Timing, lk: Lk, inGame: boolean):
 async function killGame(ctx: RunContext, t: Timing, lk: Lk): Promise<CheckResult> {
   const id = 'crash.killGame';
   await freshLoadkit(ctx, t, lk);
-  const front = await launchFromLoadkit(ctx, t, probe);
+  const front = await launchFromFresh(ctx, t, probe);
   const mark = await steamMark(ctx);
   await ctx.h.request<ProcKillResult>('proc.kill', { pid: front.pid, signal: 'SIGKILL' });
   const { at } = await ctx.h.request<{ at: number }>('proc.exited', { pid: front.pid, timeoutMs: 15_000 }, 20_000);
