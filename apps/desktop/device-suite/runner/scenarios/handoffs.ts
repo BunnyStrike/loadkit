@@ -18,7 +18,7 @@ import { probeHandback } from '../measure';
 import { READY_CHECKS } from '../preflight';
 import type { CheckResult } from '../results';
 import type { Scenario } from './index';
-import { CannotReachError, isAt, navigateTo, sleep, type NavTarget } from './navigate';
+import { CannotReachError, isAt, NAV_REPORT_MS, navigateTo, sleep, type NavTarget } from './navigate';
 import {
   actedSince, check, describeFocus, deviceNow, evidenceFor, failed, measureWithoutRealPad, navChangesSince, openChannel, probeLines,
   LOADKIT_PIN_URL, REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
@@ -192,6 +192,23 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
     return { pid: hello.pid, startAt: front.at, hello };
   });
 }
+
+/**
+ * A Loadkit just started drops its first presses and reports nothing for them, which a walk cannot tell from a report still on its
+ * way. Before a walk that follows a start with no handback, Down is pressed until Loadkit acts on one and reports where it went.
+ */
+export async function untilLoadkitTakesPresses(ctx: RunContext, t: Timing): Promise<void> {
+  for (let i = 0; i < TAKES_PRESS_TRIES; i++) {
+    const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'down' });
+    const took = await waitUntil(async () => {
+      const acted = actedSince(ctx, at)[0];
+      return acted !== undefined && ctx.h.channelLog().some((e) => e.t === 'nav' && e.at >= acted.at + NAV_REPORT_MS - 30);
+    }, t.takesPressMs, t.pollMs);
+    if (took) return;
+  }
+  throw new Error(`Loadkit took none of ${TAKES_PRESS_TRIES} presses after it started`);
+}
+const TAKES_PRESS_TRIES = 10;
 
 /**
  * The result of probing the new owner for a press, with the evidence on a non-pass. An observer a real pad can
@@ -505,6 +522,7 @@ async function recover(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk): Prom
   }
   await stopAll(ctx.h, [LOADKIT_PROCESS]).catch(() => {});
   lk.pid = (await startLoadkit(ctx, t)).pid;
+  await untilLoadkitTakesPresses(ctx, t);
 }
 
 // ---- Steam's menu over Loadkit, and quitting it --------------------------------------------------------------

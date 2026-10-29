@@ -36,9 +36,11 @@ export type Timing = {
   focusMs: number;
   /** A frame change on Steam's home this long after a handback starts counts as Steam reacting (the window leaving also changes frames). */
   steamSettleMs: number;
+  /** After Loadkit starts, how long each probe press waits for Loadkit to act on it and report where it went. */
+  takesPressMs: number;
 };
 export const REAL_TIMING: Timing = {
-  settleMs: 400, landWaitMs: 60, pollMs: 20, quietMs: 800, connectMs: 30_000, focusMs: 20_000, steamSettleMs: 250,
+  settleMs: 400, landWaitMs: 60, pollMs: 20, quietMs: 800, connectMs: 30_000, focusMs: 20_000, steamSettleMs: 250, takesPressMs: 1000,
 };
 
 export type Press = Extract<TestChannelEvent, { t: 'press' }>;

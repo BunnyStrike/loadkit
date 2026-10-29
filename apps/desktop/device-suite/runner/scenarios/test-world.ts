@@ -52,7 +52,7 @@ export type WorldOpts = {
   releaseAfterClose?: boolean;
   /** The channel's events reach the runner this many real ms late (the relay over SSH, or a busy Loadkit). */
   channelLagMs?: number;
-  /** Loadkit's game gate holds presses (reported `held`) this long after it takes focus. */
+  /** Loadkit does not act on presses this long after it takes focus: a fresh one reports nothing, one getting focus back reports them held. */
   loadkitDelayMs?: number;
   steamModel?: string | null;
   steamModels?: string[];
@@ -266,6 +266,8 @@ export class World {
     if (front.kind === 'game' && this.opts.pinsOver?.includes(front.id)) this.pinPending = true;
   }
   private pinPending = false;
+  /** This Loadkit has acted on a press since it started. */
+  private lkTookPress = false;
   private pin(at: number) {
     this.steamLines.push(`${at} ExecuteSteamURL steam://forceinputappid/3219050300`);
   }
@@ -347,8 +349,10 @@ export class World {
         this.pinPending = false;
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
         this.loadkitPress(button, at, pad);
-      } else if (!dropped && this.procs.get(this.lkPid)?.alive) {
-        // Too soon after Loadkit took focus: its game gate still holds the press, and says so.
+        this.lkTookPress = true;
+      } else if (!dropped && this.procs.get(this.lkPid)?.alive && this.lkTookPress) {
+        // Focus just came back to a Loadkit that was taking presses: its game gate still holds them, and says so. A Loadkit just
+        // started reports nothing for its first presses (its input is not up yet), as on the device.
         this.emit({ t: 'press', at: at + 2, path: 'evdev', intent: (INTENT[button] ?? button) as never, fate: 'held', node: this.nodeOf(pad) });
       }
     } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
@@ -561,6 +565,7 @@ export class World {
         this.lkPid = this.spawn('/home/deck/Applications/Loadkit-0.1.0-suite-abc.AppImage --user-data-dir=/home/deck/.config/@novalite/loadkit-desktop', undefined, 500 + this.launches++);
         this.procs.set(this.lkPid + 1000, { cmd: 'reaper SteamLaunch AppId=3219050300 -- /home/deck/Loadkit-0.1.0.AppImage', alive: true });
         this.channelOpen = false;
+        this.lkTookPress = false;
         this.now += 1500;
         this.setFront({ kind: 'loadkit' }, this.now);
         this.route = 'library';

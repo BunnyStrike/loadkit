@@ -5,7 +5,7 @@ import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import { atNeeded, createModels, MODELS, settingsEntryShown } from './models';
 import { World, type WorldOpts } from './test-world';
 
-const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50, takesPressMs: 0 };
 
 async function run(opts: WorldOpts = {}) {
   const world = new World(opts);

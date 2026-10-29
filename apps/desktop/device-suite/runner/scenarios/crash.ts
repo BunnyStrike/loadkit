@@ -5,7 +5,7 @@ import { stopAll } from '../cleanup';
 import { ChannelNotReachableError, type PadPressResult, type ProcKillResult } from '../helper-client';
 import type { CheckResult } from '../results';
 import {
-  assertIdle, FALLBACK_MODEL, GAMES, handback, launchFromLoadkit, OWN_LAUNCH_URL, recently, RELEASE_LINE, startLoadkit, steamMark,
+  assertIdle, FALLBACK_MODEL, GAMES, handback, launchFromLoadkit, OWN_LAUNCH_URL, recently, RELEASE_LINE, startLoadkit, steamMark, untilLoadkitTakesPresses,
   type Lk,
 } from './handoffs';
 import type { Scenario } from './index';
@@ -43,6 +43,7 @@ async function freshLoadkit(ctx: RunContext, t: Timing, lk: Lk): Promise<{ pid: 
   await stopAll(ctx.h, [RUNNING_GAME_PROCESS, LOADKIT_PROCESS]).catch(() => {});
   const started = await startLoadkit(ctx, t);
   lk.pid = started.pid;
+  await untilLoadkitTakesPresses(ctx, t);
   return started;
 }
 

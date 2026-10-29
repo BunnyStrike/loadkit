@@ -5,7 +5,7 @@ import { createFeel, seededRandom, windowVerdict } from './feel';
 import { PAD_NODE, World, type WorldOpts } from './test-world';
 
 // Real waits shrunk to nothing: the world answers instantly on a fake clock.
-const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50, takesPressMs: 0 };
 
 type Cfg = NonNullable<Parameters<typeof createFeel>[1]>;
 /** The scenario's waits advance the world's clock instead of taking real time, and `onSleep` sees each one. */

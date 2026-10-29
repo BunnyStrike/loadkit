@@ -4,7 +4,7 @@ import type { CheckResult } from '../results';
 import { createCrash } from './crash';
 import { World, type WorldOpts } from './test-world';
 
-const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50, takesPressMs: 0 };
 const WATCH = { watchMs: 0, holdMs: 5000, unplugAfterMs: 0 };
 
 async function run(opts: WorldOpts = {}) {

@@ -10,7 +10,7 @@ import { REAL_TIMING } from './observe';
 import { REAL_PAD_NODE, World, type WorldOpts } from './test-world';
 
 // Real waits shrunk to nothing: the world answers instantly on a fake clock.
-const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50, takesPressMs: 0 };
 const order = (...ids: GameId[]) => ids.map((id) => GAMES.find((g) => g.id === id)!);
 
 // The games as the scenario would run them with none parked, so every path stays covered.
