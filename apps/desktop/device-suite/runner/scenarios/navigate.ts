@@ -42,6 +42,13 @@ const MAX_ENTER = 8;
 const TILE_KEY = /^sn:focusable-item-\d+$/;
 /** Loadkit's renderer re-reports `nav` 350 ms after a press (FOCUS_SETTLE_MS), so wait a little longer before reading. */
 export const NAV_SETTLE_MS = 400;
+/**
+ * When Loadkit's renderer reports where an acted press took the selection (navTrace FOCUS_SETTLE_MS). Its report at the press
+ * itself still names the selection the press started from, so until this one is relayed a move looks like an edge.
+ */
+export const NAV_REPORT_MS = 350;
+/** How long past the settle to wait for that report: the relay over SSH has delivered it more than 50 ms late. */
+const REPORT_WAIT_MS = 1500;
 
 type Nav = Extract<TestChannelEvent, { t: 'nav' }>;
 type Dir = 'up' | 'down' | 'left' | 'right';
@@ -67,9 +74,10 @@ export async function navigateTo(
   ctx: Pick<RunContext, 'h' | 'tag'>,
   target: NavTarget,
   maxPresses = 40,
-  opts: { settleMs?: number } = {},
+  opts: { settleMs?: number; reportWaitMs?: number } = {},
 ): Promise<void> {
   const settleMs = opts.settleMs ?? NAV_SETTLE_MS;
+  const reportWaitMs = opts.reportWaitMs ?? REPORT_WAIT_MS;
   let presses = 0;
   const here = () => lastNav(ctx.h.channelLog());
   const at = () => {
@@ -85,8 +93,21 @@ export async function navigateTo(
   const press = async (button: Dir | 'rb' | 'b') => {
     if (presses >= maxPresses) throw fail(`gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
     presses++;
+    const from = ctx.h.channelLog().length;
     await ctx.h.request('pad.press', { tag: ctx.tag, button });
     await sleep(settleMs);
+    await reported(from);
+  };
+  // Waits, for a while, for the report of where the press Loadkit acted on (logged after `from`) took the selection. A press
+  // Loadkit held, folded or never saw gets no such report, so nothing is waited for then.
+  const reported = async (from: number) => {
+    const deadline = Date.now() + reportWaitMs;
+    for (;;) {
+      const since = ctx.h.channelLog().slice(from);
+      const acted = since.find((e) => e.t === 'press' && e.fate === 'acted');
+      if (!acted || since.some((e) => e.t === 'nav' && e.at >= acted.at + NAV_REPORT_MS - 10) || Date.now() >= deadline) return;
+      await sleep(20);
+    }
   };
 
   if (matched()) return;

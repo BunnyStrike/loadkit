@@ -5,7 +5,7 @@ import { stopAll } from '../cleanup';
 import { ChannelNotReachableError, type PadPressResult, type ProcKillResult } from '../helper-client';
 import type { CheckResult } from '../results';
 import {
-  assertIdle, FALLBACK_MODEL, GAMES, handback, launchFromLoadkit, OWN_LAUNCH_URL, recently, RELEASE_LINE, startLoadkit, steamMark,
+  assertIdle, FALLBACK_MODEL, GAMES, handback, launchFromLoadkit, LOADKIT_START_URLS, recently, RELEASE_LINE, startLoadkit, steamMark,
   type Lk,
 } from './handoffs';
 import type { Scenario } from './index';
@@ -52,7 +52,7 @@ async function relaunch(ctx: RunContext, t: Timing, id: string, lk: Lk): Promise
     const started = await startLoadkit(ctx, t);
     lk.pid = started.pid;
     const mark = await steamMark(ctx);
-    const r = await handback(ctx, t, id, { startAt: started.startAt, mark, what: 'Loadkit was started again', obs: toLoadkit(ctx, t, { pid: started.pid, mark, ignoreUrls: OWN_LAUNCH_URL }) });
+    const r = await handback(ctx, t, id, { startAt: started.startAt, mark, what: 'Loadkit was started again', obs: toLoadkit(ctx, t, { pid: started.pid, mark, ignoreUrls: LOADKIT_START_URLS }) });
     return r.status === 'pass' ? { problem: null, ms: r.timings?.handbackMs } : { problem: `after relaunch: ${r.detail}` };
   } catch (e) {
     if (e instanceof ChannelNotReachableError) throw e;

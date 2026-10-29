@@ -1,34 +1,48 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { TestChannelEvent } from '../../../src/shared/test-channel';
-import { CannotReachError, lastNav, navigateTo } from './navigate';
+import { CannotReachError, lastNav, NAV_REPORT_MS, navigateTo } from './navigate';
 
 // A pad that moves a selection around a small grid and reports it like Loadkit's nav events.
-function grid(rows: string[][], opts: { start: [number, number]; route?: string; labels?: Record<string, string>; backTo?: string }) {
+// `late`: like the device, an acted press is reported at once with the selection it started from, and where it went only
+// NAV_REPORT_MS later, relayed after `late` real ms; `lost` drops that second report.
+function grid(rows: string[][], opts: { start: [number, number]; route?: string; labels?: Record<string, string>; backTo?: string; late?: number; lost?: boolean }) {
   const log: TestChannelEvent[] = [];
   let [r, c] = opts.start;
   let route = opts.route ?? 'games';
   let at = 0;
-  const report = () => {
+  const nav = (when: number): TestChannelEvent => {
     const focus = rows[r]?.[c] ?? null;
     const label = focus === null ? undefined : opts.labels?.[focus];
-    log.push({ t: 'nav', at: ++at, route, focus, ring: true, ...(label ? { label } : {}) });
+    return { t: 'nav', at: when, route, focus, ring: true, ...(label ? { label } : {}) };
   };
+  const report = () => log.push(nav(++at));
   report();
   const presses: string[] = [];
+  const move = (button: string) => {
+    if (button === 'up' && r > 0) r--;
+    if (button === 'down' && rows[r + 1]) r++;
+    if (button === 'left' && c > 0) c--;
+    if (button === 'right' && c < rows[r]!.length - 1) c++;
+    c = Math.min(c, rows[r]!.length - 1);
+    if (button === 'rb') route = route === 'library' ? 'games' : route === 'games' ? 'library' : route;
+    if (button === 'b' && opts.backTo !== undefined) route = opts.backTo;
+  };
   const ctx = {
     tag: 'suite',
     h: {
       channelLog: () => [...log],
       request: async (_op: string, args: { button: string }) => {
         presses.push(args.button);
-        if (args.button === 'up' && r > 0) r--;
-        if (args.button === 'down' && rows[r + 1]) r++;
-        if (args.button === 'left' && c > 0) c--;
-        if (args.button === 'right' && c < rows[r]!.length - 1) c++;
-        c = Math.min(c, rows[r]!.length - 1);
-        if (args.button === 'rb') route = route === 'library' ? 'games' : route === 'games' ? 'library' : route;
-        if (args.button === 'b' && opts.backTo !== undefined) route = opts.backTo;
+        if (opts.late !== undefined) {
+          const pressAt = ++at;
+          log.push({ t: 'press', at: pressAt, path: 'evdev', intent: args.button as never, fate: 'acted' }, nav(++at));
+          move(args.button);
+          const settled = nav(pressAt + NAV_REPORT_MS);
+          if (!opts.lost) setTimeout(() => log.push(settled), opts.late);
+          return { at: pressAt };
+        }
+        move(args.button);
         report();
         return { at };
       },
@@ -51,6 +65,25 @@ describe('navigateTo', () => {
       await navigateTo(ctx, { focusMatches: new RegExp(`^${target}$`) }, 40, { settleMs: 0 });
       expect(lastNav(ctx.h.channelLog())?.focus).toBe(target);
     }
+  });
+
+  it('waits for the report of where an acted press went, even when it is relayed late', async () => {
+    const prompt = grid(ROWS, { start: [1, 0] });
+    await navigateTo(prompt.ctx, { route: 'games', focusMatches: /^tile-3$/ }, 40, { settleMs: 0 });
+    const { ctx, presses } = grid(ROWS, { start: [1, 0], late: 30 });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^tile-3$/ }, 40, { settleMs: 0 });
+    expect(presses).toEqual(prompt.presses);
+    const row = grid(ROWS, { start: [1, 0], late: 30 });
+    await navigateTo(row.ctx, { route: 'games', focusMatches: /^tile-3$/, row: ['tile-1', 'tile-2', 'tile-3'] }, 40, { settleMs: 0 });
+    expect(row.presses).toEqual(['right', 'right']);
+  });
+
+  it('goes on after a while when the report of an acted press never comes', async () => {
+    const { ctx, presses } = grid(ROWS, { start: [1, 0], late: 0, lost: true });
+    const started = Date.now();
+    await expect(navigateTo(ctx, { route: 'games', focusMatches: /^tile-3$/ }, 3, { settleMs: 0, reportWaitMs: 50 })).rejects.toThrow(CannotReachError);
+    expect(presses.length).toBeGreaterThan(0);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 
   it('switches tabs with the bumper until the route matches', async () => {

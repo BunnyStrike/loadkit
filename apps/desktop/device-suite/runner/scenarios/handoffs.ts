@@ -120,6 +120,8 @@ const GAME_PRESSES = ['down', 'up', 'right', 'left'];
 export const RELEASE_LINE = /forceinputappid\/0/i;
 const CLOSE_LINE = /(?:removed|exited|closed|stopped).*3219050300|3219050300.*(?:removed|exited|closed|stopped)/i;
 export const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
+/** What Steam logs while Loadkit starts and takes focus: its own launch, and its pin of Steam Input to itself (`steamInput pin`). */
+export const LOADKIT_START_URLS = /rungameid\/13825715762712543232|forceinputappid\/3219050300/;
 const MENU_OPEN_WAIT_MS = 3000;
 
 /** Loadkit's main pid (0 before it starts), and the nodes of the suite's pad, which say whose presses count. */
@@ -238,7 +240,7 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verifi
     // which everything after it relies on. It is reported only when asked for.
     const launch = await handback(ctx, t, 'handoff.launch', {
       startAt: started.startAt, mark, what: 'Loadkit took focus',
-      obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: OWN_LAUNCH_URL }),
+      obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: LOADKIT_START_URLS }),
     });
     if (wanted(ctx, 'handoff.launch')) results.push(launch);
     await sleep(t.settleMs);

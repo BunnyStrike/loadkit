@@ -34,6 +34,12 @@ const only = (...ids: GameId[]) => GAMES.filter((g) => ids.includes(g.id));
 describe('handoff scenario with --only prefixes', () => {
   const runOnly = (entries: string[], opts: WorldOpts = {}, games = UNPARKED) => run({ ...opts, only: entries }, games);
 
+  it('Loadkit pinning Steam Input to itself as it takes focus is not a press going somewhere else', async () => {
+    const { world, results } = await runOnly(['handoff.launch'], { pinsInput: true });
+    expect(world.steamLines.some((l) => l.includes('forceinputappid/3219050300'))).toBe(true);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.launch:pass']);
+  });
+
   it('handoff.launch alone starts Loadkit, checks the handback and launches nothing, presses no Steam menu, quits no way but the cleanup', async () => {
     const { world, results } = await runOnly(['handoff.launch']);
     expect(results.map((r) => r.id)).toEqual(['handoff.launch']);

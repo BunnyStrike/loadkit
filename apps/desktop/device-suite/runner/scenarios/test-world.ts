@@ -12,6 +12,7 @@ import type { ProbeLogLine } from '../helper-client';
 import type { Ssh } from '../ssh';
 import { fakeHelper, type FakeHelper } from '../test-support';
 import type { GameId } from './handoffs';
+import { NAV_REPORT_MS } from './navigate';
 
 export type WorldOpts = {
   /** Games in Loadkit's library (default: all five). */
@@ -30,6 +31,8 @@ export type WorldOpts = {
   navOnlyLeakFor?: GameId[];
   /** While this game is in front, Steam runs a URL on the first press. */
   urlLeakFor?: GameId[];
+  /** Loadkit pins Steam Input to itself once it takes presses (`steamInput pin`), which Steam logs as an ExecuteSteamURL. */
+  pinsInput?: boolean;
   /** Presses with Steam's menu open also reach what is under it (Loadkit or the probe game). */
   menuLeaksToOwner?: boolean;
   /** A game in front reports no held events and the channel says nothing. */
@@ -315,6 +318,7 @@ export class World {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
       if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
+        if (this.opts.pinsInput && !this.steamLines.some((l) => l.includes('forceinputappid/3219050300'))) this.steamLines.push(`${at} ExecuteSteamURL steam://forceinputappid/3219050300`);
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
         this.loadkitPress(button, at, pad);
       }
@@ -391,6 +395,9 @@ export class World {
     else if (button === 'b' && this.route === 'settings' && !this.opts.backStuck) this.goto('library', at4);
     else if (button === 'b' && (this.route === 'game-details' || this.route === 'detail')) this.goto(TAB_OF[this.route]!, at4);
     else this.nav(at4);
+    // Loadkit reports the selection again once the press has settled (navTrace FOCUS_SETTLE_MS), and the walker waits for it.
+    const last = [...this.channel].reverse().find((e) => e.t === 'nav');
+    if (last) this.emit({ ...last, at: at + 3 + NAV_REPORT_MS });
   }
   /** A held direction: repeats from 400 ms, then every `repeatEveryMs`, until the hold ends. */
   private holdRepeats(button: string, at: number, pad: Pad, acted: (when: number) => TestChannelEvent) {
