@@ -53,19 +53,29 @@ export type GameSpec = {
   front: { app: number } | { process: string };
 };
 const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$|^Play$/ };
-const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: name });
+const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: name, tile: true });
+/**
+ * A big library is too long to walk tile by tile, so each game first narrows the Games grid with the filter bar (GamesFilterBar.tsx:
+ * the Show segment, then the Store dropdown). The filter lives only for the Loadkit session the suite started, so nothing of the
+ * user's changes; every game sets both, because the previous game's filter is still on.
+ */
+const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
+  { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`) },
+  { route: 'games', focusMatches: /^games-bar::store$/ },
+  { route: 'games', focusMatches: new RegExp(`^games-bar::store::opt::${store}$`), list: true },
+];
 export const GAMES: GameSpec[] = [
   { id: 'halflife', name: 'Half-Life', required: true, ready: READY_CHECKS.halflife, front: { app: 70 },
-    launch: [gamesTile(/^.{0,12}Half-Life(?!\s*[:\d])/i), PLAY] },
+    launch: [...filterGames('games', 'steam'), gamesTile(/^.{0,12}Half-Life(?!\s*[:\d])/i), PLAY] },
   { id: 'theyhunger', name: 'They Hunger', required: true, ready: READY_CHECKS.theyhunger, front: { app: 70 },
-    launch: [gamesTile(/^.{0,12}They Hunger/i), PLAY] },
+    launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,12}They Hunger/i), PLAY] },
   // Guesses for the two optional games; a miss only skips them.
   { id: 'alanwake', name: 'Alan Wake Remastered', required: false, ready: null, front: { process: 'AlanWake' },
-    launch: [gamesTile(/^.{0,12}Alan Wake Remastered/i), PLAY] },
+    launch: [...filterGames('games', 'all'), gamesTile(/^.{0,12}Alan Wake Remastered/i), PLAY] },
   { id: 'probe', name: 'the probe game', required: true, ready: READY_CHECKS.probe, front: { process: 'probe_game\\.py' },
-    launch: [gamesTile(/^.{0,12}Loadkit probe game/i), PLAY] },
+    launch: [...filterGames('games', 'manual'), gamesTile(/^.{0,12}Loadkit probe game/i), PLAY] },
   { id: 'kiosk', name: 'the web-app kiosk', required: false, ready: null, front: { process: 'com\\.google\\.Chrome.*--kiosk' },
-    launch: [{ route: 'apps', focusMatches: /kiosk/i }, { route: 'detail', focusMatches: /^Launch$/ }] },
+    launch: [{ route: 'apps', focusMatches: /kiosk/i, tile: true }, { route: 'detail', focusMatches: /^Launch$/ }] },
 ];
 
 /**
@@ -236,12 +246,12 @@ export function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSpec): P
 async function launchWatched(ctx: RunContext, t: Timing, spec: GameSpec): Promise<{ at: number; pid: number }> {
   // The game's window may take focus while the last press is still settling; asking from before the walk keeps the clock on the change.
   const since = await deviceNow(ctx);
-  for (const [i, step] of spec.launch.entries()) {
+  for (const step of spec.launch) {
     try {
       await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
     } catch (e) {
       // Only "walked the whole games list and it is not there" is not-ready; never getting to the list is a failure of its own.
-      throw i === 0 && e instanceof CannotReachError && e.route === step.route ? new NotInLibrary(e.message) : e;
+      throw step.tile && e instanceof CannotReachError && e.route === step.route ? new NotInLibrary(e.message) : e;
     }
     await padPress(ctx, t, 'a');
   }

@@ -7,6 +7,10 @@ export type NavTarget = {
   route?: string;
   /** Matched against the focused Norigin key (`nav.focus`) and against the focused element's label (`nav.label`: its aria-label, title or text); either matches. */
   focusMatches: RegExp;
+  /** An open dropdown's options, one under another: walk only down, then up, so the selection never leaves the list (which closes it). */
+  list?: boolean;
+  /** The step that finds the game's own tile: walking the whole list without it means "not in the library". */
+  tile?: boolean;
 };
 
 export class CannotReachError extends Error {
@@ -82,6 +86,18 @@ export async function navigateTo(
     if (matched()) return;
   } else if (target.route !== undefined && at().route !== target.route) {
     throw fail(`on route ${at().route}, which a d-pad cannot change`);
+  }
+
+  if (target.list) {
+    for (const dir of ['down', 'up'] as const) {
+      for (;;) {
+        const before = at().focus;
+        await press(dir);
+        if (matched()) return;
+        if (at().focus === before) break;
+      }
+    }
+    throw fail(`not in the list, last at ${at().focus}`);
   }
 
   // To the top-left corner: a direction that does not move the selection means that edge.

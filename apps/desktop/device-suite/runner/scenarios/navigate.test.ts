@@ -99,6 +99,19 @@ describe('navigateTo', () => {
     expect((wrong as CannotReachError).route).toBe('games');
   });
 
+  it('walks an open dropdown only down, then up, from the selected option', async () => {
+    const OPTS = [['opt-all'], ['opt-steam'], ['opt-manual']];
+    const below = grid(OPTS, { start: [0, 0] });
+    await navigateTo(below.ctx, { focusMatches: /^opt-manual$/, list: true }, 40, { settleMs: 0 });
+    expect(below.presses).toEqual(['down', 'down']);
+    const above = grid(OPTS, { start: [2, 0] });
+    await navigateTo(above.ctx, { focusMatches: /^opt-all$/, list: true }, 40, { settleMs: 0 });
+    expect(above.presses).toEqual(['down', 'up', 'up']);
+    const missing = grid(OPTS, { start: [1, 0] });
+    await expect(navigateTo(missing.ctx, { focusMatches: /^opt-gog$/, list: true }, 40, { settleMs: 0 })).rejects.toThrow(/not in the list/);
+    expect(missing.presses.every((p) => p === 'up' || p === 'down')).toBe(true);
+  });
+
   it('gives up at maxPresses', async () => {
     const { ctx, presses } = grid(ROWS, { start: [0, 0] });
     await expect(navigateTo(ctx, { focusMatches: /^tile-4$/ }, 3, { settleMs: 0 })).rejects.toThrow(/gave up after 3 presses/);

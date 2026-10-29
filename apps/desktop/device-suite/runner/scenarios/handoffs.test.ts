@@ -47,8 +47,8 @@ describe('handoff scenario with --only prefixes', () => {
     expect(world.steamLines.filter((l) => /rungameid\/70\b/.test(l))).toEqual([]);
     expect(results.map((r) => r.id).sort()).toEqual(['handoff.game.probe.held', 'handoff.game.probe.lands']);
     expect(results.every((r) => r.status === 'pass')).toBe(true);
-    // Nothing for the other games was even walked to: the only a-presses are the probe's two (tile, Play).
-    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2);
+    // Nothing for the other games was even walked to: the only a-presses are the probe's five (Show, Store, the Store option, tile, Play).
+    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(5);
     expect(world.alive()).toEqual([]);
   });
 
@@ -71,8 +71,8 @@ describe('handoff scenario with --only prefixes', () => {
     const { world, results } = await runOnly(['handoff.steamMenu.overGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.steamMenu.overGame:pass']);
     const count = (b: string) => world.presses.filter((p) => p.button === b).length;
-    // `a`: the probe's tile and Play on Loadkit, nothing else. `guide`: the one that opens the menu under test.
-    expect(count('a')).toBe(2);
+    // `a`: the probe's filter, tile and Play on Loadkit, nothing else. `guide`: the one that opens the menu under test.
+    expect(count('a')).toBe(5);
     expect(count('guide')).toBe(1);
   });
 
@@ -80,16 +80,16 @@ describe('handoff scenario with --only prefixes', () => {
     const { world, results } = await runOnly(['handoff.switchToGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToGame:pass']);
     expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(2);
-    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(2 + 2);
+    expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(5 + 2);
   });
 
   it('steamMenu.overGame after switchToLoadkit has the game in front: switchToGame runs first, unreported, and the press log shows it', async () => {
     const { world, results } = await runOnly(['handoff.switchToLoadkit', 'handoff.steamMenu.overGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToLoadkit:pass', 'handoff.steamMenu.overGame:pass']);
-    // The tile and Play on Loadkit (2 a), the switch to Loadkit (guide, down, a), the switch back, set up and not reported (guide, down, a), and the menu over the game (guide).
+    // The filter, the tile and Play on Loadkit (5 a), the switch to Loadkit (guide, down, a), the switch back, set up and not reported (guide, down, a), and the menu over the game (guide).
     const count = (b: string) => world.presses.filter((p) => p.button === b).length;
     expect(count('guide')).toBe(3);
-    expect(count('a')).toBe(2 + 2);
+    expect(count('a')).toBe(5 + 2);
     // overGame passed: the game was in front when the menu opened and again when it closed, which Loadkit in front would not give.
   });
 

@@ -124,6 +124,10 @@ const GAME_INFO: Record<GameId, { key: string; label: string; app: number; cmd: 
   probe: { key: 'sn:focusable-item-14', label: 'ManualLoadkit probe game Installed Manual', app: 0, cmd: 'python3 -I /tmp/loadkit-device-suite/probe_game.py --log /tmp/loadkit-device-suite/probe.log', pid: 730 },
   kiosk: { key: 'sn:focusable-item-15', label: 'Web appKiosk Utility', app: 0, cmd: 'flatpak run com.google.Chrome --kiosk https://example.test', pid: 740 },
 };
+/** Each game's store, for the Games filter bar (Games.tsx); a mod's store is 'mod'. */
+const STORE_OF: Record<GameId, string> = { halflife: 'steam', theyhunger: 'mod', alanwake: 'epic', probe: 'manual', kiosk: 'manual' };
+const STORE_OPTIONS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'];
+const FILTER_ROW = ['games-bar::kind::all', 'games-bar::kind::games', 'games-bar::kind::mods', 'games-bar::store'];
 const STEAM_PID = 900;
 const TABS = ['library', 'games', 'apps', 'guides'];
 const TAB_OF: Record<string, string> = { 'game-details': 'games', detail: 'apps', settings: 'settings' };
@@ -170,6 +174,8 @@ export class World {
   private route = 'library';
   private pos: [number, number] = [0, 0];
   private detailGame: GameId | null = null;
+  /** The Games filter bar: session-only in Loadkit, so a new Loadkit starts with it cleared. */
+  private filter = { kind: 'all', store: 'all', storeOpen: false };
   private lkPid = 0;
   private launches = 0;
 
@@ -182,7 +188,14 @@ export class World {
     const bar = ['topbar::search', 'topbar::settings'];
     const tiles = (ids: GameId[]) => ids.filter((g) => this.library.includes(g)).map((g) => GAME_INFO[g].key);
     switch (route) {
-      case 'games': return { rows: [bar, tiles(['halflife', 'theyhunger', 'alanwake', 'probe'])], at: [1, 0] };
+      case 'games': {
+        const f = this.filter;
+        if (f.storeOpen) return { rows: STORE_OPTIONS.map((o) => [`games-bar::store::opt::${o}`]), at: [STORE_OPTIONS.indexOf(f.store), 0] };
+        const shown = (['halflife', 'theyhunger', 'alanwake', 'probe'] as GameId[]).filter((g) =>
+          (f.kind === 'all' || (STORE_OF[g] === 'mod') === (f.kind === 'mods')) && (f.store === 'all' || STORE_OF[g] === f.store));
+        const grid = tiles(shown);
+        return { rows: grid.length > 0 ? [bar, FILTER_ROW, grid] : [bar, FILTER_ROW], at: grid.length > 0 ? [2, 0] : [1, 0] };
+      }
       case 'apps': return { rows: [bar, tiles(['kiosk'])], at: [1, 0] };
       case 'game-details': return { rows: [['game-details::back'], ['game-details::play']], at: [0, 0] };
       case 'detail': return { rows: [['detail::launch']], at: [0, 0] };
@@ -387,6 +400,20 @@ export class World {
 
   private confirm(at: number) {
     const key = this.focusKey();
+    if (key?.startsWith('games-bar::kind::')) {
+      this.filter.kind = key.slice('games-bar::kind::'.length);
+      return this.nav(at);
+    }
+    if (key === 'games-bar::store') {
+      this.filter.storeOpen = true;
+      this.pos = [...this.screen().at];
+      return this.nav(at);
+    }
+    if (key?.startsWith('games-bar::store::opt::')) {
+      this.filter = { ...this.filter, store: key.slice('games-bar::store::opt::'.length), storeOpen: false };
+      this.pos = [1, FILTER_ROW.indexOf('games-bar::store')];
+      return this.nav(at);
+    }
     const game = (Object.keys(GAME_INFO) as GameId[]).find((g) => GAME_INFO[g].key === key);
     if (game && this.route === 'apps') return this.goto('detail', at);
     if (game) {
@@ -469,6 +496,7 @@ export class World {
         this.now += 1500;
         this.setFront({ kind: 'loadkit' }, this.now);
         this.route = 'library';
+        this.filter = { kind: 'all', store: 'all', storeOpen: false };
         this.pos = [...this.screen().at];
         return {};
       },
