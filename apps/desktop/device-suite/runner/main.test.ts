@@ -1,11 +1,11 @@
 // @vitest-environment node
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DEVICE, WATCHDOG_KEEPALIVE_MS } from './context';
 import { connectChannel } from './helper-client';
-import { HelpRequested, main, parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
+import { AppImageNotFound, HelpRequested, main, parseCliArgs, runSuite, type RunDeps, type RunOptions, type SuiteRun } from './main';
 import { PROBE_LOG, probeGame } from './manual-games';
 import type { CheckResult } from './results';
 import type { Scenario } from './scenarios';
@@ -656,7 +656,8 @@ it('puts scenario artifacts in a per-run folder under the output root', async ()
 });
 
 it('parses the command line', () => {
-  expect(parseCliArgs(['--device', 'steammachine-ts', '--appimage', '/x/L.AppImage'])).toEqual({
+  const exists = () => true;
+  expect(parseCliArgs(['--device', 'steammachine-ts', '--appimage', '/x/L.AppImage'], { exists })).toEqual({
     device: 'steammachine-ts',
     appimage: '/x/L.AppImage',
     override: undefined,
@@ -664,7 +665,7 @@ it('parses the command line', () => {
     only: undefined,
     noUpload: false,
   });
-  expect(parseCliArgs(['--device', 'd', '--appimage', 'a', '--override', 'why', '--force', '--only', 'x,y', '--no-upload'])).toMatchObject({
+  expect(parseCliArgs(['--device', 'd', '--appimage', 'a', '--override', 'why', '--force', '--only', 'x,y', '--no-upload'], { exists })).toMatchObject({
     override: 'why',
     force: true,
     only: ['x', 'y'],
@@ -673,4 +674,50 @@ it('parses the command line', () => {
   expect(() => parseCliArgs(['--device', 'd'])).toThrow('--appimage');
   expect(() => parseCliArgs(['--appimage', 'a'])).toThrow('--device');
   expect(() => parseCliArgs(['--device', 'd', '--appimage', 'a', '--bogus'])).toThrow();
+});
+
+// ---- --appimage ----
+const scratchDir = () => mkdtempSync(join(tmpdir(), 'device-suite-cli-'));
+
+it('a relative --appimage is resolved against the directory pnpm was started in (INIT_CWD), not the package directory it runs the script from', () => {
+  const start = scratchDir();
+  mkdirSync(join(start, 'apps', 'loadkit-desktop', 'release'), { recursive: true });
+  const file = join(start, 'apps', 'loadkit-desktop', 'release', 'Loadkit-0.1.58.AppImage');
+  writeFileSync(file, 'x');
+  const elsewhere = scratchDir(); // the process's own cwd, as pnpm --filter leaves it: the package directory
+  const opts = parseCliArgs(['--device', 'd', '--appimage', 'apps/loadkit-desktop/release/Loadkit-0.1.58.AppImage'], { env: { INIT_CWD: start }, cwd: elsewhere });
+  expect(opts.appimage).toBe(file);
+});
+
+it('without INIT_CWD a relative --appimage is against the process\'s cwd; an absolute one is itself', () => {
+  const dir = scratchDir();
+  writeFileSync(join(dir, 'L.AppImage'), 'x');
+  expect(parseCliArgs(['--device', 'd', '--appimage', 'L.AppImage'], { env: {}, cwd: dir }).appimage).toBe(join(dir, 'L.AppImage'));
+  expect(parseCliArgs(['--device', 'd', '--appimage', join(dir, 'L.AppImage')], { cwd: '/elsewhere', env: { INIT_CWD: '/also-elsewhere' } }).appimage).toBe(join(dir, 'L.AppImage'));
+});
+
+it('an --appimage that is not a file is refused while parsing, naming the path it looked at and how to fix it, before anything touches the device', () => {
+  const dir = scratchDir();
+  let error: unknown;
+  try {
+    parseCliArgs(['--device', 'd', '--appimage', 'release/missing.AppImage'], { env: { INIT_CWD: dir } });
+  } catch (e) {
+    error = e;
+  }
+  expect(error).toBeInstanceOf(AppImageNotFound);
+  expect((error as Error).message).toContain(join(dir, 'release/missing.AppImage'));
+  expect((error as Error).message).toMatch(/pnpm|absolute|relative/i);
+  // A directory is not an AppImage either.
+  expect(() => parseCliArgs(['--device', 'd', '--appimage', dir], { env: { INIT_CWD: '/' } })).toThrow(AppImageNotFound);
+});
+
+it('main exits 2 for a missing AppImage and never starts the helper', async () => {
+  const errors: string[] = [];
+  const spy = vi.spyOn(console, 'error').mockImplementation((line: string) => void errors.push(String(line)));
+  try {
+    expect(await main(['--device', 'd', '--appimage', join(scratchDir(), 'nope.AppImage')])).toBe(2);
+  } finally {
+    spy.mockRestore();
+  }
+  expect(errors.join('\n')).toContain('nope.AppImage');
 });

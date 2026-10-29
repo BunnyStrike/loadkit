@@ -7,10 +7,10 @@
 // `--only` takes scenario ids (handoff, crash, models, feel) and check-id prefixes (handoff.game.probe, feel.rapid);
 // a run with it is partial, so it is never uploaded.
 //
-// Exit 0: pass (or fail with --override). 1: a blocking failure. 2: preflight refused. 3: runner error.
+// Exit 0: pass (or fail with --override). 1: a blocking failure. 2: preflight refused, or the --appimage file does not exist. 3: runner error.
 // Ctrl-C restores the device before exiting 3; a second Ctrl-C stops at once and leaves the restore
 // to the helper's watchdog.
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -408,7 +408,28 @@ export class HelpRequested extends Error {
   }
 }
 
-export function parseCliArgs(argv: string[]): RunOptions {
+/** The AppImage named on the command line is not a file. The run has not started: nothing was touched. */
+export class AppImageNotFound extends Error {
+  constructor(readonly given: string, readonly looked: string) {
+    super(
+      `--appimage ${given}: no such file ${looked}. ` +
+        'A relative path is taken from the directory you ran pnpm in (' +
+        'pnpm runs the script from the package folder, so the runner uses pnpm\'s INIT_CWD); an absolute path works from anywhere.',
+    );
+    this.name = 'AppImageNotFound';
+  }
+}
+
+const isFile = (path: string): boolean => {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** `env`, `cwd` and `exists` are for tests. */
+export function parseCliArgs(argv: string[], deps: { env?: Record<string, string | undefined>; cwd?: string; exists?: (path: string) => boolean } = {}): RunOptions {
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -431,9 +452,13 @@ export function parseCliArgs(argv: string[]): RunOptions {
   }
   if (!values.device) throw new Error('--device <alias> is required');
   if (!values.appimage) throw new Error('--appimage <path> is required');
+  // `pnpm --filter <pkg> <script>` runs the script with the package folder as its cwd; INIT_CWD is where the person typed it.
+  const base = (deps.env ?? process.env).INIT_CWD || deps.cwd || process.cwd();
+  const appimage = resolve(base, values.appimage);
+  if (!(deps.exists ?? isFile)(appimage)) throw new AppImageNotFound(values.appimage, appimage);
   return {
     device: values.device,
-    appimage: resolve(values.appimage),
+    appimage,
     override: values.override,
     force: values.force ?? false,
     only: values.only?.split(',').map((id) => id.trim()).filter(Boolean),
@@ -454,6 +479,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
     if (e instanceof HelpRequested) {
       console.log(USAGE);
       return 0;
+    }
+    if (e instanceof AppImageNotFound) {
+      console.error(e.message);
+      return 2;
     }
     console.error(`${message(e)}\n${USAGE}`);
     return 3;
