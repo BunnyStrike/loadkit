@@ -40,6 +40,24 @@ describe('handoff scenario with --only prefixes', () => {
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.launch:pass']);
   });
 
+  it('Loadkit pinning Steam Input to itself each time it gets focus back is not a press going somewhere else', async () => {
+    const { world, results } = await runOnly(['handoff.launch', 'handoff.gameQuit.halflife'], { pinsInput: true });
+    expect(world.steamLines.filter((l) => l.includes('forceinputappid/3219050300')).length).toBeGreaterThanOrEqual(2);
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.launch:pass', 'handoff.gameQuit.halflife:pass']);
+  });
+
+  it('Loadkit pinning its input as a game of its own launch (the probe) takes focus is no leak: that game runs under its app id', async () => {
+    const { results } = await runOnly(['handoff.game.probe.lands', 'handoff.game.probe.held'], { pinsOver: ['probe'] });
+    expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.game.probe.lands:pass', 'handoff.game.probe.held:pass']);
+  });
+
+  it('Loadkit pinning its input over a Steam game takes that game\'s controller config, so it fails held', async () => {
+    const { results } = await runOnly(['handoff.game.halflife.held'], { pinsOver: ['halflife'] });
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ id: 'handoff.game.halflife.held', status: 'fail' });
+    expect(results[0]!.detail).toMatch(/forceinputappid\/3219050300/);
+  });
+
   it('handoff.launch alone starts Loadkit, checks the handback and launches nothing, presses no Steam menu, quits no way but the cleanup', async () => {
     const { world, results } = await runOnly(['handoff.launch']);
     expect(results.map((r) => r.id)).toEqual(['handoff.launch']);

@@ -21,7 +21,7 @@ import type { Scenario } from './index';
 import { CannotReachError, navigateTo, sleep, type NavTarget } from './navigate';
 import {
   actedSince, check, describeFocus, deviceNow, evidenceFor, failed, measureWithoutRealPad, navChangesSince, openChannel, probeLines,
-  REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
+  LOADKIT_PIN_URL, REAL_PAD_MARGIN_MS, REAL_PAD_USED, REAL_TIMING, realPadPressedSince, strayUrl, suitePresses, toLoadkit, toProbeGame, toSteam, waitUntil, type Observer, type Timing,
 } from './observe';
 import { nodesOf } from './pads';
 import { selects } from '../select';
@@ -53,6 +53,8 @@ export type GameSpec = {
   front: { app: number } | { process: string };
   /** Set while the suite cannot run this game safely: its checks report skipped with this reason and nothing is launched. */
   parked?: string;
+  /** Loadkit starts it inside its own Steam launch (an added game or app), so it runs under Loadkit's app id and Loadkit's own input pin is no leak. */
+  insideLoadkit?: boolean;
 };
 const PLAY: NavTarget = { route: 'game-details', focusMatches: /^game-details::play$|^Play$/ };
 /** A mod's page has its own Play: "Play <mod>", keyed `managed-mod-play-<installation>` (ModManagement.tsx ModPrimaryActions). */
@@ -90,9 +92,9 @@ export const GAMES: GameSpec[] = [
     // the suite's process stops, and Loadkit's Steam launch stayed "running" with it, so Steam refused the next Loadkit start.
     parked: 'an Epic game started through Heroic outlives the cleanup (the suite cannot stop it yet)',
     launch: [...filterGames('games', 'all'), gamesTile(/^.{0,12}Alan Wake Remastered/i), PLAY] },
-  { id: 'probe', name: 'the probe game', required: true, ready: READY_CHECKS.probe, front: { process: 'probe_game\\.py' },
+  { id: 'probe', name: 'the probe game', required: true, ready: READY_CHECKS.probe, front: { process: 'probe_game\\.py' }, insideLoadkit: true,
     launch: [...filterGames('games', 'manual'), gamesTile(/^.{0,12}Loadkit probe game/i), PLAY] },
-  { id: 'kiosk', name: 'the web-app kiosk', required: false, ready: null, front: { process: 'com\\.google\\.Chrome.*--kiosk' },
+  { id: 'kiosk', name: 'the web-app kiosk', required: false, ready: null, front: { process: 'com\\.google\\.Chrome.*--kiosk' }, insideLoadkit: true,
     launch: [{ route: 'apps', focusMatches: /kiosk/i, tile: true }, { route: 'detail', focusMatches: /^Launch$/ }] },
 ];
 
@@ -120,8 +122,6 @@ const GAME_PRESSES = ['down', 'up', 'right', 'left'];
 export const RELEASE_LINE = /forceinputappid\/0/i;
 const CLOSE_LINE = /(?:removed|exited|closed|stopped).*3219050300|3219050300.*(?:removed|exited|closed|stopped)/i;
 export const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
-/** What Steam logs while Loadkit starts and takes focus: its own launch, and its pin of Steam Input to itself (`steamInput pin`). */
-export const LOADKIT_START_URLS = /rungameid\/13825715762712543232|forceinputappid\/3219050300/;
 const MENU_OPEN_WAIT_MS = 3000;
 
 /** Loadkit's main pid (0 before it starts), and the nodes of the suite's pad, which say whose presses count. */
@@ -240,7 +240,7 @@ async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verifi
     // which everything after it relies on. It is reported only when asked for.
     const launch = await handback(ctx, t, 'handoff.launch', {
       startAt: started.startAt, mark, what: 'Loadkit took focus',
-      obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: LOADKIT_START_URLS }),
+      obs: toLoadkit(ctx, t, { pid: lk.pid, mark, ignoreUrls: OWN_LAUNCH_URL }),
     });
     if (wanted(ctx, 'handoff.launch')) results.push(launch);
     await sleep(t.settleMs);
@@ -329,7 +329,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       // The press that handback sends is the only one the game gets, so `held` needs it too; it is reported only when asked for.
       if (wanted(ctx, 'handoff.game.probe.lands') || wanted(ctx, 'handoff.game.probe.held')) {
         const lands = await handback(ctx, t, 'handoff.game.probe.lands', {
-          startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark }),
+          startAt: front.at, mark, what: 'the probe game took focus', obs: toProbeGame(ctx, t, { mark, ignoreUrls: spec.insideLoadkit ? LOADKIT_PIN_URL : undefined }),
         });
         if (wanted(ctx, 'handoff.game.probe.lands')) push(lands);
       }
@@ -348,7 +348,7 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       type Front = 'game' | 'loadkit';
       const steps: { id: string; from: Front; to: Front; run: () => Promise<CheckResult> }[] = [
         { id: 'handoff.switchToLoadkit', from: 'game', to: 'loadkit', run: () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })) },
-        { id: 'handoff.switchToGame', from: 'loadkit', to: 'game', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m })) },
+        { id: 'handoff.switchToGame', from: 'loadkit', to: 'game', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m, ignoreUrls: LOADKIT_PIN_URL })) },
         { id: 'handoff.steamMenu.overGame', from: 'game', to: 'game', run: () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }) },
       ];
       const sequence: typeof steps = [];
@@ -408,7 +408,7 @@ async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; p
     ...actedSince(ctx, front.at).map((p) => `Loadkit acted on ${p.intent} (${p.path}) at ${p.at}`),
     ...navChangesSince(ctx, front.at).map((n) => `Loadkit's selection moved to ${n.route}:${n.focus} at ${n.at}`),
   ];
-  const url = await strayUrl(ctx, mark);
+  const url = await strayUrl(ctx, mark, spec.insideLoadkit ? LOADKIT_PIN_URL : undefined);
   if (url) problems.push(url);
   const f = await ctx.h.request<FocusInfo>('focus.read');
   if (f.pid !== front.pid) problems.push(`focus left the game: ${describeFocus(f)}`);
@@ -471,7 +471,7 @@ async function steamMenuOnce(
   const after = await steamMark(ctx);
   const result = await handback(ctx, t, id, {
     startAt: back.at, mark: after, model: o.model, what: `closing Steam's menu over the ${o.owner}`, realPadGuard: false,
-    obs: o.owner === 'Loadkit' ? toLoadkit(ctx, t, { pid: o.ownerPid, mark: after }) : toProbeGame(ctx, t, { mark: after }),
+    obs: o.owner === 'Loadkit' ? toLoadkit(ctx, t, { pid: o.ownerPid, mark: after }) : toProbeGame(ctx, t, { mark: after, ignoreUrls: LOADKIT_PIN_URL }),
   });
   if (got.length === 0) return result;
   const leak = `${got.length} presses reached the ${o.owner} while Steam's menu was open: ${got[0]}`;

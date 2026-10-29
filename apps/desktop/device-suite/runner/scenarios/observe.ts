@@ -5,7 +5,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestChannelEvent } from '../../../src/shared/test-channel';
-import { DEVICE, type RunContext } from '../context';
+import { DEVICE, LOADKIT_STEAM_APP_ID, type RunContext } from '../context';
 import {
   connectChannel,
   type CaptureChange,
@@ -111,6 +111,13 @@ export function fmt(e: TestChannelEvent): string {
 
 export const describeFocus = (f: FocusInfo) => `window ${f.window}, app ${f.app}, pid ${f.pid}`;
 
+/**
+ * Loadkit pinning Steam Input to itself (`steamInput pin`). Not a press going elsewhere while what is in front runs under
+ * Loadkit's app id: Loadkit, or a game it started inside its own Steam launch. Over a Steam game it takes that game's config.
+ */
+export const LOADKIT_PIN_URL = new RegExp(`forceinputappid/${LOADKIT_STEAM_APP_ID}\\b`);
+const alsoIgnoring = (ignore?: RegExp) => (ignore ? new RegExp(`${LOADKIT_PIN_URL.source}|${ignore.source}`) : LOADKIT_PIN_URL);
+
 export async function strayUrl(ctx: Pick<RunContext, 'h'>, mark: SteamLogMark, ignore?: RegExp): Promise<string | null> {
   const since = await ctx.h.request<SteamLogSince>('steamlog.since', mark);
   const url = since.urls.find((u) => !ignore?.test(u));
@@ -177,7 +184,7 @@ export const FOCUS_AT_TOLERANCE_MS = 20;
 /**
  * Handback to Loadkit: it acts on a press while it has the focus. An acted press with Steam's UI (or anything else) in front
  * is not a landing: the pad is not Loadkit's yet, however it came to act. Elsewhere: the probe game logged one, Steam ran a URL
- * (both at once), or focus stayed off Loadkit past the limit.
+ * (both at once) other than Loadkit pinning its input to itself, or focus stayed off Loadkit past the limit.
  */
 export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: SteamLogMark; ignoreUrls?: RegExp; foreignLooks?: number }): Observer {
   const notes: string[] = [];
@@ -199,7 +206,7 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
     elsewhere: async (since) => {
       const line = await probeLineSince(ctx, since);
       if (line) return line.text;
-      const url = await strayUrl(ctx, o.mark, o.ignoreUrls);
+      const url = await strayUrl(ctx, o.mark, alsoIgnoring(o.ignoreUrls));
       if (url) return url;
       const f = await ctx.h.request<FocusInfo>('focus.read');
       if (f.pid === o.pid) {

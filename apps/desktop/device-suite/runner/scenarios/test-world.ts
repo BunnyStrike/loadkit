@@ -31,8 +31,10 @@ export type WorldOpts = {
   navOnlyLeakFor?: GameId[];
   /** While this game is in front, Steam runs a URL on the first press. */
   urlLeakFor?: GameId[];
-  /** Loadkit pins Steam Input to itself once it takes presses (`steamInput pin`), which Steam logs as an ExecuteSteamURL. */
+  /** Loadkit pins Steam Input to itself (`steamInput pin`, logged by Steam as an ExecuteSteamURL) at its first press each time it takes focus. */
   pinsInput?: boolean;
+  /** Loadkit pins Steam Input to itself at the first press after one of these games takes focus. */
+  pinsOver?: GameId[];
   /** Presses with Steam's menu open also reach what is under it (Loadkit or the probe game). */
   menuLeaksToOwner?: boolean;
   /** A game in front reports no held events and the channel says nothing. */
@@ -244,6 +246,12 @@ export class World {
     this.prev = this.front;
     this.front = front;
     this.focusSince = at;
+    if (front.kind === 'loadkit' && this.opts.pinsInput) this.pinPending = true;
+    if (front.kind === 'game' && this.opts.pinsOver?.includes(front.id)) this.pinPending = true;
+  }
+  private pinPending = false;
+  private pin(at: number) {
+    this.steamLines.push(`${at} ExecuteSteamURL steam://forceinputappid/3219050300`);
   }
   /** Focus moves after `focusSince`: before it, the previous owner still has it. */
   private effective(at = this.now): Front {
@@ -318,7 +326,8 @@ export class World {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
       if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
-        if (this.opts.pinsInput && !this.steamLines.some((l) => l.includes('forceinputappid/3219050300'))) this.steamLines.push(`${at} ExecuteSteamURL steam://forceinputappid/3219050300`);
+        if (this.pinPending) this.pin(at);
+        this.pinPending = false;
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
         this.loadkitPress(button, at, pad);
       }
@@ -338,6 +347,8 @@ export class World {
   private nodeOf = (pad: Pad) => [pad.rawNode, ...(pad.steamNode ? [pad.steamNode] : [])].sort().join(',');
 
   private gamePress(id: GameId, button: string, at: number, pad: Pad) {
+    if (this.pinPending) this.pin(at);
+    this.pinPending = false;
     if (this.opts.stealFocusFrom?.includes(id)) this.setFront({ kind: 'steam' }, at + 20);
     if (id === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
     if (this.opts.urlLeakFor?.includes(id) && !this.steamLines.some((l) => l.includes('rungameid/999'))) this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/999`);
