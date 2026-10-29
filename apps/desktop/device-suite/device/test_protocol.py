@@ -1,8 +1,16 @@
 import io
 import json
+import os
+import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
+
+import fake_guard_deps
+import procs
+import steam
+import watchdog
 
 from helper import Server
 
@@ -73,6 +81,120 @@ class ProtocolTest(unittest.TestCase):
         server.emit({'ev': 'channel', 'event': {'t': 'hello'}})
         self.assertEqual(json.loads(out.getvalue()), {'ev': 'channel', 'event': {'t': 'hello'}})
 
+    def test_an_exception_that_escapes_the_loop_still_runs_the_eof_handler(self):
+        class Broken:
+            def __iter__(self):
+                yield json.dumps({'id': 1, 'op': 'a'}) + '\n'
+                raise OSError('stdin broke')
+
+        eof = []
+        server = Server({'a': lambda _: {}}, Broken(), io.StringIO(), on_eof=lambda: eof.append(True))
+        with self.assertRaises(OSError):
+            server.serve()
+        self.assertEqual(eof, [True])
+
+    def test_stdin_that_is_not_utf8_does_not_end_the_loop(self):
+        # main() wraps stdin with errors="replace": the bad byte becomes U+FFFD and the line is just a bad request
+        raw = io.BytesIO(b'{"id": 1, "op": "echo", "x": "\xff"}\n{"id": 2, "op": "echo", "x": 2}\n')
+        out = io.StringIO()
+        eof = []
+        wrapped = io.TextIOWrapper(raw, encoding='utf-8', errors='replace')
+        Server({'echo': lambda a: {'x': a['x']}}, wrapped, out, on_eof=lambda: eof.append(True)).serve()
+        replies = {json.loads(l)['id']: json.loads(l) for l in out.getvalue().splitlines()}
+        self.assertEqual(replies[1]['result'], {'x': '\ufffd'})
+        self.assertEqual(replies[2]['result'], {'x': 2})
+        self.assertEqual(eof, [True])
+
+
+class MainTest(unittest.TestCase):
+    """main() restores the device when stdin closes while armed (fake services in a temp folder)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        os.environ['FAKE_GUARD_DIR'] = self.dir
+        self.plan = fake_guard_deps.prepare(self.dir)
+        self.pins = fake_guard_deps.pins(self.dir)
+
+    def tearDown(self):
+        os.environ.pop('FAKE_GUARD_DIR', None)
+
+    def run_main(self, lines):
+        out = io.StringIO()
+        exits = []
+        shutdowns = []
+        deps = fake_guard_deps.make()
+
+        class Svc:
+            watchdog = watchdog.Watchdog(**deps)
+
+            @staticmethod
+            def shutdown():
+                shutdowns.append(True)
+
+        ops = {
+            'watchdog.arm': lambda a: Svc.watchdog.arm(a['restore'], a['graceMs']),
+            'watchdog.disarm': lambda a: Svc.watchdog.disarm(),
+        }
+        import helper as h
+
+        code = h.main(stdin=io.StringIO(''.join(json.dumps(l) + '\n' for l in lines)), stdout=out, build_fn=lambda emit: (ops, Svc), exit_fn=exits.append, handle_signals=False)
+        return code, exits, shutdowns, [json.loads(l) for l in out.getvalue().splitlines()]
+
+    def test_stdin_closing_while_armed_restores_the_device_then_exits(self):
+        code, exits, shutdowns, replies = self.run_main([{'id': 1, 'op': 'watchdog.arm', 'restore': self.plan, 'graceMs': 60000}])
+        self.assertTrue(replies[0]['ok'], replies)
+        self.assertEqual((code, exits, shutdowns), (0, [0], [True]))
+        self.assertFalse(os.path.exists(self.pins.flag_file))
+        self.assertFalse(os.path.exists(self.pins.lock_file))
+        with open(os.path.join(self.dir, 'cleanup.json')) as f:
+            self.assertEqual(json.load(f)['reason'], 'stdin-closed')
+
+    def test_stdin_closing_after_a_disarm_leaves_the_device_to_the_runner(self):
+        _, exits, _, _ = self.run_main([
+            {'id': 1, 'op': 'watchdog.arm', 'restore': self.plan, 'graceMs': 60000},
+            {'id': 2, 'op': 'watchdog.disarm'},
+        ])
+        self.assertEqual(exits, [0])
+        self.assertTrue(os.path.exists(self.pins.flag_file))
+
+    def test_a_plan_naming_another_path_is_refused_and_nothing_is_armed(self):
+        _, _, _, replies = self.run_main([{'id': 1, 'op': 'watchdog.arm', 'restore': {**self.plan, 'flagFile': '/home/deck/.bashrc'}, 'graceMs': 1000}])
+        self.assertFalse(replies[0]['ok'])
+        self.assertIn('flagFile', replies[0]['error'])
+        self.assertTrue(os.path.exists(self.pins.flag_file))
+
+
+class ServicesWiringTest(unittest.TestCase):
+    """The helper's own watchdog is wired to the real steps (patched here so nothing runs)."""
+
+    def setUp(self):
+        import helper as h
+
+        self.svc = h.Services(emit=lambda e: None)
+
+    def test_stop_processes_stops_loadkit_and_the_games(self):
+        with mock.patch('procs.stop_all') as stop:
+            self.svc.watchdog._stop_processes()
+        stop.assert_called_once_with([procs.LOADKIT_PROCESS, procs.GAME_PROCESS])
+
+    def test_release_goes_through_steam_url(self):
+        with mock.patch('steam._send') as send, mock.patch('procs.find', return_value=[]):
+            self.svc.watchdog._steam_url('steam://forceinputappid/0')
+        send.assert_called_once_with('steam://forceinputappid/0')
+
+    def test_unplug_closes_the_fake_pads_and_checks_none_are_left(self):
+        with mock.patch.object(self.svc.pads, 'release_all') as release:
+            self.svc.watchdog._unplug_pads()
+        release.assert_called_once_with()
+
+    def test_the_default_pins_are_the_suites_and_the_guard_is_wired_when_given(self):
+        import helper as h
+
+        guard = mock.Mock()
+        svc = h.Services(emit=lambda e: None, guard=guard)
+        self.assertEqual(svc.watchdog._pins, watchdog.Pins())
+        self.assertIs(svc.watchdog._guard, guard)
+
 
 class OpsTableTest(unittest.TestCase):
     def test_every_op_the_runner_uses_is_registered(self):
@@ -80,7 +202,7 @@ class OpsTableTest(unittest.TestCase):
 
         ops = build_ops(emit=lambda e: None, start_services=False)
         wanted = [
-            'pad.plug', 'pad.press', 'pad.unplug', 'pad.buttons', 'focus.read', 'focus.wait', 'channel.connect',
+            'pad.plug', 'pad.press', 'pad.unplug', 'pad.unplugAll', 'pad.buttons', 'focus.read', 'focus.wait', 'channel.connect',
             'steamlog.mark', 'steamlog.since', 'steamlog.waitFor', 'capture.start', 'capture.firstChange', 'capture.stop',
             'proc.find', 'proc.kill', 'proc.exited', 'steam.url', 'realpads.list', 'realpads.lastButtonAt', 'screenshot',
             'watchdog.arm', 'watchdog.disarm', 'probe.log', 'models.info',

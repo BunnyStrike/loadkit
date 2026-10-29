@@ -9,10 +9,13 @@ protocol and nothing else: anything a library prints goes to stderr.
 
 Requests run concurrently (a `focus.wait` must not hold up the watchdog keepalive), each on its own thread.
 If stdin closes, or no request arrives for `graceMs` while armed, the watchdog restores the device itself."""
+import io
 import json
 import os
+import signal
 import sys
 import threading
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -96,18 +99,24 @@ class Server:
             self._pending.discard(future)
 
     def serve(self) -> None:
-        for line in self._in:
-            if line.strip():
-                self._handle(line)
-        # Give requests already running a moment to answer; a blocked one (a focus.wait) must not hold up the restore.
-        with self._pending_lock:
-            pending = list(self._pending)
-        for f in pending:
+        """Reads requests until stdin closes. However the loop ends (EOF, a decode error, anything), `on_eof`
+        runs, so an armed watchdog still restores the device."""
+        try:
+            for line in self._in:
+                if line.strip():
+                    self._handle(line)
+        finally:
             try:
-                f.result(timeout=self._drain_s)
-            except Exception:  # noqa: BLE001
-                pass
-        self._on_eof()
+                # Give requests already running a moment to answer; a blocked one (a focus.wait) must not hold up the restore.
+                with self._pending_lock:
+                    pending = list(self._pending)
+                for f in pending:
+                    try:
+                        f.result(timeout=self._drain_s)
+                    except Exception:  # noqa: BLE001
+                        pass
+            finally:
+                self._on_eof()
 
 
 def read_probe_log(path: str = PROBE_LOG) -> dict:
@@ -131,30 +140,22 @@ def read_probe_log(path: str = PROBE_LOG) -> dict:
 class Services:
     """Everything that touches the device, built once."""
 
-    def __init__(self, emit):
+    def __init__(self, emit, pins=None, cleanup_file=None, guard=None, restore_lock_file=None, exit_fn=os._exit):
         self.pads = pads_mod.PadManager()
         self.focus = focus_mod.Focus()
         self.steamlog = steamlog_mod.SteamLog()
         self.channel = channel_mod.Channel(channel_mod.socket_path(), emit=lambda event: emit({'ev': 'channel', 'event': event}))
         self.capture = capture_mod.Capture()
         self.realpads = realpads_mod.create()
+        extra = {k: v for k, v in (('pins', pins), ('cleanup_file', cleanup_file), ('restore_lock_file', restore_lock_file)) if v is not None}
         self.watchdog = watchdog_mod.Watchdog(
             stop_processes=lambda: procs.stop_all([procs.LOADKIT_PROCESS, procs.GAME_PROCESS]),
-            steam_url=lambda url: steam_mod.steam_url(url, find_loadkit=lambda: procs.find(procs.LOADKIT_PROCESS)),
-            unplug_pads=self._unplug_pads,
-            on_expire=lambda: os._exit(0),
+            steam_url=lambda url: steam_mod.steam_url(url),
+            unplug_pads=lambda: self.pads.release_all(),
+            on_expire=lambda: exit_fn(0),
+            guard=guard,
+            **extra,
         )
-
-    def _unplug_pads(self) -> None:
-        self.pads.unplug_all()
-        # The kernel drops a fake pad as soon as its fd closes; wait a moment for sysfs to show it.
-        import time
-
-        for _ in range(20):
-            if not self.pads.leftovers():
-                return
-            time.sleep(0.05)
-        raise RuntimeError(f'fake pads still present: {", ".join(self.pads.leftovers())}')
 
     def shutdown(self) -> None:
         for fn in (self.capture.stop, self.channel.close, self.realpads.stop):
@@ -174,8 +175,8 @@ def build_ops(emit, start_services: bool = True) -> dict:
 
 def build(emit, start_services: bool = True):
     """(ops, services). Nothing touches the device until an op runs, except the background watchers when
-    `start_services` is true (the real pads' readers and the watchdog's monitor)."""
-    svc = Services(emit)
+    `start_services` is true (the real pads' readers, the watchdog's monitor and its detached guard)."""
+    svc = Services(emit, guard=watchdog_mod.GuardProcess() if start_services else None)
     if start_services:
         svc.realpads.start()
         svc.watchdog.start_monitor()
@@ -258,6 +259,7 @@ def build(emit, start_services: bool = True):
         'pad.plug': pad_plug,
         'pad.press': pad_press,
         'pad.unplug': pad_unplug,
+        'pad.unplugAll': lambda _: svc.pads.release_all() or {},
         'pad.buttons': pad_buttons,
         'focus.read': lambda _: svc.focus.read(),
         'focus.wait': focus_wait,
@@ -283,16 +285,45 @@ def build(emit, start_services: bool = True):
     return ops, svc
 
 
-def main() -> int:
-    out = sys.stdout
+def make_signal_handler(svc, exit_fn=os._exit):
+    """TERM, HUP and INT restore the device (if armed) and exit. The work runs on its own thread: the handler
+    runs on the main thread, which may be inside a restore already, and a second restore waits for it."""
+
+    def handler(signum, frame):
+        def work():
+            try:
+                svc.watchdog.restore('signal')
+            except Exception as e:  # noqa: BLE001
+                print(f'watchdog restore failed: {e}', file=sys.stderr)
+            finally:
+                svc.shutdown()
+                exit_fn(0)
+
+        threading.Thread(target=work, name='signal-restore').start()
+
+    return handler
+
+
+def install_signal_handlers(svc, exit_fn=os._exit, signums=(signal.SIGTERM, signal.SIGHUP, signal.SIGINT)) -> None:
+    handler = make_signal_handler(svc, exit_fn)
+    for signum in signums:
+        signal.signal(signum, handler)
+
+
+def main(stdin=None, stdout=None, build_fn=None, exit_fn=os._exit, handle_signals: bool = True) -> int:
+    out = stdout or sys.stdout
     # stdout is the protocol: a stray print from any library must not corrupt it.
     sys.stdout = sys.stderr
+    # A byte that is not UTF-8 must not end the loop (and with it the helper): it is read as U+FFFD.
+    stdin = stdin or io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8', errors='replace')
     holder = {}
 
     def emit(obj):
         holder['server'].emit(obj)
 
-    ops, svc = build(emit)
+    ops, svc = (build_fn or build)(emit)
+    if handle_signals:
+        install_signal_handlers(svc, exit_fn)
 
     def on_eof():
         try:
@@ -302,11 +333,17 @@ def main() -> int:
         finally:
             svc.shutdown()
 
-    server = Server(ops, sys.stdin, out, on_eof=on_eof, on_request=svc.watchdog.touch)
+    server = Server(ops, stdin, out, on_eof=on_eof, on_request=svc.watchdog.touch)
     holder['server'] = server
-    server.serve()
+    code = 0
+    try:
+        server.serve()
+    except BaseException:  # noqa: BLE001  (serve has already restored the device)
+        traceback.print_exc()
+        code = 1
     sys.stdout.flush()
-    os._exit(0)  # worker threads may still be blocked in a wait; the restore is done
+    exit_fn(code)  # worker threads may still be blocked in a wait; the restore is done
+    return code
 
 
 if __name__ == '__main__':

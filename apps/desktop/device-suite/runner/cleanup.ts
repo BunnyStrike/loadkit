@@ -1,5 +1,6 @@
-// Puts the device back the way the run found it, from the Mac. These are the same steps the
-// helper's watchdog runs when the runner dies, so a normal end and a crash leave the same device.
+// Puts the device back the way the run found it, from the Mac. These are the same steps, in the same
+// order, as the helper's watchdog runs when the runner dies, so a normal end and a crash leave the same
+// device (../restore-steps.json lists them and a test on each side pins the names).
 import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS } from './context';
 import type { HelperClient, ProcFindResult, RestorePlan } from './helper-client';
 import { removeManualGame } from './manual-games';
@@ -9,6 +10,7 @@ export type CleanupStep = { name: string; ok: boolean; error?: string };
 export type CleanupResult = { ok: boolean; steps: CleanupStep[] };
 
 const TERM_WAIT_MS = 5000;
+export const STEAM_INPUT_RELEASE_URL = 'steam://forceinputappid/0';
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -74,9 +76,12 @@ export async function cleanup(h: Pick<HelperClient, 'request'>, ssh: Ssh, plan: 
   };
 
   await step('stop-processes', () => stopAll(h, [LOADKIT_PROCESS, GAME_PROCESS]));
-  await step('restore-app-link', () => execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`));
+  // Loadkit pins Steam Input to itself; a Loadkit that died without letting go leaves the pin (what Loadkit sends on a clean quit).
+  await step('release-steam-input', () => h.request('steam.url', { url: STEAM_INPUT_RELEASE_URL }));
+  await step('unplug-fake-pads', () => h.request('pad.unplugAll'));
   await step('remove-flag-file', () => execOk(ssh, `rm -f ${shq(plan.flagFile)}`));
   await step('remove-probe-game', () => removeManualGame(ssh, plan.manualGamesFile, plan.probeGameId));
+  await step('restore-app-link', () => execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`));
 
   if (steps.every((s) => s.ok)) {
     await step('disarm-watchdog', () => h.request('watchdog.disarm'));

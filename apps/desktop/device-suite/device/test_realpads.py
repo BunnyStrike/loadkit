@@ -16,42 +16,52 @@ STEAM_VIRTUAL = Node('/dev/input/event15', 'Microsoft X-Box 360 pad 0', '', froz
 FAKE = Node('/dev/input/event30', 'Microsoft X-Box 360 pad', '', frozenset(GAMEPAD_KEYS))
 
 
+def at(rp):
+    return rp.last_button_at()['at']
+
+
 class FakeBackend:
-    def __init__(self, nodes):
+    def __init__(self, nodes, open_error=None):
         self.nodes = nodes
+        self.open_error = open_error
+        self.opened = []
 
     def list_nodes(self):
         return list(self.nodes)
 
     def open(self, node):
-        raise AssertionError('tests call consume() directly')
+        if self.open_error:
+            raise self.open_error
+        self.opened.append(node.path)
+        return iter([])
 
 
 class RealPadsTest(unittest.TestCase):
     def make(self, nodes):
-        self.rp = RealPads(FakeBackend(nodes), clock=lambda: 777.0)
+        # readers are registered, not run: these tests feed events to consume() themselves
+        self.rp = RealPads(FakeBackend(nodes), clock=lambda: 777.0, spawn=lambda node, events: self.rp._readers.add(node.path))
         return self.rp
 
     def test_axis_events_dont_count_as_a_button_press(self):
         rp = self.make([DUALSENSE])
         rp.consume(DUALSENSE, iter([(EV_ABS, 0, 1200, 100.0), (EV_ABS, 1, -40, 101.0), (EV_MSC, 4, 7, 102.0)]))
-        self.assertEqual(rp.last_button_at(), {'at': None})
+        self.assertEqual(at(rp), None)
 
     def test_a_button_press_counts_with_its_event_timestamp(self):
         rp = self.make([DUALSENSE])
         rp.consume(DUALSENSE, iter([(EV_ABS, 0, 5, 100.0), (EV_KEY, BTN_SOUTH, 1, 250.5), (EV_ABS, 0, 6, 300.0)]))
-        self.assertEqual(rp.last_button_at(), {'at': 250.5})
+        self.assertEqual(at(rp), 250.5)
 
     def test_a_release_is_not_a_press(self):
         rp = self.make([DUALSENSE])
         rp.consume(DUALSENSE, iter([(EV_KEY, BTN_SOUTH, 0, 99.0)]))
-        self.assertEqual(rp.last_button_at(), {'at': None})
+        self.assertEqual(at(rp), None)
 
     def test_the_latest_press_wins_across_nodes(self):
         rp = self.make([DUALSENSE])
         rp.consume(DUALSENSE, iter([(EV_KEY, BTN_SOUTH, 1, 500.0)]))
         rp.consume(DUALSENSE, iter([(EV_KEY, BTN_SOUTH, 1, 400.0)]))
-        self.assertEqual(rp.last_button_at(), {'at': 500.0})
+        self.assertEqual(at(rp), 500.0)
 
     def test_only_real_gamepads_are_watched(self):
         rp = self.make([DUALSENSE, TOUCHPAD, MOTION, HEADSET, PUCK_KEYBOARD, STEAM_VIRTUAL, FAKE])
@@ -75,11 +85,11 @@ class RealPadsTest(unittest.TestCase):
             raise OSError(19, 'No such device')
 
         rp.consume(DUALSENSE, events())
-        self.assertEqual(rp.last_button_at(), {'at': 10.0})
+        self.assertEqual(at(rp), 10.0)
 
     def test_scan_starts_one_reader_per_new_watched_node_only_once(self):
         started = []
-        rp = RealPads(FakeBackend([DUALSENSE, TOUCHPAD]), clock=lambda: 0.0, spawn=lambda node: started.append(node.path))
+        rp = RealPads(FakeBackend([DUALSENSE, TOUCHPAD]), clock=lambda: 0.0, spawn=lambda node, events: started.append(node.path))
         rp.scan()
         rp.scan()
         self.assertEqual(started, [DUALSENSE.path])
@@ -92,9 +102,56 @@ class RealPadsTest(unittest.TestCase):
             rp.list()
 
     def test_the_watch_reports_how_many_nodes_it_has(self):
-        rp = self.make([DUALSENSE])
-        self.assertEqual(rp.last_button_at(), {'at': None})
-        self.assertEqual(rp.status()['watching'], 0)  # nothing started yet
+        rp = RealPads(FakeBackend([DUALSENSE]), clock=lambda: 0.0, spawn=lambda node, events: rp._readers.add(node.path))
+        self.assertEqual(rp.last_button_at(), {'at': None, 'watching': 1})
+
+    def test_a_node_that_cannot_be_opened_makes_last_button_at_an_error_not_no_presses(self):
+        rp = RealPads(FakeBackend([DUALSENSE], open_error=PermissionError(13, 'Permission denied')), clock=lambda: 0.0)
+        with self.assertRaises(realpads.WatchUnavailable) as ctx:
+            rp.last_button_at()
+        self.assertIn(DUALSENSE.path, str(ctx.exception))
+        self.assertIn('PermissionError', str(ctx.exception))
+        self.assertIn(DUALSENSE.path, rp.status()['errors'])
+
+    def test_a_node_that_failed_once_is_still_a_gap_after_it_opens_later(self):
+        backend = FakeBackend([DUALSENSE], open_error=PermissionError(13, 'denied'))
+        rp = RealPads(backend, clock=lambda: 0.0, spawn=lambda node, events: rp._readers.add(node.path))
+        with self.assertRaises(realpads.WatchUnavailable):
+            rp.last_button_at()
+        backend.open_error = None
+        with self.assertRaises(realpads.WatchUnavailable):
+            rp.last_button_at()  # it opens now, but presses in between were not seen
+
+    def test_a_failure_is_forgotten_when_the_node_goes_away(self):
+        backend = FakeBackend([DUALSENSE], open_error=PermissionError(13, 'denied'))
+        rp = RealPads(backend, clock=lambda: 0.0, spawn=lambda node, events: rp._readers.add(node.path))
+        with self.assertRaises(realpads.WatchUnavailable):
+            rp.last_button_at()
+        backend.nodes = []
+        self.assertEqual(rp.last_button_at(), {'at': None, 'watching': 0})
+
+    def test_no_real_pads_at_all_is_a_watch_of_nothing_not_an_error(self):
+        rp = self.make([STEAM_VIRTUAL, FAKE])
+        self.assertEqual(rp.last_button_at(), {'at': None, 'watching': 0})
+
+    def test_a_reader_that_breaks_with_a_real_error_is_a_gap(self):
+        rp = RealPads(FakeBackend([DUALSENSE]), clock=lambda: 0.0, spawn=lambda node, events: None)
+
+        def events():
+            yield (EV_KEY, BTN_SOUTH, 1, 10.0)
+            raise OSError(5, 'Input/output error')
+
+        rp.scan()
+        rp.consume(DUALSENSE, events())
+        with self.assertRaises(realpads.WatchUnavailable):
+            rp.last_button_at()
+
+    def test_dpad_buttons_count(self):
+        pad = Node('/dev/input/event40', 'Nintendo Co., Ltd. Pro Controller', 'aa:bb', frozenset({0x220, 0x221}))
+        rp = self.make([pad])
+        self.assertEqual([n.path for n in rp.watched_nodes()], [pad.path])
+        rp.consume(pad, iter([(EV_KEY, 0x221, 1, 55.0)]))
+        self.assertEqual(rp._last, 55.0)
 
 
 class EvdevClockTest(unittest.TestCase):

@@ -3,6 +3,7 @@ pucks are never opened for writing.
 
 A fake pad carries `phys = PHYS_PREFIX/<tag>` in sysfs, so any leftover can be found. The kernel removes a
 uinput pad when the process that made it exits, so a crashed helper cannot leave one behind."""
+import math
 import os
 import threading
 import time
@@ -21,6 +22,9 @@ DEFAULT_HOLD_MS = 40
 GUIDE_DEFAULT_HOLD_MS = 100
 # A Guide press of 0.9 s opened Steam's Power dialog (facts, section 2): keep Guide presses short.
 GUIDE_MAX_HOLD_MS = 200
+MAX_HOLD_MS = 5000
+# A press scheduled further ahead than this is a mistake, and the call would hold a worker thread that long.
+MAX_AT_AHEAD_MS = 10_000
 
 
 class PadError(Exception):
@@ -134,10 +138,19 @@ class PadManager:
         before = set(self._devices())
         phys = phys_for(tag)
         ui = self._factory(spec, phys)
-        raw = self._find_raw_node(phys)
-        pad = _Pad(tag, model, spec, ui, raw, None)
+        # Registered before anything else can fail, so unplug_all (the watchdog's restore) always reaches it.
+        pad = _Pad(tag, model, spec, ui, None, None)
         with self._lock:
             self._pads[tag] = pad
+        try:
+            raw = self._find_raw_node(phys)
+        except BaseException:
+            with self._lock:
+                if self._pads.get(tag) is pad:
+                    del self._pads[tag]
+            self._close(pad)
+            raise
+        pad.raw_node = raw
         # Steam makes its virtual pad about 210 ms after the fake one, for the models it takes; for the
         # others there is nothing to wait for.
         steam = self._find_steam_node(before | {raw}) if model in STEAM_MODELS else None
@@ -170,16 +183,21 @@ class PadManager:
             raise PadError(f'unknown button: {button}')
         if button not in models_mod.supported_buttons(pad.model):
             raise PadError(f'the {pad.model_key} pad has no {button} button')
-        hold = DEFAULT_HOLD_MS if holdMs is None else float(holdMs)
+        hold = DEFAULT_HOLD_MS if holdMs is None else self._number(holdMs, 'holdMs')
         if button == 'guide':
             hold = GUIDE_DEFAULT_HOLD_MS if holdMs is None else hold
             if hold > GUIDE_MAX_HOLD_MS:
                 raise PadError(f'refusing a {int(hold)} ms guide press: over {GUIDE_MAX_HOLD_MS} ms opens Steam\'s Power dialog')
-        if hold < 0:
-            raise PadError('holdMs must not be negative')
-        control, down, up = self._control(pad.model, button)
+        if hold < 0 or hold > MAX_HOLD_MS:
+            raise PadError(f'holdMs must be between 0 and {MAX_HOLD_MS}')
+        target = None
         if at is not None:
-            sleep_until(float(at), now=self._clock, sleep=self._sleep)
+            target = self._number(at, 'at')
+            if target > self._clock() + MAX_AT_AHEAD_MS:
+                raise PadError(f'at is more than {MAX_AT_AHEAD_MS // 1000} s ahead; refusing to hold a request that long')
+        control, down, up = self._control(pad.model, button)
+        if target is not None:
+            sleep_until(target, now=self._clock, sleep=self._sleep)
         token = object()
         with pad.lock:
             if pad.closed:
@@ -192,6 +210,12 @@ class PadManager:
             pad.held[control] = token
         pad.timers.append(self._schedule(hold / 1000.0, lambda: self._release(pad, control, up, token)))
         return {'at': pressed_at}
+
+    @staticmethod
+    def _number(value, name: str) -> float:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise PadError(f'{name} must be a finite number')
+        return float(value)
 
     @staticmethod
     def _control(model: Model, button: str):
@@ -234,6 +258,16 @@ class PadManager:
             except Exception:  # noqa: BLE001
                 pass
         pad.ui.close()
+
+    def release_all(self, wait_s: float = 1.0) -> None:
+        """Closes every fake pad, then waits for sysfs to stop showing any (the kernel drops a uinput pad as soon
+        as its fd closes). Raises if one is still there: that is a pad someone else's process holds open."""
+        self.unplug_all()
+        deadline = self._clock() + wait_s * 1000
+        while self.leftovers():
+            if self._clock() >= deadline:
+                raise RuntimeError(f'fake pads still present: {", ".join(self.leftovers())}')
+            self._sleep(0.05)
 
     def unplug_all(self) -> None:
         """Closes every fake pad this helper made. Every pad is tried; the first failure is raised afterwards."""

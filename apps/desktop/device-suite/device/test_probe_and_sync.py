@@ -5,6 +5,7 @@ import unittest
 
 import helper
 import procs
+import watchdog
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONTEXT_TS = os.path.join(HERE, '..', 'runner', 'context.ts')
@@ -32,6 +33,22 @@ class PatternSyncTest(unittest.TestCase):
 
     def test_game_process(self):
         self.assertEqual(procs.GAME_PROCESS, ts_string(self.src, 'GAME_PROCESS'))
+
+    def test_the_pins_are_the_runners_locations(self):
+        want = [
+            ("const USER_DATA = '", watchdog.Pins().user_data),
+            ("lockFile: '", watchdog.Pins().lock_file),
+            ("appLink: '", watchdog.Pins().app_link),
+            ("applicationsDir: '", watchdog.Pins().applications_dir),
+        ]
+        for prefix, value in want:
+            self.assertIn(prefix + value + "'", self.src)
+        self.assertIn('/loadkit/manual-games.json', self.src)
+        self.assertIn(watchdog.Pins().applications_dir, self.src)
+        with open(os.path.join(HERE, '..', 'runner', 'manual-games.ts')) as f:
+            self.assertIn("'" + watchdog.Pins().probe_game_id + "'", f.read())
+        with open(os.path.join(HERE, '..', '..', 'src', 'shared', 'test-channel.ts')) as f:
+            self.assertIn("TEST_CHANNEL_FLAG = 'test-channel'", f.read())
 
     def test_loadkit_process_includes_the_mount_alternative(self):
         self.assertIn(r'/tmp/\.mount_[^ /]*/Loadkit( |$)', procs.LOADKIT_PROCESS)

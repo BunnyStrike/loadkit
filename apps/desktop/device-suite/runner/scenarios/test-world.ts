@@ -194,9 +194,9 @@ export class World {
     return at >= this.focusSince ? this.front : this.prev;
   }
   private info(f: Front = this.effective()) {
-    if (f.kind === 'loadkit') return { window: '0x10', app: '3219050300', pid: this.lkPid };
-    if (f.kind === 'game') return { window: '0x20', app: String(GAME_INFO[f.id].app), pid: GAME_INFO[f.id].pid };
-    return { window: '0x30', app: '769', pid: STEAM_PID };
+    if (f.kind === 'loadkit') return { window: 0x10, app: 3219050300, pid: this.lkPid };
+    if (f.kind === 'game') return { window: 0x20, app: GAME_INFO[f.id].app, pid: GAME_INFO[f.id].pid };
+    return { window: 0x30, app: 769, pid: STEAM_PID };
   }
   private launchGame(id: GameId, at: number) {
     this.spawn(GAME_INFO[id].cmd, id, GAME_INFO[id].pid);
@@ -373,7 +373,7 @@ export class World {
       'focus.read': () => ((this.now += 20), this.info()), // each look is a poll, 20 ms apart
       'focus.wait': (a) => {
         const i = this.info(this.front);
-        const ok = (a.pid !== undefined && a.pid === i.pid) || (a.app !== undefined && String(a.app) === i.app);
+        const ok = (a.pid !== undefined && a.pid === i.pid) || (a.app !== undefined && a.app === i.app);
         if (!ok) throw new Error(`focus.wait timed out (focus is pid ${i.pid})`);
         this.now = Math.max(this.now, this.focusSince);
         return { ...i, at: this.focusSince };

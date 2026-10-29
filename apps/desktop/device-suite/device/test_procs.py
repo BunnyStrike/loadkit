@@ -26,10 +26,20 @@ DASH = 'dash -c echo Loadkit-0.1.0.AppImage'
 TAILSCALED = '/usr/bin/tailscaled be-child ssh --cmd=readlink ~/Loadkit-0.1.0.AppImage'
 SSHD = 'sshd: deck@notty Loadkit-0.1.0.AppImage'
 SSH = 'ssh steammachine-ts readlink Loadkit-0.1.0.AppImage'
+# What a shell leaves behind: `bash -c '<one simple command>'` execs the command, so argv[0] is the command.
+READLINK = '/usr/bin/readlink /home/deck/Loadkit-0.1.0.AppImage'
+PY_C = 'python3 -c print(open("/home/deck/Loadkit-0.1.0.AppImage"))'
+PY_C_PROBE = 'python3 -c probe_game.py'
+WATCH = 'watch -n1 readlink /home/deck/Loadkit-0.1.0.AppImage'
+SUDO_BASH = 'sudo -u deck /bin/bash -c readlink /home/deck/Loadkit-0.1.0.AppImage'
+TAIL = 'tail -f /tmp/loadkit-device-suite/probe_game.py'
+VIM = 'vim /tmp/loadkit-device-suite/probe_game.py'
+PY_OTHER = 'python3 /tmp/other.py probe_game.py'
+EDEN = '/tmp/.mount_Eden9aZxQ/Eden --x --user-data-dir=/home/deck/.config/loadkit-desktop-not'
 
 
 def fake_proc(cmdlines, ancestors_of=None):
-    """A /proc with the given {pid: cmdline}."""
+    """A /proc with the given {pid: cmdline}; `ancestors_of` is {pid: parent pid}."""
     root = tempfile.mkdtemp()
     for pid, cmd in cmdlines.items():
         d = os.path.join(root, str(pid))
@@ -67,6 +77,37 @@ class FindTest(unittest.TestCase):
         self.assertEqual(self.find(LOADKIT_PROCESS, cmds), [])
         self.assertEqual(self.find(GAME_PROCESS, cmds), [])
         self.assertEqual(self.find('probe_game', cmds), [])
+
+    def test_never_matches_a_command_that_only_mentions_the_files_whatever_its_argv0(self):
+        cmds = {30: READLINK, 31: PY_C, 32: PY_C_PROBE, 33: WATCH, 34: SUDO_BASH, 35: TAIL, 36: VIM, 37: PY_OTHER}
+        self.assertEqual(self.find(LOADKIT_PROCESS, cmds), [])
+        self.assertEqual(self.find(GAME_PROCESS, cmds), [])
+        self.assertEqual(self.find(RUNNING_GAME_PROCESS, cmds), [])
+        self.assertEqual(self.find('probe_game', cmds), [])
+
+    def test_a_scenarios_own_pattern_only_finds_our_processes_too(self):
+        # the handoff scenario looks the game up by a pattern of its own, then waits for its focus
+        cmds = {40: 'reaper SteamLaunch AppId=70 -- hl2_linux -game hl', 41: 'hl2_linux -game hl', 42: 'less hl2_linux'}
+        root = fake_proc(cmds, ancestors_of={41: 40, 40: 1, 42: 1})
+        self.assertEqual(procs.find('hl2_linux', proc_root=root, exclude=set()), [40, 41])
+
+    def test_a_game_Loadkit_started_is_found_through_its_parent(self):
+        cmds = {50: LOADKIT_MAIN, 51: 'flatpak run com.google.Chrome --kiosk https://example.test', 52: 'vim --kiosk'}
+        root = fake_proc(cmds, ancestors_of={51: 50, 50: 1, 52: 1})
+        self.assertEqual(procs.find(r'com\.google\.Chrome.*--kiosk', proc_root=root, exclude=set()), [51])
+
+    def test_another_appimages_main_process_is_not_ours(self):
+        self.assertEqual(self.find('Eden', {60: EDEN}), [])
+        self.assertEqual(self.find(LOADKIT_PROCESS, {60: '/tmp/.mount_Eden9/Eden --x'}), [])
+
+    def test_the_probe_game_is_ours_when_python_runs_it_as_a_script(self):
+        cmds = {70: 'python3 -I /tmp/loadkit-device-suite/probe_game.py --log x', 71: 'python3.14 -u probe_game.py', 72: 'python3 -m probe_game.py'}
+        self.assertEqual(self.find(GAME_PROCESS, cmds), [70, 71])
+
+    def test_a_process_is_ours_by_its_exe_link_too(self):
+        root = fake_proc({80: '/proc/self/exe --x Loadkit-0.1.0.AppImage'})
+        os.symlink('/home/deck/Applications/Loadkit-0.1.58-x86_64.AppImage', os.path.join(root, '80', 'exe'))
+        self.assertEqual(procs.find(LOADKIT_PROCESS, proc_root=root, exclude=set()), [80])
 
     def test_a_real_process_next_to_shells_is_still_found(self):
         self.assertEqual(self.find(LOADKIT_PROCESS, {20: BASH_C, 10: LOADKIT_REAPER, 28: SSH}), [10])
@@ -107,7 +148,7 @@ class KillTest(unittest.TestCase):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
         try:
             before = time.clock_gettime(time.CLOCK_MONOTONIC) * 1000
-            r = procs.kill(child.pid, 'SIGKILL')
+            r = procs.kill(child.pid, 'SIGKILL', allow=lambda p: True)
             self.assertGreaterEqual(r['at'], before)
             self.assertNotIn('gone', r)
             child.wait(timeout=5)
@@ -117,7 +158,7 @@ class KillTest(unittest.TestCase):
     def test_killing_a_pid_that_is_gone_is_success(self):
         child = subprocess.Popen([sys.executable, '-c', 'pass'])
         child.wait()
-        r = procs.kill(child.pid, 'SIGTERM')
+        r = procs.kill(child.pid, 'SIGTERM', allow=lambda p: True)
         self.assertIs(r['gone'], True)
         self.assertIn('at', r)
 
@@ -127,6 +168,41 @@ class KillTest(unittest.TestCase):
         self.assertEqual(procs.parse_signal(9), signal.SIGKILL)
         with self.assertRaises(ValueError):
             procs.parse_signal('SIGNOPE')
+
+    def test_refuses_a_process_that_is_not_ours_and_does_not_signal_it(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            with self.assertRaises(procs.NotOurs) as ctx:
+                procs.kill(child.pid, 'SIGKILL')
+            self.assertIn('not Loadkit', str(ctx.exception))
+            time.sleep(0.1)
+            self.assertIsNone(child.poll())  # still running
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_checks_again_right_before_the_signal_so_a_reused_pid_is_safe(self):
+        # find said the pid was ours; by the time the signal is due it belongs to someone else
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            verdicts = iter([False])
+            with self.assertRaises(procs.NotOurs):
+                procs.kill(child.pid, 'SIGTERM', allow=lambda p: next(verdicts))
+            time.sleep(0.1)
+            self.assertIsNone(child.poll())
+        finally:
+            child.kill()
+            child.wait()
+
+    def test_a_pidfd_is_used_when_there_is_one(self):
+        if not hasattr(os, 'pidfd_open'):
+            self.skipTest('no pidfd on this platform')
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            self.assertNotIn('gone', procs.kill(child.pid, 'SIGKILL', allow=lambda p: True))
+            child.wait(timeout=5)
+        finally:
+            child.kill()
 
     def test_refuses_pid_1_and_its_own_pid(self):
         with self.assertRaises(ValueError):
@@ -176,12 +252,24 @@ class StopAllTest(unittest.TestCase):
         for child in (stubborn, polite):
             threading.Thread(target=child.wait, daemon=True).start()
         try:
-            procs.stop_all(['lkstop-xyzzy'], term_wait_s=0.5, find=lambda pattern: [stubborn.pid, polite.pid])
+            procs.stop_all(['lkstop-xyzzy'], term_wait_s=0.5, find=lambda pattern: [stubborn.pid, polite.pid], allow=lambda p: True)
             self.assertIsNotNone(stubborn.wait(timeout=5))
             self.assertIsNotNone(polite.wait(timeout=5))
         finally:
             stubborn.kill()
             polite.kill()
+
+    def test_does_not_stop_a_process_that_is_not_ours_even_if_found(self):
+        bystander = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
+        try:
+            with self.assertRaises(RuntimeError) as ctx:
+                procs.stop_all(['x'], term_wait_s=0.2, find=lambda pattern: [bystander.pid])
+            self.assertIn('refusing', str(ctx.exception))
+            time.sleep(0.1)
+            self.assertIsNone(bystander.poll())
+        finally:
+            bystander.kill()
+            bystander.wait()
 
     def test_reports_every_failure_but_tries_every_pattern(self):
         seen = []

@@ -72,7 +72,16 @@ export async function preflight(
       opts.onWait?.(left);
       await opts.clock.sleep(left);
     }
-    const { at } = await h.request<LastButtonResult>('realpads.lastButtonAt');
+    let at: number | null;
+    try {
+      ({ at } = await h.request<LastButtonResult>('realpads.lastButtonAt'));
+    } catch (e) {
+      // The helper answers with an error when it could not read every real controller: "no presses" would then mean nothing.
+      return refuse(
+        `could not watch the real controllers (${e instanceof Error ? e.message : String(e)}), so there is no telling whether someone is using the device; ` +
+          'fix that, or pass --force',
+      );
+    }
     if (at !== null) {
       const ageMs = (await deviceMonotonicMs(opts.ssh)) - at;
       if (ageMs < RECENT_INPUT_MS) {

@@ -87,6 +87,20 @@ it('does not wait when the helper has been up for 30 s already', async () => {
   expect(s.clock.slept).toEqual([]);
 });
 
+it('refuses, and says why, when the helper could not watch every real controller', async () => {
+  const s = setup({ helper: { 'realpads.lastButtonAt': () => { throw new Error('could not watch every real controller (/dev/input/event14: PermissionError: denied)'); } } });
+  const r = await s.run();
+  expect(r).toEqual({ ok: false, reason: expect.stringContaining('could not watch the real controllers') });
+  const reason = (r as { reason: string }).reason;
+  expect(reason).toContain('event14');
+  expect(reason).toContain('--force');
+});
+
+it('force still goes ahead when the controllers could not be watched', async () => {
+  const s = setup({ helper: { 'realpads.lastButtonAt': () => { throw new Error('denied'); } } });
+  expect((await s.run(true)).ok).toBe(true);
+});
+
 it('force skips the watch entirely', async () => {
   const s = setup();
   await s.run(true);

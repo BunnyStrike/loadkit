@@ -3,7 +3,16 @@ import os
 import tempfile
 import unittest
 
-from watchdog import Watchdog
+import fake_guard_deps
+from watchdog import Pins, Watchdog, validate_plan
+
+
+class FakeGuard:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, message, spawn=True):
+        self.sent.append(message['t'])
 
 PROBE_ID = 'loadkit-device-suite-probe'
 
@@ -16,34 +25,21 @@ def jload(path):
 class WatchdogTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.pins = fake_guard_deps.pins(self.dir)
+        self.plan = fake_guard_deps.prepare(self.dir)
         self.p = lambda name: os.path.join(self.dir, name)
-        self.link = self.p('Loadkit-0.1.0.AppImage')
-        self.original = self.p('Loadkit-0.1.57-x86_64.AppImage')
-        self.candidate = self.p('Loadkit-0.1.58-suite-abc.AppImage')
-        for f in (self.original, self.candidate):
-            open(f, 'w').close()
-        os.symlink(self.candidate, self.link)
-        self.flag = self.p('test-channel')
-        open(self.flag, 'w').close()
-        self.games = self.p('manual-games.json')
-        self.mine = {'id': 'mine', 'name': 'Mine', 'exec': '/bin/true', 'args': ['x']}
-        self.probe = {'id': PROBE_ID, 'name': 'Loadkit probe game', 'exec': 'python3', 'args': ['-I', 'p.py']}
-        with open(self.games, 'w') as f:
-            json.dump([self.mine, self.probe], f, separators=(',', ':'))
-        self.lock = self.p('lock')
-        open(self.lock, 'w').close()
+        self.link = self.pins.app_link
+        self.original = self.plan['linkTarget']
+        self.flag = self.plan['flagFile']
+        self.games = self.plan['manualGamesFile']
+        self.lock = self.plan['lockFile']
+        self.mine = {'id': 'mine'}
         self.cleanup_file = self.p('cleanup.json')
         self.calls = []
         self.now = 1000.0
         self.exited = []
         self.fail = set()
-        self.plan = {
-            'linkTarget': self.original,
-            'flagFile': self.flag,
-            'manualGamesFile': self.games,
-            'probeGameId': PROBE_ID,
-            'lockFile': self.lock,
-        }
+        self.guard = FakeGuard()
 
         def step(name):
             def fn(*args):
@@ -57,10 +53,11 @@ class WatchdogTest(unittest.TestCase):
             stop_processes=step('stop-processes'),
             steam_url=step('release-steam-input'),
             unplug_pads=step('unplug-fake-pads'),
-            app_link=self.link,
+            pins=self.pins,
             cleanup_file=self.cleanup_file,
             clock=lambda: self.now,
             on_expire=lambda: self.exited.append(True),
+            restore_lock_file=self.p('restore.lock'),
         )
 
     def device_restored(self):
@@ -104,7 +101,7 @@ class WatchdogTest(unittest.TestCase):
 
     def test_it_sends_the_release_url(self):
         urls = []
-        wd = Watchdog(stop_processes=lambda: None, steam_url=urls.append, unplug_pads=lambda: None, app_link=self.link, cleanup_file=self.cleanup_file)
+        wd = Watchdog(stop_processes=lambda: None, steam_url=urls.append, unplug_pads=lambda: None, pins=self.pins, cleanup_file=self.cleanup_file, restore_lock_file=self.p('restore.lock'))
         wd.arm(self.plan, 1000)
         wd.on_stdin_closed()
         self.assertEqual(urls, ['steam://forceinputappid/0'])
@@ -210,11 +207,112 @@ class WatchdogTest(unittest.TestCase):
         self.wd.arm(self.plan, 1000)
         self.assertTrue(self.wd.on_stdin_closed()['ok'])
 
+    def test_the_step_names_and_order_are_the_ones_the_runners_cleanup_pins(self):
+        self.wd.arm(self.plan, 1000)
+        names = [s['name'] for s in self.wd.on_stdin_closed()['steps']]
+        fixture = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'restore-steps.json')
+        if not os.path.exists(fixture):
+            self.skipTest('restore-steps.json is not next to the helper (running on the device)')
+        with open(fixture) as f:
+            self.assertEqual(names, json.load(f)['steps'])
+
     def test_arm_validates_the_plan(self):
         with self.assertRaises(ValueError):
             self.wd.arm({'linkTarget': 'x'}, 1000)
         with self.assertRaises(ValueError):
+            self.wd.arm(self.plan, 0)
+        with self.assertRaises(ValueError):
             self.wd.arm(self.plan, 'soon')
+
+
+class PinTest(unittest.TestCase):
+    """The plan comes from the Mac but this process deletes files and moves a link: only the suite's own paths."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.pins = fake_guard_deps.pins(self.dir)
+        self.plan = fake_guard_deps.prepare(self.dir)
+
+    def refuses(self, **change):
+        with self.assertRaises(ValueError, msg=str(change)):
+            validate_plan({**self.plan, **change}, self.pins)
+
+    def test_the_real_plan_is_accepted(self):
+        validate_plan(self.plan, self.pins)
+
+    def test_every_pinned_path_must_be_exactly_the_expected_one(self):
+        self.refuses(flagFile=os.path.join(self.dir, 'userdata', 'something-else'))
+        self.refuses(flagFile='/home/deck/.bashrc')
+        self.refuses(lockFile='/etc/passwd')
+        self.refuses(manualGamesFile='/home/deck/.local/share/Steam/config/config.vdf')
+        self.refuses(probeGameId='mine')
+
+    def test_the_link_target_must_be_an_existing_file_under_applications_and_not_a_suite_build(self):
+        apps = self.pins.applications_dir
+        self.refuses(linkTarget=os.path.join(apps, 'Loadkit-0.1.58-suite-abc.AppImage'))  # a suite build
+        self.refuses(linkTarget=os.path.join(apps, 'missing.AppImage'))  # not a file
+        self.refuses(linkTarget='/etc/passwd')  # outside
+        self.refuses(linkTarget=os.path.join(apps, '..', 'userdata', 'test-channel'))  # a way out
+        self.refuses(linkTarget=apps)  # a directory
+        self.refuses(linkTarget='')
+
+    def test_the_default_pins_are_the_suites_real_locations(self):
+        p = Pins()
+        self.assertEqual(p.flag_file, '/home/deck/.config/@novalite/loadkit-desktop/test-channel')
+        self.assertEqual(p.manual_games_file, '/home/deck/.config/@novalite/loadkit-desktop/loadkit/manual-games.json')
+        self.assertEqual((p.lock_file, p.app_link), ('/tmp/loadkit-device-suite.lock', '/home/deck/Loadkit-0.1.0.AppImage'))
+
+    def test_a_refused_plan_leaves_the_watchdog_disarmed_and_touches_nothing(self):
+        wd = Watchdog(stop_processes=lambda: self.fail('ran'), steam_url=lambda u: self.fail('ran'), unplug_pads=lambda: self.fail('ran'),
+                      pins=self.pins, cleanup_file=os.path.join(self.dir, 'c.json'), restore_lock_file=os.path.join(self.dir, 'r.lock'))
+        with self.assertRaises(ValueError):
+            wd.arm({**self.plan, 'flagFile': '/home/deck/.bashrc'}, 1000)
+        self.assertIsNone(wd.on_stdin_closed())
+        self.assertTrue(os.path.exists(self.plan['flagFile']))
+
+
+class GuardWiringTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.pins = fake_guard_deps.pins(self.dir)
+        self.plan = fake_guard_deps.prepare(self.dir)
+        self.guard = FakeGuard()
+        self.fail = False
+
+        def release():
+            if self.fail:
+                raise RuntimeError('broke')
+
+        self.wd = Watchdog(stop_processes=lambda: None, steam_url=lambda u: None, unplug_pads=release, pins=self.pins,
+                           cleanup_file=os.path.join(self.dir, 'c.json'), restore_lock_file=os.path.join(self.dir, 'r.lock'), guard=self.guard)
+
+    def test_arming_tells_the_guard_and_a_clean_restore_stands_it_down(self):
+        self.wd.arm(self.plan, 1000)
+        self.wd.on_stdin_closed()
+        self.assertEqual(self.guard.sent, ['arm', 'done'])
+
+    def test_disarming_tells_the_guard(self):
+        self.wd.arm(self.plan, 1000)
+        self.wd.disarm()
+        self.wd.disarm()  # not armed: nothing more to say
+        self.assertEqual(self.guard.sent, ['arm', 'disarm'])
+
+    def test_a_failed_restore_leaves_the_guard_armed_to_try_again_when_the_helper_goes(self):
+        self.fail = True
+        self.wd.arm(self.plan, 1000)
+        self.assertFalse(self.wd.on_stdin_closed()['ok'])
+        self.assertEqual(self.guard.sent, ['arm'])
+
+    def test_a_guard_that_cannot_start_stops_the_run_before_it_begins(self):
+        class Broken:
+            def send(self, message, spawn=True):
+                raise RuntimeError('could not start the detached watchdog')
+
+        wd = Watchdog(stop_processes=lambda: None, steam_url=lambda u: None, unplug_pads=lambda: None, pins=self.pins,
+                      cleanup_file=os.path.join(self.dir, 'c.json'), restore_lock_file=os.path.join(self.dir, 'r.lock'), guard=Broken())
+        with self.assertRaises(RuntimeError):
+            wd.arm(self.plan, 1000)
+        self.assertIsNone(wd.on_stdin_closed())  # never armed
 
 
 if __name__ == '__main__':

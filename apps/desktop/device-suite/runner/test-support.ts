@@ -12,7 +12,9 @@ export type FakeHelper = HelperClient & { calls: { op: string; args: Record<stri
 
 const idle: Record<string, OpHandler> = {
   'models.info': () => ({ steamModels: ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'] }),
+  'pad.unplugAll': () => ({}),
   'proc.find': () => ({ pids: [] }),
+  'steam.url': () => ({}),
   'realpads.lastButtonAt': () => ({ at: null }),
   'realpads.list': () => [],
   'watchdog.arm': () => ({}),

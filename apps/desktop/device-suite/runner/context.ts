@@ -53,9 +53,15 @@ export const DEVICE = {
 } as const;
 
 /**
- * Matched against full command lines (regex). The helper never matches itself, its ancestors, or a shell or ssh
- * wrapper that merely mentions these names. The last alternative is Loadkit's main process, which carries
- * neither of the others: its command line is only `/tmp/.mount_XXXX/Loadkit`.
+ * Command-line filters (regex), sent to the helper's `proc.find`. The helper's matcher is the authority: it
+ * returns a process only when the pattern matches its command line AND the process is Steam's launcher
+ * (`reaper`, `steam-launch-wrapper`), a Loadkit AppImage or its mount (`/tmp/.mount_Loadki*`), `python` running
+ * `probe_game.py`, or a descendant of one of those. Someone's `readlink ~/Loadkit-0.1.0.AppImage` or
+ * `tail -f probe_game.py` is never returned (and never signalled), whatever it says; shells and ssh wrappers are
+ * skipped as well. See device/procs.py. So:
+ *   LOADKIT_PROCESS: Loadkit's reaper/wrapper, AppImage runtime, main process (only its mount path shows) and Chromium children.
+ *   GAME_PROCESS: any Steam launch (`reaper SteamLaunch AppId=`, Loadkit's own included) and the probe game.
+ *   RUNNING_GAME_PROCESS: GAME_PROCESS without Loadkit's own launch.
  */
 export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage|/tmp/\\.mount_[^ /]*/Loadkit( |$)';
 export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';

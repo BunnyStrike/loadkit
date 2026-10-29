@@ -1,6 +1,7 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
-import { cleanup } from './cleanup';
+import { cleanup, STEAM_INPUT_RELEASE_URL } from './cleanup';
 import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS } from './context';
 import type { RestorePlan } from './helper-client';
 import { probeGame } from './manual-games';
@@ -36,12 +37,47 @@ it('restores the device and reports every step', async () => {
   const r = await cleanup(h, d.ssh, plan);
   expect(r.ok).toBe(true);
   expect(r.steps.every((s) => s.ok)).toBe(true);
-  expect(names(r)).toEqual(['stop-processes', 'restore-app-link', 'remove-flag-file', 'remove-probe-game', 'disarm-watchdog', 'remove-lock']);
+  expect(names(r)).toEqual(['stop-processes', 'release-steam-input', 'unplug-fake-pads', 'remove-flag-file', 'remove-probe-game', 'restore-app-link', 'disarm-watchdog', 'remove-lock']);
   expect(d.links.get(DEVICE.appLink)).toBe(original);
   expect(d.files.has(DEVICE.flagFile)).toBe(false);
   expect(JSON.parse(d.files.get(DEVICE.manualGamesFile)!)).toEqual([mine]);
   expect(d.files.has(DEVICE.lockFile)).toBe(false);
   expect(h.calls.map((c) => c.op)).toContain('watchdog.disarm');
+});
+
+it('pins the same step names, in the same order, as the helper\'s watchdog (restore-steps.json)', async () => {
+  const fixture = JSON.parse(readFileSync(new URL('../restore-steps.json', import.meta.url), 'utf8')) as { steps: string[]; runnerOnly: string[] };
+  const r = await cleanup(fakeHelper(), dirtyDevice().ssh, plan);
+  // The runner's list is the helper's, plus the steps only the runner has, just before the lock.
+  const expected = fixture.steps.flatMap((n) => (n === 'remove-lock' ? [...fixture.runnerOnly, n] : [n]));
+  expect(names(r)).toEqual(expected);
+});
+
+it('lets go of Steam Input and unplugs the fake pads through the helper, before touching files', async () => {
+  const h = fakeHelper();
+  const d = dirtyDevice();
+  const order: string[] = [];
+  const realExec = d.ssh.exec.bind(d.ssh);
+  d.ssh.exec = async (cmd, opts) => (order.push('ssh'), realExec(cmd, opts));
+  const request = h.request.bind(h);
+  h.request = (async (op: string, args?: object, t?: number) => (order.push(op), request(op, args, t))) as typeof h.request;
+  await cleanup(h, d.ssh, plan);
+  expect(h.calls.find((c) => c.op === 'steam.url')?.args).toEqual({ url: STEAM_INPUT_RELEASE_URL });
+  expect(STEAM_INPUT_RELEASE_URL).toBe('steam://forceinputappid/0');
+  expect(order.indexOf('steam.url')).toBeLessThan(order.indexOf('pad.unplugAll'));
+  expect(order.indexOf('pad.unplugAll')).toBeLessThan(order.indexOf('ssh'));
+});
+
+it('a failing release or unplug does not stop the rest, and keeps the lock', async () => {
+  const d = dirtyDevice();
+  const h = fakeHelper({ 'steam.url': () => { throw new Error('steam is not running'); }, 'pad.unplugAll': () => { throw new Error('fake pads still present'); } });
+  const r = await cleanup(h, d.ssh, plan);
+  const by = Object.fromEntries(r.steps.map((s) => [s.name, s]));
+  expect(by['release-steam-input']).toMatchObject({ ok: false, error: expect.stringContaining('steam is not running') });
+  expect(by['unplug-fake-pads']).toMatchObject({ ok: false, error: expect.stringContaining('fake pads') });
+  expect(by['restore-app-link']!.ok).toBe(true);
+  expect(d.links.get(DEVICE.appLink)).toBe(original);
+  expect(d.files.has(DEVICE.lockFile)).toBe(true);
 });
 
 it('cleanup runs every step even when one fails, and reports each', async () => {

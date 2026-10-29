@@ -191,14 +191,20 @@ export async function launchFromLoadkit(ctx: RunContext, t: Timing, spec: GameSp
     }
     await padPress(ctx, t, 'a');
   }
-  if ('app' in spec.front) return ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs }, t.focusMs + 5000);
+  if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs }, t.focusMs + 5000), spec.name);
   const front = spec.front;
   const pids = await waitUntil(async () => {
     const found = await find(ctx, front.process);
     return found.length > 0 && found;
   }, t.focusMs, t.pollMs);
   if (!pids) throw new Error(`${spec.name} did not start (nothing matches ${front.process})`);
-  return ctx.h.request<FocusWaitResult>('focus.wait', { pid: Math.min(...pids), timeoutMs: t.focusMs }, t.focusMs + 5000);
+  return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { pid: Math.min(...pids), timeoutMs: t.focusMs }, t.focusMs + 5000), spec.name);
+}
+
+/** Focus can name an app gamescope lists no pid for (a window still opening); the scenarios need the pid to signal and watch the game. */
+function withPid(f: FocusWaitResult, what: string): { at: number; pid: number } {
+  if (f.pid === null) throw new Error(`${what} has focus (app ${f.app}) but gamescope lists no pid for its window`);
+  return { at: f.at, pid: f.pid };
 }
 
 async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[]): Promise<void> {

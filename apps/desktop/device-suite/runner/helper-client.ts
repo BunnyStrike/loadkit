@@ -21,7 +21,8 @@ export type HelperEvent = { ev: string; [key: string]: unknown };
 // Op results, as the helper replies (`pad.unplug`, `watchdog.*`, `proc.kill` and the like reply with nothing useful).
 export type PadPlugResult = { tag: string; rawNode: string; steamNode: string | null };
 export type PadPressResult = { at: number };
-export type FocusInfo = { window: string; app: string; pid: number };
+/** gamescope's focus on :0: null when gamescope names nothing (no window focused, an app id it does not list, no pid for the window). */
+export type FocusInfo = { window: number | null; app: number | null; pid: number | null };
 export type FocusWaitResult = FocusInfo & { at: number };
 export type ChannelHello = { hello: Extract<TestChannelEvent, { t: 'hello' }> };
 export type SteamLogSince = { lines: string[]; urls: string[]; appErrors: string[] };
@@ -33,7 +34,8 @@ export type ProcKillResult = { at: number };
 export type ProbeLogLine = { at: number; button: string; instance: unknown };
 export type ProbeLogResult = { lines: ProbeLogLine[] };
 export type SteamLogMark = { mark: string | number };
-export type LastButtonResult = { at: number | null };
+/** `watching` is how many real controller nodes the helper is reading; the helper answers with an error instead when it could not read one. */
+export type LastButtonResult = { at: number | null; watching?: number };
 
 export interface HelperClient {
   /** Rejects with the helper's error text, or `helper timeout: <op>` when no reply comes in `timeoutMs` (default 10 000). */

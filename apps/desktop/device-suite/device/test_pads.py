@@ -216,6 +216,48 @@ class PadTest(unittest.TestCase):
         # nothing was written for the refused press
         self.assertEqual(len([e for e in self.created[0].events() if e[1] == models.BTN_MODE and e[2] == 1]), 2)
 
+    def test_holdMs_must_be_finite_and_at_most_5000(self):
+        self.m.plug('dualsense', 'suite')
+        for bad in (5001, -1, float('inf'), float('nan'), '40', True):
+            with self.assertRaises(PadError, msg=repr(bad)):
+                self.m.press('suite', 'a', holdMs=bad)
+        self.m.press('suite', 'a', holdMs=5000)
+        self.assertEqual(self.sched.jobs[-1]['delay'], 5.0)
+
+    def test_at_is_capped_at_ten_seconds_ahead_and_must_be_finite(self):
+        self.m.plug('dualsense', 'suite')
+        for bad in (self.now + 10_001, float('inf'), float('nan'), 'soon'):
+            with self.assertRaises(PadError, msg=repr(bad)):
+                self.m.press('suite', 'a', at=bad)
+        self.assertEqual(self.created[0].events(), [])  # nothing was pressed, and nothing slept for it
+        self.assertEqual(sum(self.slept), 0)
+        self.m.press('suite', 'a', at=self.now + 10_000)
+
+    def test_a_pad_that_never_shows_up_is_not_leaked(self):
+        # the uinput exists but its node never appears in sysfs
+        ui = FakeUInput(models.MODELS['dualsense'], 'x')
+        m = PadManager(uinput_factory=lambda model, phys: ui, sysfs=self.sys.root, clock=lambda: self.now,
+                       sleep=lambda s: setattr(self, 'now', self.now + s * 1000), schedule=self.sched)
+        with self.assertRaises(PadError):
+            m.plug('dualsense', 'ghost')
+        self.assertTrue(ui.closed)
+        with self.assertRaises(PadError):
+            m.unplug('ghost')
+
+    def test_a_pad_is_registered_before_its_node_is_looked_up_so_unplug_all_reaches_it(self):
+        ui = FakeUInput(models.MODELS['dualsense'], 'x')
+        holder = {}
+
+        def sleep(s):
+            self.now += s * 1000
+            holder['m'].unplug_all()  # the watchdog's restore arrives while plug is still waiting
+
+        m = PadManager(uinput_factory=lambda model, phys: ui, sysfs=self.sys.root, clock=lambda: self.now, sleep=sleep, schedule=self.sched)
+        holder['m'] = m
+        with self.assertRaises(PadError):
+            m.plug('dualsense', 'racy')
+        self.assertTrue(ui.closed)
+
     def test_press_errors(self):
         with self.assertRaises(PadError):
             self.m.press('nobody', 'a')
