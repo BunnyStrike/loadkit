@@ -16,6 +16,8 @@ import type { GameId } from './handoffs';
 export type WorldOpts = {
   /** Games in Loadkit's library (default: all five). */
   library?: GameId[];
+  /** How many A presses on the Store dropdown are acted on twice (it opens and closes at once), as a doubled press does. */
+  storeDoubleOpens?: number;
   /** Shell commands (substring) whose ready check fails. */
   notReady?: string[];
   /** Loadkit acts on presses while this game is in front. */
@@ -176,6 +178,7 @@ export class World {
   private detailGame: GameId | null = null;
   /** The Games filter bar: session-only in Loadkit, so a new Loadkit starts with it cleared. */
   private filter = { kind: 'all', store: 'all', storeOpen: false };
+  private storeDoubled = 0;
   private lkPid = 0;
   private launches = 0;
 
@@ -412,6 +415,10 @@ export class World {
       return this.nav(at);
     }
     if (key === 'games-bar::store') {
+      if ((this.opts.storeDoubleOpens ?? 0) > this.storeDoubled) {
+        this.storeDoubled++;
+        return this.nav(at);
+      }
       this.filter.storeOpen = true;
       this.pos = [...this.screen().at];
       return this.nav(at);

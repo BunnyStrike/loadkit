@@ -64,12 +64,12 @@ const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: 
 /** The Store dropdown's options, top to bottom: All, then STORE_LABEL's stores without mods (GamesFilterBar.tsx STORE_OPTIONS). */
 export const STORE_OPTION_KEYS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'].map((s) => `games-bar::store::opt::${s}`);
 /**
- * The filter bar's row, left to right (GamesFilterBar.tsx; Clear shows only while a filter is on). Sort is not in it: on the device
- * it sits on a row of its own between the bar and the grid (up from the grid lands on it, and left from it goes nowhere).
+ * The filter bar's row, left to right (GamesFilterBar.tsx). Sort and Clear (shown while a filter is on) are not in it: on the device
+ * they sit on a row of their own between the bar and the grid (up from the grid lands on them, and left from them goes nowhere).
  */
 export const FILTER_BAR_KEYS = [
   'kind::all', 'kind::games', 'kind::mods', 'status::all', 'status::installed', 'status::not-installed', 'status::has-fixes', 'status::pinned',
-  'store', 'platform', 'clear', 'info',
+  'store', 'platform', 'info',
 ].map((k) => `games-bar::${k}`);
 const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
   { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`), row: FILTER_BAR_KEYS },
@@ -80,7 +80,8 @@ export const GAMES: GameSpec[] = [
   { id: 'halflife', name: 'Half-Life', required: true, ready: READY_CHECKS.halflife, front: { app: 70 },
     launch: [...filterGames('games', 'steam'), gamesTile(/^.{0,12}Half-Life(?!\s*[:\d])/i), PLAY] },
   { id: 'theyhunger', name: 'They Hunger', required: true, ready: READY_CHECKS.theyhunger, front: { app: 70 },
-    launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,12}They Hunger/i), PLAY] },
+    // A mod tile's badge is longer: "THMod · Half-LifeThey Hunger…" on the device.
+    launch: [...filterGames('mods', 'all'), gamesTile(/^.{0,24}They Hunger/i), PLAY] },
   // Guesses for the two optional games; a miss only skips them.
   { id: 'alanwake', name: 'Alan Wake Remastered', required: false, ready: null, front: { process: 'AlanWake' },
     // On the Steam Machine (2026-10-29) Loadkit started it through Heroic and Proton: slower than the focus wait, out of reach of
@@ -263,7 +264,14 @@ async function launchWatched(ctx: RunContext, t: Timing, spec: GameSpec): Promis
   const since = await deviceNow(ctx);
   for (const step of spec.launch) {
     try {
-      await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+      try {
+        await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+      } catch (e) {
+        // A doubled press (a pad Steam wraps, read twice by Loadkit) opens the dropdown and closes it again: open it once more.
+        if (!(step.list && e instanceof CannotReachError && e.message.includes('the list is not open'))) throw e;
+        await padPress(ctx, t, 'a');
+        await navigateTo(ctx, step, 100, { settleMs: t.settleMs });
+      }
     } catch (e) {
       // Only "walked the whole games list and it is not there" is not-ready; never getting to the list is a failure of its own.
       throw step.tile && e instanceof CannotReachError && e.route === step.route ? new NotInLibrary(e.message) : e;

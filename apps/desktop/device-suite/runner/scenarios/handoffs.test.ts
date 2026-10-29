@@ -227,6 +227,12 @@ describe('handback timing', () => {
 });
 
 describe('handoff scenario', () => {
+  it('a Store dropdown that a doubled press opened and closed again is opened once more', async () => {
+    const { world, get } = await run({ storeDoubleOpens: 1 });
+    expect(get('handoff.game.probe.held').status).toBe('pass');
+    expect(world.launched).toContain('probe');
+  });
+
   it('a parked game is skipped with its reason and never walked to or launched', async () => {
     const { world, get } = await run({}, GAMES);
     expect(GAMES.find((g) => g.id === 'alanwake')?.parked).toBeTruthy();
