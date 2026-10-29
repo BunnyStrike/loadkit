@@ -15,6 +15,8 @@ export type RestorePlan = {
   manualGamesFile: string;
   probeGameId: string;
   lockFile: string;
+  /** The suite build this run installed (set once it is on the device): deleted after the link is restored. */
+  installedPath?: string;
 };
 
 export type HelperEvent = { ev: string; [key: string]: unknown };

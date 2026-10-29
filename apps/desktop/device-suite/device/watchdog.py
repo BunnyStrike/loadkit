@@ -14,6 +14,7 @@ import fcntl
 import importlib
 import json
 import os
+import re
 import select
 import subprocess
 import sys
@@ -30,6 +31,8 @@ from clock import mono_ms  # noqa: E402
 CLEANUP_FILE = '/tmp/loadkit-device-suite.cleanup.json'
 RESTORE_LOCK_FILE = '/tmp/loadkit-device-suite.restore.lock'
 RELEASE_URL = 'steam://forceinputappid/0'
+#: A suite build as the runner installs it: `Loadkit-<version>-suite-<12 hex of its sha256>.AppImage`, directly under ~/Applications.
+SUITE_APPIMAGE = re.compile(r'^Loadkit-[^/]+-suite-[0-9a-f]{12}\.AppImage$')
 PLAN_KEYS = ('linkTarget', 'flagFile', 'noLaunchFile', 'manualGamesFile', 'probeGameId', 'lockFile')
 CHECK_S = 0.25
 GUARD_POLL_S = 1.0
@@ -58,6 +61,12 @@ class Pins:
     def manual_games_file(self) -> str:
         return f'{self.user_data}/loadkit/manual-games.json'
 
+    @property
+    def link_record(self) -> str:
+        """What the app link pointed at before the run (written by the runner's install, removed when the link is back), so a link
+        left on a suite build by a reboot can be put right without the runner. Next to the link, which is James's file too."""
+        return f'{self.app_link}.device-suite-original'
+
 
 def validate_plan(plan, pins: Pins) -> None:
     if not isinstance(plan, dict) or any(not isinstance(plan.get(k), str) or not plan[k] for k in PLAN_KEYS):
@@ -79,6 +88,19 @@ def validate_plan(plan, pins: Pins) -> None:
         raise ValueError(f'restore plan linkTarget {target!r} is a suite build, not the install to restore')
     if not os.path.isfile(target):
         raise ValueError(f'restore plan linkTarget {target!r} is not an existing file')
+    installed = plan.get('installedPath')
+    if installed is not None and not is_suite_appimage(installed, pins):
+        raise ValueError(f'restore plan installedPath must be a suite build directly under {pins.applications_dir}/, not {installed!r}')
+
+
+def is_suite_appimage(path, pins: Pins) -> bool:
+    """Only this exact kind of file is ever deleted: `Loadkit-<version>-suite-<12 hex>.AppImage` directly under ~/Applications."""
+    return (
+        isinstance(path, str)
+        and os.path.normpath(path) == path
+        and os.path.dirname(path) == pins.applications_dir.rstrip('/')
+        and bool(SUITE_APPIMAGE.match(os.path.basename(path)))
+    )
 
 
 def _remove_file(path: str) -> None:
@@ -88,10 +110,21 @@ def _remove_file(path: str) -> None:
         pass
 
 
+def _same_list(a_text: str, b) -> bool:
+    try:
+        return json.loads(a_text) == b
+    except ValueError:
+        return False
+
+
 def _remove_probe_game(file: str, probe_id: str) -> None:
     """Removes the entry with this id and nothing else. A file that never existed stays absent, one without
     the entry is not touched, one that is not a JSON list is an error and left as it is. Replaced atomically:
-    the file is James's real game list."""
+    the file is James's real game list.
+
+    A file the suite itself made (no `.device-suite-backup`: a backup is taken whenever a file was there) that is left
+    holding nothing is removed again, so an absent manual-games.json stays absent. The backup is removed once the file
+    matches it again; one that no longer matches (the list changed during the run) is kept."""
     try:
         with open(file, encoding='utf-8') as f:
             text = f.read()
@@ -106,6 +139,10 @@ def _remove_probe_game(file: str, probe_id: str) -> None:
     kept = [g for g in games if not (isinstance(g, dict) and g.get('id') == probe_id)]
     if len(kept) == len(games):
         return
+    backup = f'{file}.device-suite-backup'
+    if not kept and not os.path.lexists(backup):
+        _remove_file(file)
+        return
     tmp = f'{file}.device-suite-tmp'
     with open(tmp, 'w', encoding='utf-8') as f:
         f.write(json.dumps(kept, separators=(',', ':'), ensure_ascii=False))
@@ -116,6 +153,12 @@ def _remove_probe_game(file: str, probe_id: str) -> None:
     except OSError:
         pass
     os.replace(tmp, file)
+    try:
+        with open(backup, encoding='utf-8') as f:
+            if _same_list(f.read(), kept):
+                _remove_file(backup)
+    except FileNotFoundError:
+        pass
 
 
 def _restore_link(link: str, target: str) -> None:
@@ -127,6 +170,16 @@ def _restore_link(link: str, target: str) -> None:
     _remove_file(tmp)
     os.symlink(target, tmp)
     os.replace(tmp, link)
+
+
+def _restore_app_link(pins: Pins, plan: dict) -> None:
+    """The link back to the original; then, only if that worked, the record of the original and the suite build this run
+    installed (an exact, pinned path: never anything else)."""
+    _restore_link(pins.app_link, plan['linkTarget'])
+    _remove_file(pins.link_record)
+    installed = plan.get('installedPath')
+    if installed is not None and is_suite_appimage(installed, pins):
+        _remove_file(installed)
 
 
 @contextlib.contextmanager
@@ -241,7 +294,7 @@ class Watchdog:
             step('remove-no-launch-file', lambda: _remove_file(pins.no_launch_file))
             step('remove-flag-file', lambda: _remove_file(pins.flag_file))
             step('remove-probe-game', lambda: _remove_probe_game(pins.manual_games_file, pins.probe_game_id))
-            step('restore-app-link', lambda: _restore_link(pins.app_link, plan['linkTarget']))
+            step('restore-app-link', lambda: _restore_app_link(pins, plan))
             if all(s['ok'] for s in steps):
                 step('remove-lock', lambda: _remove_file(pins.lock_file))
             else:

@@ -171,6 +171,41 @@ class WatchdogTest(unittest.TestCase):
         with open(self.games) as f:
             self.assertEqual(f.read(), '[ {"id":"mine"} ]')
 
+    def test_a_games_file_the_suite_created_is_removed_again_when_it_holds_nothing_but_the_probe(self):
+        # No backup: the file did not exist before the run (a backup is made whenever there was one).
+        with open(self.games, 'w') as f:
+            json.dump([{'id': PROBE_ID}], f)
+        self.assertFalse(os.path.exists(self.games + '.device-suite-backup'))
+        self.wd.arm(self.plan, 1000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+        self.assertFalse(os.path.exists(self.games))
+
+    def test_an_emptied_games_file_that_had_a_backup_stays_as_an_empty_list(self):
+        with open(self.games + '.device-suite-backup', 'w') as f:
+            f.write('[]')
+        with open(self.games, 'w') as f:
+            json.dump([{'id': PROBE_ID}], f)
+        self.wd.arm(self.plan, 1000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+        self.assertEqual(jload(self.games), [])
+        # ...and the backup, which now matches it, is gone.
+        self.assertFalse(os.path.exists(self.games + '.device-suite-backup'))
+
+    def test_the_backup_is_removed_when_the_restored_file_matches_it_and_kept_when_it_does_not(self):
+        backup = self.games + '.device-suite-backup'
+        with open(backup, 'w') as f:
+            f.write('[ {"id": "mine"} ]')  # same list, other formatting: it matches
+        self.wd.arm(self.plan, 1000)
+        self.wd.on_stdin_closed()
+        self.assertFalse(os.path.exists(backup))
+        # James changed his list during the run: the file no longer matches what was backed up, so the backup stays.
+        self.setUp()
+        with open(backup, 'w') as f:
+            f.write('[{"id":"older"}]')
+        self.wd.arm(self.plan, 1000)
+        self.wd.on_stdin_closed()
+        self.assertTrue(os.path.exists(backup))
+
     def test_a_missing_games_file_is_fine_and_stays_absent(self):
         os.remove(self.games)
         self.wd.arm(self.plan, 1000)
@@ -214,6 +249,29 @@ class WatchdogTest(unittest.TestCase):
         steps = {s['name']: s for s in result['steps']}
         self.assertFalse(steps['restore-app-link']['ok'])
         self.assertTrue(os.path.isfile(self.link) and not os.path.islink(self.link))
+
+    def test_the_suite_build_this_run_installed_is_deleted_after_the_link_is_back_and_the_link_record_with_it(self):
+        self.assertTrue(os.path.exists(self.plan['installedPath']))
+        self.assertTrue(os.path.exists(self.pins.link_record))
+        self.wd.arm(self.plan, 1000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+        self.assertFalse(os.path.lexists(self.plan['installedPath']))
+        self.assertFalse(os.path.exists(self.pins.link_record))
+        self.assertTrue(os.path.exists(self.original))  # the real install is never touched
+
+    def test_the_suite_build_stays_when_the_link_could_not_be_restored(self):
+        os.remove(self.link)
+        open(self.link, 'w').close()  # not a symlink: not replaced
+        self.wd.arm(self.plan, 1000)
+        self.assertFalse(self.wd.on_stdin_closed()['ok'])
+        self.assertTrue(os.path.exists(self.plan['installedPath']))
+        self.assertTrue(os.path.exists(self.pins.link_record))
+
+    def test_a_plan_without_installedPath_deletes_nothing(self):
+        plan = {k: v for k, v in self.plan.items() if k != 'installedPath'}
+        self.wd.arm(plan, 1000)
+        self.assertTrue(self.wd.on_stdin_closed()['ok'])
+        self.assertTrue(os.path.exists(self.plan['installedPath']))
 
     def test_restoring_twice_is_harmless(self):
         self.wd.arm(self.plan, 1000)
@@ -275,12 +333,25 @@ class PinTest(unittest.TestCase):
         self.refuses(linkTarget=apps)  # a directory
         self.refuses(linkTarget='')
 
+    def test_installedPath_must_be_a_suite_build_directly_under_applications(self):
+        apps = self.pins.applications_dir
+        validate_plan({**self.plan, 'installedPath': os.path.join(apps, 'Loadkit-0.1.58-suite-0123456789ab.AppImage')}, self.pins)
+        self.refuses(installedPath=os.path.join(apps, 'Loadkit-x86_64.AppImage'))  # the real install
+        self.refuses(installedPath=self.plan['linkTarget'])
+        self.refuses(installedPath=os.path.join(apps, 'Loadkit-0.1.58-suite-abc.AppImage'))  # not a 12-hex sha
+        self.refuses(installedPath=os.path.join(apps, 'Loadkit-0.1.58-suite-0123456789AB.AppImage'))
+        self.refuses(installedPath=os.path.join(apps, 'sub', 'Loadkit-0.1.58-suite-0123456789ab.AppImage'))
+        self.refuses(installedPath='/home/deck/Applications/../.bashrc')
+        self.refuses(installedPath='/etc/passwd')
+        self.refuses(installedPath=5)
+
     def test_the_default_pins_are_the_suites_real_locations(self):
         p = Pins()
         self.assertEqual(p.flag_file, '/home/deck/.config/@novalite/loadkit-desktop/test-channel')
         self.assertEqual(p.no_launch_file, '/home/deck/.config/@novalite/loadkit-desktop/test-channel-no-launch')
         self.assertEqual(p.manual_games_file, '/home/deck/.config/@novalite/loadkit-desktop/loadkit/manual-games.json')
         self.assertEqual((p.lock_file, p.app_link), ('/tmp/loadkit-device-suite.lock', '/home/deck/Loadkit-0.1.0.AppImage'))
+        self.assertEqual(p.link_record, '/home/deck/Loadkit-0.1.0.AppImage.device-suite-original')
 
     def test_a_refused_plan_leaves_the_watchdog_disarmed_and_touches_nothing(self):
         wd = Watchdog(stop_processes=lambda: self.fail('ran'), steam_url=lambda u: self.fail('ran'), unplug_pads=lambda: self.fail('ran'),

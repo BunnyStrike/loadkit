@@ -10,6 +10,7 @@ import { fakeDevice, fakeHelper, type OpHandler } from './test-support';
 const original = '/home/deck/Applications/Loadkit-0.1.57-x86_64.AppImage';
 const suite = '/home/deck/Applications/Loadkit-0.1.58-suite-abcdef123456.AppImage';
 const plan: RestorePlan = {
+  installedPath: suite,
   linkTarget: original,
   flagFile: DEVICE.flagFile,
   noLaunchFile: DEVICE.noLaunchFile,
@@ -28,6 +29,8 @@ const dirtyDevice = () =>
       [DEVICE.lockFile]: 'run',
       [DEVICE.manualGamesFile]: JSON.stringify([mine, probeGame()]),
       [suite]: 'candidate',
+      [original]: 'old',
+      [DEVICE.linkRecord]: original,
     },
     links: { [DEVICE.appLink]: suite },
   });
@@ -54,6 +57,38 @@ it('pins the same step names, in the same order, as the helper\'s watchdog (rest
   // The runner's list is the helper's, plus the steps only the runner has, just before the lock.
   const expected = fixture.steps.flatMap((n) => (n === 'remove-lock' ? [...fixture.runnerOnly, n] : [n]));
   expect(names(r)).toEqual(expected);
+});
+
+it('deletes the suite build this run installed, and the link record, once the link is back', async () => {
+  const d = dirtyDevice();
+  const r = await cleanup(fakeHelper(), d.ssh, plan);
+  expect(r.ok).toBe(true);
+  expect(d.files.has(suite)).toBe(false);
+  expect(d.files.has(DEVICE.linkRecord)).toBe(false);
+  expect(d.files.get(original)).toBe('old');
+  expect(d.links.get(DEVICE.appLink)).toBe(original);
+});
+
+it('deletes only that exact kind of file: a path that is not a suite build under ~/Applications is left alone', async () => {
+  for (const installedPath of [original, '/home/deck/.bashrc', '/home/deck/Applications/sub/Loadkit-0.1.58-suite-abcdef123456.AppImage', '/home/deck/Applications/Loadkit-0.1.58-suite-xyz.AppImage', '/home/deck/Applications/../Loadkit-0.1.58-suite-abcdef123456.AppImage']) {
+    const d = dirtyDevice();
+    d.files.set(installedPath, 'keep me');
+    await cleanup(fakeHelper(), d.ssh, { ...plan, installedPath });
+    expect(d.files.get(installedPath), installedPath).toBe('keep me');
+  }
+  const none = dirtyDevice();
+  await cleanup(fakeHelper(), none.ssh, { ...plan, installedPath: undefined });
+  expect(none.files.get(suite)).toBe('candidate');
+});
+
+it('keeps the suite build and the link record when the link could not be restored', async () => {
+  const d = dirtyDevice();
+  const exec = d.ssh.exec.bind(d.ssh);
+  d.ssh.exec = async (cmd, o) => (cmd.startsWith('ln -sfn') ? { code: 1, stdout: '', stderr: 'read-only' } : exec(cmd, o));
+  const r = await cleanup(fakeHelper(), d.ssh, plan);
+  expect(r.steps.find((s) => s.name === 'restore-app-link')?.ok).toBe(false);
+  expect(d.files.get(suite)).toBe('candidate');
+  expect(d.files.has(DEVICE.linkRecord)).toBe(true);
 });
 
 it('lets go of Steam Input and unplugs the fake pads through the helper, before touching files', async () => {

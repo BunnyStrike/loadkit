@@ -4,9 +4,11 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS, type RealPad } from './context';
 import type { HelperClient, LastButtonResult, ProcFindResult } from './helper-client';
+import { clearStaleState } from './stale';
 import { execOk, shq, type Ssh } from './ssh';
 
-export type PreflightResult = { ok: true; realPads: RealPad[] } | { ok: false; reason: string };
+/** `notes` (only when there are any) say what preflight cleared from an earlier run. */
+export type PreflightResult = { ok: true; realPads: RealPad[]; notes?: string[] } | { ok: false; reason: string };
 
 /**
  * The device keeps no record of past real-pad input (Task 1 facts, section 6), so the helper watches the real
@@ -65,6 +67,10 @@ export async function preflight(
     if ((await opts.ssh.exec(game.check)).code !== 0) return refuse(`required game not installed: ${game.name}`);
   }
 
+  // No run is active (the lock is absent): whatever an earlier run left is stale. Cleared after the refusals above, before the wait.
+  const stale = await clearStaleState(opts.ssh);
+  if (!stale.ok) return refuse(stale.reason);
+
   // Last, so every cheap refusal comes before the wait. `--force` skips the wait and the check.
   if (!opts.force) {
     const left = opts.helperStartedAt + WATCH_MS - opts.clock.now();
@@ -95,7 +101,7 @@ export async function preflight(
 
   // Also refused under --force: the suite must know which pads are real so it never presses or trusts them.
   try {
-    return { ok: true, realPads: await h.request<RealPad[]>('realpads.list') };
+    return { ok: true, realPads: await h.request<RealPad[]>('realpads.list'), ...(stale.notes.length > 0 ? { notes: stale.notes } : {}) };
   } catch (e) {
     return refuse(`could not list the real controllers (${e instanceof Error ? e.message : String(e)}); the suite will not run without knowing which pads are real`);
   }

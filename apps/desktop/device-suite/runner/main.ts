@@ -190,6 +190,7 @@ export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number>
       log(`preflight refused: ${pre.reason}`);
       return 2;
     }
+    for (const note of pre.notes ?? []) log(`preflight: ${note}`);
     const linkTarget = await readAppLink(deps.ssh);
     // Taken right after preflight: nothing before this point changed the device, so refusing needs no cleanup.
     if (!(await acquireLock(deps.ssh))) {
@@ -255,12 +256,16 @@ async function runLocked(
 
     checkpoint();
     mkdirSync(artifactsDir, { recursive: true });
-    await execOk(deps.ssh, `mkdir -p ${shq(DEVICE.userData)} && touch ${shq(plan.flagFile)}`);
+    // The flag holds this boot's id: Loadkit honours it only while it does, so one left by a power cut or a crash is no flag.
+    await execOk(deps.ssh, `mkdir -p ${shq(DEVICE.userData)} && cat ${shq(DEVICE.bootIdFile)} > ${shq(plan.flagFile)}`);
     checkpoint();
     await addManualGame(deps.ssh, plan.manualGamesFile, probeGame());
     await resetProbeLog(deps.ssh);
     checkpoint();
     installed = await installCandidate(deps.ssh, opts.appimage);
+    // The restore now also deletes this build; the plan object is the keepalive's too, so it goes on sending it.
+    plan.installedPath = installed.installedPath;
+    await arm();
     checkpoint();
 
     // Which fake-pad models Steam wraps: the helper owns the model table, so it says. The first is the one

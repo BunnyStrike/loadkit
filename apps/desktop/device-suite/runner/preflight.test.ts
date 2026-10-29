@@ -38,6 +38,34 @@ it('passes on a quiet device with everything installed, returning the real pads'
   expect(existsSync(s.outputRoot)).toBe(true);
 });
 
+it('clears what an earlier run left behind (stale flags, a probe entry, a link on a suite build) and reports it in the result', async () => {
+  const stale = `${DEVICE.applicationsDir}/Loadkit-0.1.58-suite-abcdef123456.AppImage`;
+  const original = `${DEVICE.applicationsDir}/Loadkit-0.1.57-x86_64.AppImage`;
+  const s = setup({ files: { [DEVICE.flagFile]: 'gone-boot', [DEVICE.noLaunchFile]: 'gone-boot', [stale]: 'x', [original]: 'old', [DEVICE.linkRecord]: original } });
+  s.device.links.set(DEVICE.appLink, stale);
+  const r = await s.run();
+  expect(r.ok).toBe(true);
+  expect(s.device.files.has(DEVICE.flagFile)).toBe(false);
+  expect(s.device.files.has(DEVICE.noLaunchFile)).toBe(false);
+  expect(s.device.links.get(DEVICE.appLink)).toBe(original);
+  expect((r as { notes?: string[] }).notes?.length).toBeGreaterThanOrEqual(3);
+});
+
+it('refuses when the link is on a suite build and there is no telling what it was, before the wait', async () => {
+  const stale = `${DEVICE.applicationsDir}/Loadkit-0.1.58-suite-abcdef123456.AppImage`;
+  const s = setup({ files: { [stale]: 'x' } });
+  s.device.links.set(DEVICE.appLink, stale);
+  const r = await s.run();
+  expect(r).toEqual({ ok: false, reason: expect.stringContaining(DEVICE.appLink) });
+  expect(s.clock.slept).toEqual([]);
+});
+
+it('leaves everything alone when another run holds the lock', async () => {
+  const s = setup({ files: { [DEVICE.lockFile]: 'run', [DEVICE.flagFile]: 'this-boot' } });
+  expect((await s.run()).ok).toBe(false);
+  expect(s.device.files.get(DEVICE.flagFile)).toBe('this-boot');
+});
+
 it('preflight refuses when Loadkit is running', async () => {
   const s = setup({ helper: { 'proc.find': running(LOADKIT_PROCESS, 4242) } });
   const r = await s.run();

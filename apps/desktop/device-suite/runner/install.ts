@@ -2,7 +2,8 @@
 // the helper there. The candidate lands beside the real install under a name of its own, so the
 // real AppImage is never overwritten; only the app link moves, and cleanup moves it back.
 import { createHash } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { createReadStream, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { readdir } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,8 +82,22 @@ export async function installCandidate(ssh: Ssh, appImagePath: string): Promise<
     throw new Error(`copied AppImage does not match: local ${sha256}, device ${onDevice ?? 'unreadable'}`);
   }
   await execOk(ssh, `chmod +x ${shq(installedPath)}`);
+  // Before the link moves: what it pointed at is kept on the device, so a run that dies with the power cut can be put right later.
+  await recordLinkTarget(ssh, previousTarget);
   await execOk(ssh, `ln -sfn ${shq(installedPath)} ${shq(DEVICE.appLink)}`);
   return { previousTarget, installedPath, sha256 };
+}
+
+/** Writes `target` into the link record beside the app link (see DEVICE.linkRecord). */
+async function recordLinkTarget(ssh: Ssh, target: string): Promise<void> {
+  const local = mkdtempSync(join(tmpdir(), 'device-suite-link-'));
+  try {
+    const path = join(local, 'record');
+    writeFileSync(path, target);
+    await ssh.copy(path, DEVICE.linkRecord);
+  } finally {
+    rmSync(local, { recursive: true, force: true });
+  }
 }
 
 /** True when the installed candidate still has the sha it was installed with. */

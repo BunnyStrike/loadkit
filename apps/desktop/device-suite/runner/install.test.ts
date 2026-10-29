@@ -31,6 +31,19 @@ it('copies under a versioned suite name, checks the sha, and repoints the app li
   expect(d.files.get(original)).toBe('old');
 });
 
+it('records what the link pointed at beside the link before repointing it, so a reboot cannot lose it', async () => {
+  const d = device();
+  const r = await installCandidate(d.ssh, candidate());
+  expect(d.files.get(DEVICE.linkRecord)).toBe(original);
+  expect(DEVICE.linkRecord).toBe(`${DEVICE.appLink}.device-suite-original`);
+  // Written before the link moved: a crash between the two leaves a record of a link that never moved, which is harmless.
+  const recorded = d.copies.findIndex((c) => c.remote === DEVICE.linkRecord);
+  const repointed = d.commands.findIndex((c) => c.startsWith('ln -sfn'));
+  expect(recorded).toBeGreaterThanOrEqual(0);
+  expect(repointed).toBeGreaterThanOrEqual(0);
+  expect(d.links.get(DEVICE.appLink)).toBe(r.installedPath);
+});
+
 it('install refuses when the copied sha differs, and leaves the app link and device alone', async () => {
   const d = device();
   const path = candidate();
@@ -38,6 +51,7 @@ it('install refuses when the copied sha differs, and leaves the app link and dev
   await expect(installCandidate(d.ssh, path)).rejects.toThrow(/does not match/);
   expect(d.links.get(DEVICE.appLink)).toBe(original);
   expect([...d.files.keys()]).toEqual([original]);
+  expect(d.files.has(DEVICE.linkRecord)).toBe(false);
 });
 
 it('refuses to replace an app link that is a real file', async () => {

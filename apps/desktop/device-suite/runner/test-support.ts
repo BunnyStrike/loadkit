@@ -60,7 +60,11 @@ export type FakeDevice = {
   monotonicMs: number;
   /** Pretend the copy of this local file arrives with different bytes. */
   corruptCopyOf: Set<string>;
+  /** The kernel's boot id on this device (`/proc/sys/kernel/random/boot_id`). */
+  bootId: string;
 };
+
+export const FAKE_BOOT_ID = '6c1f8a3e-0b1d-4c64-8a3f-1d2e3f4a5b6c';
 
 const unquote = (s: string) => s.replace(/^'|'$/g, '').replace(/'\\''/g, "'");
 const quoted = /'((?:[^']|'\\'')*)'/g;
@@ -75,6 +79,7 @@ export function fakeDevice(initial: { files?: Record<string, string>; links?: Re
     copies: [],
     monotonicMs: 1_000_000,
     corruptCopyOf: new Set(),
+    bootId: FAKE_BOOT_ID,
     ssh: undefined as unknown as Ssh,
   };
   const exists = (p: string) => dev.files.has(p) || dev.links.has(p);
@@ -87,6 +92,8 @@ export function fakeDevice(initial: { files?: Record<string, string>; links?: Re
     if (cmd.startsWith('mkdir -p ') || cmd.startsWith('chmod ')) return ok();
     if (cmd.startsWith(': > ')) return dev.files.set(a!, ''), ok();
     if (cmd.startsWith('touch ')) return dev.files.set(a!, dev.files.get(a!) ?? ''), ok();
+    // `cat /proc/sys/kernel/random/boot_id > '<file>'`: the flag files the runner writes.
+    if (/^cat '?\/proc\/sys\/kernel\/random\/boot_id'? > /.test(cmd)) return dev.files.set(b!, `${dev.bootId}\n`), ok();
     if (cmd.startsWith('cat ')) return dev.files.has(a!) ? ok(dev.files.get(a!)) : no(`cat: ${a}: No such file`);
     if (cmd.startsWith('rm -f ')) return dev.files.delete(a!), dev.links.delete(a!), ok();
     if (cmd.startsWith('ln -sfn ')) return dev.links.set(b!, a!), ok();

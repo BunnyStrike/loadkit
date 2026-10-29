@@ -15,7 +15,10 @@ class NoLaunchTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.pins = fake_guard_deps.pins(self.dir)
         os.makedirs(os.path.dirname(self.pins.no_launch_file), exist_ok=True)
-        self.lock = nolaunch.NoLaunch(self.pins)
+        self.boot_file = os.path.join(self.dir, 'boot_id')
+        with open(self.boot_file, 'w') as f:
+            f.write('6c1f8a3e-0b1d-4c64-8a3f-1d2e3f4a5b6c\n')
+        self.lock = nolaunch.NoLaunch(self.pins, boot_id_file=self.boot_file)
 
     def test_set_creates_the_pinned_file_and_clear_removes_it(self):
         self.lock.set()
@@ -31,11 +34,30 @@ class NoLaunchTest(unittest.TestCase):
         self.lock.clear()
         self.assertFalse(os.path.exists(self.pins.no_launch_file))
 
-    def test_the_file_is_private_and_empty(self):
+    def test_the_file_is_private_and_holds_this_boots_id(self):
+        # Loadkit honours the lock only while the file holds the current boot id (src/main/test-channel/boot-id.ts).
         self.lock.set()
         st = os.stat(self.pins.no_launch_file)
         self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
-        self.assertEqual(st.st_size, 0)
+        with open(self.pins.no_launch_file) as f:
+            self.assertEqual(f.read(), '6c1f8a3e-0b1d-4c64-8a3f-1d2e3f4a5b6c\n')
+
+    def test_setting_it_again_rewrites_the_id_rather_than_appending(self):
+        self.lock.set()
+        with open(self.boot_file, 'w') as f:
+            f.write('another-boot\n')
+        self.lock.set()
+        with open(self.pins.no_launch_file) as f:
+            self.assertEqual(f.read(), 'another-boot\n')
+
+    def test_without_a_boot_id_it_refuses_rather_than_write_a_lock_nobody_could_match(self):
+        os.remove(self.boot_file)
+        with self.assertRaises(OSError):
+            self.lock.set()
+        self.assertFalse(os.path.exists(self.pins.no_launch_file))
+
+    def test_the_default_boot_id_file_is_the_kernels(self):
+        self.assertEqual(nolaunch.BOOT_ID_FILE, '/proc/sys/kernel/random/boot_id')
 
     def test_it_never_touches_the_channel_flag_next_to_it(self):
         open(self.pins.flag_file, 'w').close()

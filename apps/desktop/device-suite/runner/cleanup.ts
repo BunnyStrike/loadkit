@@ -1,6 +1,7 @@
 // Puts the device back the way the run found it, from the Mac. These are the same steps, in the same
 // order, as the helper's watchdog runs when the runner dies, so a normal end and a crash leave the same
 // device (../restore-steps.json lists them and a test on each side pins the names).
+import { posix } from 'node:path';
 import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS } from './context';
 import type { HelperClient, ProcFindResult, RestorePlan } from './helper-client';
 import { removeManualGame } from './manual-games';
@@ -11,6 +12,11 @@ export type CleanupResult = { ok: boolean; steps: CleanupStep[] };
 
 const TERM_WAIT_MS = 5000;
 export const STEAM_INPUT_RELEASE_URL = 'steam://forceinputappid/0';
+
+/** A suite build as the install names it, directly under ~/Applications: the only kind of file cleanup ever deletes (the helper's watchdog pins the same). */
+const SUITE_APPIMAGE = /^Loadkit-[^/]+-suite-[0-9a-f]{12}\.AppImage$/;
+export const isSuiteAppImage = (path: string): boolean =>
+  posix.normalize(path) === path && posix.dirname(path) === DEVICE.applicationsDir && SUITE_APPIMAGE.test(posix.basename(path));
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -82,7 +88,12 @@ export async function cleanup(h: Pick<HelperClient, 'request'>, ssh: Ssh, plan: 
   await step('remove-no-launch-file', () => execOk(ssh, `rm -f ${shq(plan.noLaunchFile)}`));
   await step('remove-flag-file', () => execOk(ssh, `rm -f ${shq(plan.flagFile)}`));
   await step('remove-probe-game', () => removeManualGame(ssh, plan.manualGamesFile, plan.probeGameId));
-  await step('restore-app-link', () => execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`));
+  // The link first; the record of its original target and the suite build this run installed only once it is back.
+  await step('restore-app-link', async () => {
+    await execOk(ssh, `ln -sfn ${shq(plan.linkTarget)} ${shq(DEVICE.appLink)}`);
+    await execOk(ssh, `rm -f ${shq(DEVICE.linkRecord)}`);
+    if (plan.installedPath !== undefined && isSuiteAppImage(plan.installedPath)) await execOk(ssh, `rm -f ${shq(plan.installedPath)}`);
+  });
 
   if (steps.every((s) => s.ok)) {
     await step('disarm-watchdog', () => h.request('watchdog.disarm'));

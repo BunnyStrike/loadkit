@@ -55,7 +55,13 @@ export const DEVICE = {
   sessionEnvScript: `${HELPER_DIR}/session-env.sh`,
   /** The symlink Steam's Loadkit tile launches; a run repoints it at the candidate. */
   appLink: '/home/deck/Loadkit-0.1.0.AppImage',
+  /** Beside the link: what it pointed at before the run (install writes it, restoring the link removes it). A link left on a suite build is put right from this. */
+  linkRecord: '/home/deck/Loadkit-0.1.0.AppImage.device-suite-original',
+  /** Where a link goes when nothing recorded its original target: the standard install (the plan's own rule). */
+  defaultLinkTarget: '/home/deck/Applications/Loadkit-x86_64.AppImage',
   applicationsDir: '/home/deck/Applications',
+  /** The kernel's boot id: the flag files hold it, and Loadkit honours them only while it is this boot's. */
+  bootIdFile: '/proc/sys/kernel/random/boot_id',
   steamRoot: STEAM_ROOT,
 } as const;
 

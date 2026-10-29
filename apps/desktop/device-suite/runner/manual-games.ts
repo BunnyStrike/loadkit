@@ -4,6 +4,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import type { ManualGame } from '../../src/shared/types';
 import { DEVICE } from './context';
 import { execOk, shq, type Ssh } from './ssh';
@@ -68,9 +69,23 @@ export async function addManualGame(ssh: Ssh, file: string, game: ManualGame): P
   await write(ssh, file, [...(games ?? []).filter((g) => g.id !== game.id), game], games !== null);
 }
 
-/** Removes the entry with this id. A file that never existed stays absent, one with no such entry is not touched, and one emptied stays as `[]`. */
-export async function removeManualGame(ssh: Ssh, file: string, id: string): Promise<void> {
+/**
+ * Removes the entry with this id and says whether it did. A file that never existed stays absent, and one with no such entry
+ * is not touched. A file the run made itself (no backup: one is taken whenever a file was there) that is left holding nothing
+ * is removed again; one that had other contents stays as `[]`. Once the file matches its backup the backup is removed; a
+ * backup that no longer matches (the list changed during the run) is kept.
+ */
+export async function removeManualGame(ssh: Ssh, file: string, id: string): Promise<boolean> {
   const games = await read(ssh, file);
-  if (games === null || !games.some((g) => g.id === id)) return;
-  await write(ssh, file, games.filter((g) => g.id !== id), true);
+  if (games === null || !games.some((g) => g.id === id)) return false;
+  const remaining = games.filter((g) => g.id !== id);
+  const backup = `${file}.device-suite-backup`;
+  const hasBackup = (await ssh.exec(`test -e ${shq(backup)}`)).code === 0;
+  if (!hasBackup && remaining.length === 0) {
+    await execOk(ssh, `rm -f ${shq(file)}`);
+    return true;
+  }
+  await write(ssh, file, remaining, true);
+  if (hasBackup && isDeepStrictEqual(await read(ssh, backup), remaining)) await execOk(ssh, `rm -f ${shq(backup)}`);
+  return true;
 }

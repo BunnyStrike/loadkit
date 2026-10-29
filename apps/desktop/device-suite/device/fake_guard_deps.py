@@ -21,7 +21,7 @@ def prepare(d: str) -> dict:
     os.makedirs(os.path.dirname(p.manual_games_file), exist_ok=True)
     os.makedirs(p.applications_dir, exist_ok=True)
     original = os.path.join(p.applications_dir, 'Loadkit-0.1.57-x86_64.AppImage')
-    candidate = os.path.join(p.applications_dir, 'Loadkit-0.1.58-suite-abc.AppImage')
+    candidate = os.path.join(p.applications_dir, 'Loadkit-0.1.58-suite-0123456789ab.AppImage')
     for f in (original, candidate, p.flag_file, p.no_launch_file, p.lock_file):
         open(f, 'w').close()
     if os.path.lexists(p.app_link):
@@ -29,7 +29,10 @@ def prepare(d: str) -> dict:
     os.symlink(candidate, p.app_link)
     with open(p.manual_games_file, 'w') as f:
         json.dump([{'id': 'mine'}, {'id': PROBE_ID}], f, separators=(',', ':'))
-    return {'linkTarget': original, 'flagFile': p.flag_file, 'noLaunchFile': p.no_launch_file, 'manualGamesFile': p.manual_games_file, 'probeGameId': PROBE_ID, 'lockFile': p.lock_file}
+    # The record installCandidate leaves next to the link: what it pointed at before the run.
+    with open(p.link_record, 'w') as f:
+        f.write(original)
+    return {'installedPath': candidate, 'linkTarget': original, 'flagFile': p.flag_file, 'noLaunchFile': p.no_launch_file, 'manualGamesFile': p.manual_games_file, 'probeGameId': PROBE_ID, 'lockFile': p.lock_file}
 
 
 def make() -> dict:

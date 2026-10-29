@@ -9,7 +9,7 @@ import { HelpRequested, main, parseCliArgs, runSuite, type RunDeps, type RunOpti
 import { PROBE_LOG, probeGame } from './manual-games';
 import type { CheckResult } from './results';
 import type { Scenario } from './scenarios';
-import { fakeDevice, fakeHelper, type OpHandler } from './test-support';
+import { FAKE_BOOT_ID, fakeDevice, fakeHelper, type OpHandler } from './test-support';
 
 const STEAM = '/home/deck/.local/share/Steam';
 const original = '/home/deck/Applications/Loadkit-0.1.57-x86_64.AppImage';
@@ -65,6 +65,8 @@ const deviceRestored = (s: Setup) => {
   expect(s.device.files.has(DEVICE.noLaunchFile)).toBe(false);
   expect(JSON.parse(s.device.files.get(DEVICE.manualGamesFile)!)).toEqual([mine]);
   expect(s.device.files.has(DEVICE.lockFile)).toBe(false);
+  expect(s.device.files.has(DEVICE.linkRecord)).toBe(false);
+  expect([...s.device.files.keys()].filter((p) => p.includes('-suite-'))).toEqual([]);
   expect(s.helper.calls.map((c) => c.op)).toContain('watchdog.disarm');
   expect(s.helper.closed).toBe(true);
 };
@@ -109,6 +111,31 @@ it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check,
   expect(s.reports[0]).toMatchObject({ exitCode: 0, device: 'dev', blocking: [], results: [pass('one.a', 'one')] });
   expect(s.reports[0]!.cleanup.ok).toBe(true);
   expect(s.uploads).toHaveLength(1);
+});
+
+it('the flag file holds the device\'s boot id while the scenarios run, and the link record names what the link was', async () => {
+  let during: Record<string, unknown> = {};
+  const s = setup({ scenarios: [scenario('one', async () => ((during = { flag: s.device.files.get(DEVICE.flagFile), record: s.device.files.get(DEVICE.linkRecord) }), [pass('one.a', 'one')]))] });
+  expect(await s.run()).toBe(0);
+  expect(during).toEqual({ flag: `${FAKE_BOOT_ID}\n`, record: original });
+});
+
+it('the watchdog is armed again with the suite build once it is installed, and the keepalive keeps sending it', async () => {
+  const arms: { installedPath?: string }[] = [];
+  const s = setup({
+    helper: { 'watchdog.arm': (a) => (arms.push({ ...(a.restore as object) }), {}) },
+    scenarios: [scenario('one', async () => [pass('one.a', 'one')])],
+  });
+  expect(await s.run()).toBe(0);
+  expect(arms[0]!.installedPath).toBeUndefined();
+  expect(arms.at(-1)!.installedPath).toMatch(/Loadkit-0\.1\.58-suite-[0-9a-f]{12}\.AppImage$/);
+});
+
+it('logs what preflight cleared from an earlier run', async () => {
+  const s = setup();
+  s.device.files.set(DEVICE.noLaunchFile, 'old-boot');
+  expect(await s.run()).toBe(0);
+  expect(s.log.join('\n')).toMatch(/preflight: removed a test-channel-no-launch flag file/);
 });
 
 it('what scenarios put in ctx.extras reaches the run, whichever scenario view wrote it', async () => {
@@ -610,9 +637,10 @@ it('keeps the watchdog fed while a scenario is quiet', async () => {
   const running = s.run();
   await reached;
   const arms = () => s.helper.calls.filter((c) => c.op === 'watchdog.arm').length;
-  expect(arms()).toBe(1);
+  // The first arm, and the second that adds the installed suite build to the plan.
+  expect(arms()).toBe(2);
   await vi.advanceTimersByTimeAsync(WATCHDOG_KEEPALIVE_MS * 2 + 1);
-  expect(arms()).toBe(3);
+  expect(arms()).toBe(4);
   release();
   expect(await running).toBe(0);
   const after = arms();
