@@ -52,8 +52,12 @@ export const DEVICE = {
   steamRoot: STEAM_ROOT,
 } as const;
 
-/** Matched against full command lines (regex). The helper must not match itself or its own shell. */
-export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage';
+/**
+ * Matched against full command lines (regex). The helper never matches itself, its ancestors, or a shell or ssh
+ * wrapper that merely mentions these names. The last alternative is Loadkit's main process, which carries
+ * neither of the others: its command line is only `/tmp/.mount_XXXX/Loadkit`.
+ */
+export const LOADKIT_PROCESS = '--user-data-dir=\\S*loadkit-desktop|Loadkit-[^ ]*\\.AppImage|/tmp/\\.mount_[^ /]*/Loadkit( |$)';
 export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';
 
 /** Loadkit's own Steam shortcut: its app id, and the game id `steam://rungameid/` takes. */

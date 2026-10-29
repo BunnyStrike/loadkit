@@ -254,4 +254,12 @@ describe('game process patterns', () => {
     expect([loadkitReaper, halflife, probe].map((c) => all.test(c))).toEqual([true, true, true]);
     expect(new RegExp(LOADKIT_PROCESS).test(loadkitReaper)).toBe(true);
   });
+  it('LOADKIT_PROCESS also finds Loadkit\'s main process, which only shows its mount path', () => {
+    const loadkit = new RegExp(LOADKIT_PROCESS);
+    expect(loadkit.test('/tmp/.mount_Loadki9aZxQ/Loadkit --no-sandbox')).toBe(true);
+    expect(loadkit.test('/tmp/.mount_Loadki9aZxQ/Loadkit')).toBe(true);
+    // not another AppImage's main process, nor a longer name
+    expect(loadkit.test('/tmp/.mount_Eden9/Eden --x')).toBe(false);
+    expect(loadkit.test('/tmp/.mount_Loadki9aZxQ/LoadkitHelper --x')).toBe(false);
+  });
 });

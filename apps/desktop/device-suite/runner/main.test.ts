@@ -43,7 +43,7 @@ function setup(over: { scenarios?: Scenario[]; helper?: Record<string, OpHandler
   const deps: RunDeps = {
     ssh: device.ssh,
     startHelper: async () => (started++, helper),
-    clock: { now: () => Date.UTC(2026, 9, 28, 12, 0, 0) },
+    clock: { now: () => Date.UTC(2026, 9, 28, 12, 0, 0), sleep: async () => {} },
     scenarios: over.scenarios ?? [],
     knownFailures: [],
     outputRoot,
@@ -79,7 +79,7 @@ it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check,
           probe: JSON.parse(s.device.files.get(DEVICE.manualGamesFile)!),
           link: s.device.links.get(DEVICE.appLink),
           armed: s.helper.calls.find((c) => c.op === 'watchdog.arm')?.args,
-          ctx: { tag: ctx.tag, steamModel: ctx.steamModel, previousFlaky: ctx.previousFlaky, artifactsDir: ctx.artifactsDir },
+          ctx: { tag: ctx.tag, steamModel: ctx.steamModel, steamModels: ctx.steamModels, previousFlaky: ctx.previousFlaky, artifactsDir: ctx.artifactsDir },
         };
         return [pass('one.a', 'one')];
       }),
@@ -91,7 +91,7 @@ it('runs lock, preflight, flag, probe game, install, watchdog, scenarios, check,
     flag: true,
     probe: [mine, probeGame()],
     armed: { restore: { linkTarget: original, probeGameId: probeGame().id, lockFile: DEVICE.lockFile, flagFile: DEVICE.flagFile, manualGamesFile: DEVICE.manualGamesFile }, graceMs: 60_000 },
-    ctx: { tag: 'suite', steamModel: null, previousFlaky: [] },
+    ctx: { tag: 'suite', steamModel: 'xbox360', steamModels: ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'], previousFlaky: [] },
   });
   expect(during.link).toMatch(/Loadkit-0\.1\.58-suite-[0-9a-f]{12}\.AppImage$/);
   expect((during.ctx as { artifactsDir: string }).artifactsDir.startsWith(s.outputRoot)).toBe(true);
@@ -119,6 +119,16 @@ it('--no-upload still writes the report but does not upload', async () => {
   expect(await s.run()).toBe(0);
   expect(s.reports).toHaveLength(1);
   expect(s.uploads).toHaveLength(0);
+});
+
+it('takes the models Steam wraps from the helper, and the first one is the scenarios\' Steam model', async () => {
+  let seen: { steamModel: string | null; steamModels?: string[] } | undefined;
+  const s = setup({
+    helper: { 'models.info': () => ({ steamModels: ['ds4', 'xbox360'] }) },
+    scenarios: [scenario('one', async (ctx) => ((seen = { steamModel: ctx.steamModel, steamModels: ctx.steamModels }), [pass('one.a', 'one')]))],
+  });
+  expect(await s.run()).toBe(0);
+  expect(seen).toEqual({ steamModel: 'ds4', steamModels: ['ds4', 'xbox360'] });
 });
 
 it('exits 2 and touches nothing when preflight refuses', async () => {

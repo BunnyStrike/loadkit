@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { DEVICE, GAME_PROCESS, LOADKIT_PROCESS } from './context';
-import { preflight } from './preflight';
+import { preflight, RECENT_INPUT_MS, WATCH_MS } from './preflight';
 import { fakeDevice, fakeHelper, type OpHandler } from './test-support';
 
 const STEAM = '/home/deck/.local/share/Steam';
@@ -14,12 +14,20 @@ const gamesInstalled = {
   [`${DEVICE.helperDir}/probe_game.py`]: '',
 };
 
-function setup(over: { files?: Record<string, string>; helper?: Record<string, OpHandler> } = {}) {
+/** A clock that never really waits: `sleep` moves `now` forward and records how long it was asked for. */
+function fakeClock(start = 5_000_000) {
+  const c = { t: start, slept: [] as number[], now: () => c.t, sleep: async (ms: number) => void (c.slept.push(ms), (c.t += ms)) };
+  return c;
+}
+
+function setup(over: { files?: Record<string, string>; helper?: Record<string, OpHandler>; helperStartedAt?: number } = {}) {
   const parent = mkdtempSync(join(tmpdir(), 'device-suite-out-'));
   const outputRoot = join(parent, 'loadkit-device-suite');
   const device = fakeDevice({ files: { ...gamesInstalled, ...over.files } });
   const h = fakeHelper(over.helper);
-  return { parent, outputRoot, device, h, run: (force = false) => preflight(h, { force, ssh: device.ssh, outputRoot }) };
+  const clock = fakeClock();
+  const helperStartedAt = over.helperStartedAt ?? clock.t;
+  return { parent, outputRoot, device, h, clock, run: (force = false) => preflight(h, { force, ssh: device.ssh, outputRoot, clock, helperStartedAt }) };
 }
 const running = (pattern: string, pid: number): OpHandler => (a) => ({ pids: a.pattern === pattern ? [pid] : [] });
 
@@ -42,16 +50,54 @@ it('preflight refuses when a game is running', async () => {
   expect(await s.run()).toEqual({ ok: false, reason: expect.stringContaining('a game is running') });
 });
 
-it('preflight refuses when a real-pad button was pressed 2 minutes ago', async () => {
-  const s = setup({ helper: { 'realpads.lastButtonAt': () => ({ at: 1_000_000 - 120_000 }) } });
+it('preflight refuses when a real-pad button was pressed 20 seconds ago, and says the check covers the last 30 s', async () => {
+  const s = setup({ helper: { 'realpads.lastButtonAt': () => ({ at: 1_000_000 - 20_000 }) } });
   const r = await s.run();
-  expect(r).toEqual({ ok: false, reason: expect.stringContaining('120s ago') });
-  expect((r as { reason: string }).reason).toContain('--force');
+  expect(r).toEqual({ ok: false, reason: expect.stringContaining('20s ago') });
+  const reason = (r as { reason: string }).reason;
+  expect(reason).toContain('last 30 s');
+  expect(reason).toContain('--force');
 });
 
-it('accepts a real-pad button pressed more than 5 minutes ago', async () => {
-  const s = setup({ helper: { 'realpads.lastButtonAt': () => ({ at: 1_000_000 - 301_000 }) } });
+it('accepts a real-pad button pressed more than 30 seconds ago', async () => {
+  const s = setup({ helper: { 'realpads.lastButtonAt': () => ({ at: 1_000_000 - 31_000 }) } });
   expect((await s.run()).ok).toBe(true);
+});
+
+it('watches for 30 s after the helper started before it asks, without a real wait', async () => {
+  const order: string[] = [];
+  const s = setup({ helper: { 'realpads.lastButtonAt': () => (order.push('ask'), { at: null }) } });
+  const sleep = s.clock.sleep;
+  s.clock.sleep = async (ms) => (order.push('sleep'), sleep(ms));
+  await s.run();
+  expect(s.clock.slept).toEqual([WATCH_MS]);
+  expect(order).toEqual(['sleep', 'ask']);
+  expect(RECENT_INPUT_MS).toBe(WATCH_MS);
+});
+
+it('only waits for what is left of the 30 s when the helper has been up a while', async () => {
+  const s = setup({ helperStartedAt: 5_000_000 - 22_000 });
+  await s.run();
+  expect(s.clock.slept).toEqual([8_000]);
+});
+
+it('does not wait when the helper has been up for 30 s already', async () => {
+  const s = setup({ helperStartedAt: 5_000_000 - 40_000 });
+  await s.run();
+  expect(s.clock.slept).toEqual([]);
+});
+
+it('force skips the watch entirely', async () => {
+  const s = setup();
+  await s.run(true);
+  expect(s.clock.slept).toEqual([]);
+  expect(s.h.calls.map((c) => c.op)).not.toContain('realpads.lastButtonAt');
+});
+
+it('refusals that need no watch come before it', async () => {
+  const s = setup({ helper: { 'proc.find': running(LOADKIT_PROCESS, 1) } });
+  await s.run();
+  expect(s.clock.slept).toEqual([]);
 });
 
 it('preflight refuses when the lock exists', async () => {
@@ -77,7 +123,7 @@ it('does not even ask the device for its clock when forced', async () => {
 it('refuses when the Build drive folder is missing, and does not create anything', async () => {
   const s = setup();
   const missing = join(s.parent, 'gone', 'loadkit-device-suite');
-  const r = await preflight(s.h, { force: false, ssh: s.device.ssh, outputRoot: missing });
+  const r = await preflight(s.h, { force: false, ssh: s.device.ssh, outputRoot: missing, clock: s.clock, helperStartedAt: s.clock.t });
   expect(r).toEqual({ ok: false, reason: expect.stringContaining('Build drive') });
   expect(existsSync(join(s.parent, 'gone'))).toBe(false);
 });
@@ -95,7 +141,7 @@ it.each([
 it('creates the output folder leaf when only its parent exists', async () => {
   const s = setup();
   mkdirSync(join(s.parent, 'a'));
-  const r = await preflight(s.h, { force: false, ssh: s.device.ssh, outputRoot: join(s.parent, 'a', 'leaf') });
+  const r = await preflight(s.h, { force: false, ssh: s.device.ssh, outputRoot: join(s.parent, 'a', 'leaf'), clock: s.clock, helperStartedAt: s.clock.t });
   expect(r.ok).toBe(true);
   expect(existsSync(join(s.parent, 'a', 'leaf'))).toBe(true);
 });

@@ -55,7 +55,7 @@ export interface RunDeps {
   ssh: Ssh;
   /** Deploys the helper and starts it. */
   startHelper(ssh: Ssh): Promise<HelperClient>;
-  clock: { now(): number };
+  clock: { now(): number; sleep(ms: number): Promise<void> };
   scenarios: Scenario[];
   knownFailures: KnownFailure[];
   outputRoot: string;
@@ -140,15 +140,20 @@ export async function runSuite(opts: RunOptions, deps: RunDeps): Promise<number>
   const selected = opts.only ? deps.scenarios.filter((s) => opts.only!.includes(s.id)) : deps.scenarios;
 
   let h: HelperClient;
+  let helperStartedAt: number;
   try {
     h = await deps.startHelper(deps.ssh);
+    helperStartedAt = deps.clock.now();
   } catch (e) {
     log(`runner error: ${message(e)}`);
     return 3;
   }
   try {
     const previousFlaky = await lookUpPreviousFlaky(opts, deps);
-    const pre = await preflight(h, { force: opts.force, ssh: deps.ssh, outputRoot: deps.outputRoot });
+    const pre = await preflight(h, { force: opts.force, ssh: deps.ssh, outputRoot: deps.outputRoot, clock: deps.clock,
+      helperStartedAt,
+      onWait: (ms) => log(`preflight: watching the real controllers for ${Math.ceil(ms / 1000)} s more before the first press`),
+    });
     if (!pre.ok) {
       log(`preflight refused: ${pre.reason}`);
       return 2;
@@ -224,11 +229,16 @@ async function runLocked(
     installed = await installCandidate(deps.ssh, opts.appimage);
     checkpoint();
 
+    // Which fake-pad models Steam wraps: the helper owns the model table, so it says. The first is the one
+    // scenarios use wherever "a model Steam does take" is needed.
+    const { steamModels } = await h.request<{ steamModels: string[] }>('models.info');
+    checkpoint();
     const baseCtx: RunContext = {
       h,
       ssh: deps.ssh,
       tag: 'suite',
-      steamModel: null,
+      steamModel: steamModels[0] ?? null,
+      steamModels,
       knownFailures: deps.knownFailures,
       previousFlaky: run.previousFlaky,
       artifactsDir,
@@ -363,7 +373,7 @@ async function main(): Promise<number> {
   return runSuite(opts, {
     ssh: createSsh(opts.device),
     startHelper: startHelperOnDevice,
-    clock: { now: () => Date.now() },
+    clock: { now: () => Date.now(), sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)) },
     scenarios: allScenarios,
     knownFailures,
     outputRoot: root,

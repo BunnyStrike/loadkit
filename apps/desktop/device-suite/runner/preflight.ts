@@ -8,8 +8,17 @@ import { execOk, shq, type Ssh } from './ssh';
 
 export type PreflightResult = { ok: true; realPads: RealPad[] } | { ok: false; reason: string };
 
+/**
+ * The device keeps no record of past real-pad input (Task 1 facts, section 6), so the helper watches the real
+ * pads from the moment it starts and preflight waits this long after that before asking. The check therefore
+ * covers the last 30 s, not the 5 minutes the spec first asked for.
+ */
+export const WATCH_MS = 30_000;
 /** A real pad pressed this recently means someone may be playing on the device. */
-export const RECENT_INPUT_MS = 5 * 60_000;
+export const RECENT_INPUT_MS = WATCH_MS;
+
+/** What preflight needs to wait out the watch: the runner's clock (a fake one in tests). */
+export type WatchClock = { now(): number; sleep(ms: number): Promise<void> };
 
 // Games a run cannot do without; an optional one (Alan Wake Remastered, the web-app kiosk) is not
 // listed here, because a scenario that needs it reports `skipped` instead of refusing the run.
@@ -35,7 +44,7 @@ async function deviceMonotonicMs(ssh: Ssh): Promise<number> {
 
 export async function preflight(
   h: Pick<HelperClient, 'request'>,
-  opts: { force: boolean; ssh: Ssh; outputRoot: string },
+  opts: { force: boolean; ssh: Ssh; outputRoot: string; clock: WatchClock; helperStartedAt: number; onWait?: (ms: number) => void },
 ): Promise<PreflightResult> {
   const refuse = (reason: string): PreflightResult => ({ ok: false, reason });
 
@@ -43,16 +52,6 @@ export async function preflight(
   if (loadkit.pids.length > 0) return refuse(`Loadkit is running (pid ${loadkit.pids.join(', ')}); quit it first`);
   const games = await h.request<ProcFindResult>('proc.find', { pattern: GAME_PROCESS });
   if (games.pids.length > 0) return refuse(`a game is running (pid ${games.pids.join(', ')}); quit it first`);
-
-  if (!opts.force) {
-    const { at } = await h.request<LastButtonResult>('realpads.lastButtonAt');
-    if (at !== null) {
-      const ageMs = (await deviceMonotonicMs(opts.ssh)) - at;
-      if (ageMs < RECENT_INPUT_MS) {
-        return refuse(`a real controller button was pressed ${Math.round(ageMs / 1000)}s ago, so someone may be using the device; wait, or pass --force`);
-      }
-    }
-  }
 
   if ((await opts.ssh.exec(`test -e ${shq(DEVICE.lockFile)}`)).code === 0) {
     return refuse(`another run holds ${DEVICE.lockFile}; remove it if no run is active`);
@@ -64,6 +63,25 @@ export async function preflight(
 
   for (const game of REQUIRED_GAMES) {
     if ((await opts.ssh.exec(game.check)).code !== 0) return refuse(`required game not installed: ${game.name}`);
+  }
+
+  // Last, so every cheap refusal comes before the wait. `--force` skips the wait and the check.
+  if (!opts.force) {
+    const left = opts.helperStartedAt + WATCH_MS - opts.clock.now();
+    if (left > 0) {
+      opts.onWait?.(left);
+      await opts.clock.sleep(left);
+    }
+    const { at } = await h.request<LastButtonResult>('realpads.lastButtonAt');
+    if (at !== null) {
+      const ageMs = (await deviceMonotonicMs(opts.ssh)) - at;
+      if (ageMs < RECENT_INPUT_MS) {
+        return refuse(
+          `a real controller button was pressed ${Math.round(ageMs / 1000)}s ago, so someone may be using the device ` +
+            `(the check covers the last ${WATCH_MS / 1000} s, from when the helper started watching); wait, or pass --force`,
+        );
+      }
+    }
   }
 
   return { ok: true, realPads: await h.request<RealPad[]>('realpads.list') };

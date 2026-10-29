@@ -11,6 +11,7 @@ export type OpHandler = (args: Record<string, unknown>) => unknown;
 export type FakeHelper = HelperClient & { calls: { op: string; args: Record<string, unknown> }[]; closed: boolean };
 
 const idle: Record<string, OpHandler> = {
+  'models.info': () => ({ steamModels: ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'] }),
   'proc.find': () => ({ pids: [] }),
   'realpads.lastButtonAt': () => ({ at: null }),
   'realpads.list': () => [],
