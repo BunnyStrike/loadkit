@@ -8,7 +8,7 @@ import type { CheckResult } from '../results';
 import { assertIdle, NO_STEAM_PAD, recently, startLoadkit } from './handoffs';
 import type { Scenario } from './index';
 import { lastNav, sleep, TABS } from './navigate';
-import { check, failed, REAL_TIMING, suitePresses, type Press, type Timing } from './observe';
+import { check, failed, REAL_TIMING, suitePresses, waitUntil, type Press, type Timing } from './observe';
 import { logMark, nodesOf, plug, unplug, waitForSteam, waitListed, warmUp, type DevicesEvent } from './pads';
 
 export const MODELS = ['xbox360', 'xboxone', 'ds4', 'dualsense', 'switchpro', '8bitdo', 'generic'] as const;
@@ -27,17 +27,25 @@ export const EXPECTED_INTENT: Record<string, string> = {
 // Presses can change screens (Y searches, X opens a tile's actions, Start opens Settings), and a stray A on a
 // library tile launches a game. So every press that is not harmless anywhere states which screen it needs, and
 // is sent only after the last `nav` report shows Loadkit there; otherwise the model fails and nothing more is pressed.
-// B (back) and the directions are harmless on any screen. A is pressed only inside Settings, where the first
-// item is harmless, so a model without Start (which cannot open Settings) cannot have A checked and fails.
-type Needs = 'any' | 'home' | 'settings';
+// B (back) and the directions are harmless on any screen. A is pressed only when Loadkit has just reported
+// Settings with its first nav item focused (an allowlist of one key: where `a` merely selects "Display"), so a
+// model without Start (which cannot open Settings) cannot have A checked and fails.
+type Needs = 'any' | 'home' | 'settings' | 'settingsEntry';
 /** The top bar's routes (`lib/tabs.ts`): where Loadkit is at rest. */
 const HOME_ROUTES: readonly string[] = TABS;
 const SETTINGS_ROUTE = 'settings';
+/**
+ * Settings.tsx focuses `settingsNavItemKey('display')` (SettingsSectionNav.tsx: `settings-nav-<id>`) on entry; A on it only selects that section.
+ * Unknown, missing, stale or destructive focus all differ from it, so the gate fails closed.
+ */
+export const SETTINGS_ENTRY_FOCUS = 'settings-nav-display';
+/** Loadkit re-reports the settled focus 350 ms after a press (FOCUS_SETTLE_MS), and the route change itself reports the old screen's focus first. */
+const SETTINGS_NAV_WAIT_MS = 1500;
 const SCRIPT: { button: string; needs: Needs; then?: 'home' }[] = [
   { button: 'up', needs: 'any' }, { button: 'down', needs: 'any' }, { button: 'left', needs: 'any' }, { button: 'right', needs: 'any' },
   { button: 'lb', needs: 'any' }, { button: 'rb', needs: 'any' },
   { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home' }, { button: 'b', needs: 'any' },
-  { button: 'start', needs: 'home' }, { button: 'a', needs: 'settings' }, { button: 'start', needs: 'settings', then: 'home' },
+  { button: 'start', needs: 'home' }, { button: 'a', needs: 'settingsEntry' }, { button: 'start', needs: 'settings', then: 'home' },
 ];
 /** Back presses allowed to get Loadkit home before a model's script. */
 const RECOVER_PRESSES = 3;
@@ -47,43 +55,61 @@ const STEAM_TRIES = 3;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export function createModels(timing: Partial<Timing> = {}): Scenario {
+export type ModelsConfig = {
+  /** How long to wait for Loadkit to report Settings (with the first nav item focused) after the press that opens it. */
+  navWaitMs: number;
+};
+
+export function createModels(timing: Partial<Timing> = {}, config: Partial<ModelsConfig> = {}): Scenario {
   const t: Timing = { ...REAL_TIMING, ...timing };
-  return { id: 'models', title: 'Pad models (spec 11-13)', timeoutMs: 20 * 60_000, run: (ctx) => runModels(ctx, t) };
+  const navWaitMs = config.navWaitMs ?? SETTINGS_NAV_WAIT_MS;
+  return { id: 'models', title: 'Pad models (spec 11-13)', timeoutMs: 20 * 60_000, run: (ctx) => runModels(ctx, t, navWaitMs) };
 }
 export const models = createModels();
 
 type Step = { tag: string; button: string; expect: string; nodes: string[]; needs?: Needs; then?: 'home' };
 
-/** Settings items A must never land on, by key or label. */
-const DESTRUCTIVE = /quit|exit|sign.?out|log.?out|delete|reset|uninstall/i;
 const routeNow = (ctx: RunContext): string | null => lastNav(ctx.h.channelLog())?.route ?? null;
-const harmless = (ctx: RunContext): boolean => {
-  const nav = lastNav(ctx.h.channelLog());
-  return !DESTRUCTIVE.test(`${nav?.focus ?? ''} ${nav?.label ?? ''}`);
-};
-const atNeeded = (ctx: RunContext, needs: Needs, route: string | null) =>
-  needs === 'any' || (route !== null && (needs === 'home' ? HOME_ROUTES.includes(route) : route === SETTINGS_ROUTE && harmless(ctx)));
+/** `any` always; `home` and `settings` by the latest route (`settingsEntry` is judged by `settingsEntryShown`, not here). */
+const atNeeded = (needs: Needs, route: string | null) =>
+  needs === 'any' || needs === 'settingsEntry' || (route !== null && (needs === 'home' ? HOME_ROUTES.includes(route) : route === SETTINGS_ROUTE));
+
+/**
+ * True once the latest `nav` report is newer than the press that opened Settings (`openedAt`, the helper's key-down time,
+ * on the same monotonic clock) and says route `settings` with the first nav item focused; waits up to `waitMs` for it.
+ */
+export function settingsEntryShown(ctx: Pick<RunContext, 'h'>, openedAt: number, waitMs: number, pollMs: number): Promise<boolean> {
+  return waitUntil(() => {
+    const nav = lastNav(ctx.h.channelLog());
+    return nav !== null && nav.at > openedAt && nav.route === SETTINGS_ROUTE && nav.focus === SETTINGS_ENTRY_FOCUS;
+  }, waitMs, pollMs).then((ok) => ok === true);
+}
 const where = (route: string | null) => route ?? 'an unknown screen (no nav report yet)';
 
 /**
  * Presses each step in order, each only while Loadkit is on the screen it needs (see SCRIPT); a step that is
  * not safe ends the run there. Then judges every press that was sent by the acted presses before the next one.
  */
-async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: string[]): Promise<string[]> {
+async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: string[], navWaitMs = SETTINGS_NAV_WAIT_MS): Promise<string[]> {
   const sent: { step: Step; at: number }[] = [];
   const problems: string[] = [];
   for (const step of steps) {
     const route = routeNow(ctx);
-    if (!atNeeded(ctx, step.needs ?? 'any', route)) {
-      const nav = lastNav(ctx.h.channelLog());
-      problems.push(`not pressing ${step.button}: Loadkit is on ${where(route)}, not on ${step.needs === 'settings' ? `Settings with a harmless item focused (focus ${nav?.focus ?? 'unknown'})` : 'a home screen'}`);
+    if (step.needs === 'settingsEntry') {
+      const opener = sent.at(-1);
+      if (!opener || !(await settingsEntryShown(ctx, opener.at, navWaitMs, t.pollMs))) {
+        const nav = lastNav(ctx.h.channelLog());
+        problems.push(`not pressing ${step.button}: Loadkit has not reported Settings with ${SETTINGS_ENTRY_FOCUS} focused since ${opener ? `the ${opener.step.button} press that should have opened it` : 'the start'} (latest report: route ${nav?.route ?? 'none'}, focus ${nav?.focus ?? 'null'})`);
+        break;
+      }
+    } else if (!atNeeded(step.needs ?? 'any', route)) {
+      problems.push(`not pressing ${step.button}: Loadkit is on ${where(route)}, not on ${step.needs === 'settings' ? 'Settings' : 'a home screen'}`);
       break;
     }
     const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: step.tag, button: step.button });
     sent.push({ step, at });
     await sleep(t.settleMs);
-    if (step.then === 'home' && !atNeeded(ctx, 'home', routeNow(ctx))) {
+    if (step.then === 'home' && !atNeeded('home', routeNow(ctx))) {
       problems.push(`after the closing ${step.button} Loadkit is on ${where(routeNow(ctx))}, not a home screen`);
       break;
     }
@@ -105,14 +131,14 @@ async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: str
 async function ensureHome(ctx: RunContext, t: Timing, tag: string): Promise<string | null> {
   for (let presses = 0; ; presses++) {
     const route = routeNow(ctx);
-    if (atNeeded(ctx, 'home', route)) return null;
+    if (atNeeded('home', route)) return null;
     if (presses === RECOVER_PRESSES) return `Loadkit is on ${where(route)}, not a home screen, and ${presses} back presses did not get it to one, so nothing else was pressed`;
     await ctx.h.request<PadPressResult>('pad.press', { tag, button: 'b' });
     await sleep(t.settleMs);
   }
 }
 
-async function buttonsCheck(ctx: RunContext, t: Timing, model: string): Promise<CheckResult> {
+async function buttonsCheck(ctx: RunContext, t: Timing, model: string, navWaitMs: number): Promise<CheckResult> {
   const id = `models.${model}.buttons`;
   const mark = logMark(ctx);
   const pad = await plug(ctx, model, ctx.tag);
@@ -131,7 +157,7 @@ async function buttonsCheck(ctx: RunContext, t: Timing, model: string): Promise<
     const steps = SCRIPT.filter((s) => buttons.includes(s.button) && !(noSettings && s.button === 'a'))
       .map((s) => ({ ...s, tag: ctx.tag, expect: EXPECTED_INTENT[s.button]!, nodes }));
     const skipped = [...new Set(SCRIPT.filter((s) => !buttons.includes(s.button)).map((s) => s.button))];
-    const problems = await pressAll(ctx, t, steps, nodes);
+    const problems = await pressAll(ctx, t, steps, nodes, navWaitMs);
     if (noSettings && buttons.includes('a')) problems.push('a: not pressed (this model has no start, so Settings, the only screen where a is known to be safe, cannot be opened)');
     if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since, model });
     return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}`, { model });
@@ -213,7 +239,7 @@ function skippedLine(skips: { model: string; reason: string }[]): string | undef
   return skips.length === 0 ? undefined : reasons.map((r) => `${r}: ${skips.filter((s) => s.reason === r).map((s) => s.model).join(', ')}`).join('; ');
 }
 
-async function runModels(ctx: RunContext, t: Timing): Promise<CheckResult[]> {
+async function runModels(ctx: RunContext, t: Timing, navWaitMs: number): Promise<CheckResult[]> {
   await assertIdle(ctx);
   const guard = async (id: string, model: string | null, fn: () => Promise<CheckResult>): Promise<CheckResult> => {
     try {
@@ -227,7 +253,7 @@ async function runModels(ctx: RunContext, t: Timing): Promise<CheckResult[]> {
   const out: { listing: DevicesEvent | null } = { listing: null };
   try {
     const lk = await startLoadkit(ctx, t);
-    for (const m of MODELS) results.push(await guard(`models.${m}.buttons`, m, () => buttonsCheck(ctx, t, m)));
+    for (const m of MODELS) results.push(await guard(`models.${m}.buttons`, m, () => buttonsCheck(ctx, t, m, navWaitMs)));
     results.push(await guard('models.twoPads', null, () => twoPadsCheck(ctx, t, out)));
     results.push(await guard('models.realDualSense.seen', null, () => realDualSenseCheck(ctx, out.listing)));
     await steamPhase(ctx, t, lk.pid, results, guard);

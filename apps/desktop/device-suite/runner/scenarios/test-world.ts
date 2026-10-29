@@ -70,6 +70,8 @@ export type WorldOpts = {
   dualSense?: 'seen' | 'unlisted';
   /** Loadkit ignores this press (nothing acted, no nav): called with the button and how many times it has been pressed so far (1-based). */
   dropPress?: (button: string, nth: number) => boolean;
+  /** Settings is reported with no focus, or with the focus of the screen it replaced (never re-reported). */
+  settingsFocus?: 'null' | 'stale';
   /** Settings opens with the Quit item focused. */
   settingsOnQuit?: boolean;
   /** `b` no longer leaves Settings. */
@@ -166,8 +168,13 @@ export class World {
     this.emit({ t: 'nav', at, route: this.route, focus: key, ring: true, ...(label ? { label } : {}) });
   }
   private goto(route: string, at: number) {
+    const before = this.focusKey();
     this.route = route;
     this.pos = [...this.screen().at];
+    if (route === 'settings' && this.opts.settingsFocus) {
+      this.emit({ t: 'nav', at, route, focus: this.opts.settingsFocus === 'null' ? null : before, ring: true });
+      return;
+    }
     this.nav(at);
   }
 

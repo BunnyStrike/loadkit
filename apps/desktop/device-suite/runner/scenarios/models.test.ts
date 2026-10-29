@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import type { CheckResult } from '../results';
-import { createModels, MODELS } from './models';
+import type { TestChannelEvent } from '../../../src/shared/test-channel';
+import { createModels, MODELS, settingsEntryShown } from './models';
 import { World, type WorldOpts } from './test-world';
 
 const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
@@ -9,7 +10,7 @@ const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50,
 async function run(opts: WorldOpts = {}) {
   const world = new World(opts);
   const ctx = world.context();
-  const results = await createModels(FAST).run(ctx);
+  const results = await createModels(FAST, { navWaitMs: 20 }).run(ctx);
   const get = (id: string): CheckResult => {
     const r = results.find((x) => x.id === id);
     if (!r) throw new Error(`no result ${id}; have ${results.map((x) => x.id).join(', ')}`);
@@ -79,14 +80,27 @@ describe('models scenario', () => {
       expect(buttonsOf(world)).not.toContain('a');
       const r = get('models.xbox360.buttons');
       expect(r.status).toBe('fail');
-      expect(r.detail).toMatch(/not pressing a: Loadkit is on library, not on Settings/);
+      expect(r.detail).toMatch(/not pressing a: .*Settings with settings-nav-display focused.*latest report: route library/);
     });
 
     it('Settings that opens on Quit: a is not pressed', async () => {
       const { world, get } = await run({ settingsOnQuit: true });
       expect(buttonsOf(world)).not.toContain('a');
       expect(get('models.xbox360.buttons').status).toBe('fail');
-      expect(get('models.xbox360.buttons').detail).toMatch(/not pressing a: Loadkit is on settings, not on Settings with a harmless item focused \(focus settings-nav-quit\)/);
+      expect(get('models.xbox360.buttons').detail).toMatch(/not pressing a: .*settings-nav-display focused.*latest report: route settings, focus settings-nav-quit/);
+    });
+
+    it('Settings reported with no focus (focus null): a is not pressed', async () => {
+      const { world, get } = await run({ settingsFocus: 'null' });
+      expect(buttonsOf(world)).not.toContain('a');
+      expect(get('models.xbox360.buttons').detail).toMatch(/not pressing a: .*latest report: route settings, focus null/);
+    });
+
+    it('Settings route reported with the previous screen\'s focus (stale): a is not pressed', async () => {
+      const { world, get } = await run({ settingsFocus: 'stale' });
+      expect(buttonsOf(world)).not.toContain('a');
+      expect(get('models.xbox360.buttons').status).toBe('fail');
+      expect(get('models.xbox360.buttons').detail).toMatch(/not pressing a: .*latest report: route settings, focus shelf-recent::tile/);
     });
 
     it('a model without start cannot reach Settings: a (and start) are not pressed and the check fails', async () => {
@@ -117,6 +131,23 @@ describe('models scenario', () => {
       expect(buttonsOf(world).slice(second + 1).every((b) => ['down', 'up', 'b'].includes(b))).toBe(true);
       expect(world.presses.filter((p) => p.button === 'a')).toHaveLength(1);
     });
+  });
+
+  it('settingsEntryShown: only a Settings report with the first nav item focused, newer than the opening press, counts', async () => {
+    const nav = (at: number, route: string, focus: string | null): TestChannelEvent => ({ t: 'nav', at, route, focus, ring: true });
+    const ctxOf = (log: TestChannelEvent[]) => ({ h: { channelLog: () => log } }) as never;
+    const shown = (log: TestChannelEvent[], openedAt = 200) => settingsEntryShown(ctxOf(log), openedAt, 5, 1);
+    // From before the opening press (a previous visit to Settings): stale, however right it looks.
+    expect(await shown([nav(100, 'settings', 'settings-nav-display')])).toBe(false);
+    expect(await shown([nav(200, 'settings', 'settings-nav-display')])).toBe(false);
+    expect(await shown([nav(300, 'settings', 'settings-nav-display')])).toBe(true);
+    // Newer but the wrong route, no focus, another item, or the old screen's focus.
+    expect(await shown([nav(300, 'library', 'settings-nav-display')])).toBe(false);
+    expect(await shown([nav(300, 'settings', null)])).toBe(false);
+    expect(await shown([nav(300, 'settings', 'settings-nav-storage')])).toBe(false);
+    expect(await shown([nav(300, 'settings', 'sn:focusable-item-4')])).toBe(false);
+    // The latest report decides: focus that has moved on is not the entry any more.
+    expect(await shown([nav(300, 'settings', 'settings-nav-display'), nav(400, 'settings', 'settings-nav-quit')])).toBe(false);
   });
 
   it('presses from a real pad are ignored by the button checks', async () => {
