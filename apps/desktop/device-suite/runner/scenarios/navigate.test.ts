@@ -144,6 +144,13 @@ describe('navigateTo', () => {
     expect(missing.presses).toEqual([]);
   });
 
+  it('a toolbar step passes a lone button between the grid and the row on its way up', async () => {
+    const withSort = [PAGE[0]!, BAR, ['sort'], ...PAGE.slice(2)];
+    const { ctx, presses } = grid(withSort, { start: [3, 1] });
+    await navigateTo(ctx, { route: 'games', focusMatches: /^b-1$/, row: BAR }, 40, { settleMs: 0 });
+    expect(presses).toEqual(['up', 'up']);
+  });
+
   it('gives up at maxPresses', async () => {
     const { ctx, presses } = grid(ROWS, { start: [0, 0] });
     await expect(navigateTo(ctx, { focusMatches: /^tile-4$/ }, 3, { settleMs: 0 })).rejects.toThrow(/gave up after 3 presses/);

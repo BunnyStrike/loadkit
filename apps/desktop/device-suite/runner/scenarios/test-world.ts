@@ -195,7 +195,8 @@ export class World {
         const shown = (['halflife', 'theyhunger', 'alanwake', 'probe'] as GameId[]).filter((g) =>
           (f.kind === 'all' || (STORE_OF[g] === 'mod') === (f.kind === 'mods')) && (f.store === 'all' || STORE_OF[g] === f.store));
         const grid = tiles(shown);
-        return { rows: grid.length > 0 ? [bar, FILTER_ROW, grid] : [bar, FILTER_ROW], at: grid.length > 0 ? [2, 0] : [1, 0] };
+        // Sort sits on its own row between the bar and the grid, as on the device.
+        return { rows: grid.length > 0 ? [bar, FILTER_ROW, ['games-bar::sort'], grid] : [bar, FILTER_ROW, ['games-bar::sort']], at: grid.length > 0 ? [3, 0] : [1, 0] };
       }
       case 'apps': return { rows: [bar, tiles(['kiosk'])], at: [1, 0] };
       case 'game-details': return { rows: [['game-details::back'], ['game-details::play']], at: [0, 0] };

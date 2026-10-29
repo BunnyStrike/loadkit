@@ -61,10 +61,13 @@ const gamesTile = (name: RegExp): NavTarget => ({ route: 'games', focusMatches: 
  */
 /** The Store dropdown's options, top to bottom: All, then STORE_LABEL's stores without mods (GamesFilterBar.tsx STORE_OPTIONS). */
 export const STORE_OPTION_KEYS = ['all', 'steam', 'epic', 'gog', 'battlenet', 'manual'].map((s) => `games-bar::store::opt::${s}`);
-/** The filter bar, left to right (GamesFilterBar.tsx; Clear shows only while a filter is on). It is one row on the device's screen. */
+/**
+ * The filter bar's row, left to right (GamesFilterBar.tsx; Clear shows only while a filter is on). Sort is not in it: on the device
+ * it sits on a row of its own between the bar and the grid (up from the grid lands on it, and left from it goes nowhere).
+ */
 export const FILTER_BAR_KEYS = [
   'kind::all', 'kind::games', 'kind::mods', 'status::all', 'status::installed', 'status::not-installed', 'status::has-fixes', 'status::pinned',
-  'store', 'platform', 'clear', 'sort', 'info',
+  'store', 'platform', 'clear', 'info',
 ].map((k) => `games-bar::${k}`);
 const filterGames = (kind: 'all' | 'games' | 'mods', store: 'all' | 'steam' | 'manual'): NavTarget[] => [
   { route: 'games', focusMatches: new RegExp(`^games-bar::kind::${kind}$`), row: FILTER_BAR_KEYS },
