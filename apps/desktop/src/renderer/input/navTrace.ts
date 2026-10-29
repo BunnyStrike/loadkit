@@ -33,6 +33,8 @@ export interface NavTraceDeps {
   setTimeout(cb: () => void, ms: number): unknown;
   /** Report-only on-device test channel; see testChannel.ts. Absent in unit tests. */
   testChannel?: RendererTestChannel;
+  /** What the focused element says it is (see `focusedLabel`); read only while the test channel is on. */
+  focusLabel?(): string | null;
 }
 
 /**
@@ -197,7 +199,12 @@ export class NavTrace {
   }
 
   private emit(): void {
-    this.deps.testChannel?.emit({ t: 'nav', route: this.route, focus: this.current(), ring: this.deps.ringVisible() });
+    const channel = this.deps.testChannel;
+    if (channel) {
+      // The label is a DOM read, so it is skipped unless a test run is listening.
+      const label = channel.isOn?.() ? this.deps.focusLabel?.() : null;
+      channel.emit({ t: 'nav', route: this.route, focus: this.current(), ring: this.deps.ringVisible(), ...(label ? { label } : {}) });
+    }
     for (const cb of this.listeners) cb();
   }
 }
@@ -232,6 +239,17 @@ export function isFocusRingVisible(doc: Document = document): boolean {
   return doc.querySelector('.is-focused') !== null;
 }
 
+export const FOCUS_LABEL_MAX = 80;
+
+/** The focused (`.is-focused`) element's aria-label, else its title, else its text, whitespace-collapsed and capped; null with no such element. */
+export function focusedLabel(doc: Document = document): string | null {
+  const el = doc.querySelector('.is-focused');
+  if (!el) return null;
+  const raw = el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '';
+  const label = raw.replace(/\s+/g, ' ').trim().slice(0, FOCUS_LABEL_MAX);
+  return label === '' ? null : label;
+}
+
 /**
  * Keys of every registered Norigin focusable whose `node` is missing — a component that called
  * `useFocusable` and then did not render the element its `ref` was for. Norigin itself warns
@@ -263,4 +281,5 @@ export const navTrace = new NavTrace({
   now: () => Date.now(),
   setTimeout: (cb, ms) => setTimeout(cb, ms),
   testChannel: rendererTestChannel(),
+  focusLabel: () => focusedLabel(),
 });

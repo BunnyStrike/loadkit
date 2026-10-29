@@ -106,9 +106,18 @@ async function probeLineSince(ctx: Pick<RunContext, 'h'>, since: number): Promis
   return line ? { at: line.at, text: `probe game logged ${line.button} at ${line.at}` } : null;
 }
 
-/** Handback to Loadkit: it acts on a press. Elsewhere: the probe game logged one, Steam ran a URL, or focus is not Loadkit's. */
-export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: SteamLogMark; ignoreUrls?: RegExp }): Observer {
+/**
+ * Focus moves to the new owner some tens to hundreds of ms after the handoff starts, so a focus that is
+ * not Loadkit's is only a leak once it has persisted for the whole limit: this many looks in a row
+ * (one per probe press, 50 ms apart; 500 ms in all). Any look at Loadkit resets the count.
+ */
+export const FOREIGN_FOCUS_LOOKS = 10;
+
+/** Handback to Loadkit: it acts on a press. Elsewhere: the probe game logged one, Steam ran a URL (both at once), or focus stayed off Loadkit for the whole limit. */
+export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: SteamLogMark; ignoreUrls?: RegExp; foreignLooks?: number }): Observer {
   const notes: string[] = [];
+  const limit = o.foreignLooks ?? FOREIGN_FOCUS_LOOKS;
+  let foreign = 0;
   return {
     notes,
     lands: (since) => waitUntil(() => actedSince(ctx, since)[0]?.at, t.landWaitMs, t.pollMs),
@@ -118,12 +127,13 @@ export function toLoadkit(ctx: RunContext, t: Timing, o: { pid: number; mark: St
       const url = await strayUrl(ctx, o.mark, o.ignoreUrls);
       if (url) return url;
       const f = await ctx.h.request<FocusInfo>('focus.read');
-      if (f.pid !== o.pid) {
-        const note = `focus is ${describeFocus(f)}, not Loadkit (pid ${o.pid})`;
-        notes.push(note);
-        return note;
+      if (f.pid === o.pid) {
+        foreign = 0;
+        return null;
       }
-      return null;
+      const note = `focus is ${describeFocus(f)}, not Loadkit (pid ${o.pid})`;
+      if (++foreign === 1 || foreign >= limit) notes.push(`${note} (look ${foreign})`);
+      return foreign >= limit ? `${note} for ${foreign} looks in a row` : null;
     },
   };
 }

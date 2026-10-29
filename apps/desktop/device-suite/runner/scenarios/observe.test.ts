@@ -64,9 +64,34 @@ describe('observation', () => {
     const own = toLoadkit(ctxWith([], { urls: ['steam://rungameid/13825715762712543232'] }), T, { pid: 500, mark: { mark: 0 }, ignoreUrls: /13825715762712543232/ });
     expect(await own.elsewhere(0)).toBeNull();
 
-    const steam = toLoadkit(ctxWith([], { focusPid: 900 }), T, { pid: 500, mark: { mark: 0 } });
-    expect(await steam.elsewhere(0)).toMatch(/focus is .*pid 900, not Loadkit/);
-    expect(steam.notes).toHaveLength(1);
+  });
+
+  it('toLoadkit: a focus that is not Loadkit\'s is a leak only after it has lasted the whole limit', async () => {
+    const pids = [900, 900, 500, 900, 900, 900, 900];
+    const ctx = ctxWith([]);
+    (ctx.h as { request: unknown }).request = async (op: string) => {
+      if (op === 'probe.log') return { lines: [] };
+      if (op === 'steamlog.since') return { lines: [], urls: [], appErrors: [] };
+      return { window: '1', app: '1', pid: pids.shift() ?? 900 };
+    };
+    const o = toLoadkit(ctx, T, { pid: 500, mark: { mark: 0 }, foreignLooks: 3 });
+    // 900, 900 (a transient), then Loadkit (resets), then 900 x3: only the third in a row counts.
+    const seen = [];
+    for (let i = 0; i < 6; i++) seen.push(await o.elsewhere(0));
+    expect(seen.slice(0, 5)).toEqual([null, null, null, null, null]);
+    expect(seen[5]).toMatch(/focus is .*pid 900, not Loadkit.* for 3 looks in a row/);
+    expect(o.notes.length).toBeGreaterThan(0);
+  });
+
+  it('toLoadkit: lands waits for a press to take effect before answering null', async () => {
+    const log: TestChannelEvent[] = [];
+    setTimeout(() => log.push(press(77, '/dev/input/event99')), 30);
+    const patient = toLoadkit(ctxWith(log), { ...T, landWaitMs: 300 }, { pid: 500, mark: { mark: 0 } });
+    expect(await patient.lands(0)).toBe(77);
+    const log2: TestChannelEvent[] = [];
+    setTimeout(() => log2.push(press(77, '/dev/input/event99')), 30);
+    const impatient = toLoadkit(ctxWith(log2), { ...T, landWaitMs: 0 }, { pid: 500, mark: { mark: 0 } });
+    expect(await impatient.lands(0)).toBeNull();
   });
 
   it('the answers are cumulative: asking again with the same window gives the same answer', async () => {

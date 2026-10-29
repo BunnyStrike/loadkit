@@ -16,7 +16,8 @@ export type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omi
 
 export type TestChannelEvent =
   | { t: 'hello'; at: number; pid: number; version: string }
-  | { t: 'nav'; at: number; route: string | null; focus: string | null; ring: boolean }
+  // `label` names the focused element for a person: its aria-label, else title, else text (80 chars at most), so a suite can find "the tile called X" when the Norigin key says nothing.
+  | { t: 'nav'; at: number; route: string | null; focus: string | null; ring: boolean; label?: string }
   | { t: 'press'; at: number; path: 'evdev' | 'chromium'; intent: NavIntent; fate: 'acted' | 'held' | 'folded'; node?: string }
   | { t: 'gate'; at: number; suspended: boolean; via: 'gamescope' | 'focus' | 'failed' }
   | { t: 'steamInput'; at: number; action: 'pin' | 'release'; appId: string; ok: boolean }

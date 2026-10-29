@@ -4,12 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GAME_PROCESS, LOADKIT_PROCESS, RUNNING_GAME_PROCESS } from '../context';
 import type { CheckResult } from '../results';
-import { createHandoffs, GAMES, NO_STEAM_PAD, type GameId } from './handoffs';
+import { createHandoffs, GAMES, NO_STEAM_PAD, startLoadkit, type GameId, type GameSpec } from './handoffs';
 import { scenarios } from './index';
-import { World, type WorldOpts } from './test-world';
+import { REAL_TIMING } from './observe';
+import { REAL_PAD_NODE, World, type WorldOpts } from './test-world';
 
 // Real waits shrunk to nothing: the world answers instantly on a fake clock.
 const FAST = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 50, focusMs: 50 };
+const order = (...ids: GameId[]) => ids.map((id) => GAMES.find((g) => g.id === id)!);
 
 async function run(opts: WorldOpts = {}, games = GAMES) {
   const world = new World(opts);
@@ -23,6 +25,7 @@ async function run(opts: WorldOpts = {}, games = GAMES) {
   };
   return { world, ctx, results, get };
 }
+const FAST_TIMING = { ...REAL_TIMING, ...FAST };
 const only = (...ids: GameId[]) => GAMES.filter((g) => ids.includes(g.id));
 
 describe('handoff scenario', () => {
@@ -106,6 +109,93 @@ describe('handoff scenario', () => {
     expect(get('handoff.game.theyhunger.held')).toMatchObject({ status: 'fail' });
     expect(get('handoff.game.theyhunger.held').detail).toMatch(/not installed or not launchable/);
     expect(get('handoff.game.probe.held').status).toBe('pass');
+  });
+
+  it('a selection that moves with no acted press still fails held', async () => {
+    const { get } = await run({ navOnlyLeakFor: ['halflife'], steamModel: null }, only('halflife'));
+    expect(get('handoff.game.halflife.held').status).toBe('fail');
+    expect(get('handoff.game.halflife.held').detail).toMatch(/selection moved/);
+    expect(get('handoff.game.halflife.held').detail).not.toMatch(/acted on/);
+  });
+
+  it('a Steam URL run while the game is in front fails held', async () => {
+    const { get } = await run({ urlLeakFor: ['halflife'], steamModel: null }, only('halflife'));
+    expect(get('handoff.game.halflife.held').status).toBe('fail');
+    expect(get('handoff.game.halflife.held').detail).toMatch(/ExecuteSteamURL steam:\/\/rungameid\/999/);
+  });
+
+  it('a held window with a silent channel fails instead of passing vacuously', async () => {
+    const { get } = await run({ silentGate: true, steamModel: null }, only('halflife'));
+    expect(get('handoff.game.halflife.held')).toMatchObject({ status: 'fail', detail: "no presses reached Loadkit's gate: channel silent?" });
+  });
+
+  it('presses that reach what is under Steam\'s menu fail the menu checks, and the rest of the game is not judged', async () => {
+    const { get } = await run({ menuLeaksToOwner: true }, only('probe'));
+    expect(get('handoff.steamMenu.overGame').status).toBe('fail');
+    expect(get('handoff.steamMenu.overGame').detail).toMatch(/presses reached the game while Steam's menu was open/);
+    expect(get('handoff.gameQuit.probe')).toMatchObject({ status: 'fail', detail: 'not run: handoff.steamMenu.overGame failed first' });
+    expect(get('handoff.steamMenu.overLoadkit').status).toBe('fail');
+    expect(get('handoff.steamMenu.overLoadkit').detail).toMatch(/reached the Loadkit while Steam's menu was open/);
+  });
+
+  it('a switch that never happens fails switchToLoadkit and stops the sequence', async () => {
+    const { get, world } = await run({ switchFails: true }, only('probe'));
+    expect(get('handoff.switchToLoadkit').status).toBe('fail');
+    expect(get('handoff.gameQuit.probe').status).toBe('fail');
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('a pin that is never released fails quitLoadkit', async () => {
+    const { get } = await run({ noRelease: true }, only('probe'));
+    expect(get('handoff.quitLoadkit')).toMatchObject({ status: 'fail' });
+    expect(get('handoff.quitLoadkit').detail).toMatch(/never released/);
+  });
+
+  it('a real pad in the channel never counts: everything still passes, and cannot land Loadkit\'s handback', async () => {
+    const ok = await run({ realPadNoise: true });
+    expect(ok.results.filter((r) => r.status !== 'pass')).toEqual([]);
+    expect(ok.world.channel.some((e) => e.t === 'press' && e.node === REAL_PAD_NODE)).toBe(true);
+    // The real pad's acted press at every probe press must not stand in for Loadkit taking the pad.
+    const slow = await run({ realPadNoise: true, loadkitDelayMs: 700 }, only('probe'));
+    expect(slow.get('handoff.launch').status).toBe('fail');
+  });
+
+  it('a quit that lands on Steam is put right, so the next game still runs', async () => {
+    const { get, world } = await run({ quitLandsOn: { probe: 'steam' }, steamModel: null }, order('probe', 'halflife'));
+    expect(get('handoff.gameQuit.probe').status).toBe('fail');
+    expect(get('handoff.game.halflife.held').status).toBe('pass');
+    expect(get('handoff.gameQuit.halflife').status).toBe('pass');
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('focus that arrives a little late is not a leak', async () => {
+    // The fake world moves focus 80 ms after a quit, so the first probe presses see the old owner.
+    const { get } = await run({}, only('probe'));
+    expect(get('handoff.gameQuit.probe').status).toBe('pass');
+    expect(get('handoff.gameQuit.probe').timings?.handbackMs).toBeGreaterThan(0);
+  });
+
+  it('never asks Steam to launch Loadkit while something matching Loadkit still runs', async () => {
+    const world = new World();
+    const ctx = world.context();
+    await ctx.h.request('steam.url', { url: 'steam://rungameid/13825715762712543232' });
+    await expect(startLoadkit(ctx, { ...FAST_TIMING })).rejects.toThrow(/still running/);
+    expect((ctx.h as ReturnType<World['helper']>).calls.filter((c) => c.op === 'steam.url')).toHaveLength(1);
+  });
+
+  it('a required game that cannot be found carries the nav trail and focus read; one never reached is not "not ready"', async () => {
+    const missing = await run({ library: ['probe'] }, only('halflife'));
+    const held = missing.get('handoff.game.halflife.held');
+    expect(held.detail).toMatch(/required game not ready/);
+    expect(held.evidence?.some((l) => l.startsWith('channel ') && l.includes(' nav '))).toBe(true);
+    expect(held.evidence?.some((l) => l.startsWith('focus now:'))).toBe(true);
+
+    // A first step on a route the d-pad cannot reach is a failure with its own message, not "not ready".
+    const wrongRoute: GameSpec = { ...GAMES[0]!, launch: [{ route: 'game-details', focusMatches: /^x$/ }] };
+    const stuck = await run({}, [wrongRoute]);
+    expect(stuck.get('handoff.game.halflife.held').status).toBe('fail');
+    expect(stuck.get('handoff.game.halflife.held').detail).toMatch(/cannot reach/);
+    expect(stuck.get('handoff.game.halflife.held').detail).not.toMatch(/not ready/);
   });
 
   it('a missing test channel fails fast with that message, before any press', async () => {

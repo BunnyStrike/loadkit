@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ROOT_FOCUS_KEY } from '@noriginmedia/norigin-spatial-navigation';
-import { NavTrace, type NavTraceDeps, NAV_TRACE_CAP, FOCUS_SETTLE_MS, trailingThrottle, isFocusRingVisible } from './navTrace';
+import { NavTrace, type NavTraceDeps, NAV_TRACE_CAP, FOCUS_SETTLE_MS, FOCUS_LABEL_MAX, trailingThrottle, isFocusRingVisible, focusedLabel } from './navTrace';
 
 /** Fake Norigin + DOM. `focus` is what getCurrentFocusKey returns; `existing` is the set of
  *  registered keys; `ring` is whether an `.is-focused` element is on screen. Timers are
@@ -252,5 +252,45 @@ describe('NavTrace — the test channel', () => {
     state.focus = 'tile-b';
     runTimers();
     expect(testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'library', focus: 'tile-b', ring: true });
+  });
+});
+
+describe('NavTrace — the focused label', () => {
+  const labelled = (on: boolean | undefined) => {
+    const testChannel = { emit: vi.fn(), afterNextFrame: vi.fn(), ...(on === undefined ? {} : { isOn: () => on }) };
+    const read = vi.fn(() => 'Half-Life');
+    const state = { focus: 'sn:focusable-item-3' as string | null, now: 1 };
+    const trace = new NavTrace({
+      getCurrentFocusKey: () => state.focus, doesFocusableExist: () => true, setFocus: vi.fn(), ringVisible: () => true,
+      nodeless: () => [], now: () => state.now, setTimeout: () => 0, testChannel, focusLabel: read,
+    });
+    return { trace, testChannel, read };
+  };
+
+  it('is reported on nav events only while the test channel is on', () => {
+    const on = labelled(true);
+    on.trace.setRoute('games');
+    expect(on.testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'games', focus: 'sn:focusable-item-3', ring: true, label: 'Half-Life' });
+
+    for (const off of [labelled(false), labelled(undefined)]) {
+      off.trace.setRoute('games');
+      expect(off.testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'games', focus: 'sn:focusable-item-3', ring: true });
+      expect(off.read).not.toHaveBeenCalled();
+    }
+  });
+
+  it('focusedLabel: aria-label, then title, then text; collapsed and capped; null with nothing focused', () => {
+    document.body.innerHTML = '';
+    expect(focusedLabel()).toBeNull();
+    document.body.innerHTML = '<button class="is-focused" aria-label="Play" title="t">ignored</button>';
+    expect(focusedLabel()).toBe('Play');
+    document.body.innerHTML = '<button class="is-focused" title="Tile title">ignored</button>';
+    expect(focusedLabel()).toBe('Tile title');
+    document.body.innerHTML = `<button class="is-focused"><span>Steam</span>\n  <b>Half-Life</b> ${'x'.repeat(200)}</button>`;
+    const label = focusedLabel()!;
+    expect(label.startsWith('Steam Half-Life xxx')).toBe(true);
+    expect(label).toHaveLength(FOCUS_LABEL_MAX);
+    document.body.innerHTML = '<button class="is-focused">  </button>';
+    expect(focusedLabel()).toBeNull();
   });
 });

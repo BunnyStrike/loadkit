@@ -44,6 +44,17 @@ describe('rendererTestChannel', () => {
     expect(enabled).toHaveBeenCalledTimes(1);
   });
 
+  it('isOn is false until enabled() says true, and stays false when it says false or the api is absent', async () => {
+    const on = rendererTestChannel(apiWith({ enabled: async () => true, emit: vi.fn() }));
+    expect(on.isOn?.()).toBe(false);
+    await flush();
+    expect(on.isOn?.()).toBe(true);
+    const off = rendererTestChannel(apiWith({ enabled: async () => false, emit: vi.fn() }));
+    const none = rendererTestChannel(undefined);
+    await flush();
+    expect([off.isOn?.(), none.isOn?.()]).toEqual([false, false]);
+  });
+
   it('afterNextFrame emits frame after two animation frames', async () => {
     const emit = vi.fn();
     const callbacks: FrameRequestCallback[] = [];

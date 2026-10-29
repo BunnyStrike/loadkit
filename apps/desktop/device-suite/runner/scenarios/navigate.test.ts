@@ -4,12 +4,16 @@ import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import { CannotReachError, lastNav, navigateTo } from './navigate';
 
 // A pad that moves a selection around a small grid and reports it like Loadkit's nav events.
-function grid(rows: string[][], opts: { start: [number, number]; route?: string }) {
+function grid(rows: string[][], opts: { start: [number, number]; route?: string; labels?: Record<string, string> }) {
   const log: TestChannelEvent[] = [];
   let [r, c] = opts.start;
   let route = opts.route ?? 'games';
   let at = 0;
-  const report = () => log.push({ t: 'nav', at: ++at, route, focus: rows[r]?.[c] ?? null, ring: true });
+  const report = () => {
+    const focus = rows[r]?.[c] ?? null;
+    const label = focus === null ? undefined : opts.labels?.[focus];
+    log.push({ t: 'nav', at: ++at, route, focus, ring: true, ...(label ? { label } : {}) });
+  };
   report();
   const presses: string[] = [];
   const ctx = {
@@ -59,6 +63,26 @@ describe('navigateTo', () => {
     const target = { route: 'games', focusMatches: /^nope$/ };
     await expect(navigateTo(ctx, target, 40, { settleMs: 0 })).rejects.toThrow('cannot reach games:/^nope$/');
     await expect(navigateTo(ctx, target, 40, { settleMs: 0 })).rejects.toBeInstanceOf(CannotReachError);
+  });
+
+  it('finds a tile by its label when its key says nothing, and still by its key', async () => {
+    const rows = [['bar'], ['sn:focusable-item-3', 'sn:focusable-item-4', 'sn:focusable-item-5']];
+    const labels = { 'sn:focusable-item-3': 'SteamHalf-Life Installed', 'sn:focusable-item-4': 'ModThey Hunger', 'sn:focusable-item-5': 'ManualLoadkit probe game' };
+    const a = grid(rows, { start: [0, 0], labels });
+    await navigateTo(a.ctx, { route: 'games', focusMatches: /^.{0,12}Loadkit probe game/ }, 40, { settleMs: 0 });
+    expect(lastNav(a.ctx.h.channelLog())?.focus).toBe('sn:focusable-item-5');
+    const b = grid(rows, { start: [0, 0], labels });
+    await navigateTo(b.ctx, { focusMatches: /^sn:focusable-item-4$/ }, 40, { settleMs: 0 });
+    expect(lastNav(b.ctx.h.channelLog())?.label).toBe('ModThey Hunger');
+  });
+
+  it('a failed walk says which route it ended on', async () => {
+    const { ctx } = grid(ROWS, { start: [0, 0], route: 'games' });
+    const err = await navigateTo(ctx, { route: 'games', focusMatches: /^nope$/ }, 40, { settleMs: 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(CannotReachError);
+    expect((err as CannotReachError).route).toBe('games');
+    const wrong = await navigateTo(ctx, { route: 'game-details', focusMatches: /^x$/ }, 40, { settleMs: 0 }).catch((e) => e);
+    expect((wrong as CannotReachError).route).toBe('games');
   });
 
   it('gives up at maxPresses', async () => {

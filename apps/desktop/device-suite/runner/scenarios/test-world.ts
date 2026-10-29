@@ -24,6 +24,20 @@ export type WorldOpts = {
   quitLandsOn?: Partial<Record<GameId, 'steam'>>;
   /** Steam takes focus from this game on the first press it gets. */
   stealFocusFrom?: GameId[];
+  /** While this game is in front, Loadkit's selection moves but it reports no acted press. */
+  navOnlyLeakFor?: GameId[];
+  /** While this game is in front, Steam runs a URL on the first press. */
+  urlLeakFor?: GameId[];
+  /** Presses with Steam's menu open also reach what is under it (Loadkit or the probe game). */
+  menuLeaksToOwner?: boolean;
+  /** A game in front reports no held events and the channel says nothing. */
+  silentGate?: boolean;
+  /** Quitting Loadkit never releases the pin. */
+  noRelease?: boolean;
+  /** The Steam switcher never switches. */
+  switchFails?: boolean;
+  /** A real pad's acted press is reported on every pad press (it must never count). */
+  realPadNoise?: boolean;
   noChannel?: boolean;
   /** The pin's release is logged after Loadkit's window closes. */
   releaseAfterClose?: boolean;
@@ -36,18 +50,21 @@ type Front = { kind: 'steam' } | { kind: 'loadkit' } | { kind: 'game'; id: GameI
 type Proc = { cmd: string; alive: boolean; exitAt?: number; game?: GameId };
 type Screen = { rows: string[][]; at: [number, number] };
 
-const GAME_INFO: Record<GameId, { key: string; app: number; cmd: string; pid: number }> = {
-  halflife: { key: 'games-tile::steam:70', app: 70, cmd: 'reaper SteamLaunch AppId=70 -- hl2_linux -game hl', pid: 700 },
-  theyhunger: { key: 'games-tile::mod:they-hunger', app: 70, cmd: 'reaper SteamLaunch AppId=70 -- hl2_linux -game Hunger', pid: 710 },
-  alanwake: { key: 'games-tile::epic:Quail', app: 0, cmd: 'heroic AlanWakeRemastered', pid: 720 },
-  probe: { key: 'games-tile::manual:loadkit-device-suite-probe', app: 0, cmd: 'python3 -I /tmp/loadkit-device-suite/probe_game.py --log /tmp/loadkit-device-suite/probe.log', pid: 730 },
-  kiosk: { key: 'apps-tile::web-kiosk', app: 0, cmd: 'flatpak run com.google.Chrome --kiosk https://example.test', pid: 740 },
+// Tiles have Norigin's automatic keys and are told apart by the label (badge, then name, then chips), as in Loadkit.
+const GAME_INFO: Record<GameId, { key: string; label: string; app: number; cmd: string; pid: number }> = {
+  halflife: { key: 'sn:focusable-item-11', label: 'SteamHalf-Life Installed Steam', app: 70, cmd: 'reaper SteamLaunch AppId=70 -- hl2_linux -game hl', pid: 700 },
+  theyhunger: { key: 'sn:focusable-item-12', label: 'ModThey Hunger Needs Half-Life', app: 70, cmd: 'reaper SteamLaunch AppId=70 -- hl2_linux -game Hunger', pid: 710 },
+  alanwake: { key: 'sn:focusable-item-13', label: 'EpicAlan Wake Remastered Installed Epic', app: 0, cmd: 'heroic AlanWakeRemastered', pid: 720 },
+  probe: { key: 'sn:focusable-item-14', label: 'ManualLoadkit probe game Installed Manual', app: 0, cmd: 'python3 -I /tmp/loadkit-device-suite/probe_game.py --log /tmp/loadkit-device-suite/probe.log', pid: 730 },
+  kiosk: { key: 'sn:focusable-item-15', label: 'Web appKiosk Utility', app: 0, cmd: 'flatpak run com.google.Chrome --kiosk https://example.test', pid: 740 },
 };
 const STEAM_PID = 900;
 const TABS = ['library', 'games', 'apps', 'guides'];
 const TAB_OF: Record<string, string> = { 'game-details': 'games', detail: 'apps', settings: 'settings' };
 const INTENT: Record<string, string> = { a: 'confirm', b: 'back', rb: 'tabNext', lb: 'tabPrev', start: 'menu' };
 const PAD_NODE = '/dev/input/event99';
+export const REAL_PAD_NODE = '/dev/input/event12';
+const BUTTON_LABELS: Record<string, string> = { 'game-details::play': 'Play', 'detail::launch': 'Launch', 'settings-nav-quit': 'Quit Loadkit' };
 
 export class World {
   now = 1_000_000;
@@ -61,6 +78,7 @@ export class World {
   steamPresses: number[] = [];
   plugged = false;
   shots: string[] = [];
+  private prev: Front = { kind: 'steam' };
   private route = 'library';
   private pos: [number, number] = [0, 0];
   private detailGame: GameId | null = null;
@@ -89,7 +107,9 @@ export class World {
     this.channel.push(e);
   }
   private nav(at: number) {
-    this.emit({ t: 'nav', at, route: this.route, focus: this.focusKey(), ring: true });
+    const key = this.focusKey();
+    const label = key === null ? undefined : BUTTON_LABELS[key] ?? (Object.values(GAME_INFO).find((g) => g.key === key)?.label);
+    this.emit({ t: 'nav', at, route: this.route, focus: key, ring: true, ...(label ? { label } : {}) });
   }
   private goto(route: string, at: number) {
     this.route = route;
@@ -104,11 +124,15 @@ export class World {
     return p;
   }
   private setFront(front: Front, at: number) {
+    this.prev = this.front;
     this.front = front;
     this.focusSince = at;
   }
-  private info() {
-    const f = this.front;
+  /** Focus moves after `focusSince`: before it, the previous owner still has it. */
+  private effective(at = this.now): Front {
+    return at >= this.focusSince ? this.front : this.prev;
+  }
+  private info(f: Front = this.effective()) {
     if (f.kind === 'loadkit') return { window: '0x10', app: '3219050300', pid: this.lkPid };
     if (f.kind === 'game') return { window: '0x20', app: String(GAME_INFO[f.id].app), pid: GAME_INFO[f.id].pid };
     return { window: '0x30', app: '769', pid: STEAM_PID };
@@ -139,23 +163,38 @@ export class World {
     const at = Math.max(this.now, requested ?? this.now);
     this.now = at;
     this.presses.push({ button, at });
-    const f = this.front;
+    const f = this.effective(at);
+    if (this.opts.realPadNoise) this.emit({ t: 'press', at: at + 1, path: 'evdev', intent: 'down', fate: 'acted', node: REAL_PAD_NODE });
     if (button === 'guide' && (f.kind === 'loadkit' || f.kind === 'game')) {
       this.setFront({ kind: 'menu', under: f.kind === 'loadkit' ? 'loadkit' : f.id }, at + 80);
     } else if (f.kind === 'menu') {
+      if (this.opts.menuLeaksToOwner) {
+        if (f.under === 'loadkit') this.loadkitPress(button, at);
+        else if (f.under === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
+      }
       if (button === 'b') this.setFront(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }, at + 120);
-      if (button === 'a') this.setFront(f.under === 'loadkit' ? { kind: 'game', id: this.runningGame()! } : { kind: 'loadkit' }, at + 150);
+      if (button === 'a' && !this.opts.switchFails) this.setFront(f.under === 'loadkit' ? { kind: 'game', id: this.runningGame()! } : { kind: 'loadkit' }, at + 150);
     } else if (f.kind === 'steam') {
       this.steamPresses.push(at);
     } else if (f.kind === 'loadkit') {
-      if (at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at);
-    } else {
-      if (this.opts.stealFocusFrom?.includes(f.id)) this.setFront({ kind: 'steam' }, at + 20);
-      if (f.id === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
-      if (this.opts.leakActedFor?.includes(f.id)) this.loadkitPress(button, at);
-      else for (const path of ['chromium', 'evdev'] as const) this.emit({ t: 'press', at: at + 2, path, intent: button as never, fate: 'held', node: PAD_NODE });
+      if (this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) this.loadkitPress(button, at);
+    } else if (this.procs.get(GAME_INFO[f.id].pid)?.alive) {
+      this.gamePress(f.id, button, at);
     }
+    this.now = at + (requested === undefined ? 120 : 10); // the scenario's pause between presses; a probe press is followed soon by the next
     return at;
+  }
+  private gamePress(id: GameId, button: string, at: number) {
+    if (this.opts.stealFocusFrom?.includes(id)) this.setFront({ kind: 'steam' }, at + 20);
+    if (id === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
+    if (this.opts.urlLeakFor?.includes(id) && !this.steamLines.some((l) => l.includes('rungameid/999'))) this.steamLines.push(`${at} ExecuteSteamURL steam://rungameid/999`);
+    if (this.opts.navOnlyLeakFor?.includes(id)) {
+      const rows = this.screen().rows;
+      this.pos = [0, 0];
+      this.emit({ t: 'nav', at: at + 3, route: this.route, focus: rows[0]?.[0] ?? null, ring: true });
+    }
+    if (this.opts.leakActedFor?.includes(id)) this.loadkitPress(button, at);
+    else if (!this.opts.silentGate) for (const path of ['chromium', 'evdev'] as const) this.emit({ t: 'press', at: at + 2, path, intent: button as never, fate: 'held', node: PAD_NODE });
   }
   private runningGame = () => [...this.procs.values()].find((p) => p.alive && p.game)?.game;
 
@@ -193,8 +232,11 @@ export class World {
     if (key === 'settings-nav-quit') {
       const release = `${at} ExecuteSteamURL steam://forceinputappid/0`;
       const close = `${at + 90} Game process removed AppID 3219050300`;
-      this.steamLines.push(...(this.opts.releaseAfterClose ? [close, release] : [release, close]));
-      this.emit({ t: 'steamInput', at: at + (this.opts.releaseAfterClose ? 95 : 10), action: 'release', appId: '3219050300', ok: true });
+      if (this.opts.noRelease) this.steamLines.push(close);
+      else {
+        this.steamLines.push(...(this.opts.releaseAfterClose ? [close, release] : [release, close]));
+        this.emit({ t: 'steamInput', at: at + (this.opts.releaseAfterClose ? 95 : 10), action: 'release', appId: '3219050300', ok: true });
+      }
       this.quit(this.lkPid, at + 70);
     }
   }
@@ -205,9 +247,9 @@ export class World {
       'pad.plug': () => ((this.plugged = true), { tag: 'suite', rawNode: PAD_NODE, steamNode: null }),
       'pad.unplug': () => void (this.plugged = false),
       'pad.press': (a) => ({ at: this.press(String(a.button), a.at as number | undefined) }),
-      'focus.read': () => this.info(),
+      'focus.read': () => ((this.now += 20), this.info()), // each look is a poll, 20 ms apart
       'focus.wait': (a) => {
-        const i = this.info();
+        const i = this.info(this.front);
         const ok = (a.pid !== undefined && a.pid === i.pid) || (a.app !== undefined && String(a.app) === i.app);
         if (!ok) throw new Error(`focus.wait timed out (focus is pid ${i.pid})`);
         this.now = Math.max(this.now, this.focusSince);
@@ -276,7 +318,7 @@ export class World {
     return {
       h: this.helper(), ssh: this.ssh(), tag: 'suite', steamModel: this.opts.steamModel === undefined ? 'xbox360' : this.opts.steamModel,
       knownFailures: [], previousFlaky: [], artifactsDir: mkdtempSync(join(tmpdir(), 'device-suite-world-')),
-      realPads: [],
+      realPads: this.opts.realPadNoise ? [{ node: REAL_PAD_NODE, name: 'DualSense', uniq: 'aa:bb' }] : [],
     };
   }
   alive(): number[] {

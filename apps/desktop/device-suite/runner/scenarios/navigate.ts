@@ -5,12 +5,13 @@ import type { RunContext } from '../context';
 export type NavTarget = {
   /** The route Loadkit must be on (`nav.route`). Top-bar tabs are reached with the bumper; other routes are not navigated to. */
   route?: string;
-  /** Matched against the focused Norigin key (`nav.focus`). */
+  /** Matched against the focused Norigin key (`nav.focus`) and against the focused element's label (`nav.label`: its aria-label, title or text); either matches. */
   focusMatches: RegExp;
 };
 
 export class CannotReachError extends Error {
-  constructor(target: NavTarget, why: string) {
+  /** The route Loadkit was on when the walk gave up, so a caller can tell "not in this list" from "never got to the list". */
+  constructor(target: NavTarget, why: string, readonly route: string | null = null) {
     super(`cannot reach ${target.route ? `${target.route}:` : ''}${target.focusMatches} (${why})`);
     this.name = 'CannotReachError';
   }
@@ -52,14 +53,16 @@ export async function navigateTo(
   const here = () => lastNav(ctx.h.channelLog());
   const at = () => {
     const n = here();
-    return { route: n?.route ?? null, focus: n?.focus ?? null };
+    return { route: n?.route ?? null, focus: n?.focus ?? null, label: n?.label ?? null };
   };
   const matched = () => {
-    const { route, focus } = at();
-    return (target.route === undefined || route === target.route) && focus !== null && target.focusMatches.test(focus);
+    const { route, focus, label } = at();
+    const hit = (focus !== null && target.focusMatches.test(focus)) || (label !== null && target.focusMatches.test(label));
+    return (target.route === undefined || route === target.route) && hit;
   };
+  const fail = (why: string) => new CannotReachError(target, why, at().route);
   const press = async (button: Dir | 'rb') => {
-    if (presses >= maxPresses) throw new CannotReachError(target, `gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
+    if (presses >= maxPresses) throw fail(`gave up after ${maxPresses} presses, at ${JSON.stringify(at())}`);
     presses++;
     await ctx.h.request('pad.press', { tag: ctx.tag, button });
     await sleep(settleMs);
@@ -69,10 +72,10 @@ export async function navigateTo(
 
   if (target.route !== undefined && TABS.includes(target.route)) {
     for (let i = 0; i < TABS.length + 1 && at().route !== target.route; i++) await press('rb');
-    if (at().route !== target.route) throw new CannotReachError(target, `route stayed ${at().route}`);
+    if (at().route !== target.route) throw fail(`route stayed ${at().route}`);
     if (matched()) return;
   } else if (target.route !== undefined && at().route !== target.route) {
-    throw new CannotReachError(target, `on route ${at().route}, which a d-pad cannot change`);
+    throw fail(`on route ${at().route}, which a d-pad cannot change`);
   }
 
   // To the top-left corner: a direction that does not move the selection means that edge.
@@ -100,7 +103,7 @@ export async function navigateTo(
     const row = at().focus;
     await press('down');
     if (matched()) return;
-    if (at().focus === row) throw new CannotReachError(target, `no more focusables, last at ${row}`);
+    if (at().focus === row) throw fail(`no more focusables, last at ${row}`);
     if (await edge('left')) return;
   }
 }
