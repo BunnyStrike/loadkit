@@ -2,6 +2,7 @@ import {
   ROOT_FOCUS_KEY, SpatialNavigation, doesFocusableExist, getCurrentFocusKey, setFocus,
 } from '@noriginmedia/norigin-spatial-navigation';
 import type { NavIntent, NavTraceEntry, NavFocusState } from '@shared/types';
+import { rendererTestChannel, type RendererTestChannel } from './testChannel';
 
 /** How many trail entries the snapshot keeps. Enough to see the whole sequence that led to a
  *  lost selector (a handful of presses, a route change, the press that went nowhere) without
@@ -30,6 +31,10 @@ export interface NavTraceDeps {
   nodeless(): string[];
   now(): number;
   setTimeout(cb: () => void, ms: number): unknown;
+  /** Report-only on-device test channel; see testChannel.ts. Absent in unit tests. */
+  testChannel?: RendererTestChannel;
+  /** What the focused element says it is (see `focusedLabel`); read only while the test channel is on. */
+  focusLabel?(): string | null;
 }
 
 /**
@@ -101,6 +106,7 @@ export class NavTrace {
     this.intents += 1;
     const entry = this.push({ kind: 'intent', intent });
     this.pending = entry;
+    this.deps.testChannel?.afterNextFrame();
     this.deps.setTimeout(() => {
       if (this.pending !== entry) return; // already settled by the next press
       this.settlePending();
@@ -193,6 +199,13 @@ export class NavTrace {
   }
 
   private emit(): void {
+    const channel = this.deps.testChannel;
+    // Once main has said there is no channel, the event (and the ring read it carries) goes nowhere: skip both.
+    if (channel && !channel.isOff?.()) {
+      // The label is a DOM read, so it is skipped unless a test run is listening.
+      const label = channel.isOn?.() ? this.deps.focusLabel?.() : null;
+      channel.emit({ t: 'nav', route: this.route, focus: this.current(), ring: this.deps.ringVisible(), ...(label ? { label } : {}) });
+    }
     for (const cb of this.listeners) cb();
   }
 }
@@ -227,6 +240,17 @@ export function isFocusRingVisible(doc: Document = document): boolean {
   return doc.querySelector('.is-focused') !== null;
 }
 
+export const FOCUS_LABEL_MAX = 80;
+
+/** The focused (`.is-focused`) element's aria-label, else its title, else its text, whitespace-collapsed and capped; null with no such element. */
+export function focusedLabel(doc: Document = document): string | null {
+  const el = doc.querySelector('.is-focused');
+  if (!el) return null;
+  const raw = el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '';
+  const label = raw.replace(/\s+/g, ' ').trim().slice(0, FOCUS_LABEL_MAX);
+  return label === '' ? null : label;
+}
+
 /**
  * Keys of every registered Norigin focusable whose `node` is missing — a component that called
  * `useFocusable` and then did not render the element its `ref` was for. Norigin itself warns
@@ -257,4 +281,6 @@ export const navTrace = new NavTrace({
   nodeless: nodelessFocusableKeys,
   now: () => Date.now(),
   setTimeout: (cb, ms) => setTimeout(cb, ms),
+  testChannel: rendererTestChannel(),
+  focusLabel: () => focusedLabel(),
 });

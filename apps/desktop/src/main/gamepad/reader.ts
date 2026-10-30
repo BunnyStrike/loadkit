@@ -40,6 +40,9 @@ export interface GamepadReaderDeps {
   /** How often to re-enumerate for hotplug. Defaults to 3000ms. Exposed for tests that want to
    *  assert the wiring without waiting on a real timer. */
   rescanIntervalMs?: number;
+  /** Called after a rescan when the set of open devices differs from the last report (and after the
+   *  first rescan, whatever it found). Only the test channel listens. A throw is swallowed. */
+  onDevicesChanged?(devices: { path: string; name: string; vendor: string | null; product: string | null }[]): void;
 }
 
 interface OpenDevice {
@@ -48,6 +51,8 @@ interface OpenDevice {
   state: DeviceIntentState;
   path: string;
   name: string;
+  vendor: string | null;
+  product: string | null;
   /** When THIS device last produced a raw evdev event (per the injected now()), or null before
    *  its first event. Separate from GamepadReader's global lastEventAt: the stale-hold guard in
    *  poll() needs to know per-device silence, not fleet-wide silence — one live pad must not mask
@@ -57,6 +62,10 @@ interface OpenDevice {
 
 const DEFAULT_RESCAN_INTERVAL_MS = 3000;
 
+/** `sources` are the device paths (sorted) whose held state produced the intent that tick. Existing
+ *  listeners that only take the intent are unaffected. */
+export type IntentListener = (intent: NavIntent, sources: readonly string[]) => void;
+
 export class GamepadReader {
   private devices = new Map<string, OpenDevice>();
   // Devices we've already logged an open failure for. Never cleared while the device keeps
@@ -65,8 +74,9 @@ export class GamepadReader {
   // a permanently-unopenable device doesn't spam the log forever.
   private loggedFailures = new Set<string>();
   private emitter = new RepeatEmitter();
-  private subscribers = new Set<(intent: NavIntent) => void>();
+  private subscribers = new Set<IntentListener>();
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
+  private reportedDevices: string | null = null;
 
   // Observability counters — see GamepadReaderSnapshot in shared/types.ts for what each one
   // discriminates. Deliberately plain numbers/nullable scalars updated in place: no allocation
@@ -117,13 +127,13 @@ export class GamepadReader {
     };
   }
 
-  subscribe(cb: (intent: NavIntent) => void): () => void {
+  subscribe(cb: IntentListener): () => void {
     this.subscribers.add(cb);
     return () => this.subscribers.delete(cb);
   }
 
-  private emit(intent: NavIntent): void {
-    this.subscribers.forEach((cb) => cb(intent));
+  private emit(intent: NavIntent, sources: string[]): void {
+    this.subscribers.forEach((cb) => cb(intent, sources));
   }
 
   /** No-op on macOS/Windows: evdev is Linux-only, and this must never throw or log there — the
@@ -179,6 +189,21 @@ export class GamepadReader {
       if (this.devices.has(dev.eventName)) continue;
       this.openOne(dev);
     }
+    this.reportDevices();
+  }
+
+  private reportDevices(): void {
+    const onChanged = this.deps.onDevicesChanged;
+    if (!onChanged) return;
+    const devices = Array.from(this.devices.values(), (d) => ({ path: d.path, name: d.name, vendor: d.vendor, product: d.product }));
+    const key = JSON.stringify(devices);
+    if (key === this.reportedDevices) return;
+    this.reportedDevices = key;
+    try {
+      onChanged(devices);
+    } catch {
+      // an observer must never break rescanning
+    }
   }
 
   private openOne(dev: DiscoveredDevice): void {
@@ -200,6 +225,8 @@ export class GamepadReader {
       state: new DeviceIntentState({ debug: this.deps.debug, log: this.deps.log }),
       path: dev.devicePath,
       name: dev.name,
+      vendor: dev.vendor,
+      product: dev.product,
       lastEventAt: null,
     };
     handle.onData((chunk) => {
@@ -301,7 +328,11 @@ export class GamepadReader {
     for (const intent of this.emitter.tick(pressed, now)) {
       this.intentsEmitted++;
       this.lastIntent = { intent, at: now };
-      this.emit(intent);
+      // Every open device holding this intent right now: one press seen on two nodes (a fake pad and the
+      // virtual pad Steam wraps it in) is still ONE intent, and this is how the observer tells.
+      const sources: string[] = [];
+      for (const dev of this.devices.values()) if (dev.state.activeIntents().has(intent)) sources.push(dev.path);
+      this.emit(intent, sources.sort());
     }
   }
 }

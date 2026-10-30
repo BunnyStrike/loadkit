@@ -5,6 +5,7 @@ import type { FlagState, SetBetaResult } from './flags';
 import type { MinecraftState, Tile } from './minecraft';
 import type { ManagedGameInstall } from './game-install';
 import type { TelemetryResult, TelemetryState } from './telemetry';
+import type { RendererTestChannelEvent } from './test-channel';
 
 export type OSPlatform = 'linux' | 'macos' | 'windows';
 export type InputModality = 'mouse' | 'keyboard' | 'gamepad' | 'touch';
@@ -193,7 +194,8 @@ export interface LoadkitApi {
   updateApp(entry: AppEntry): Promise<InstallResult>;
   launchApp(entry: AppEntry): Promise<void>;
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
-  onGamepadIntent(cb: (intent: NavIntent) => void): () => void;
+  /** `node` is the source evdev device node(s); sent only while the test channel is on. */
+  onGamepadIntent(cb: (intent: NavIntent, node?: string) => void): () => void;
   /** Small poll-friendly snapshot of the main-process evdev gamepad reader — `devices` is a
    *  COUNT (unlike GamepadReaderSnapshot.devices, an array), because this exists for one thing:
    *  NoControllerHint's `desktopLayout` case (see noControllerHint.ts). Devices open with zero
@@ -202,6 +204,9 @@ export interface LoadkitApi {
   getGamepadReaderStats(): Promise<{ devices: number; eventsRead: number; intentsEmitted: number }>;
   /** True while a game in front of Loadkit owns the controller (main/gamepad/game-gate.ts). */
   gamepadHeld(): Promise<boolean>;
+  /** The on-device test channel (shared/test-channel.ts). `enabled()` is false unless `<userData>/test-channel`
+   *  exists; `emit` is not awaited and main drops it when the channel is off. */
+  testChannel?: { enabled(): Promise<boolean>; emit(e: RendererTestChannelEvent): void };
   signIn(email: string, password: string): Promise<AuthResult>;
   signUp(email: string, password: string, name?: string): Promise<AuthResult>;
   signOut(): Promise<void>;

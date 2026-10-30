@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { discoverGamepads, isGamepadName, type SysfsOps } from './discovery';
+import { discoverGamepads, isGamepadName, createSysfsOps, type SysfsOps } from './discovery';
 
 /** A fake sysfs listing, e.g. mirroring what's actually on the Steam Machine that produced the
  *  measurements this module exists to route around: several emulated Xbox 360 pads alongside the
@@ -58,5 +58,27 @@ describe('discoverGamepads', () => {
   });
   it('still matches "Microsoft X-Box 360 pad 1" (Steam Input\'s emulated pad Loadkit must read)', () => {
     expect(isGamepadName('Microsoft X-Box 360 pad 1')).toBe(true);
+  });
+});
+
+describe('vendor and product ids', () => {
+  it('reads vendor and product ids, null when missing', () => {
+    const sysfs: SysfsOps = {
+      listEventDirs: () => ['event3', 'event4'],
+      readDeviceName: () => 'Microsoft X-Box 360 pad 0',
+      readDeviceId: (eventDir, which) => (eventDir === 'event3' ? (which === 'vendor' ? '045e' : '028e') : null),
+    };
+    const found = discoverGamepads(sysfs);
+    expect(found.find((d) => d.eventName === 'event3')).toMatchObject({ vendor: '045e', product: '028e' });
+    expect(found.find((d) => d.eventName === 'event4')).toMatchObject({ vendor: null, product: null });
+  });
+
+  it('is null for every device when the ops cannot read ids at all', () => {
+    const found = discoverGamepads({ listEventDirs: () => ['event3'], readDeviceName: () => 'Xbox Wireless Controller' });
+    expect(found[0]).toMatchObject({ vendor: null, product: null });
+  });
+
+  it('the real ops never throw on a device that does not exist', () => {
+    expect(createSysfsOps().readDeviceId?.('event-nope', 'vendor')).toBeNull();
   });
 });

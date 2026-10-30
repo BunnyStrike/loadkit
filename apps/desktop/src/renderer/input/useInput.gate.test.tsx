@@ -24,6 +24,15 @@ const setLoadkit = (gamepadHeld: () => Promise<boolean>) => {
   (window as unknown as { loadkit: unknown }).loadkit = { onGamepadIntent: () => () => {}, gamepadHeld };
 };
 const flush = () => new Promise((r) => setTimeout(r, 0));
+const withTestChannel = (gamepadHeld: () => Promise<boolean>) => {
+  const emit = vi.fn();
+  (window as unknown as { loadkit: unknown }).loadkit = {
+    onGamepadIntent: () => () => {}, gamepadHeld, testChannel: { enabled: async () => true, emit },
+  };
+  return emit;
+};
+const presses = (emit: ReturnType<typeof vi.fn>) =>
+  emit.mock.calls.map(([e]) => e as { t: string }).filter((e) => e.t === 'press');
 
 afterEach(() => { delete (window as unknown as { loadkit?: unknown }).loadkit; });
 
@@ -71,5 +80,78 @@ describe('useInput — presses Chromium reads while a game owns the controller',
     await flush();
     expect(onMenu).not.toHaveBeenCalled();
     expect(store.get(modalityAtom)).not.toBe('gamepad');
+  });
+});
+
+describe('useInput — what the test channel is told about each Chromium press', () => {
+  it('reports a held Chromium press as held', async () => {
+    const emit = withTestChannel(async () => true);
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
+    poller.emit!('down');
+    await flush();
+    expect(presses(emit)).toEqual([{ t: 'press', path: 'chromium', intent: 'down', fate: 'held' }]);
+    unmount();
+  });
+
+  it('reports an acted press as acted', async () => {
+    const emit = withTestChannel(async () => false);
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
+    poller.emit!('down');
+    await flush();
+    expect(presses(emit)).toEqual([{ t: 'press', path: 'chromium', intent: 'down', fate: 'acted' }]);
+    unmount();
+  });
+
+  it('reports a repeat inside 40 ms as folded', async () => {
+    const emit = withTestChannel(async () => false);
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
+    poller.emit!('down');
+    poller.emit!('down');
+    await flush();
+    expect(presses(emit).map((p) => (p as unknown as { fate: string }).fate)).toEqual(['acted', 'folded']);
+    unmount();
+  });
+
+  const withEvdev = (emit: ReturnType<typeof vi.fn>) => {
+    let evdev: ((i: NavIntent, node?: string) => void) | undefined;
+    (window.loadkit as unknown as { onGamepadIntent: unknown }).onGamepadIntent = (cb: (i: NavIntent, node?: string) => void) => { evdev = cb; return () => {}; };
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(createStore()) });
+    return { evdev: (i: NavIntent, node?: string) => evdev!(i, node), unmount, emit };
+  };
+
+  it('reports an evdev intent that acts as acted, with the device node main sent', async () => {
+    const emit = withTestChannel(async () => false);
+    const { evdev, unmount } = withEvdev(emit);
+    evdev('down', '/dev/input/event3');
+    await flush();
+    expect(presses(emit)).toEqual([{ t: 'press', path: 'evdev', intent: 'down', fate: 'acted', node: '/dev/input/event3' }]);
+    unmount();
+  });
+
+  it('counts one physical press as acted once when Chromium delivers it first', async () => {
+    const emit = withTestChannel(async () => false);
+    const { evdev, unmount } = withEvdev(emit);
+    poller.emit!('down');
+    await flush();
+    evdev('down', '/dev/input/event3');
+    await flush();
+    expect(presses(emit)).toEqual([
+      { t: 'press', path: 'chromium', intent: 'down', fate: 'acted' },
+      { t: 'press', path: 'evdev', intent: 'down', fate: 'folded', node: '/dev/input/event3' },
+    ]);
+    unmount();
+  });
+
+  it('counts one physical press as acted once when evdev delivers it first', async () => {
+    const emit = withTestChannel(async () => false);
+    const { evdev, unmount } = withEvdev(emit);
+    evdev('down', '/dev/input/event3');
+    poller.emit!('down');
+    await flush();
+    expect(presses(emit)).toEqual([
+      { t: 'press', path: 'evdev', intent: 'down', fate: 'acted', node: '/dev/input/event3' },
+      { t: 'press', path: 'chromium', intent: 'down', fate: 'folded' },
+    ]);
+    unmount();
   });
 });

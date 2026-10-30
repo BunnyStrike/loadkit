@@ -174,7 +174,16 @@ import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
-import { createGameGate, descendsFrom, holdForGames, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
+import { createTestChannel } from './test-channel/index';
+import { flagState } from './test-channel/boot-id';
+import { createLaunchLock } from './test-channel/launch-lock';
+import {
+  gateAddToSteam, gateApplyRecipe, gateBenchmarkStart, gateInstallApp, gateInstallChrome, gateLaunchApp, gateLaunchBattleNet, gateLaunchExternal, gateLaunchGame,
+  gateMinecraftLaunch, gateModsExternal, gateModsLaunch, gateOpenPage, gateRemoveApp, gateRemoveFromSteam, gateSteamInstall, gateSteamStartLink,
+} from './test-channel/gates';
+import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelRuntimeDir, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
+import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
+import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
 import { artUrlFor, registerArtProtocol, registerArtProtocolScheme } from './art/protocol';
@@ -222,7 +231,8 @@ const loadkitWindows = new Set<number>();
 const appDocument = rendererDocument(app.isPackaged, join(__dirname, '../renderer/index.html'), process.env.ELECTRON_RENDERER_URL);
 const rendererBoundary = createRendererBoundary(electronIpcMain, appDocument);
 const ipcMain = rendererBoundary.ipc;
-rendererBoundary.registerBrowserLinks(url => shell.openExternal(url));
+// A link the renderer opens is a page in the browser: the suite's launch lock holds it back like the rest.
+rendererBoundary.registerBrowserLinks(url => (launchBlocked('browser:link') ? Promise.resolve() : shell.openExternal(url)));
 
 function rendererAssetPath(relPath: string): string {
   return app.isPackaged
@@ -995,7 +1005,7 @@ function buildAuthAndLibrary() {
     getToken: auth.getToken, getSession: auth.getSession,
     readCache: steamCache.read, writeCache: steamCache.write,
     clearCache: () => { try { rmSync(steamCachePath, { force: true }); } catch { /* offline cache is best-effort */ } },
-    openExternal: (url) => shell.openExternal(url),
+    openExternal: (url) => (launchBlocked('browser:steamAccount') ? Promise.resolve() : shell.openExternal(url)),
     steamInstalled: () => buildSteamService().getStatus().steamInstalled,
   });
   const gogStore = createGogAccountStore(join(dir, 'gog-account.bin'), safeStorage);
@@ -1099,7 +1109,7 @@ let activeWebContents: Electron.WebContents | null = null;
 function applyAppMenu(windowed: boolean): void {
   const template = buildAppMenuTemplate(windowed, {
     onBigPicture: () => applyPresentation('big-picture'),
-    onOpenSite: () => { shell.openExternal('https://getloadkit.com'); },
+    onOpenSite: () => { if (launchBlocked('browser:site')) return; shell.openExternal('https://getloadkit.com'); },
   });
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
@@ -1146,6 +1156,14 @@ const steamInputArbiter = createSteamInputArbiter({
   otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
 });
 
+// Report-only on-device test channel (src/main/test-channel): a no-op until whenReady creates it, and
+// forever when `<userData>/test-channel` is absent.
+let testChannelEmit: TestChannelEmit = () => undefined;
+// The suite's launch lock (test-channel/launch-lock.ts): true means refuse this launch (already reported on the channel).
+// Every path that starts a game, mod, app or benchmark run asks it first, before anything external happens. Never true
+// until whenReady wires it, and never true without BOTH `<userData>/test-channel` and `<userData>/test-channel-no-launch`.
+let launchBlocked: (what: string) => boolean = () => false;
+
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
 function fireSteamForceInput(target: { url: string }): void {
@@ -1156,6 +1174,12 @@ function fireSteamForceInput(target: { url: string }): void {
       ok: result.ok,
       count: steamForceInputState.count + 1,
     };
+    testChannelEmit({
+      t: 'steamInput',
+      action: target.url === STEAM_FORCE_INPUT_RELEASE_URL ? 'release' : 'pin',
+      appId: steamForceInputPlanValue?.appId ?? '',
+      ok: result.ok,
+    });
     if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
   });
 }
@@ -1346,6 +1370,19 @@ if (!gotLock) {
     // real platform/mode decision via `applyAppMenu` (macOS keeps native editing commands;
     // Linux/Windows fullscreen Game Mode stays chromeless).
     Menu.setApplicationMenu(null);
+    // The suite's launch lock is wired first, before any window exists or anything can ask to launch (see launchBlocked above).
+    // Enabled exactly when createTestChannel will open the channel (the same flag file at the same startup moment); the
+    // channel's emit is looked up per call, because the channel is created later. A flag file counts only while it holds this boot's id.
+    {
+      const flagPath = join(app.getPath('userData'), TEST_CHANNEL_FLAG);
+      const channelWanted = flagState(flagPath) === 'current';
+      launchBlocked = createLaunchLock({
+        flagPath,
+        lockPath: join(app.getPath('userData'), TEST_CHANNEL_NO_LAUNCH_FLAG),
+        enabled: () => channelWanted,
+        emit: (e) => testChannelEmit(e),
+      }).blocks;
+    }
     // Allowed roots for the loadkit-art:// handler: Steam's own library-cache art (only if a
     // Steam install was actually found on this machine) and our own art-cache directory (not
     // written to by anything yet — the community source is off — but allowlisted now so
@@ -1373,7 +1410,7 @@ if (!gotLock) {
     gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:unpin',
       async (_e: unknown, key: string) => (await buildMinecraft()).unpin(key));
     gatedHandle(ipcMain, mc, 'minecraftTiles', 'loadkit:minecraft:launch',
-      async (_e: unknown, tile: Tile) => { (await buildMinecraft()).launch(tile); });
+      (_e: unknown, tile: Tile) => gateMinecraftLaunch(launchBlocked, async () => { (await buildMinecraft()).launch(tile); }));
     ipcMain.handle('loadkit:getPlatformInfo', () => getPlatformInfo());
     // Task 1: presentation (windowed-desktop vs. fullscreen-big-picture) manual override.
     // `setPresentation` persists then immediately applies to every live window (Loadkit only
@@ -1717,8 +1754,8 @@ if (!gotLock) {
       if (!loadkitWindows.has(event.sender.id) || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted game request.');
     };
     ipcMain.handle('loadkit:battleNetStatus', event => { guardGameRequest(event); return ({ supported: ['darwin', 'win32'].includes(process.platform), installed: !!battleNetLauncher(battleNetDeps()) }); });
-    ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return openBattleNet(battleNetDeps(), shell.openPath); });
-    ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return shell.openExternal('https://download.battle.net/en-us/desktop'); });
+    ipcMain.handle('loadkit:openBattleNet', event => { guardGameRequest(event); return gateLaunchBattleNet(launchBlocked, async () => openBattleNet(battleNetDeps(), shell.openPath)); });
+    ipcMain.handle('loadkit:getBattleNet', event => { guardGameRequest(event); return gateOpenPage(launchBlocked, 'battleNetDownload', () => shell.openExternal('https://download.battle.net/en-us/desktop')); });
     const gameMetadata = createGameMetadata(join(app.getPath('userData'), 'loadkit', 'game-metadata.json'));
     // Managed Epic games are listed for the same owner their launch resolves (live session, or offline the stored account).
     const scanRecipeInstalls = (managedUserId?: string, epicOwnerId?: string) => {
@@ -2066,7 +2103,7 @@ if (!gotLock) {
       markLaunch: process.platform === 'darwin' ? undefined : modLifetime.markLaunch,
       cancelLaunch: modLifetime.cancelLaunch,
       otherOwned: install => legacyModOwnership(join(app.getPath('userData'), 'loadkit', 'apply-journal.json'), install),
-      openSource: url => shell.openExternal(url),
+      openSource: url => shell.openExternal(url), // gated by gateModsExternal below
       chooseSteamRoot: async () => {
         const result = await dialog.showOpenDialog({ title: 'Choose your Steam folder', properties: ['openDirectory'] });
         if (result.canceled || !result.filePaths[0]) return false;
@@ -2094,7 +2131,8 @@ if (!gotLock) {
           app.isPackaged ? join(process.resourcesPath, 'archive-reader') : undefined);
       },
     });
-    registerModsIpc(ipcMain, mods, id => loadkitWindows.has(id), playRequests);
+    // Play (the button, a Steam tile's request): the lock is asked before the mods service does anything, video mode included.
+    registerModsIpc(ipcMain, gateModsExternal(gateModsLaunch(mods, launchBlocked), launchBlocked), id => loadkitWindows.has(id), playRequests);
     const withRecipeMutation: typeof managedAccess.withMutation = (key, operation) => key === 'steam:70'
       ? mods.withGameMutation(() => operation()) : managedAccess.withMutation(key, operation);
     const qualifiedRecipes = createQualifiedRecipeService({
@@ -2151,11 +2189,13 @@ if (!gotLock) {
         if (item) telemetry.recordOutcome(item);
       } catch { /* Reporting must never affect an apply or revert. */ }
     };
-    ipcMain.handle('loadkit:applyRecipe', async (event, input) => {
+    ipcMain.handle('loadkit:applyRecipe', (event, input) => {
       guardGameRequest(event);
-      const result = await qualifiedRecipes.apply(input);
-      void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
-      return result;
+      return gateApplyRecipe(launchBlocked, input, async () => {
+        const result = await qualifiedRecipes.apply(input);
+        void recordRecipeOutcome('apply', input?.recipe?.id, input?.gameKey, result);
+        return result;
+      });
     });
     ipcMain.handle('loadkit:listRecipeRecovery', (event, gameKey: string) => {
       guardGameRequest(event);
@@ -2189,19 +2229,19 @@ if (!gotLock) {
     ipcMain.handle('loadkit:recipeApplyStatus', (event, input) => { guardGameRequest(event); return qualifiedRecipes.status(input); });
 
     ipcMain.handle('loadkit:isAddedToSteam', (_e, entry) => buildSteamService().isAdded(entry));
-    ipcMain.handle('loadkit:addToSteam', (_e, entry) => buildSteamService().addToSteam(entry));
-    ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => buildSteamService().removeFromSteam(entry));
-    ipcMain.handle('loadkit:launchExternal', (_e, entry) => launchExternal(entry, process.platform, spawn));
-    ipcMain.handle('loadkit:installChrome', () => installChromeFlatpak((c, a) => spawnSync(c, a)));
+    ipcMain.handle('loadkit:addToSteam', (_e, entry) => gateAddToSteam(launchBlocked, entry, async () => buildSteamService().addToSteam(entry)));
+    ipcMain.handle('loadkit:removeFromSteam', (_e, entry) => gateRemoveFromSteam(launchBlocked, entry, async () => buildSteamService().removeFromSteam(entry)));
+    ipcMain.handle('loadkit:launchExternal', (_e, entry) => gateLaunchExternal(launchBlocked, entry, () => launchExternal(entry, process.platform, spawn)));
+    ipcMain.handle('loadkit:installChrome', () => gateInstallChrome(launchBlocked, () => installChromeFlatpak((c, a) => spawnSync(c, a))));
     ipcMain.handle('loadkit:isInstalled', (_e, entry) => buildInstaller(() => {}).isInstalled(entry));
     ipcMain.handle('loadkit:installApp', (e, entry) =>
-      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry)
+      gateInstallApp(launchBlocked, 'install', entry, async () => buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).install(entry))
     );
-    ipcMain.handle('loadkit:uninstallApp', (_e, entry) => buildInstaller(() => {}).uninstall(entry).then(() => undefined));
+    ipcMain.handle('loadkit:uninstallApp', (_e, entry) => gateRemoveApp(launchBlocked, entry, () => buildInstaller(() => {}).uninstall(entry).then(() => undefined)));
     ipcMain.handle('loadkit:updateApp', (e, entry) =>
-      buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry)
+      gateInstallApp(launchBlocked, 'update', entry, async () => buildInstaller((p) => e.sender.send('loadkit:installProgress', p)).update(entry))
     );
-    ipcMain.handle('loadkit:launchApp', (_e, entry) => { buildInstaller(() => {}).launch(entry); });
+    ipcMain.handle('loadkit:launchApp', (_e, entry) => gateLaunchApp(launchBlocked, entry, () => { buildInstaller(() => {}).launch(entry); }));
     // Who is signed in may have changed (sign-in, sign-up, startup, sign-out): settle pins and mods, and tell the account what this device has installed.
     const accountSessionChanged = () => {
       pinnedGames.sessionChanged().catch(() => {});
@@ -2219,7 +2259,7 @@ if (!gotLock) {
     });
     ipcMain.handle('loadkit:cancelDeviceLogin', () => { auth.cancelDeviceLogin(); });
     ipcMain.handle('loadkit:signOut', async () => { steamAccount.clear(); try { gogAccount.clear(); } finally { try { epicAccount.clear(); } finally { await modLibrary.forgetDevice().catch(e => warnModLibrary(`sign-out device removal failed: ${e instanceof Error ? e.message : String(e)}`)); await auth.signOut(); accountSessionChanged(); } } });
-    ipcMain.handle('loadkit:openAccountPage', () => shell.openExternal(auth.accountUrl()));
+    ipcMain.handle('loadkit:openAccountPage', () => gateOpenPage(launchBlocked, 'accountPage', () => shell.openExternal(auth.accountUrl())).then(() => undefined));
     ipcMain.handle('loadkit:getSession', async () => {
       const previousToken = auth.getToken();
       const session = await auth.getSession();
@@ -2235,13 +2275,13 @@ if (!gotLock) {
       });
     }
     ipcMain.handle('loadkit:steam:getLibrary', () => steamAccount.getLibrary());
-    ipcMain.handle('loadkit:steam:startLink', (_e, openBrowser: boolean) => steamAccount.startLink(openBrowser));
+    ipcMain.handle('loadkit:steam:startLink', (_e, openBrowser: boolean) => gateSteamStartLink(launchBlocked, openBrowser, (open) => steamAccount.startLink(open)));
     ipcMain.handle('loadkit:steam:getLink', (_e, id: string) => steamAccount.getLink(id));
     ipcMain.handle('loadkit:steam:confirmLink', (_e, id: string, replace: boolean) => steamAccount.confirmLink(id, replace));
     ipcMain.handle('loadkit:steam:cancelLink', (_e, id: string) => steamAccount.cancelLink(id));
     ipcMain.handle('loadkit:steam:refresh', () => steamAccount.refresh());
     ipcMain.handle('loadkit:steam:disconnect', () => steamAccount.disconnect());
-    ipcMain.handle('loadkit:steam:install', (_e, appId: string) => steamAccount.install(appId));
+    ipcMain.handle('loadkit:steam:install', (_e, appId: string) => gateSteamInstall(launchBlocked, appId, () => steamAccount.install(appId)));
     ipcMain.handle('loadkit:getLibrary', () => library.getLibrary());
     ipcMain.handle('loadkit:toggleFavorite', (_e, slug: string, on: boolean) => library.toggleFavorite(slug, on));
     ipcMain.handle('loadkit:recordLaunch', (_e, slug: string) => library.recordLaunch(slug));
@@ -2269,7 +2309,7 @@ if (!gotLock) {
       remember: (slug, recipeId) => rememberRecipe(recipeIndexPath(), slug, recipeId),
       bundlesDir: evidencePaths(benchRootDir(), 'measured').bundlesDir,
     });
-    ipcMain.handle('loadkit:benchmark:start', async (_e, gameSlug: string, gameName?: unknown) => {
+    ipcMain.handle('loadkit:benchmark:start', (_e, gameSlug: string, gameName?: unknown) => gateBenchmarkStart(launchBlocked, gameSlug, async () => {
       await limiterRestoreDone;
       // Remember which recipe this game's bundles will be filed under, so its results stay
       // readable offline (bench/recipe-index.ts). Best-effort; never blocks the run.
@@ -2287,7 +2327,7 @@ if (!gotLock) {
         recordActivity({ kind: 'benchmark', gameKey: gameSlug, title: benchmarkTitle, detail: benchmarkActivityDetail(r.outcome.kind, results) });
       }).catch(() => { /* the start() caller sees a rejection; a failed history line costs nothing else */ });
       return run;
-    });
+    }));
     ipcMain.handle('loadkit:benchmark:check', async (_e, gameSlug: string) => {
       await limiterRestoreDone;
       return benchmark.check(gameSlug);
@@ -2356,6 +2396,29 @@ if (!gotLock) {
       console.warn('[loadkit] diagnostics init failed', err);
     }
     app.on('before-quit', () => { void diagnostics.flush(); });
+    // The on-device controller test suite's channel; nothing opens unless the flag file exists (see
+    // test-channel/index.ts). Created before the updater, which it switches off.
+    const testChannelSocket = testChannelSocketPath(testChannelRuntimeDir(process.env, process.getuid?.() ?? 0));
+    const testChannel = createTestChannel({
+      flagPath: join(app.getPath('userData'), TEST_CHANNEL_FLAG),
+      socketPath: testChannelSocket,
+      version: app.getVersion(),
+      log: (m) => diagnostics.log.warn('testChannel', { message: m }),
+    });
+    testChannelEmit = testChannel.emit;
+    ipcMain.handle('loadkit:testChannelEnabled', () => testChannel.enabled);
+    // The renderer sends these without awaiting (a handle, not an `on`, because every renderer IPC goes through
+    // the guarded adapter). Main stamps the time; only the three event types the renderer owns get through.
+    ipcMain.handle('loadkit:testChannelEvent', (_e, e: unknown) => {
+      if (!testChannel.enabled) return;
+      const t = (e as { t?: unknown } | null)?.t;
+      if (t === 'nav' || t === 'press' || t === 'frame') testChannel.emit(e as RendererTestChannelEvent);
+    });
+    if (testChannel.enabled) {
+      diagnostics.log.info('testChannel.open', { path: testChannelSocket });
+      console.warn(`[loadkit] test channel open at ${testChannelSocket}`);
+    }
+    app.on('before-quit', () => { void testChannel.close(); });
     // Telemetry (opt-in usage reporting, LOAD telemetry Tasks 1-9). Wrapped exactly like
     // diagnostics above: a throw building the schedule/reporter must not take the gamepad reader
     // (further down whenReady) down with it. Falls back to a no-op handle — decided:true,
@@ -2464,7 +2527,7 @@ if (!gotLock) {
       // call at all.
       // How "Restart to update" comes back, decided once here (steam/relaunch-target.ts).
       const updateRelaunch = currentRelaunchTarget();
-      updater = initUpdater({
+      updater = testChannel.enabled ? undefined : initUpdater({
         autoUpdater: electronUpdater.autoUpdater,
         logger: updaterLogger(diagnostics.log),
         platform: process.platform,
@@ -2511,6 +2574,10 @@ if (!gotLock) {
         scheduleSteamRelaunch: (appId) => scheduleSteamRelaunch(appId, { log: (m) => updateLog(m) }),
         beforeSelfRelaunch: () => adoptRelaunchEnv(process.env, updateRelaunch),
       });
+      if (testChannel.enabled) {
+        diagnostics.log.info('updater.off', { reason: 'test channel' });
+        console.warn('[loadkit] updater off: test channel');
+      }
     } catch (err) {
       console.warn('[loadkit] updater init failed', err);
     }
@@ -2571,6 +2638,7 @@ if (!gotLock) {
       steamInputReleasedForExit = true;
       steamInputArbiter.exiting();
       const released = releaseSteamInputBeforeExit();
+      testChannelEmit({ t: 'steamInput', action: 'release', appId: steamForceInputPlanValue.appId, ok: released.ok });
       updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
       // No `steam` on PATH (e.g. Flatpak): the old async path still has openExternal.
       if (!released.ok) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
@@ -2702,17 +2770,20 @@ if (!gotLock) {
     // One-button launch for a library entry, store-agnostic: launchGame (launch/game-launch.ts)
     // picks the right protocol URL (steam://, heroic://) per InstalledGame.store and hands it to
     // the OS via shell.openExternal.
-    ipcMain.handle('loadkit:launchGame', async (_e, installed) => {
+    ipcMain.handle('loadkit:launchGame', (_e, installed) => {
       guardGameRequest(_e);
-      // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
-      if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
-      const result = await launchInstalledGame(installed);
-      if (installed?.store === 'steam' && !result?.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
-      // Home's "Continue playing" reads this. Only a launch that actually went out counts.
-      if (result?.ok && installed?.store && installed?.appId) {
-        recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
-      }
-      return result;
+      // The test suite's launch lock (test-channel/gates.ts): refused like a launch that did not go out, before anything below runs.
+      return gateLaunchGame(launchBlocked, installed, async () => {
+        // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
+        if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
+        const result = await launchInstalledGame(installed);
+        if (installed?.store === 'steam' && !result?.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
+        // Home's "Continue playing" reads this. Only a launch that actually went out counts.
+        if (result?.ok && installed?.store && installed?.appId) {
+          recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
+        }
+        return result;
+      });
     });
     ipcMain.handle('loadkit:getGameRecents', () => readGameRecents(gameRecentsPath()));
     async function launchManagedEpic(job: NonNullable<ReturnType<ManagedEpicInstallService['readyJob']>>) {
@@ -2793,7 +2864,10 @@ if (!gotLock) {
       }),
       startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
       windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
-      log: (suspended, via) => diagnostics.log.info('gamepad.gate', { suspended, via }),
+      log: (suspended, via) => {
+        diagnostics.log.info('gamepad.gate', { suspended, via });
+        testChannelEmit({ t: 'gate', suspended, via });
+      },
     });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
@@ -2809,14 +2883,20 @@ if (!gotLock) {
     // `onUpdateStatusChange`'s existing "rewrite from the last cached renderer payload" path
     // rather than duplicating it; throttled to at most once per 2s by default so a pad streaming
     // ~1k events/s doesn't turn into a disk write per event.
-    const evdevGamepadReader = createEvdevGamepadReader(holdForGames(gameGate, createGamepadIntentForwarder({
-      sendToRenderer: (intent) => {
+    // The test channel sees a press the game gate holds; the renderer reports the rest, so the source device
+    // node(s) ride along with the intent, and only while the channel is on (gamepad/evdev-route.ts).
+    const forwardEvdevIntent = createGamepadIntentForwarder({
+      sendToRenderer: (intent, node) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
-          activeWebContents.send('loadkit:gamepadIntent', intent);
+          activeWebContents.send('loadkit:gamepadIntent', intent, ...(testChannel.enabled && node ? [node] : []));
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
-    })));
+    });
+    const evdevGamepadReader = createEvdevGamepadReader(
+      routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) }),
+      (devices) => testChannelEmit({ t: 'devices', devices }),
+    );
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never

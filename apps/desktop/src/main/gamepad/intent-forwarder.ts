@@ -9,7 +9,7 @@ export interface GamepadIntentForwarderDeps {
   /** Forwards the intent to the renderer (main/index.ts: `activeWebContents.send('loadkit:gamepadIntent', intent)`).
    *  Called for EVERY intent, never throttled — throttling navigation itself would be a real
    *  regression, not a diagnostics nicety. */
-  sendToRenderer: (intent: NavIntent) => void;
+  sendToRenderer: (intent: NavIntent, node?: string) => void;
   /** Rewrites userData/diagnostics-snapshot.json from the last cached renderer payload (main/
    *  index.ts's `onUpdateStatusChange`, which already does exactly this for the updater's `emit`
    *  — reused here rather than duplicated). A no-op if the renderer hasn't written one yet. */
@@ -32,10 +32,10 @@ export interface GamepadIntentForwarderDeps {
  * from active play doesn't turn into a disk write per event — the snapshot only needs to be
  * "current within a couple seconds," not per-intent.
  */
-export function createGamepadIntentForwarder(deps: GamepadIntentForwarderDeps): (intent: NavIntent) => void {
+export function createGamepadIntentForwarder(deps: GamepadIntentForwarderDeps): (intent: NavIntent, node?: string) => void {
   const throttle = createFocusRefireThrottle(deps.now ?? Date.now, deps.throttleMs ?? 2000);
-  return (intent) => {
-    deps.sendToRenderer(intent);
+  return (intent, node) => {
+    deps.sendToRenderer(intent, node);
     if (throttle.tryFire()) deps.rewriteSnapshot();
   };
 }

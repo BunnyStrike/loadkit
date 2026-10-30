@@ -1,11 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { ROOT_FOCUS_KEY } from '@noriginmedia/norigin-spatial-navigation';
-import { NavTrace, NAV_TRACE_CAP, FOCUS_SETTLE_MS, trailingThrottle, isFocusRingVisible } from './navTrace';
+import { NavTrace, type NavTraceDeps, NAV_TRACE_CAP, FOCUS_SETTLE_MS, FOCUS_LABEL_MAX, trailingThrottle, isFocusRingVisible, focusedLabel } from './navTrace';
 
 /** Fake Norigin + DOM. `focus` is what getCurrentFocusKey returns; `existing` is the set of
  *  registered keys; `ring` is whether an `.is-focused` element is on screen. Timers are
  *  captured, not run, so each test decides when `focusAfter` settles. */
-function harness(init: { focus?: string | null; existing?: string[]; ring?: boolean } = {}) {
+function harness(init: { focus?: string | null; existing?: string[]; ring?: boolean } = {}, testChannel?: NavTraceDeps['testChannel']) {
   const state = { focus: init.focus ?? null, existing: new Set(init.existing ?? []), ring: init.ring ?? false, now: 1000, nodeless: [] as string[] };
   const timers: { cb: () => void; ms: number }[] = [];
   const setFocus = vi.fn((k: string) => { state.focus = k; });
@@ -17,6 +17,7 @@ function harness(init: { focus?: string | null; existing?: string[]; ring?: bool
     nodeless: () => state.nodeless,
     now: () => state.now,
     setTimeout: (cb, ms) => { timers.push({ cb, ms }); return timers.length; },
+    testChannel,
   });
   const runTimers = () => { const t = timers.splice(0); t.forEach((x) => x.cb()); };
   return { trace, state, timers, setFocus, runTimers };
@@ -236,5 +237,87 @@ describe('focusAfter settles before the next press, not 350ms later', () => {
     state.focus = 'b';
     runTimers();
     expect(trace.list()[0]).toMatchObject({ focusAfter: 'b' });
+  });
+});
+
+describe('NavTrace — the test channel', () => {
+  it('reports each recorded entry and each settled outcome as a nav event, and asks for a frame after an intent', () => {
+    const testChannel = { emit: vi.fn(), afterNextFrame: vi.fn() };
+    const { trace, state, runTimers } = harness({ focus: 'tile-a', ring: true }, testChannel);
+    trace.setRoute('library');
+    expect(testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'library', focus: 'tile-a', ring: true });
+    expect(testChannel.afterNextFrame).not.toHaveBeenCalled();
+    trace.recordIntent('right');
+    expect(testChannel.afterNextFrame).toHaveBeenCalledTimes(1);
+    state.focus = 'tile-b';
+    runTimers();
+    expect(testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'library', focus: 'tile-b', ring: true });
+  });
+});
+
+describe('NavTrace — a channel that is off costs nothing', () => {
+  const countRingReads = (testChannel: NavTraceDeps['testChannel']) => {
+    const ring = vi.fn(() => true);
+    const trace = new NavTrace({
+      getCurrentFocusKey: () => 'tile-a', doesFocusableExist: () => true, setFocus: vi.fn(), ringVisible: ring,
+      nodeless: () => [], now: () => 1, setTimeout: () => 0, testChannel,
+    });
+    trace.setRoute('games');
+    return { ring, emit: (testChannel as unknown as { emit: ReturnType<typeof vi.fn> }).emit };
+  };
+
+  it('does not read the focus ring for an event nobody receives once main has said there is no channel', () => {
+    // The trail's own ringBefore read is the one that remains.
+    const off = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => false, isOff: () => true });
+    expect(off.ring).toHaveBeenCalledTimes(1);
+    expect(off.emit).not.toHaveBeenCalled();
+  });
+
+  it('still reports while main\'s answer is pending, and while the channel is on', () => {
+    const pending = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => false, isOff: () => false });
+    expect(pending.ring).toHaveBeenCalledTimes(2);
+    expect(pending.emit).toHaveBeenCalledWith({ t: 'nav', route: 'games', focus: 'tile-a', ring: true });
+    const on = countRingReads({ emit: vi.fn(), afterNextFrame: vi.fn(), isOn: () => true, isOff: () => false });
+    expect(on.ring).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('NavTrace — the focused label', () => {
+  const labelled = (on: boolean | undefined) => {
+    const testChannel = { emit: vi.fn(), afterNextFrame: vi.fn(), ...(on === undefined ? {} : { isOn: () => on }) };
+    const read = vi.fn(() => 'Half-Life');
+    const state = { focus: 'sn:focusable-item-3' as string | null, now: 1 };
+    const trace = new NavTrace({
+      getCurrentFocusKey: () => state.focus, doesFocusableExist: () => true, setFocus: vi.fn(), ringVisible: () => true,
+      nodeless: () => [], now: () => state.now, setTimeout: () => 0, testChannel, focusLabel: read,
+    });
+    return { trace, testChannel, read };
+  };
+
+  it('is reported on nav events only while the test channel is on', () => {
+    const on = labelled(true);
+    on.trace.setRoute('games');
+    expect(on.testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'games', focus: 'sn:focusable-item-3', ring: true, label: 'Half-Life' });
+
+    for (const off of [labelled(false), labelled(undefined)]) {
+      off.trace.setRoute('games');
+      expect(off.testChannel.emit).toHaveBeenLastCalledWith({ t: 'nav', route: 'games', focus: 'sn:focusable-item-3', ring: true });
+      expect(off.read).not.toHaveBeenCalled();
+    }
+  });
+
+  it('focusedLabel: aria-label, then title, then text; collapsed and capped; null with nothing focused', () => {
+    document.body.innerHTML = '';
+    expect(focusedLabel()).toBeNull();
+    document.body.innerHTML = '<button class="is-focused" aria-label="Play" title="t">ignored</button>';
+    expect(focusedLabel()).toBe('Play');
+    document.body.innerHTML = '<button class="is-focused" title="Tile title">ignored</button>';
+    expect(focusedLabel()).toBe('Tile title');
+    document.body.innerHTML = `<button class="is-focused"><span>Steam</span>\n  <b>Half-Life</b> ${'x'.repeat(200)}</button>`;
+    const label = focusedLabel()!;
+    expect(label.startsWith('Steam Half-Life xxx')).toBe(true);
+    expect(label).toHaveLength(FOCUS_LABEL_MAX);
+    document.body.innerHTML = '<button class="is-focused">  </button>';
+    expect(focusedLabel()).toBeNull();
   });
 });

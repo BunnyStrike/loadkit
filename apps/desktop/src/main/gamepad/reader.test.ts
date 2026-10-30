@@ -605,3 +605,68 @@ describe('GamepadReader — non-Linux platforms', () => {
     });
   }
 });
+
+describe('GamepadReader — device change reports', () => {
+  it('reports the open devices after the first rescan and again only when the set changes', () => {
+    let names: Record<string, string> = { event3: 'Microsoft X-Box 360 pad 0' };
+    const onDevicesChanged = vi.fn();
+    const reader = new GamepadReader(baseDeps({
+      sysfs: {
+        listEventDirs: () => Object.keys(names),
+        readDeviceName: (d) => names[d] ?? null,
+        readDeviceId: (_d, which) => (which === 'vendor' ? '045e' : '028e'),
+      },
+      openDevice: () => fakeHandle().handle,
+      onDevicesChanged,
+    }));
+    reader.rescan();
+    reader.rescan();
+    expect(onDevicesChanged).toHaveBeenCalledTimes(1);
+    expect(onDevicesChanged).toHaveBeenLastCalledWith([
+      { path: '/dev/input/event3', name: 'Microsoft X-Box 360 pad 0', vendor: '045e', product: '028e' },
+    ]);
+    names = {};
+    reader.rescan();
+    expect(onDevicesChanged).toHaveBeenCalledTimes(2);
+    expect(onDevicesChanged).toHaveBeenLastCalledWith([]);
+  });
+
+  it('survives an observer that throws', () => {
+    const reader = new GamepadReader(baseDeps({ onDevicesChanged: () => { throw new Error('boom'); } }));
+    expect(() => reader.rescan()).not.toThrow();
+  });
+});
+
+describe('GamepadReader — intent sources', () => {
+  function twoPads() {
+    const raw = fakeHandle();
+    const virtual = fakeHandle();
+    const handles: Record<string, ReturnType<typeof fakeHandle>> = {
+      '/dev/input/event12': raw,
+      '/dev/input/event7': virtual,
+    };
+    const reader = new GamepadReader(baseDeps({
+      sysfs: fakeSysfs({ event12: 'Microsoft X-Box 360 pad 1', event7: 'Microsoft X-Box 360 pad 0' }),
+      openDevice: (path) => handles[path]?.handle ?? null,
+    }));
+    reader.rescan();
+    const seen: Array<{ intent: string; sources: readonly string[] }> = [];
+    reader.subscribe((intent, sources) => seen.push({ intent, sources }));
+    return { raw, virtual, reader, seen };
+  }
+
+  it('one button held on two devices in the same tick is one intent listing both paths, sorted', () => {
+    const { raw, virtual, reader, seen } = twoPads();
+    raw.emitData(btnPress(BTN_A));
+    virtual.emitData(btnPress(BTN_A));
+    reader.poll();
+    expect(seen).toEqual([{ intent: 'confirm', sources: ['/dev/input/event12', '/dev/input/event7'] }]);
+  });
+
+  it('one button held on a single device lists just that path', () => {
+    const { virtual, reader, seen } = twoPads();
+    virtual.emitData(btnPress(BTN_A));
+    reader.poll();
+    expect(seen).toEqual([{ intent: 'confirm', sources: ['/dev/input/event7'] }]);
+  });
+});
