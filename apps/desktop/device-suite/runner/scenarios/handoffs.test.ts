@@ -430,6 +430,18 @@ describe('handoff scenario', () => {
     expect(get('handoff.steamMenu.overLoadkit').detail).toMatch(/reached the Loadkit while Steam's menu was open/);
   });
 
+  it('after Loadkit quits, Steam\'s page moves on alternate Down and Up presses, so the handback lands even where Down moves only once', async () => {
+    const { world, get } = await run({ steamPageMovesOnce: true }, only('probe'));
+    expect(get('handoff.quitLoadkit').status).toBe('pass');
+    expect(world.steamPresses.length).toBeGreaterThan(0);
+  });
+
+  it('a Steam that takes the pad late after the quit is measured as late, not missed', async () => {
+    const { get } = await run({ steamPageMovesOnce: true, steamTakesPadAfterMs: 700 }, only('probe'));
+    expect(get('handoff.quitLoadkit')).toMatchObject({ status: 'fail' });
+    expect(get('handoff.quitLoadkit').detail).toMatch(/pad worked only \d+(\.\d+)? ms after Loadkit quit/);
+  });
+
   it('quitLoadkit walks down Settings\' section list to Quit and never into the pane beside it', async () => {
     const { world, get } = await run({}, only('probe'));
     expect(get('handoff.quitLoadkit').status).toBe('pass');

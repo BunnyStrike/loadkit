@@ -46,7 +46,10 @@ export const REAL_TIMING: Timing = {
 export type Press = Extract<TestChannelEvent, { t: 'press' }>;
 type Nav = Extract<TestChannelEvent, { t: 'nav' }>;
 export type Observer = {
-  lands(since: number): Promise<number | null>;
+  /** When a press since `since` took effect, or null; `pressedAt` is when each probe press so far went down. */
+  lands(since: number, pressedAt?: readonly number[]): Promise<number | null>;
+  /** The probe's buttons, in turn, when Down alone would not show a landing (see `probeHandback`). */
+  buttons?: readonly string[];
   elsewhere(since: number): Promise<string | null>;
   /** Focus reads and the like, kept for the evidence. */
   notes: string[];
@@ -236,13 +239,21 @@ export function toProbeGame(ctx: RunContext, t: Timing, o: { mark: SteamLogMark;
   };
 }
 
-/** Handback to Steam's home, seen as a frame change (the window leaving changes frames too, so only later ones count). */
+/**
+ * Handback to Steam, seen as a frame change (the window leaving changes frames too, so only later ones count). After Loadkit
+ * goes, Steam shows Loadkit's own page, where Down moves once and then nothing (seen on the device): the probe presses Down
+ * and Up in turn so every press it gets moves something, and the look covers the whole train so far, so a late handback is
+ * measured instead of missed.
+ */
 export function toSteam(ctx: RunContext, t: Timing): Observer {
   return {
     notes: [],
     realPadSensitive: true,
-    lands: async (since) => {
-      const r = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt: since + t.steamSettleMs, timeoutMs: t.landWaitMs }, t.landWaitMs + 5000);
+    buttons: ['down', 'up'],
+    lands: async (since, pressedAt) => {
+      const afterAt = since + t.steamSettleMs;
+      const timeoutMs = Math.max(t.landWaitMs, (pressedAt?.at(-1) ?? afterAt) + t.landWaitMs - afterAt);
+      const r = await ctx.h.request<CaptureChange>('capture.firstChange', { afterAt, timeoutMs }, timeoutMs + 5000);
       return r.at;
     },
     elsewhere: async (since) => {

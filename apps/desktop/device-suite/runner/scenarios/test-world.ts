@@ -37,6 +37,10 @@ export type WorldOpts = {
   pinsInput?: boolean;
   /** Loadkit pins Steam Input to itself at the first press after one of these games takes focus. */
   pinsOver?: GameId[];
+  /** Steam shows Loadkit's own page after it goes, where Down moves once and Up moves back: other presses change no frame. */
+  steamPageMovesOnce?: boolean;
+  /** Steam acts on no press until this long after it takes focus. */
+  steamTakesPadAfterMs?: number;
   /** Presses with Steam's menu open also reach what is under it (Loadkit or the probe game). */
   menuLeaksToOwner?: boolean;
   /** A game in front reports no held events and the channel says nothing. */
@@ -167,6 +171,7 @@ export class World {
   private buttonCounts = new Map<string, number>();
   private everPlugged = new Set<string>();
   steamPresses: number[] = [];
+  private steamScrolled = false;
   /** Times the capture of Loadkit's screen changes (after the presses it acted on). */
   loadkitPixels: number[] = [];
   /** When real pads' buttons went down (the helper's live watch, `realpads.lastButtonAt`). */
@@ -351,7 +356,13 @@ export class World {
       if (button === 'guide') this.setFront(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }, at + 120);
       if (button === 'a' && !this.opts.switchFails) this.setFront(f.under === 'loadkit' ? { kind: 'game', id: this.runningGame()! } : { kind: 'loadkit' }, at + 150);
     } else if (f.kind === 'steam') {
-      this.steamPresses.push(at);
+      if (at < this.focusSince + (this.opts.steamTakesPadAfterMs ?? 0)) {
+        // Steam has not taken the pad yet: nothing moves.
+      } else if (!this.opts.steamPageMovesOnce) this.steamPresses.push(at);
+      else if ((button === 'down' && !this.steamScrolled) || (button === 'up' && this.steamScrolled)) {
+        this.steamScrolled = button === 'down';
+        this.steamPresses.push(at);
+      }
     } else if (f.kind === 'loadkit') {
       if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
         if (this.pinPending) this.pin(at);
@@ -613,7 +624,7 @@ export class World {
       'capture.firstChange': (a) => {
         const frame = this.opts.steamFrameMs ?? 30;
         const drop = this.opts.steamDropFrame;
-        const limit = drop === undefined ? Infinity : Number(a.afterAt) + Number(a.timeoutMs);
+        const limit = Number(a.afterAt) + Number(a.timeoutMs);
         const press = drop === 'all' ? undefined : this.steamPresses.find((at, i) => !drop?.includes(i) && at + frame >= Number(a.afterAt) && at + frame <= limit);
         const lk = this.loadkitPixels.find((c) => c >= Number(a.afterAt) && c <= Number(a.afterAt) + Number(a.timeoutMs));
         const hits = [...(press === undefined ? [] : [press + frame]), ...(lk === undefined ? [] : [lk])];

@@ -229,7 +229,9 @@ export async function handback(
   ctx: RunContext, t: Timing, id: string,
   o: { startAt: number; obs: Observer; what: string; mark: SteamLogMark; model?: string | null; realPadGuard?: boolean },
 ): Promise<CheckResult> {
-  const r = await probeHandback(ctx.h, { startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere, now: () => deviceNow(ctx) });
+  const r = await probeHandback(ctx.h, {
+    startAt: o.startAt, tag: ctx.tag, lands: o.obs.lands, elsewhere: o.obs.elsewhere, buttons: o.obs.buttons, now: () => deviceNow(ctx),
+  });
   if (o.obs.realPadSensitive && o.realPadGuard !== false && (await realPadPressedSince(ctx, o.startAt - REAL_PAD_MARGIN_MS))) {
     return failed(ctx, id, `${REAL_PAD_USED}; handback time not measured, rerun`, { since: o.startAt, mark: o.mark, notes: o.obs.notes, model: o.model });
   }

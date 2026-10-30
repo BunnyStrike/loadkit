@@ -11,10 +11,12 @@ export type HandbackProbe = {
    * When a press since `since` handed the pad back to Loadkit (monotonic ms), or null. Judged from the timestamps of what
    * the presses did, after they went out, so it may wait briefly for the last press to take effect before saying null.
    */
-  lands: (since: number) => Promise<number | null>;
+  lands: (since: number, pressedAt: readonly number[]) => Promise<number | null>;
   /** What a press since `since` reached instead of Loadkit (for example a game window), or null. */
   elsewhere: (since: number) => Promise<string | null>;
   tag: string;
+  /** The buttons pressed, in turn (default Down). A screen where one direction only moves once needs two that undo each other. */
+  buttons?: readonly string[];
   intervalMs?: number;
   limitMs?: number;
   giveUpMs?: number;
@@ -25,7 +27,7 @@ export type HandbackProbe = {
 };
 
 /**
- * Presses `down` on the pad every `intervalMs` from `startAt`, each scheduled on the helper for `startAt + k * intervalMs`
+ * Presses `buttons` in turn (Down by default) on the pad every `intervalMs` from `startAt`, each scheduled on the helper for `startAt + k * intervalMs`
  * (the helper holds a press until its time, so the cadence is the helper's, not the round trips'). The first stretch covers
  * the whole limit; then it is judged from the timestamps: the first press that took effect in Loadkit gives `ms`, and any
  * press seen elsewhere is a leak. With no landing the train goes on in `chunkMs` stretches until `giveUpMs`; a leak or a
@@ -39,6 +41,8 @@ export async function probeHandback(
   const limitMs = o.limitMs ?? 500;
   const giveUpMs = o.giveUpMs ?? 5000;
   const chunkMs = o.chunkMs ?? 200;
+  const buttons = o.buttons ?? ['down'];
+  const pressedAt: number[] = [];
   const leaks: string[] = [];
   // Cumulative from startAt, so a leak reported late is still seen by a later look.
   const lookForLeak = async (): Promise<boolean> => {
@@ -51,10 +55,11 @@ export async function probeHandback(
   let sendUpTo = limitMs;
   while (offset <= giveUpMs) {
     for (; offset <= sendUpTo && offset <= giveUpMs; offset += intervalMs) {
-      await h.request<{ at: number }>('pad.press', { tag: o.tag, button: 'down', at: o.startAt + offset });
+      const button = buttons[pressedAt.length % buttons.length]!;
+      pressedAt.push((await h.request<{ at: number }>('pad.press', { tag: o.tag, button, at: o.startAt + offset })).at);
     }
     if (await lookForLeak()) break;
-    const landed = await o.lands(o.startAt);
+    const landed = await o.lands(o.startAt, pressedAt);
     if (landed !== null) {
       ms = landed - o.startAt;
       break;
