@@ -128,6 +128,8 @@ const GAME_PRESSES = ['down', 'up', 'right', 'left'];
 export const RELEASE_LINE = /forceinputappid\/0/i;
 const CLOSE_LINE = /Game process removed: AppID 3219050300\b/;
 export const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
+/** Settings' section list, top to bottom (SettingsSectionNav.tsx; Developer only after its hidden unlock), with Quit last. */
+const SETTINGS_NAV_LIST = ['display', 'storage', 'updates', 'privacy', 'beta', 'device', 'developer', 'quit'].map((id) => `settings-nav-${id}`);
 const MENU_OPEN_WAIT_MS = 3000;
 
 /** Loadkit's main pid (0 before it starts), and the nodes of the suite's pad, which say whose presses count. */
@@ -377,9 +379,11 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       // gets the switch that puts it right first, unreported: switchToGame needs Loadkit in front, overGame needs the game in front (so
       // after switchToLoadkit it is preceded by switchToGame).
       type Front = 'game' | 'loadkit';
-      const steps: { id: string; from: Front; to: Front; run: () => Promise<CheckResult> }[] = [
-        { id: 'handoff.switchToLoadkit', from: 'game', to: 'loadkit', run: () => switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m })) },
-        { id: 'handoff.switchToGame', from: 'loadkit', to: 'game', run: () => switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m, ignoreUrls: LOADKIT_PIN_URL })) },
+      // A switch leaves things as the next step needs them only when it passed; the menu also when only presses leaked to the game.
+      const switched = (r: CheckResult): StepResult => ({ result: r, settled: r.status === 'pass' });
+      const steps: { id: string; from: Front; to: Front; run: () => Promise<StepResult> }[] = [
+        { id: 'handoff.switchToLoadkit', from: 'game', to: 'loadkit', run: async () => switched(await switchTo(ctx, t, 'handoff.switchToLoadkit', STEAM_UI.switchToLoadkit, lk.pid, 'Loadkit', model, (m) => toLoadkit(ctx, t, { pid: lk.pid, mark: m }))) },
+        { id: 'handoff.switchToGame', from: 'loadkit', to: 'game', run: async () => switched(await switchTo(ctx, t, 'handoff.switchToGame', STEAM_UI.switchToGame, front.pid, 'the game', model, (m) => toProbeGame(ctx, t, { mark: m, ignoreUrls: LOADKIT_PIN_URL }))) },
         { id: 'handoff.steamMenu.overGame', from: 'game', to: 'game', run: () => steamMenu(ctx, t, 'handoff.steamMenu.overGame', { ownerPid: front.pid, owner: 'game', model }) },
       ];
       const sequence: typeof steps = [];
@@ -396,14 +400,15 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       }
       for (const { id, run: step } of sequence) {
         let r: CheckResult;
+        let settled: boolean;
         try {
-          r = await step();
+          ({ result: r, settled } = await step());
         } catch (e) {
           if (e instanceof ChannelNotReachableError || wanted(ctx, id)) throw e;
           throw new Error(`${id} (setup for a later check) failed: ${message(e)}`);
         }
         if (wanted(ctx, id)) push(r);
-        if (r.status === 'pass') continue;
+        if (settled) continue;
         // Where the pad and the windows are is now unknown, so the rest cannot be judged: put things back and say why.
         await recover(ctx, t, spec, lk);
         pushAll((id) => check(id, 'fail', `not run: ${r.id} failed first`));
@@ -469,37 +474,41 @@ async function switchTo(
   return handback(ctx, t, id, { startAt: to.at, mark, what: `switching to ${who}`, obs: observer(mark), model });
 }
 
+/** A step's result, and whether it left things as the steps after it need them (`settled`). */
+type StepResult = { result: CheckResult; settled: boolean };
+
 /**
  * Steam's menu over `owner`: the menu opens, takes every press, and on close the pad is back with `owner` in 500 ms.
  * It reads the probe game's log (and the handback does), so a real pad pressed meanwhile gets the whole check run once
- * more; a second time fails it.
+ * more; a second time fails it. `settled` when the pad came back to `owner`, even if presses leaked to it meanwhile.
  */
 async function steamMenu(
   ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
-): Promise<CheckResult> {
+): Promise<StepResult> {
   const start = await deviceNow(ctx);
   const guarded = await measureWithoutRealPad(ctx, start, () => steamMenuOnce(ctx, t, id, o));
-  if (guarded === null) return failed(ctx, id, REAL_PAD_USED, { since: start, mark: await steamMark(ctx), model: o.model });
+  if (guarded === null) return { result: await failed(ctx, id, REAL_PAD_USED, { since: start, mark: await steamMark(ctx), model: o.model }), settled: false };
   return guarded.value;
 }
 
 async function steamMenuOnce(
   ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
-): Promise<CheckResult> {
+): Promise<StepResult> {
+  const unsettled = async (r: CheckResult | Promise<CheckResult>): Promise<StepResult> => ({ result: await r, settled: false });
   const mark = await steamMark(ctx);
   // The menu keeps the owner's window and pid in focus: only the focused app changes, to Steam's UI, and back on close.
   const owner = await ctx.h.request<FocusInfo>('focus.read');
   if (owner.pid !== o.ownerPid || owner.app === STEAM_UI_APP || owner.app === null) {
-    return failed(ctx, id, `the ${o.owner} was not in front before Guide: ${describeFocus(owner)}`, { since: recently(ctx), mark, model: o.model });
+    return unsettled(failed(ctx, id, `the ${o.owner} was not in front before Guide: ${describeFocus(owner)}`, { since: recently(ctx), mark, model: o.model }));
   }
   const openAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuOpen })).at;
   const opened = await ctx.h.request<FocusWaitResult>('focus.wait', { app: STEAM_UI_APP, timeoutMs: MENU_OPEN_WAIT_MS, since: openAt }, MENU_OPEN_WAIT_MS + 5000)
     .then((f) => f, () => null);
-  if (!opened) return failed(ctx, id, `Steam's menu did not open: the focused app stayed ${owner.app} (the ${o.owner})`, { since: openAt, mark, model: o.model });
+  if (!opened) return unsettled(failed(ctx, id, `Steam's menu did not open: the focused app stayed ${owner.app} (the ${o.owner})`, { since: openAt, mark, model: o.model }));
   for (const button of STEAM_UI.menuProbe) await padPress(ctx, t, button);
   const closeAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuClose })).at;
   const back = await ctx.h.request<FocusWaitResult>('focus.wait', { app: owner.app, timeoutMs: t.focusMs, since: closeAt }, t.focusMs + 5000);
-  if (back.pid !== o.ownerPid) return failed(ctx, id, `Steam's menu closed onto another window: ${describeFocus(back)}`, { since: closeAt, mark, model: o.model });
+  if (back.pid !== o.ownerPid) return unsettled(failed(ctx, id, `Steam's menu closed onto another window: ${describeFocus(back)}`, { since: closeAt, mark, model: o.model }));
 
   const got = o.owner === 'Loadkit'
     ? actedSince(ctx, openAt, closeAt).map((p) => `Loadkit acted on ${p.intent} at ${p.at}`)
@@ -509,10 +518,11 @@ async function steamMenuOnce(
     startAt: back.at, mark: after, model: o.model, what: `closing Steam's menu over the ${o.owner}`, realPadGuard: false,
     obs: o.owner === 'Loadkit' ? toLoadkit(ctx, t, { pid: o.ownerPid, mark: after }) : toProbeGame(ctx, t, { mark: after, ignoreUrls: LOADKIT_PIN_URL }),
   });
-  if (got.length === 0) return result;
+  const settled = result.status === 'pass';
+  if (got.length === 0) return { result, settled };
   const leak = `${got.length} presses reached the ${o.owner} while Steam's menu was open: ${got[0]}`;
-  if (result.status !== 'pass') return { ...result, detail: `${result.detail}; ${leak}` };
-  return failed(ctx, id, leak, { since: openAt, mark, notes: got, timings: result.timings, model: o.model });
+  if (!settled) return { result: { ...result, detail: `${result.detail}; ${leak}` }, settled };
+  return { result: await failed(ctx, id, leak, { since: openAt, mark, notes: got, timings: result.timings, model: o.model }), settled };
 }
 
 async function gameQuit(ctx: RunContext, t: Timing, spec: GameSpec, gamePid: number, lkPid: number): Promise<CheckResult> {
@@ -544,7 +554,7 @@ async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: Chec
   if (ctx.steamModel === null) return void results.push(check(id, 'skipped', NO_STEAM_PAD));
   if (!verified.menu) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   try {
-    results.push(await steamMenu(ctx, t, id, { ownerPid: lk.pid, owner: 'Loadkit', model: ctx.steamModel }));
+    results.push((await steamMenu(ctx, t, id, { ownerPid: lk.pid, owner: 'Loadkit', model: ctx.steamModel })).result);
   } catch (e) {
     if (e instanceof ChannelNotReachableError) throw e;
     results.push(await failed(ctx, id, message(e), { since: recently(ctx), model: ctx.steamModel }));
@@ -560,7 +570,10 @@ async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckRes
   let capturing = false;
   try {
     const menuAt = await padPress(ctx, t, 'start');
-    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-quit$/ }, 30, { settleMs: t.settleMs, after: menuAt });
+    // Quit is the last of Settings' section list, and Right from the list always goes into the pane, so a raster scan never
+    // gets down the list (seen on the device): reach the list's top, then step down it.
+    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-display$/ }, 30, { settleMs: t.settleMs, after: menuAt });
+    await navigateTo(ctx, { route: 'settings', focusMatches: /^settings-nav-quit$/, list: SETTINGS_NAV_LIST }, SETTINGS_NAV_LIST.length, { settleMs: t.settleMs });
     const mark = await steamMark(ctx);
     if (model !== null) {
       await ctx.h.request('capture.start');

@@ -421,13 +421,23 @@ describe('handoff scenario', () => {
     expect(live.get('handoff.game.halflife.held').status).toBe('pass');
   });
 
-  it('presses that reach what is under Steam\'s menu fail the menu checks, and the rest of the game is not judged', async () => {
+  it('presses that reach what is under Steam\'s menu fail the menu checks; the pad came back to the game, so its quit is still judged', async () => {
     const { get } = await run({ menuLeaksToOwner: true }, only('probe'));
     expect(get('handoff.steamMenu.overGame').status).toBe('fail');
     expect(get('handoff.steamMenu.overGame').detail).toMatch(/presses reached the game while Steam's menu was open/);
-    expect(get('handoff.gameQuit.probe')).toMatchObject({ status: 'fail', detail: 'not run: handoff.steamMenu.overGame failed first' });
+    expect(get('handoff.gameQuit.probe').status).toBe('pass');
     expect(get('handoff.steamMenu.overLoadkit').status).toBe('fail');
     expect(get('handoff.steamMenu.overLoadkit').detail).toMatch(/reached the Loadkit while Steam's menu was open/);
+  });
+
+  it('quitLoadkit walks down Settings\' section list to Quit and never into the pane beside it', async () => {
+    const { world, get } = await run({}, only('probe'));
+    expect(get('handoff.quitLoadkit').status).toBe('pass');
+    const inSettings = world.presses.filter((p) => p.route === 'settings');
+    expect(inSettings.some((p) => p.focus?.startsWith('settings-layout-'))).toBe(false);
+    expect(inSettings.filter((p) => p.button === 'down' && p.focus?.startsWith('settings-nav-')).length).toBeGreaterThanOrEqual(6);
+    // The only A pressed in Settings is the one on Quit (the Downs after it probe Steam's home once Loadkit is gone).
+    expect(inSettings.filter((p) => p.button === 'a').map((p) => p.focus)).toEqual(['settings-nav-quit']);
   });
 
   it('a switch that never happens fails switchToLoadkit and stops the sequence', async () => {

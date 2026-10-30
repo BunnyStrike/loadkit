@@ -217,7 +217,13 @@ export class World {
       // A mod's page has its own Play ("Play They Hunger", ModManagement.tsx), keyed by the installation, as on the device.
       case 'game-details': return { rows: [['game-details::back'], [this.detailGame === 'theyhunger' ? MOD_PLAY : 'game-details::play']], at: [0, 0] };
       case 'detail': return { rows: [['detail::launch']], at: [0, 0] };
-      case 'settings': return { rows: [['settings-nav-display'], ['settings-nav-quit']], at: this.opts.settingsOnQuit ? [1, 0] : [0, 0] };
+      // The section list with its pane to the right of the first entry, as on the device: a raster scan along the top row goes
+      // into the pane, and only Down from the list reaches Quit.
+      case 'settings': {
+        const list = ['display', 'storage', 'updates', 'privacy', 'beta', 'device', 'quit'].map((id) => [`settings-nav-${id}`]);
+        list[0]!.push('settings-layout-auto', 'settings-layout-tv');
+        return { rows: list, at: this.opts.settingsOnQuit ? [list.length - 1, 0] : [0, 0] };
+      }
       default: return { rows: [bar, ['shelf-recent::tile']], at: [1, 0] };
     }
   }
