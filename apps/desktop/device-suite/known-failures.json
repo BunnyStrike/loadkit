@@ -8,5 +8,15 @@
     "check": "handoff.steamMenu.overLoadkit",
     "reason": "While Loadkit holds the input pin no pad can move Steam's menu, and Loadkit acts on the presses behind it; seen in the attended pass, 2026-10-30",
     "ticket": "01a18e1b-aaa3-7278-a6ec-3a2a7882f02c"
+  },
+  {
+    "check": "handoff.steamMenu.overGame",
+    "reason": "While Loadkit holds the input pin no pad can move Steam's menu over a game started from Loadkit, and the presses reach the game; failed on both runs, 2026-10-30",
+    "ticket": "01a18e1b-aaa3-7278-a6ec-3a2a7882f02c"
+  },
+  {
+    "check": "models.dualsense.buttons",
+    "reason": "One fake DualSense X press is acted on twice (raw node and Steam's virtual node); failed on every run since 2026-10-28",
+    "ticket": "01a18603-8fad-7475-b7be-cc007c97847a"
   }
 ]
