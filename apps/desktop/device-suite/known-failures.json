@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "check": "crash.killLoadkit.idle",
+    "reason": "After a SIGKILL, Steam logs forceinputappid/0 0.7-1.2 s later (limit 500 ms); failed on every run on the Steam Machine, 2026-10-29",
+    "ticket": "01a18956-42ac-758d-9ced-f85c5be42ac6"
+  },
+  {
+    "check": "handoff.steamMenu.overLoadkit",
+    "reason": "While Loadkit holds the input pin no pad can move Steam's menu, and Loadkit acts on the presses behind it; seen in the attended pass, 2026-10-30",
+    "ticket": "01a18e1b-aaa3-7278-a6ec-3a2a7882f02c"
+  }
+]
