@@ -275,9 +275,11 @@ export class World {
   private effective(at = this.now): Front {
     return at >= this.focusSince ? this.front : this.prev;
   }
-  private info(f: Front = this.effective()) {
+  private info(f: Front = this.effective()): { window: number; app: number; pid: number } {
     if (f.kind === 'loadkit') return { window: 0x10, app: 3219050300, pid: this.lkPid };
     if (f.kind === 'game') return { window: 0x20, app: GAME_INFO[f.id].app, pid: GAME_INFO[f.id].pid };
+    // Steam's menu keeps the window and pid under it in focus; only the focused app is Steam's UI.
+    if (f.kind === 'menu') return { ...this.info(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }), app: 769 };
     return { window: 0x30, app: 769, pid: STEAM_PID };
   }
   /** Loadkit's launch: refused (and reported) while the lock holds. */
@@ -339,7 +341,8 @@ export class World {
         if (f.under === 'loadkit') this.loadkitPress(button, at, pad);
         else if (f.under === 'probe') this.probeLog.push({ at: at + 4, button: `dpad_${button}`, instance: 1 });
       }
-      if (button === 'b') this.setFront(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }, at + 120);
+      // Only Guide closes it (B goes to the window under it, as `menuLeaksToOwner` shows).
+      if (button === 'guide') this.setFront(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }, at + 120);
       if (button === 'a' && !this.opts.switchFails) this.setFront(f.under === 'loadkit' ? { kind: 'game', id: this.runningGame()! } : { kind: 'loadkit' }, at + 150);
     } else if (f.kind === 'steam') {
       this.steamPresses.push(at);
@@ -497,7 +500,7 @@ export class World {
     if (key === 'shelf-recent::tile' && this.opts.resume) return this.launch(this.opts.resume, at);
     if (key === 'settings-nav-quit') {
       const release = `${at} ExecuteSteamURL steam://forceinputappid/0`;
-      const close = `${at + 90} Game process removed AppID 3219050300`;
+      const close = `${at + 90} Game process removed: AppID 3219050300 "reaper SteamLaunch AppId=3219050300 -- Loadkit.AppImage", ProcID 1`;
       if (this.opts.noRelease) this.steamLines.push(close);
       else {
         this.steamLines.push(...(this.opts.releaseAfterClose ? [close, release] : [release, close]));

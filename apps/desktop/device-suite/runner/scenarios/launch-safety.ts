@@ -12,7 +12,7 @@
 // Either a refusal or a tripwire hit ends the whole scenario: the check that was running fails with the evidence,
 // the checks after it are reported as not run, the launched game (if any) is stopped, and the scenario's own
 // finally puts the rest back. Handoff and crash scenarios launch games on purpose and never take the lock.
-import { LOADKIT_STEAM_APP_ID, RUNNING_GAME_PROCESS, type RunContext } from '../context';
+import { LOADKIT_STEAM_APP_ID, RUNNING_GAME_PROCESS, STEAM_UI_APP, type RunContext } from '../context';
 import { stopAll } from '../cleanup';
 import type { ChannelHello, FocusInfo, HelperClient, ProcFindResult, SteamLogMark, SteamLogSince } from '../helper-client';
 import type { CheckResult } from '../results';
@@ -21,8 +21,6 @@ import { OWN_LAUNCH_URL, find, recently, steamMark } from './handoffs';
 
 /** What `hello.features` lists when Loadkit has the launch lock (src/shared/test-channel.ts). */
 export const LAUNCH_LOCK_FEATURE = 'launchLock';
-/** gamescope's app id for Steam's own UI. */
-export const STEAM_UI_APP = 769;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 

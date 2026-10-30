@@ -1,7 +1,7 @@
 // Spec scenarios 1-7: the pad moves cleanly between Loadkit, games and Steam's menu. One run launches
 // Loadkit from Steam, launches each game from it with the fake pad, and checks that the pad is in the
 // right place within 500 ms after every handoff, and that nothing leaks to the window behind.
-import { LOADKIT_PROCESS, LOADKIT_RUNGAMEID_URL, RUNNING_GAME_PROCESS, type RunContext } from '../context';
+import { LOADKIT_PROCESS, LOADKIT_RUNGAMEID_URL, RUNNING_GAME_PROCESS, STEAM_UI_APP, type RunContext } from '../context';
 import { stopAll } from '../cleanup';
 import {
   ChannelNotReachableError,
@@ -99,18 +99,24 @@ export const GAMES: GameSpec[] = [
 ];
 
 /**
- * Whether the scripts below that press into Steam's own UI (the Guide menu, the switcher, closing it) and the log lines
- * `quitLoadkit` waits for have been checked on the device. They have not: they are guesses until an attended pass tunes them
- * (Guide + Down + A could land on Steam's Power menu). While this is false, every check that would press a script into Steam's
- * UI reports `skipped` and presses nothing into it; checks that only read Steam's log still run. Flip it only after that pass.
+ * Which scripts that press into Steam's own UI have been checked on the device, with someone watching the TV. A check whose
+ * script is not verified reports `skipped` and presses nothing into Steam's UI; checks that only read Steam's log still run.
+ * - `menu`: Guide opens and closes Steam's menu, presses into Steam's home, and the log lines `quitLoadkit` waits for.
+ *   Verified in the attended pass of 2026-10-30.
+ * - `switcher`: Guide + Down + A to switch between Loadkit and a game. Not verified: Steam's menu could not be moved by any pad
+ *   while Loadkit held the input pin (ticket 01a18e1b), so the switcher was never reached. Until it is, the script is a guess
+ *   (Guide + Down + A could land on Steam's Power menu).
  */
-export const STEAM_UI_VERIFIED = false;
+export type SteamUiVerified = { menu: boolean; switcher: boolean };
+export const STEAM_UI_VERIFIED: SteamUiVerified = { menu: true, switcher: false };
 export const STEAM_UI_UNVERIFIED = 'Steam UI script not verified (attended pass pending)';
+export const STEAM_SWITCHER_UNVERIFIED = "Steam's switcher not verified: no pad could move Steam's menu while Loadkit held the input pin (ticket 01a18e1b)";
 
-/** Steam's own UI as a pad drives it; to be tuned on the device (Task 1's facts), so they are data. */
+/** Steam's own UI as a pad drives it, as the attended pass found it (the switch scripts are still guesses: see above). */
 export const STEAM_UI = {
   menuOpen: 'guide',
-  menuClose: 'b',
+  /** B goes to the window under the menu, not to Steam: only Guide closes it. */
+  menuClose: 'guide',
   /** Presses that must reach only the menu. */
   menuProbe: ['down', 'down', 'up'],
   switchToLoadkit: ['guide', 'down', 'a'],
@@ -118,9 +124,9 @@ export const STEAM_UI = {
 };
 /** Harmless presses sent into a game with no signal of its own. */
 const GAME_PRESSES = ['down', 'up', 'right', 'left'];
-/** In Steam's log: the pin released, and Loadkit's window going away. */
+/** In Steam's log: the pin released, and Loadkit's window going away (seen as `Game process removed: AppID 3219050300 ...`). */
 export const RELEASE_LINE = /forceinputappid\/0/i;
-const CLOSE_LINE = /(?:removed|exited|closed|stopped).*3219050300|3219050300.*(?:removed|exited|closed|stopped)/i;
+const CLOSE_LINE = /Game process removed: AppID 3219050300\b/;
 export const OWN_LAUNCH_URL = /rungameid\/13825715762712543232/;
 const MENU_OPEN_WAIT_MS = 3000;
 
@@ -130,7 +136,7 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 class NotInLibrary extends Error {}
 
-export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] = GAMES, steamUiVerified: boolean = STEAM_UI_VERIFIED): Scenario {
+export function createHandoffs(timing: Partial<Timing> = {}, games: GameSpec[] = GAMES, steamUiVerified: SteamUiVerified = STEAM_UI_VERIFIED): Scenario {
   const t: Timing = { ...REAL_TIMING, ...timing };
   return {
     id: 'handoff',
@@ -241,7 +247,7 @@ export async function assertIdle(ctx: RunContext): Promise<void> {
   if (loadkit.length > 0 || running.length > 0) throw new Error(`the device is not idle: pids ${[...loadkit, ...running].join(', ')} are running`);
 }
 
-async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verified: boolean): Promise<CheckResult[]> {
+async function runHandoffs(ctx: RunContext, t: Timing, games: GameSpec[], verified: SteamUiVerified): Promise<CheckResult[]> {
   await assertIdle(ctx);
   const results: CheckResult[] = [];
   // The helper records every focus change from here on, so handbacks are timed from the change itself and `lands` can ask who had focus when.
@@ -329,7 +335,7 @@ const checkIdsOf = (spec: GameSpec): string[] => [
 /** Is this check asked for (`--only`)? Always, without it. */
 const wanted = (ctx: RunContext, id: string) => selects(ctx.only, id);
 
-async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
+async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, results: CheckResult[], verified: SteamUiVerified): Promise<void> {
   const probe = spec.id === 'probe';
   const steamSide = STEAM_SIDE;
   // Only what was asked for is reported, and only that is filled in as failed when the game goes wrong.
@@ -363,8 +369,10 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
     if (wanted(ctx, `handoff.game.${spec.id}.held`)) push(await heldCheck(ctx, spec, front, mark, lk.nodes));
 
     if (probe && model === null) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', NO_STEAM_PAD));
-    if (probe && model !== null && !verified) for (const id of steamSide.filter((id) => wanted(ctx, id))) push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
-    if (probe && model !== null && verified) {
+    // A step whose script is not verified is skipped and never run, not even as another step's setup.
+    const unverified = (id: string) => (!verified.menu ? STEAM_UI_UNVERIFIED : !verified.switcher && id !== 'handoff.steamMenu.overGame' ? STEAM_SWITCHER_UNVERIFIED : null);
+    if (probe && model !== null) for (const id of steamSide.filter((id) => wanted(ctx, id) && unverified(id))) push(check(id, 'skipped', unverified(id)!));
+    if (probe && model !== null && verified.menu) {
       // Each step starts with `from` in front and leaves `to` in front. A step asked for whose `from` is not what the steps before it left
       // gets the switch that puts it right first, unreported: switchToGame needs Loadkit in front, overGame needs the game in front (so
       // after switchToLoadkit it is preceded by switchToGame).
@@ -376,7 +384,8 @@ async function playGame(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk, resu
       ];
       const sequence: typeof steps = [];
       let inFront: Front = 'game'; // the game is in front after the launch
-      for (const x of steps.filter((x) => wanted(ctx, x.id))) {
+      // Unverified steps are left out, so none is needed as a fix: overGame alone starts where the launch left it, with the game in front.
+      for (const x of steps.filter((x) => wanted(ctx, x.id) && !unverified(x.id))) {
         if (x.from !== inFront) {
           const fix = steps.find((s) => s.from === inFront && s.to === x.from)!;
           sequence.push(fix);
@@ -478,15 +487,19 @@ async function steamMenuOnce(
   ctx: RunContext, t: Timing, id: string, o: { ownerPid: number; owner: 'Loadkit' | 'game'; model: string },
 ): Promise<CheckResult> {
   const mark = await steamMark(ctx);
+  // The menu keeps the owner's window and pid in focus: only the focused app changes, to Steam's UI, and back on close.
+  const owner = await ctx.h.request<FocusInfo>('focus.read');
+  if (owner.pid !== o.ownerPid || owner.app === STEAM_UI_APP || owner.app === null) {
+    return failed(ctx, id, `the ${o.owner} was not in front before Guide: ${describeFocus(owner)}`, { since: recently(ctx), mark, model: o.model });
+  }
   const openAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuOpen })).at;
-  const away = await waitUntil(async () => {
-    const f = await ctx.h.request<FocusInfo>('focus.read');
-    return f.pid !== o.ownerPid && f;
-  }, MENU_OPEN_WAIT_MS, t.pollMs);
-  if (!away) return failed(ctx, id, `Steam's menu did not open: focus stayed on ${o.owner}`, { since: openAt, mark, model: o.model });
+  const opened = await ctx.h.request<FocusWaitResult>('focus.wait', { app: STEAM_UI_APP, timeoutMs: MENU_OPEN_WAIT_MS, since: openAt }, MENU_OPEN_WAIT_MS + 5000)
+    .then((f) => f, () => null);
+  if (!opened) return failed(ctx, id, `Steam's menu did not open: the focused app stayed ${owner.app} (the ${o.owner})`, { since: openAt, mark, model: o.model });
   for (const button of STEAM_UI.menuProbe) await padPress(ctx, t, button);
   const closeAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuClose })).at;
-  const back = await ctx.h.request<FocusWaitResult>('focus.wait', { pid: o.ownerPid, timeoutMs: t.focusMs, since: closeAt }, t.focusMs + 5000);
+  const back = await ctx.h.request<FocusWaitResult>('focus.wait', { app: owner.app, timeoutMs: t.focusMs, since: closeAt }, t.focusMs + 5000);
+  if (back.pid !== o.ownerPid) return failed(ctx, id, `Steam's menu closed onto another window: ${describeFocus(back)}`, { since: closeAt, mark, model: o.model });
 
   const got = o.owner === 'Loadkit'
     ? actedSince(ctx, openAt, closeAt).map((p) => `Loadkit acted on ${p.intent} at ${p.at}`)
@@ -526,10 +539,10 @@ async function recover(ctx: RunContext, t: Timing, spec: GameSpec, lk: Lk): Prom
 }
 
 // ---- Steam's menu over Loadkit, and quitting it --------------------------------------------------------------
-async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
+async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: SteamUiVerified): Promise<void> {
   const id = 'handoff.steamMenu.overLoadkit';
   if (ctx.steamModel === null) return void results.push(check(id, 'skipped', NO_STEAM_PAD));
-  if (!verified) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
+  if (!verified.menu) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   try {
     results.push(await steamMenu(ctx, t, id, { ownerPid: lk.pid, owner: 'Loadkit', model: ctx.steamModel }));
   } catch (e) {
@@ -539,11 +552,11 @@ async function menuOverLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: Chec
 }
 
 /** Loadkit's own menu, then Quit. With a Steam pad: Steam has the pad in 500 ms and the pin released before the window closed. */
-async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: boolean): Promise<void> {
+async function quitLoadkit(ctx: RunContext, t: Timing, lk: Lk, results: CheckResult[], verified: SteamUiVerified): Promise<void> {
   const id = 'handoff.quitLoadkit';
   const model = ctx.steamModel;
   // The handback is probed with presses into Steam's home and the order is read from log lines nobody has checked on the device.
-  if (model !== null && !verified) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
+  if (model !== null && !verified.menu) return void results.push(check(id, 'skipped', STEAM_UI_UNVERIFIED));
   let capturing = false;
   try {
     const menuAt = await padPress(ctx, t, 'start');

@@ -87,6 +87,11 @@ export const GAME_PROCESS = 'SteamLaunch AppId=|probe_game\\.py';
 export const LOADKIT_STEAM_APP_ID = '3219050300';
 export const LOADKIT_RUNGAMEID_URL = 'steam://rungameid/13825715762712543232';
 /**
+ * gamescope's app id for Steam's own UI. Steam's Guide menu shows as this focused app over the same window and pid
+ * (seen on the device, 2026-10-30): the window's own app comes back when the menu closes.
+ */
+export const STEAM_UI_APP = 769;
+/**
  * `GAME_PROCESS` without Loadkit's own launch (`reaper SteamLaunch AppId=3219050300`, which it also
  * matches): use this wherever a scenario needs "a game is running". It has a negative lookahead,
  * so the helper must match with Python `re`, not grep or fnmatch. Cleanup keeps `GAME_PROCESS`, which stops everything.

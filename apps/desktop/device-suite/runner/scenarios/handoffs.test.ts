@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { GAME_PROCESS, LOADKIT_PROCESS, RUNNING_GAME_PROCESS } from '../context';
 import type { CheckResult } from '../results';
-import { createHandoffs, GAMES, NO_STEAM_PAD, startLoadkit, STEAM_UI_UNVERIFIED, STEAM_UI_VERIFIED, type GameId, type GameSpec } from './handoffs';
+import {
+  createHandoffs, GAMES, NO_STEAM_PAD, startLoadkit, STEAM_SWITCHER_UNVERIFIED, STEAM_UI_UNVERIFIED, STEAM_UI_VERIFIED, type GameId, type GameSpec, type SteamUiVerified,
+} from './handoffs';
 import { scenarios } from './index';
 import { REAL_TIMING } from './observe';
 import { REAL_PAD_NODE, World, type WorldOpts } from './test-world';
@@ -15,11 +17,13 @@ const order = (...ids: GameId[]) => ids.map((id) => GAMES.find((g) => g.id === i
 
 // The games as the scenario would run them with none parked, so every path stays covered.
 const UNPARKED: GameSpec[] = GAMES.map((g) => ({ ...g, parked: undefined }));
+// Every Steam UI script on, switcher included, so the world covers every path.
+const ALL_VERIFIED: SteamUiVerified = { menu: true, switcher: true };
 
 async function run(opts: WorldOpts = {}, games = UNPARKED) {
   const world = new World(opts);
   const ctx = world.context();
-  const results = await createHandoffs(FAST, games, true).run(ctx);
+  const results = await createHandoffs(FAST, games, ALL_VERIFIED).run(ctx);
   const byId = new Map(results.map((r) => [r.id, r]));
   const get = (id: string): CheckResult => {
     const r = byId.get(id);
@@ -98,9 +102,9 @@ describe('handoff scenario with --only prefixes', () => {
     const { world, results } = await runOnly(['handoff.steamMenu.overGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.steamMenu.overGame:pass']);
     const count = (b: string) => world.presses.filter((p) => p.button === b).length;
-    // `a`: the probe's filter, tile and Play on Loadkit, nothing else. `guide`: the one that opens the menu under test.
+    // `a`: the probe's filter, tile and Play on Loadkit, nothing else. `guide`: the two that open and close the menu under test.
     expect(count('a')).toBe(5);
-    expect(count('guide')).toBe(1);
+    expect(count('guide')).toBe(2);
   });
 
   it('switchToGame alone runs switchToLoadkit first (two switches), unreported', async () => {
@@ -113,9 +117,9 @@ describe('handoff scenario with --only prefixes', () => {
   it('steamMenu.overGame after switchToLoadkit has the game in front: switchToGame runs first, unreported, and the press log shows it', async () => {
     const { world, results } = await runOnly(['handoff.switchToLoadkit', 'handoff.steamMenu.overGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToLoadkit:pass', 'handoff.steamMenu.overGame:pass']);
-    // The filter, the tile and Play on Loadkit (5 a), the switch to Loadkit (guide, down, a), the switch back, set up and not reported (guide, down, a), and the menu over the game (guide).
+    // The filter, the tile and Play on Loadkit (5 a), the switch to Loadkit (guide, down, a), the switch back, set up and not reported (guide, down, a), and the menu over the game (guide to open, guide to close).
     const count = (b: string) => world.presses.filter((p) => p.button === b).length;
-    expect(count('guide')).toBe(3);
+    expect(count('guide')).toBe(4);
     expect(count('a')).toBe(5 + 2);
     // overGame passed: the game was in front when the menu opened and again when it closed, which Loadkit in front would not give.
   });
@@ -123,7 +127,7 @@ describe('handoff scenario with --only prefixes', () => {
   it('switchToLoadkit and switchToGame both asked for run once each, and overGame needs no extra switch after them', async () => {
     const { world, results } = await runOnly(['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame']);
     expect(results.map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.switchToLoadkit:pass', 'handoff.switchToGame:pass', 'handoff.steamMenu.overGame:pass']);
-    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(3);
+    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(4);
   });
 
   it('handoff runs with the launch lock clear: the lock is never set, and a launch from Loadkit goes through', async () => {
@@ -175,14 +179,30 @@ describe('handoff scenario with --only prefixes', () => {
 });
 
 describe('Steam UI scripts that are not verified on the device', () => {
-  it('are off until an attended pass has tuned them', () => {
-    expect(STEAM_UI_VERIFIED).toBe(false);
+  it('the attended pass verified the menu, not the switcher', () => {
+    expect(STEAM_UI_VERIFIED).toEqual({ menu: true, switcher: false });
     expect(STEAM_UI_UNVERIFIED).toBe('Steam UI script not verified (attended pass pending)');
+    expect(STEAM_SWITCHER_UNVERIFIED).toMatch(/ticket 01a18e1b/);
   });
 
-  it('by default every check that presses a script into Steam\'s UI is skipped with that reason, and nothing is pressed into it', async () => {
+  it('by default the switches are skipped with the switcher reason and the menu checks run: Guide opens and closes, nothing more', async () => {
     const world = new World({});
     const results = await createHandoffs(FAST, UNPARKED).run(world.context());
+    for (const id of ['handoff.switchToLoadkit', 'handoff.switchToGame']) {
+      expect(results.find((r) => r.id === id)).toMatchObject({ status: 'skipped', detail: STEAM_SWITCHER_UNVERIFIED });
+    }
+    expect(results.filter((r) => r.status !== 'pass' && r.status !== 'skipped')).toEqual([]);
+    for (const id of ['handoff.steamMenu.overGame', 'handoff.steamMenu.overLoadkit', 'handoff.quitLoadkit']) {
+      expect(results.find((r) => r.id === id)?.status).toBe('pass');
+    }
+    // Two menus, each opened and closed with Guide: no switch script's Guide.
+    expect(world.presses.filter((p) => p.button === 'guide')).toHaveLength(4);
+    expect(world.alive()).toEqual([]);
+  });
+
+  it('with nothing verified every check that presses a script into Steam\'s UI is skipped with that reason, and nothing is pressed into it', async () => {
+    const world = new World({});
+    const results = await createHandoffs(FAST, UNPARKED, { menu: false, switcher: false }).run(world.context());
     const skipped = ['handoff.switchToLoadkit', 'handoff.switchToGame', 'handoff.steamMenu.overGame', 'handoff.steamMenu.overLoadkit', 'handoff.quitLoadkit'];
     for (const id of skipped) expect(results.find((r) => r.id === id)).toMatchObject({ status: 'skipped', detail: STEAM_UI_UNVERIFIED });
     // The rest still runs and passes.
@@ -195,7 +215,7 @@ describe('Steam UI scripts that are not verified on the device', () => {
 
   it('with the flag set the Guide scripts run as before', async () => {
     const world = new World({});
-    const results = await createHandoffs(FAST, UNPARKED, true).run(world.context());
+    const results = await createHandoffs(FAST, UNPARKED, ALL_VERIFIED).run(world.context());
     expect(results.filter((r) => r.status !== 'pass')).toEqual([]);
     expect(world.presses.some((p) => p.button === 'guide')).toBe(true);
   });
@@ -226,7 +246,7 @@ describe('handback timing', () => {
       stamps.push({ op, at: Date.now(), args });
       return real(op, args, timeoutMs);
     }) as typeof ctx.h.request;
-    const results = await createHandoffs({ ...FAST, settleMs: 60 }, GAMES, true).run(ctx);
+    const results = await createHandoffs({ ...FAST, settleMs: 60 }, GAMES, ALL_VERIFIED).run(ctx);
     expect(results.find((r) => r.id === 'handoff.switchToLoadkit')?.status).toBe('pass');
     // The last focus.wait with `since` is the switch's; the press right before it is the last of its script (`a`).
     const waitIdx = stamps.length - 1 - [...stamps].reverse().findIndex((x) => x.op === 'focus.wait' && typeof x.args.since === 'number');
@@ -260,7 +280,7 @@ describe('handoff scenario', () => {
 
   it('with Loadkit\'s reports reaching the runner late, every A it presses is on what its step matched, never one step on', async () => {
     const world = new World({ channelLagMs: 25 });
-    const results = await createHandoffs({ ...FAST, landWaitMs: 400, pollMs: 5, focusMs: 400 }, UNPARKED.filter((g) => g.id === 'theyhunger' || g.id === 'probe'), true).run(world.context());
+    const results = await createHandoffs({ ...FAST, landWaitMs: 400, pollMs: 5, focusMs: 400 }, UNPARKED.filter((g) => g.id === 'theyhunger' || g.id === 'probe'), ALL_VERIFIED).run(world.context());
     // Both games were reached and quit (the walks worked), and Loadkit's own Quit is the only other A.
     expect(results.filter((r) => r.id.startsWith('handoff.gameQuit.')).map((r) => `${r.id}:${r.status}`)).toEqual(['handoff.gameQuit.theyhunger:pass', 'handoff.gameQuit.probe:pass']);
     const steps = [...UNPARKED.flatMap((g) => g.launch), { route: 'settings', focusMatches: /^settings-nav-quit$/ }];
