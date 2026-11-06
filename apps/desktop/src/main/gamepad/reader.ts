@@ -5,6 +5,7 @@
 import type { NavIntent, GamepadReaderSnapshot } from '../../shared/types';
 import { InputEventStreamParser } from './struct';
 import { discoverGamepads, type SysfsOps, type DiscoveredDevice } from './discovery';
+import { parseSteamPads, withoutWrappedPads } from './steam-pads';
 import { DeviceIntentState, RepeatEmitter, STALE_HOLD_MS } from './intent-state';
 
 /** What a caller gets back for one opened device node — deliberately narrow (not "a Node
@@ -34,6 +35,8 @@ export interface GamepadReaderDeps {
    *  the reader catches that too. Either way the failure is logged once, not retried in a tight
    *  loop (retried only on the next periodic rescan, a few seconds later). */
   openDevice(devicePath: string): DeviceHandle | null;
+  /** The text of Steam's slot file (see steam-pads.ts), or null when there is none. A throw counts as none. */
+  readSteamPads?(): string | null;
   now(): number;
   log(msg: string): void;
   debug?: boolean;
@@ -171,7 +174,7 @@ export class GamepadReader {
     this.lastRescanAt = this.deps.now();
     let found: DiscoveredDevice[];
     try {
-      found = discoverGamepads(this.deps.sysfs);
+      found = withoutWrappedPads(discoverGamepads(this.deps.sysfs), this.steamPads());
     } catch (err) {
       const message = `[gamepad] sysfs enumeration failed: ${String(err)}`;
       this.deps.log(message);
@@ -190,6 +193,14 @@ export class GamepadReader {
       this.openOne(dev);
     }
     this.reportDevices();
+  }
+
+  private steamPads(): Set<string> {
+    try {
+      return parseSteamPads(this.deps.readSteamPads?.() ?? '');
+    } catch {
+      return new Set();
+    }
   }
 
   private reportDevices(): void {

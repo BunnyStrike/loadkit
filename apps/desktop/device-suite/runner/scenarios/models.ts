@@ -1,7 +1,7 @@
 // Spec scenarios 11-13: each fake pad model drives Loadkit (every mapped button lands once, as the right
 // action), two pads at once do not double presses, and the real DualSense is seen by Loadkit. Models
 // Steam wraps are also checked on Steam's own home, with Loadkit not running.
-import { LOADKIT_PROCESS, type RunContext } from '../context';
+import { LOADKIT_PROCESS, STEAM_UI_APP, type RunContext } from '../context';
 import { stopAll } from '../cleanup';
 import { ChannelNotReachableError, type CaptureChange, type PadPressResult } from '../helper-client';
 import type { CheckResult } from '../results';
@@ -42,10 +42,17 @@ const SETTINGS_ROUTE = 'settings';
 export const SETTINGS_ENTRY_FOCUS = 'settings-nav-display';
 /** Loadkit re-reports the settled focus 350 ms after a press (FOCUS_SETTLE_MS), and the route change itself reports the old screen's focus first. */
 const SETTINGS_NAV_WAIT_MS = 1500;
-const SCRIPT: { button: string; needs: Needs; then?: 'home' }[] = [
+/**
+ * Y opens the search box, and SteamOS's input module opens Steam's keyboard with it. While the keyboard is up the pad
+ * belongs to Steam, so B closes the keyboard and Loadkit must act on nothing. The next B closes the search box, which
+ * opens the keyboard again, and one more B closes that (Steam Machine, 2026-11-06). A pad Steam does not take cannot
+ * reach the keyboard at all, so those models do not press Y.
+ */
+const STEAM_KEYBOARD_WAIT_MS = 2000;
+const SCRIPT: { button: string; needs: Needs; then?: 'home'; steamKeyboard?: boolean; search?: boolean }[] = [
   { button: 'up', needs: 'any' }, { button: 'down', needs: 'any' }, { button: 'left', needs: 'any' }, { button: 'right', needs: 'any' },
   { button: 'lb', needs: 'any' }, { button: 'rb', needs: 'any' },
-  { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home' }, { button: 'b', needs: 'any' },
+  { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home', search: true }, { button: 'b', needs: 'any', search: true, steamKeyboard: true }, { button: 'b', needs: 'any', search: true }, { button: 'b', needs: 'any', search: true, steamKeyboard: true },
   { button: 'start', needs: 'home' }, { button: 'a', needs: 'settingsEntry' }, { button: 'start', needs: 'settings', then: 'home' },
 ];
 /** Back presses allowed to get Loadkit home before a model's script. */
@@ -68,7 +75,7 @@ export function createModels(timing: Partial<Timing> = {}, config: Partial<Model
 }
 export const models = createModels();
 
-type Step = { tag: string; button: string; expect: string; nodes: string[]; needs?: Needs; then?: 'home' };
+type Step = { tag: string; button: string; expect: string; nodes: string[]; needs?: Needs; then?: 'home'; steamKeyboard?: boolean };
 
 const routeNow = (ctx: RunContext): string | null => lastNav(ctx.h.channelLog())?.route ?? null;
 /** `any` always; `home` and `settings` by the latest route. `settingsEntry` is judged by `settingsEntryShown`, never here, so this fails closed for it. */
@@ -101,6 +108,10 @@ async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: str
     const foreign = acted.filter((e) => !own.includes(e));
     const name = `${step.button}`;
     const found: string[] = [];
+    if (step.steamKeyboard) {
+      if (acted.length > 0) found.push(`${name}: Loadkit acted on ${acted.map((e) => e.intent).join(', ')} behind Steam's keyboard`);
+      return found;
+    }
     if (own.length === 0) found.push(`${name}: Loadkit acted on nothing`);
     else if (own.length > 1) found.push(`${name}: ${own.length} acted presses (expected 1)`);
     else if (own[0]!.intent !== step.expect) found.push(`${name}: expected ${step.expect}, got ${own[0]!.intent}`);
@@ -122,6 +133,13 @@ async function pressAll(ctx: RunContext, t: Timing, steps: Step[], allNodes: str
     } else if (!atNeeded(step.needs ?? 'any', route)) {
       problems.push(`not pressing ${step.button}: Loadkit is on ${where(route)}, not on ${step.needs === 'settings' ? 'Settings' : 'a home screen'}`);
       break;
+    }
+    if (step.steamKeyboard) {
+      const up = await ctx.h.request('focus.wait', { app: STEAM_UI_APP, timeoutMs: STEAM_KEYBOARD_WAIT_MS, since: sent.at(-1)?.at }, STEAM_KEYBOARD_WAIT_MS + 5000).then(() => true, () => false);
+      if (!up) {
+        problems.push(`not pressing ${step.button}: Steam's keyboard did not open`);
+        break;
+      }
     }
     const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: step.tag, button: step.button });
     sent.push({ step, at });
@@ -172,13 +190,15 @@ async function buttonsCheck(ctx: RunContext, t: Timing, model: string, navWaitMs
     const { buttons } = await ctx.h.request<{ buttons: string[] }>('pad.buttons', { tag: ctx.tag });
     // A needs Settings, which only Start opens: without Start the script has no safe place for A.
     const noSettings = !buttons.includes('start');
-    const steps = SCRIPT.filter((s) => buttons.includes(s.button) && !(noSettings && s.button === 'a'))
+    const noKeyboardSteps = pad.steamNode === null && buttons.includes('y');
+    const script = noKeyboardSteps ? SCRIPT.filter((s) => !s.search) : SCRIPT;
+    const steps = script.filter((s) => buttons.includes(s.button) && !(noSettings && s.button === 'a'))
       .map((s) => ({ ...s, tag: ctx.tag, expect: EXPECTED_INTENT[s.button]!, nodes }));
     const skipped = [...new Set(SCRIPT.filter((s) => !buttons.includes(s.button)).map((s) => s.button))];
     const problems = await pressAll(ctx, t, steps, nodes, navWaitMs);
     if (noSettings && buttons.includes('a')) problems.push('a: not pressed (this model has no start, so Settings, the only screen where a is known to be safe, cannot be opened)');
     if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since, model });
-    return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}`, { model });
+    return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}${noKeyboardSteps ? ` (Y not pressed: Steam does not take this pad, so it could not close Steam's keyboard)` : ''}`, { model });
   } finally {
     await unplug(ctx, ctx.tag).catch(() => {});
   }

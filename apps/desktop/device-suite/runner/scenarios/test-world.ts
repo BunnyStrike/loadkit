@@ -15,6 +15,8 @@ import type { GameId } from './handoffs';
 import { NAV_REPORT_MS } from './navigate';
 
 export type WorldOpts = {
+  /** Y opens Loadkit's search but no Steam keyboard: a device whose Steam does not open one. */
+  noSteamKeyboard?: boolean;
   /** Games in Loadkit's library (default: all five). */
   library?: GameId[];
   /** How many A presses on the Store dropdown are acted on twice (it opens and closes at once), as a doubled press does. */
@@ -287,7 +289,7 @@ export class World {
     return at >= this.focusSince ? this.front : this.prev;
   }
   private info(f: Front = this.effective()): { window: number; app: number; pid: number } {
-    if (f.kind === 'loadkit') return { window: 0x10, app: 3219050300, pid: this.lkPid };
+    if (f.kind === 'loadkit') return { window: 0x10, app: this.steamKeyboard ? 769 : 3219050300, pid: this.lkPid };
     if (f.kind === 'game') return { window: 0x20, app: GAME_INFO[f.id].app, pid: GAME_INFO[f.id].pid };
     // Steam's menu keeps the window and pid under it in focus; only the focused app is Steam's UI.
     if (f.kind === 'menu') return { ...this.info(f.under === 'loadkit' ? { kind: 'loadkit' } : { kind: 'game', id: f.under }), app: 769 };
@@ -363,8 +365,20 @@ export class World {
         this.steamScrolled = button === 'down';
         this.steamPresses.push(at);
       }
+    } else if (f.kind === 'loadkit' && this.steamKeyboard) {
+      // The pad belongs to Steam's keyboard: B closes it, and Loadkit only reports holding the press.
+      if (button === 'b') this.steamKeyboard = false;
+      this.emit({ t: 'press', at: at + 2, path: 'evdev', intent: (INTENT[button] ?? button) as never, fate: 'held', node: this.nodeOf(pad) });
     } else if (f.kind === 'loadkit') {
       if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
+        // Y opens the search box and, through SteamOS's input module, Steam's keyboard. Closing the box opens the keyboard again.
+        if (button === 'y' && !this.opts.noSteamKeyboard) {
+          this.searchOpen = true;
+          this.steamKeyboard = true;
+        } else if (button === 'b' && this.searchOpen) {
+          this.searchOpen = false;
+          this.steamKeyboard = true;
+        }
         if (this.pinPending) this.pin(at);
         this.pinPending = false;
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
@@ -383,6 +397,8 @@ export class World {
     return at;
   }
   private hold: { tag: string; holdMs: number } | null = null;
+  private steamKeyboard = false;
+  private searchOpen = false;
   private padFor(tag = 'suite'): Pad {
     const pad = this.pads.get(tag);
     if (!pad) throw new Error(`no fake pad ${tag} is plugged in`);

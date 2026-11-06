@@ -1,5 +1,6 @@
 // Real (non-injected) wiring of GamepadReader into the running Electron main process. Kept
 // separate from reader.ts so reader.ts stays pure/testable with no direct fs/stream dependency.
+import { readFileSync } from 'node:fs';
 import type { GamepadReaderSnapshot } from '../../shared/types';
 import { createSysfsOps } from './discovery';
 import { drainDevices, openDeviceNode } from './device';
@@ -37,6 +38,10 @@ export function createEvdevGamepadReader(
     platform: process.platform,
     sysfs: createSysfsOps(),
     openDevice: openDeviceNode,
+    readSteamPads: () => {
+      const file = process.env['SteamVirtualGamepadInfo'];
+      return file ? readFileSync(file, 'utf8') : null;
+    },
     now: () => Date.now(),
     log: (msg) => console.error(msg),
     debug: process.env['LOADKIT_GAMEPAD_DEBUG'] === '1',

@@ -57,20 +57,33 @@ describe('models scenario', () => {
 
   it('the first press that does the wrong thing ends the model\'s script: nothing else is pressed on a Loadkit in an unknown state', async () => {
     // b acting as confirm on a tile opens its details; one more such press would launch a game.
-    const { get, world } = await run({ wrongIntent: { 'ds4:b': 'confirm' } });
+    const steam = { steamNode: true, steamModel: 'xbox360', steamModels: ['xbox360'] };
+    const { get, world } = await run({ ...steam, wrongIntent: { 'ds4:x': 'confirm' } });
     const bad = get('models.ds4.buttons');
     expect(bad.status).toBe('fail');
-    expect(bad.detail).toMatch(/b: expected back, got confirm/);
-    expect(bad.detail).toMatch(/stopped after b/);
-    expect(bad.detail.match(/b: expected back, got confirm/g)).toHaveLength(1);
-    // The ds4 script is cut at its first b: its y, second b, a and the Settings round never go out.
-    const healthy = await run();
+    expect(bad.detail).toMatch(/x: expected altAction, got confirm/);
+    expect(bad.detail).toMatch(/stopped after x/);
+    expect(bad.detail.match(/x: expected altAction, got confirm/g)).toHaveLength(1);
+    // The ds4 script is cut at its x: its y, a and the Settings round never go out.
+    const healthy = await run(steam);
     const count = (w: typeof world, b: string) => w.presses.filter((p) => p.button === b).length;
     expect(count(world, 'y')).toBe(count(healthy.world, 'y') - 1);
     expect(count(world, 'a')).toBe(count(healthy.world, 'a') - 1);
     expect(count(world, 'start')).toBe(count(healthy.world, 'start') - 2);
   });
 
+
+  it('Y on a pad Steam takes opens Steam\'s keyboard: B closes it, Loadkit acts on nothing, and the box closes on the next B', async () => {
+    const { get, world } = await run({ steamNode: true, steamModel: 'xbox360', steamModels: ['xbox360'] });
+    expect(get('models.ds4.buttons').status).toBe('pass');
+    expect(world.presses.filter((p) => p.button === 'y').length).toBe(MODELS.length);
+  });
+
+  it('a pad Steam does not take skips Y, because it could not close Steam\'s keyboard', async () => {
+    const { get, world } = await run();
+    expect(get('models.ds4.buttons')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/Y not pressed/) });
+    expect(world.presses.some((p) => p.button === 'y')).toBe(false);
+  });
   it('a press acted on twice, or not at all, fails and says which', async () => {
     const doubled = await run({ doubleTags: ['suite'] });
     expect(doubled.get('models.xbox360.buttons').detail).toMatch(/up: 2 acted presses/);
@@ -290,8 +303,8 @@ describe('models scenario', () => {
     it('stops pressing at the refusal: the press after the one that was refused is never sent', async () => {
       const { world } = await run({ resume: 'probe', behavesAs: { 'ds4:b': 'a' } });
       const ds4 = world.presses.filter((p) => p.button === 'b');
-      // xbox360 and xboxone each pressed b twice; ds4's first b was refused and its second never went out.
-      expect(ds4).toHaveLength(2 + 2 + 1);
+      // xbox360 and xboxone each pressed b once (no Steam pad here, so no search steps); ds4's b was refused.
+      expect(ds4).toHaveLength(1 + 1 + 1);
     });
 
     it('a launch that goes out although the lock is set is caught by the tripwire: fails with the URL, stops the game, ends the scenario', async () => {

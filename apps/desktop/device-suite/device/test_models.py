@@ -21,7 +21,7 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual({k: (m.vendor, m.product, m.name) for k, m in MODELS.items()}, want)
 
     def test_steam_models_are_the_five_steam_wraps(self):
-        self.assertEqual(STEAM_MODELS, ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo'])
+        self.assertEqual(STEAM_MODELS, ['xbox360', 'xboxone', 'ds4', 'dualsense', 'switchpro', '8bitdo'])
         self.assertTrue(all(m in MODELS for m in STEAM_MODELS))
 
     def test_switch_pro_has_a_hat_because_steam_only_reacts_with_one(self):
@@ -69,7 +69,7 @@ class ModelsTest(unittest.TestCase):
         self.assertEqual((b['a'], b['b'], b['x'], b['y']), (0x131, 0x133, 0x130, 0x134))
         self.assertEqual(sorted(MODELS['ds4'].buttons.values()), sorted(MODELS['xbox360'].buttons.values()))
         # the other Sony model keeps the Linux names
-        self.assertEqual(MODELS['dualsense'].buttons['a'], 0x130)
+        self.assertEqual(MODELS['dualsense'].buttons['a'], MODELS['ds4'].buttons['a'])
 
 
 if __name__ == '__main__':

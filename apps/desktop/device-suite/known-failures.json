@@ -5,8 +5,8 @@
     "ticket": "01a18956-42ac-758d-9ced-f85c5be42ac6"
   },
   {
-    "check": "models.dualsense.buttons",
-    "reason": "One fake DualSense X press is acted on twice (raw node and Steam's virtual node); failed on every run since 2026-10-28",
-    "ticket": "01a18603-8fad-7475-b7be-cc007c97847a"
+    "check": "models.generic.buttons",
+    "reason": "A generic pad's 8th button reaches Loadkit through Chromium as pageDown, not Start, so Settings doesn't open; this check has never passed, Steam Machine, 2026-11-06",
+    "ticket": "01a1b1ed-40cf-7636-a91b-45ce7d1cbd31"
   }
 ]

@@ -670,3 +670,45 @@ describe('GamepadReader — intent sources', () => {
     expect(seen).toEqual([{ intent: 'confirm', sources: ['/dev/input/event7'] }]);
   });
 });
+
+describe('GamepadReader and the pads Steam wraps', () => {
+  const sysfs: SysfsOps = {
+    listEventDirs: () => ['event8', 'event14'],
+    readDeviceName: (d) => (d === 'event8' ? 'Sony Interactive Entertainment DualSense Wireless Controller' : 'Microsoft X-Box 360 pad 0'),
+    readDeviceId: (d, which) => (d === 'event8' ? { vendor: '054c', product: '0ce6' } : { vendor: '28de', product: '11ff' })[which],
+  };
+  const slots = '[slot 0]\nname=PS5 Controller\nVID=0x054c\nPID=0x0ce6\n';
+
+  it('opens only Steam\'s node once Steam lists the pad, and closes a raw node it already opened', () => {
+    const handles = new Map<string, ReturnType<typeof fakeHandle>>();
+    let file = '';
+    const reader = new GamepadReader({
+      platform: 'linux',
+      sysfs,
+      openDevice: (path) => { const h = fakeHandle(); handles.set(path, h); return h.handle; },
+      readSteamPads: () => file,
+      now: () => 0,
+      log: () => {},
+    });
+    reader.rescan();
+    expect([...handles.keys()].sort()).toEqual(['/dev/input/event14', '/dev/input/event8']);
+    file = slots;
+    reader.rescan();
+    expect(handles.get('/dev/input/event8')!.close).toHaveBeenCalled();
+    expect(handles.get('/dev/input/event14')!.close).not.toHaveBeenCalled();
+    expect(reader.getState().devices.map((d) => d.path)).toEqual(['/dev/input/event14']);
+  });
+
+  it('keeps both nodes when the slot file cannot be read', () => {
+    const reader = new GamepadReader({
+      platform: 'linux',
+      sysfs,
+      openDevice: () => fakeHandle().handle,
+      readSteamPads: () => { throw new Error('EACCES'); },
+      now: () => 0,
+      log: () => {},
+    });
+    reader.rescan();
+    expect(reader.getState().devices).toHaveLength(2);
+  });
+});

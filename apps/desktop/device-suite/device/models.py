@@ -110,11 +110,11 @@ MODELS: dict[str, Model] = {
     # Steam reads a uinput "ds4" through SDL's PS4 mapping over the sorted key codes (0x130 square, 0x131 cross, 0x133 circle,
     # 0x134 triangle), not the Xbox names: on the device the Xbox-named codes came out rotated (a as X, b as A, x as B).
     'ds4': replace(_sony(0x054C, 0x09CC, 'Sony Interactive Entertainment Wireless Controller'), buttons={**_XBOX_BUTTONS, **_DS4_FACE}),
-    'dualsense': _sony(0x054C, 0x0CE6, 'Sony Interactive Entertainment DualSense Wireless Controller'),
+    'dualsense': replace(_sony(0x054C, 0x0CE6, 'Sony Interactive Entertainment DualSense Wireless Controller'), buttons={**_XBOX_BUTTONS, **_DS4_FACE}),
     # hid-nintendo's shape (d-pad as BTN_DPAD_* keys, no hat) is wrapped by Steam but its d-pad does nothing there:
     # Steam only reacts with a hat. So this one has both, and the presses use the hat.
     'switchpro': Model(
-        0x057E, 0x2009, 'Nintendo Co., Ltd. Pro Controller', dict(_XBOX_BUTTONS),
+        0x057E, 0x2009, 'Nintendo Co., Ltd. Pro Controller', {**_XBOX_BUTTONS, 'a': BTN_EAST, 'b': BTN_SOUTH},
         axes=(
             (ABS_X, _SWITCH_STICK), (ABS_Y, _SWITCH_STICK), (ABS_RX, _SWITCH_STICK), (ABS_RY, _SWITCH_STICK),
             (ABS_HAT0X, _HAT), (ABS_HAT0Y, _HAT),
@@ -137,7 +137,8 @@ MODELS: dict[str, Model] = {
 }
 
 #: The models Steam wraps in its own virtual pad (Task 1 facts): the others are Loadkit-only.
-STEAM_MODELS = ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo']
+# Steam took the DualSense too when checked on 2026-11-06; it ignored a fake one on 2026-10-28.
+STEAM_MODELS = ['xbox360', 'xboxone', 'ds4', 'dualsense', 'switchpro', '8bitdo']
 
 
 def supported_buttons(model: Model) -> list[str]:

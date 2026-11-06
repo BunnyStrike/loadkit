@@ -19,10 +19,25 @@ export const unplug = (ctx: Pick<RunContext, 'h'>, tag: string) => ctx.h.request
 /** A mark in the channel log: events after it are new. (Event times cannot do this; the runner has no device clock for "now".) */
 export const logMark = (ctx: Pick<RunContext, 'h'>): number => ctx.h.channelLog().length;
 
-/** The first `devices` event after `mark` that lists one of `nodes`, or null after `timing.connectMs`. */
+/** Loadkit rescans every 3 s, and that is when it would reopen a node that came back under the same path. */
+const SAME_LIST_WAIT_MS = 4000;
+
+/**
+ * The first `devices` event after `mark` that lists one of `nodes`, or null after `timing.connectMs`. Loadkit reports only
+ * a changed list, and it reads only Steam's node for a pad Steam wraps. So a new pad on the Steam node the last pad had (same
+ * path) changes nothing. The event from before `mark` counts then, once a rescan has had time to reopen the node.
+ */
 export function waitListed(ctx: Pick<RunContext, 'h'>, nodes: string[], mark: number, timing: Pick<Timing, 'connectMs' | 'pollMs'>): Promise<DevicesEvent | null> {
+  const lists = (e: TestChannelEvent): e is DevicesEvent => e.t === 'devices' && e.devices.some((d) => nodes.includes(d.path));
+  const started = Date.now();
   return waitUntil(
-    () => ctx.h.channelLog().slice(mark).find((e): e is DevicesEvent => e.t === 'devices' && e.devices.some((d) => nodes.includes(d.path))),
+    () => {
+      const log = ctx.h.channelLog();
+      const fresh = log.slice(mark).find(lists);
+      if (fresh) return fresh;
+      const last = log.filter((e): e is DevicesEvent => e.t === 'devices').at(-1);
+      return last && lists(last) && Date.now() - started >= Math.min(SAME_LIST_WAIT_MS, timing.connectMs) ? last : undefined;
+    },
     timing.connectMs,
     timing.pollMs,
   );
