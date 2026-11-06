@@ -12,6 +12,11 @@ describe('gamescopeFront', () => {
     expect(gamescopeFront(focused(6291460))).toEqual({ pid: 41080 });
     expect(gamescopeFront(focused(31457333))).toEqual({ pid: 25849 });
   });
+  it('reads the focused app, which moves to Steam\'s UI (769) while the window stays the owner\'s', () => {
+    // Measured on the Steam Machine, 2026-10-30: Steam's menu open over Loadkit.
+    const menu = `GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 6291460\nGAMESCOPE_FOCUSED_APP(CARDINAL) = 769\n${FOCUSABLE}\n`;
+    expect(gamescopeFront(menu)).toEqual({ pid: 41080, app: 769 });
+  });
   it('knows a focused window it does not list (a game still opening) is nobody it can name', () => {
     expect(gamescopeFront(focused(77))).toEqual({ pid: null });
   });
@@ -59,12 +64,12 @@ describe('descendsFrom', () => {
 
 describe('createGameGate', () => {
   const LOADKIT = 41080, GAME = 55161, STEAM = 25849;
-  const gate = (o: Partial<{ front: number | null | 'none' | Error; running: boolean | Error; child: boolean; focused: boolean }>, extra: Partial<GameGateDeps> = {}) => {
+  const gate = (o: Partial<{ app: number; front: number | null | 'none' | Error; running: boolean | Error; child: boolean; focused: boolean }>, extra: Partial<GameGateDeps> = {}) => {
     const deps = {
       pid: LOADKIT,
       front: vi.fn(async () => {
         if (o.front instanceof Error) throw o.front;
-        return o.front === 'none' ? null : { pid: 'front' in o ? o.front as number | null : LOADKIT };
+        return o.front === 'none' ? null : { pid: 'front' in o ? o.front as number | null : LOADKIT, app: o.app };
       }),
       gameRunning: vi.fn(async () => { if (o.running instanceof Error) throw o.running; return o.running ?? false; }),
       startedByLoadkit: vi.fn(async () => o.child ?? false),
@@ -90,7 +95,24 @@ describe('createGameGate', () => {
     expect(await g.suspended()).toBe(false);
     expect(deps.gameRunning).not.toHaveBeenCalled();
   });
-  it('passes presses through with Steam\'s own menu in front and no game', async () => {
+  it('holds presses while Steam\'s UI has the focus, though the window in front is still Loadkit\'s', async () => {
+    const { g, deps } = gate({ front: LOADKIT, app: 769, running: false, focused: true });
+    expect(await g.suspended()).toBe(true);
+    expect(deps.gameRunning).not.toHaveBeenCalled();
+  });
+  it('passes presses through when Loadkit\'s own app has the focus', async () => {
+    expect(await gate({ front: LOADKIT, app: 3219050300, running: true }).g.suspended()).toBe(false);
+  });
+  it('lets go once Steam\'s menu closes', async () => {
+    let t = 0;
+    const front = vi.fn(async () => ({ pid: LOADKIT, app: 769 as number | undefined }));
+    const g = gate({}, { front, now: () => t }).g;
+    expect(await g.suspended()).toBe(true);
+    front.mockResolvedValue({ pid: LOADKIT, app: 3219050300 });
+    t += 1000;
+    expect(await g.suspended()).toBe(false);
+  });
+  it('passes presses through with Steam\'s window in front, no game, and no focused app to read', async () => {
     expect(await gate({ front: STEAM, running: false, child: false }).g.suspended()).toBe(false);
   });
   it('falls back to the window\'s focus when gamescope cannot say', async () => {

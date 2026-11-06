@@ -103,14 +103,14 @@ export const GAMES: GameSpec[] = [
  * script is not verified reports `skipped` and presses nothing into Steam's UI; checks that only read Steam's log still run.
  * - `menu`: Guide opens and closes Steam's menu, presses into Steam's home, and the log lines `quitLoadkit` waits for.
  *   Verified in the attended pass of 2026-10-30.
- * - `switcher`: Guide + Down + A to switch between Loadkit and a game. Not verified: Steam's menu could not be moved by any pad
- *   while Loadkit held the input pin (ticket 01a18e1b), so the switcher was never reached. Until it is, the script is a guess
- *   (Guide + Down + A could land on Steam's Power menu).
+ * - `switcher`: Guide + Down + A to switch between Loadkit and a game. Not verified: the attended pass couldn't reach the
+ *   switcher because of ticket 01a18e1b, since fixed by the pin following the focused app. Until someone watches it run, the
+ *   script is a guess (Guide + Down + A could land on Steam's Power menu).
  */
 export type SteamUiVerified = { menu: boolean; switcher: boolean };
 export const STEAM_UI_VERIFIED: SteamUiVerified = { menu: true, switcher: false };
 export const STEAM_UI_UNVERIFIED = 'Steam UI script not verified (attended pass pending)';
-export const STEAM_SWITCHER_UNVERIFIED = "Steam's switcher not verified: no pad could move Steam's menu while Loadkit held the input pin (ticket 01a18e1b)";
+export const STEAM_SWITCHER_UNVERIFIED = "Steam's switcher not verified: its script still needs a pass with someone watching the TV (ticket 01a18e1b)";
 
 /** Steam's own UI as a pad drives it, as the attended pass found it (the switch scripts are still guesses: see above). */
 export const STEAM_UI = {

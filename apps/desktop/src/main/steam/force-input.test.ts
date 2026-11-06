@@ -314,3 +314,84 @@ describe('createSteamInputArbiter on quit', () => {
     expect(arbiter.holding()).toBe(false);
   });
 });
+
+describe('createSteamInputArbiter and the focused app', () => {
+  function setup() {
+    let running = false;
+    const calls: string[] = [];
+    const arbiter = createSteamInputArbiter({
+      force: () => { calls.push('force'); },
+      pinTo: (app) => { calls.push(`pin ${app}`); },
+      release: () => { calls.push('release'); },
+      otherGameRunning: async () => running,
+      ownApp: () => '3219050300',
+      now: () => 0,
+      later: () => undefined,
+    });
+    return { arbiter, calls, setGame: (v: boolean) => (running = v) };
+  }
+
+  it("pins to Steam's UI while its menu is up and back to Loadkit when it closes", async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    await t.arbiter.focusedApp('769');
+    await t.arbiter.focusedApp('3219050300');
+    expect(t.calls).toEqual(['force', 'pin 769', 'force']);
+  });
+
+  it("keeps the pin on Steam's UI when Loadkit's window gets focus around the menu", async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    await t.arbiter.focusedApp('769');
+    t.calls.length = 0;
+    await t.arbiter.focused();
+    expect(t.calls.filter((c) => c === 'force')).toEqual([]);
+  });
+
+  it('does nothing when Loadkit is not holding the pin: Steam handles its own menu over a game', async () => {
+    const t = setup();
+    await t.arbiter.focusedApp('769');
+    await t.arbiter.focusedApp('70');
+    expect(t.calls).toEqual([]);
+  });
+
+  it('gives another app its own controls before releasing, since a bare release changes nothing until the next focus change', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    await t.arbiter.focusedApp('769');
+    t.calls.length = 0;
+    await t.arbiter.focusedApp('70');
+    expect(t.calls).toEqual(['pin 70', 'release']);
+    expect(t.arbiter.holding()).toBe(false);
+    await t.arbiter.focusedApp('769');
+    expect(t.calls).toEqual(['pin 70', 'release']);
+  });
+
+  it('waits for the pin to be handed over before releasing', async () => {
+    const calls: string[] = [];
+    let finishPin = () => {};
+    const arbiter = createSteamInputArbiter({
+      force: () => { calls.push('force'); },
+      pinTo: (app) => { calls.push(`pin ${app}`); return new Promise<void>((r) => { finishPin = r; }); },
+      release: () => { calls.push('release'); },
+      otherGameRunning: async () => false,
+      ownApp: () => '3219050300',
+      now: () => 0,
+    });
+    await arbiter.focused();
+    const moved = arbiter.focusedApp('70');
+    expect(calls).toEqual(['force', 'pin 70']);
+    finishPin();
+    await moved;
+    expect(calls).toEqual(['force', 'pin 70', 'release']);
+  });
+
+  it('does not touch the pin when Loadkit stays in front, or while it is quitting', async () => {
+    const t = setup();
+    await t.arbiter.focused();
+    await t.arbiter.focusedApp('3219050300');
+    t.arbiter.exiting();
+    await t.arbiter.focusedApp('769');
+    expect(t.calls).toEqual(['force']);
+  });
+});

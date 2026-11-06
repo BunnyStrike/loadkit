@@ -7,6 +7,9 @@ import { execFile, spawnSync } from 'node:child_process';
  *  itself. */
 export const STEAM_FORCE_INPUT_RELEASE_URL = 'steam://forceinputappid/0';
 
+/** Steam's own UI, as gamescope's focused app and as a pin target. */
+export const STEAM_UI_APP_ID = '769';
+
 const DIGITS_ONLY_RE = /^\d+$/;
 
 export interface SteamForceInputPlan {
@@ -216,8 +219,13 @@ export async function scanOtherSteamGame(ownAppId: string, proc = '/proc'): Prom
 }
 
 export interface SteamInputArbiterDeps {
+  /** Pins Steam Input to Loadkit. */
   force(): void;
+  /** Pins Steam Input to another app. Returns once Steam has been handed the URL. */
+  pinTo?(appId: string): void | Promise<void>;
   release(): void;
+  /** Loadkit's own Steam app id, which is what gamescope reports for it and for its child games. */
+  ownApp?(): string | null;
   otherGameRunning(): Promise<boolean>;
   now?: () => number;
   /** Re-checks a focus that found another game running, so Loadkit takes the pad back once it ends. */
@@ -231,6 +239,16 @@ export interface SteamInputArbiterDeps {
  * while another Steam game runs, even if Loadkit's window gets focus meanwhile (it does, e.g. around
  * the Steam menu). Loadkit's own child games (managed GOG/Epic) keep the pin, as before. A focus
  * while already holding re-fires at most every `refreshMs`, the old focus refresh.
+ *
+ * While held, the pin follows gamescope's focused app (`focusedApp`). Measured on the Steam Machine
+ * (2026-11-05) with Half-Life in front and Loadkit closed, so only the pin differed:
+ * - With no pin, Guide logs `OnFocusWindowChanged to window type: ...ClientUI, AppID 769` and the pad moves
+ *   Steam's menu. With a pin, it logs `URL Forcing to window type: k_EWindowTypeGame, <pinned>`, the pad
+ *   keeps the pinned app's controls, and the menu cannot be moved.
+ * - A release while the menu is open changes nothing: Steam only chooses again on the next focus change.
+ *   A pin takes effect at once, and a pin to 769 makes the menu move.
+ * - A release after that leaves a game on the UI's controls until the next focus change, so an app that is
+ *   not Loadkit is pinned first and then released, which leaves its own menu handling as if no pin was ever held.
  */
 export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs = 5000, recheckMs = 2000, launchGraceMs = 30_000) {
   const later = deps.later ?? ((fn: () => void, ms: number) => void setTimeout(fn, ms).unref?.());
@@ -241,6 +259,12 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
   let exiting = false;
   // Steam takes a few seconds to start a game; a focus in that gap must not re-pin before it shows up.
   let launchedAt = -Infinity;
+  // Steam's UI is the focused app: its menu is open, or Steam's home is in front.
+  let steamUiUp = false;
+  const pin = () => {
+    if (steamUiUp && deps.pinTo) void deps.pinTo(STEAM_UI_APP_ID);
+    else deps.force();
+  };
   const release = () => {
     generation++;
     if (!held) return;
@@ -262,10 +286,27 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
     if (held && !refresh.tryFire()) return;
     if (!held) refresh.tryFire();
     held = true;
-    deps.force();
+    pin();
   }
   return {
     focused: () => settle(++generation),
+    /** Gamescope's focused app changed. */
+    async focusedApp(appId: string): Promise<void> {
+      const wasUiUp = steamUiUp;
+      steamUiUp = appId === STEAM_UI_APP_ID;
+      if (!held || exiting) return;
+      if (steamUiUp) {
+        await deps.pinTo?.(STEAM_UI_APP_ID);
+      } else if (appId === deps.ownApp?.()) {
+        if (wasUiUp) deps.force();
+      } else {
+        // Dropped first, so nothing in flight can re-pin between the two calls.
+        generation++;
+        held = false;
+        await deps.pinTo?.(appId);
+        deps.release();
+      }
+    },
     gameLaunching() {
       launchedAt = now();
       release();

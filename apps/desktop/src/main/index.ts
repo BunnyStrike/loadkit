@@ -182,6 +182,7 @@ import {
   gateMinecraftLaunch, gateModsExternal, gateModsLaunch, gateOpenPage, gateRemoveApp, gateRemoveFromSteam, gateSteamInstall, gateSteamStartLink,
 } from './test-channel/gates';
 import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelRuntimeDir, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
+import { watchFocusedApp } from './steam/focused-app-watch';
 import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
@@ -1151,8 +1152,10 @@ let steamForceInputState: {
 // (app.on('activate') can recreate the window later in the same process).
 let steamForceInputStartupTimer: ReturnType<typeof setTimeout> | null = null;
 const steamInputArbiter = createSteamInputArbiter({
-  force: () => { if (steamForceInputPlanValue) fireSteamForceInput(steamForceInputPlanValue); },
-  release: () => { if (steamForceInputPlanValue) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL }); },
+  force: () => { if (steamForceInputPlanValue) void fireSteamForceInput(steamForceInputPlanValue); },
+  pinTo: (appId) => steamForceInputPlanValue ? fireSteamForceInput({ appId, url: `steam://forceinputappid/${appId}` }) : undefined,
+  ownApp: () => steamForceInputPlanValue?.appId ?? null,
+  release: () => { if (steamForceInputPlanValue) void fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL }); },
   otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
 });
 
@@ -1166,8 +1169,8 @@ let launchBlocked: (what: string) => boolean = () => false;
 
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
-function fireSteamForceInput(target: { url: string }): void {
-  void forceSteamInput(target, { openExternal: (url) => shell.openExternal(url) }).then((result) => {
+function fireSteamForceInput(target: { url: string; appId?: string }): Promise<void> {
+  return forceSteamInput(target, { openExternal: (url) => shell.openExternal(url) }).then((result) => {
     steamForceInputState = {
       lastFiredAt: Date.now(),
       via: result.via,
@@ -1177,7 +1180,7 @@ function fireSteamForceInput(target: { url: string }): void {
     testChannelEmit({
       t: 'steamInput',
       action: target.url === STEAM_FORCE_INPUT_RELEASE_URL ? 'release' : 'pin',
-      appId: steamForceInputPlanValue?.appId ?? '',
+      appId: target.appId ?? steamForceInputPlanValue?.appId ?? '',
       ok: result.ok,
     });
     if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
@@ -2641,7 +2644,7 @@ if (!gotLock) {
       testChannelEmit({ t: 'steamInput', action: 'release', appId: steamForceInputPlanValue.appId, ok: released.ok });
       updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
       // No `steam` on PATH (e.g. Flatpak): the old async path still has openExternal.
-      if (!released.ok) fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
+      if (!released.ok) void fireSteamForceInput({ url: STEAM_FORCE_INPUT_RELEASE_URL });
     });
     app.on('before-quit', () => {
       updateLog('[loadkit] before-quit: arming exit deadline');
@@ -2851,15 +2854,25 @@ if (!gotLock) {
     }
     // A press belongs to the game while one is in front of Loadkit (gamepad/game-gate.ts): a Steam game (the
     // reaper scan the Steam Input arbiter uses), a game Loadkit's runner started, or anything else Loadkit
-    // spawned. Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
+    // spawned. So does a press while Steam's UI has the focus (its menu). Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
     // focus does. Checked when a press arrives, not polled.
     const xpropFront = promisify(execFile);
+    // The pin follows gamescope's focused app, or no pad can move Steam's menu (createSteamInputArbiter).
+    if (steamForceInputPlanValue) {
+      const stopFocusedAppWatch = watchFocusedApp({
+        display: ':0',
+        spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
+        onApp: (app) => void steamInputArbiter.focusedApp(app),
+        log: (message) => console.warn(`[loadkit] ${message}`),
+      });
+      app.on('will-quit', stopFocusedAppWatch);
+    }
     const gameGate = createGameGate({
       pid: process.pid,
       gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
       front: readGamescopeFront({
         displays: [...new Set([':0', process.env['DISPLAY'] ?? ':0'])],
-        xprop: async (display) => (await xpropFront('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSABLE_WINDOWS'],
+        xprop: async (display) => (await xpropFront('xprop', ['-display', display, '-root', 'GAMESCOPE_FOCUSED_WINDOW', 'GAMESCOPE_FOCUSED_APP', 'GAMESCOPE_FOCUSABLE_WINDOWS'],
           { timeout: 1000, encoding: 'utf8' })).stdout,
       }),
       startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),

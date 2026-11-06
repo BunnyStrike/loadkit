@@ -5,19 +5,31 @@
 // selection and every A pressed it: one website opened and 14 launches of Half-Life that Steam refused
 // (AppError_16, already running). Kept free of Electron and child_process so it is unit-testable.
 
+/** Steam's own UI, as gamescope's focused app. */
+const STEAM_UI_APP = 769;
+
+export interface GamescopeFront {
+  pid: number | null;
+  /** The focused app, when gamescope says. It can differ from the window's: with Steam's menu open it is
+   *  Steam's UI, while the window and pid stay the owner's (measured on the Steam Machine, 2026-10-30). */
+  app?: number;
+}
+
 /** Who owns the window in front, from a gamescope root's `xprop -root GAMESCOPE_FOCUSED_WINDOW
- *  GAMESCOPE_FOCUSABLE_WINDOWS` (a flat list of window, app id, pid triples): its pid, or `pid: null` for a
- *  window gamescope does not list (a game still opening). Null when this cannot say: not gamescope's root,
- *  no window focused, or no list to look it up in. By pid, not app id, so a game Loadkit started under its
- *  own Steam shortcut is told apart from Loadkit. */
-export function gamescopeFront(xprop: string): { pid: number | null } | null {
+ *  GAMESCOPE_FOCUSED_APP GAMESCOPE_FOCUSABLE_WINDOWS` (a flat list of window, app id, pid triples): its pid,
+ *  or `pid: null` for a window gamescope does not list (a game still opening). Null when this cannot say:
+ *  not gamescope's root, no window focused, or no list to look it up in. By pid, not app id, so a game
+ *  Loadkit started under its own Steam shortcut is told apart from Loadkit. */
+export function gamescopeFront(xprop: string): GamescopeFront | null {
   const focused = /^GAMESCOPE_FOCUSED_WINDOW\(CARDINAL\) = (\d+)$/m.exec(xprop)?.[1];
   const list = /^GAMESCOPE_FOCUSABLE_WINDOWS\(CARDINAL\) = ([\d, ]+)$/m.exec(xprop)?.[1].split(',').map((n) => n.trim());
   if (focused === undefined || focused === '0' || !list || list.length < 3) return null;
+  const app = /^GAMESCOPE_FOCUSED_APP\(CARDINAL\) = (\d+)$/m.exec(xprop)?.[1];
+  const withApp = app === undefined ? {} : { app: Number(app) };
   for (let i = 0; i + 2 < list.length; i += 3) {
-    if (list[i] === focused) return { pid: Number(list[i + 2]) };
+    if (list[i] === focused) return { pid: Number(list[i + 2]), ...withApp };
   }
-  return { pid: null };
+  return { pid: null, ...withApp };
 }
 
 /** Reads gamescope's front window from the first of `displays` whose root carries it, and keeps asking that
@@ -25,7 +37,7 @@ export function gamescopeFront(xprop: string): { pid: number | null } | null {
  *  measured). */
 export function readGamescopeFront(d: { displays: readonly string[]; xprop: (display: string) => Promise<string> }) {
   let known: string | undefined;
-  return async (): Promise<{ pid: number | null } | null> => {
+  return async (): Promise<GamescopeFront | null> => {
     for (const display of known ? [known] : d.displays) {
       const seen = gamescopeFront(await d.xprop(display).catch(() => ''));
       if (seen) {
@@ -61,7 +73,7 @@ export interface GameGateDeps {
   /** A Steam game, or one Loadkit's runner started, is running. */
   gameRunning(): Promise<boolean>;
   /** Who owns the window in front, by gamescope (gamescopeFront); null when it cannot say. */
-  front(): Promise<{ pid: number | null } | null>;
+  front(): Promise<GamescopeFront | null>;
   startedByLoadkit(pid: number): Promise<boolean>;
   /** Electron's own focus, for when gamescope cannot say (a desktop session). */
   windowFocused(): boolean;
@@ -71,10 +83,12 @@ export interface GameGateDeps {
 }
 
 /**
- * Decides, per press, whether it belongs to a game in front of Loadkit. Asks gamescope first, so a press
- * while Loadkit is in front costs one xprop and nothing else. Something else in front holds the press when
+ * Decides, per press, whether it belongs to a game in front of Loadkit, or to Steam's UI. Asks gamescope
+ * first, so a press while Loadkit is in front costs one xprop and nothing else. Steam's UI as the focused app
+ * always holds the press: its menu can be open over Loadkit or a game with their window still in front, and
+ * Loadkit must not act behind it. Something else in front holds the press when
  * a game is running (the Steam reaper scan, the runner) or that window is Loadkit's own child; anything
- * else in front (Steam's own menu, with no game) leaves things as they were. With the game in the
+ * else in front leaves things as they were. With the game in the
  * background and Loadkit back in front, the pad is Loadkit's again. Without gamescope, Electron's focus
  * stands in for "in front". A check that fails or outlasts `timeoutMs` lets the press through: a pad that
  * wrongly stops working in Loadkit is worse than the old leak. A result is reused for `freshMs`, so a held
@@ -87,6 +101,7 @@ export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 20
   async function decide(): Promise<[boolean, 'gamescope' | 'focus']> {
     const front = await deps.front().catch(() => null);
     if (!front) return [!deps.windowFocused() && (await deps.gameRunning()), 'focus'];
+    if (front.app === STEAM_UI_APP) return [true, 'gamescope'];
     if (front.pid === deps.pid) return [false, 'gamescope'];
     if (await deps.gameRunning()) return [true, 'gamescope'];
     return [front.pid !== null && (await deps.startedByLoadkit(front.pid)), 'gamescope'];

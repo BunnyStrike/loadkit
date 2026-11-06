@@ -117,10 +117,11 @@ export function fmt(e: TestChannelEvent): string {
 export const describeFocus = (f: FocusInfo) => `window ${f.window}, app ${f.app}, pid ${f.pid}`;
 
 /**
- * Loadkit pinning Steam Input to itself (`steamInput pin`). Not a press going elsewhere while what is in front runs under
- * Loadkit's app id: Loadkit, or a game it started inside its own Steam launch. Over a Steam game it takes that game's config.
+ * Loadkit pinning Steam Input to itself (`steamInput pin`), or to Steam's UI (769) while its menu is up. Not a press going
+ * elsewhere while what is in front runs under Loadkit's app id: Loadkit, or a game it started inside its own Steam launch.
+ * Over a Steam game it takes that game's config.
  */
-export const LOADKIT_PIN_URL = new RegExp(`forceinputappid/${LOADKIT_STEAM_APP_ID}\\b`);
+export const LOADKIT_PIN_URL = new RegExp(`forceinputappid/(?:${LOADKIT_STEAM_APP_ID}|769)\\b`);
 const alsoIgnoring = (ignore?: RegExp) => (ignore ? new RegExp(`${LOADKIT_PIN_URL.source}|${ignore.source}`) : LOADKIT_PIN_URL);
 
 export async function strayUrl(ctx: Pick<RunContext, 'h'>, mark: SteamLogMark, ignore?: RegExp): Promise<string | null> {

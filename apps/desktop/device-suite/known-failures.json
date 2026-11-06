@@ -5,13 +5,8 @@
     "ticket": "01a18956-42ac-758d-9ced-f85c5be42ac6"
   },
   {
-    "check": "handoff.steamMenu.overLoadkit",
-    "reason": "While Loadkit holds the input pin no pad can move Steam's menu, and Loadkit acts on the presses behind it; seen in the attended pass, 2026-10-30",
-    "ticket": "01a18e1b-aaa3-7278-a6ec-3a2a7882f02c"
-  },
-  {
     "check": "handoff.steamMenu.overGame",
-    "reason": "While Loadkit holds the input pin no pad can move Steam's menu over a game started from Loadkit, and the presses reach the game; failed on both runs, 2026-10-30",
+    "reason": "The first press after Steam's menu opens can still reach a game started from Loadkit: the pin to Steam's UI finished about 240 ms after the menu took focus, and the suite presses 33-40 ms after it; later presses did not reach the game, Steam Machine, 2026-11-05",
     "ticket": "01a18e1b-aaa3-7278-a6ec-3a2a7882f02c"
   },
   {
