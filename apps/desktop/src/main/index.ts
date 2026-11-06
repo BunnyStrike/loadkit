@@ -1,3 +1,5 @@
+// First on purpose: it takes Steam's input module out of the environment before Electron reads it.
+import { childProcessEnv, shouldOpenSteamKeyboard, steamInputModule, STEAM_KEYBOARD_URL } from './steam/steam-input-module';
 import { createRendererBoundary, rendererDocument, rendererPreferences } from './renderer-boundary';
 import { createModLifetime } from './mods/lifetime';
 import { inspectModInstallation } from './mods/installation';
@@ -105,6 +107,7 @@ import { createSteamService } from './steam/index';
 import {
   steamForceInputPlan, forceSteamInput, writeSteamPipe, createSteamInputArbiter, scanOtherSteamGame, releaseSteamInputBeforeExit,
   STEAM_FORCE_INPUT_RELEASE_URL,
+  STEAM_KEYBOARD_CLOSE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
@@ -397,7 +400,7 @@ function buildInstaller(emit: (p: InstallProgress) => void) {
         onClose: (cb) => { child.on('close', (code) => cb(code)); },
       };
     },
-    spawn: (c, a, o) => spawn(c, a, o),
+    spawn: (c, a, o) => spawn(c, a, { env: childProcessEnv(), ...o }),
     appImage: {
       fetch: async (url) => {
         const res = await fetchHttpsOnly(url, 600000);
@@ -1083,7 +1086,7 @@ async function buildMinecraft() {
     readText: (f) => (existsSync(f) ? readFileSync(f).toString() : null),
     writeText: (f, str) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, str); },
     exists: existsSync,
-    spawn: (cmd, args, opts) => spawn(cmd, args, opts as object),
+    spawn: (cmd, args, opts) => spawn(cmd, args, { env: childProcessEnv(), ...(opts as object) }),
     // Supplied only when there IS a Prism catalog entry to build a launch spec from. The
     // service skips them anyway off Linux; this makes the impossible case unrepresentable
     // rather than relying on that.
@@ -1477,7 +1480,7 @@ if (!gotLock) {
       root: join(app.getPath('userData'), 'loadkit', 'runtimes'),
       // Preserve unsupported host values: they cannot match any registry-authorized route.
       host: runnerHost(process.platform, process.arch) ?? { os: process.platform, arch: process.arch } as RunnerPlatform,
-      clientVersion: app.getVersion(), env: process.env,
+      clientVersion: app.getVersion(), env: childProcessEnv(),
       fetch: async (url, signal) => {
         const response = await fetchHttpsOnly(url, 3_600_000, signal);
         return { ok: response.ok, status: response.status, contentLength: Number(response.headers.get('content-length')) || null,
@@ -2640,6 +2643,8 @@ if (!gotLock) {
       if (!steamForceInputPlanValue || steamInputReleasedForExit) return;
       steamInputReleasedForExit = true;
       steamInputArbiter.exiting();
+      // Steam's keyboard must not outlive our window (see STEAM_KEYBOARD_CLOSE_URL). The pipe can't block a quit.
+      if (steamInputModule()) { try { writeSteamPipe(STEAM_KEYBOARD_CLOSE_URL); } catch { /* the watcher sends it too */ } }
       const released = releaseSteamInputBeforeExit();
       testChannelEmit({ t: 'steamInput', action: 'release', appId: steamForceInputPlanValue.appId, ok: released.ok });
       updateLog(`[loadkit] before-quit: steam input released ${released.ok ? 'ok' : `FAILED (${released.error})`} in ${released.ms} ms`);
@@ -2839,7 +2844,7 @@ if (!gotLock) {
             fs: { readFileSync, writeFileSync, existsSync, rmSync },
           }),
           exists: existsSync,
-          spawn,
+          spawn: (cmd, args, opts) => spawn(cmd, args, { env: childProcessEnv(), ...opts }),
         });
       }
       if (installed?.store === 'steam' && installed.appId === '70') {
@@ -2917,6 +2922,11 @@ if (!gotLock) {
     // gamepad. `devices` is deliberately just a count here, not the full array getState() returns.
     // The renderer's Chromium Gamepad API presses go through the same gate (useInput.ts).
     ipcMain.handle('loadkit:gamepadHeld', () => process.platform === 'linux' ? gameGate.suspended() : false);
+    ipcMain.handle('loadkit:openSteamKeyboard', () => {
+      if (!shouldOpenSteamKeyboard({ module: steamInputModule(), steamPadOpen: evdevGamepadReader.steamPadOpen() })) return false;
+      void forceSteamInput({ url: STEAM_KEYBOARD_URL }, { writePipe: (url) => writeSteamPipe(url) });
+      return true;
+    });
     ipcMain.handle('loadkit:getGamepadReaderStats', () => {
       const state = evdevGamepadReader.getState();
       return { devices: state.devices.length, eventsRead: state.eventsRead, intentsEmitted: state.intentsEmitted };

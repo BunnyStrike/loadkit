@@ -15,7 +15,7 @@ import type { GameId } from './handoffs';
 import { NAV_REPORT_MS } from './navigate';
 
 export type WorldOpts = {
-  /** Y opens Loadkit's search but no Steam keyboard: a device whose Steam does not open one. */
+  /** Y opens Loadkit's search but no Steam keyboard, as if the request failed. */
   noSteamKeyboard?: boolean;
   /** Games in Loadkit's library (default: all five). */
   library?: GameId[];
@@ -371,14 +371,8 @@ export class World {
       this.emit({ t: 'press', at: at + 2, path: 'evdev', intent: (INTENT[button] ?? button) as never, fate: 'held', node: this.nodeOf(pad) });
     } else if (f.kind === 'loadkit') {
       if (!dropped && this.procs.get(this.lkPid)?.alive && at >= this.focusSince + (this.opts.loadkitDelayMs ?? 40)) {
-        // Y opens the search box and, through SteamOS's input module, Steam's keyboard. Closing the box opens the keyboard again.
-        if (button === 'y' && !this.opts.noSteamKeyboard) {
-          this.searchOpen = true;
-          this.steamKeyboard = true;
-        } else if (button === 'b' && this.searchOpen) {
-          this.searchOpen = false;
-          this.steamKeyboard = true;
-        }
+        // Y opens the search box and, on a pad Steam takes, Loadkit asks for Steam's keyboard.
+        if (button === 'y' && pad.steamNode && !this.opts.noSteamKeyboard) this.steamKeyboard = true;
         if (this.pinPending) this.pin(at);
         this.pinPending = false;
         if (this.opts.strayLaunch?.at === this.pressCount) this.launch(this.opts.strayLaunch.game, at);
@@ -398,7 +392,6 @@ export class World {
   }
   private hold: { tag: string; holdMs: number } | null = null;
   private steamKeyboard = false;
-  private searchOpen = false;
   private padFor(tag = 'suite'): Pad {
     const pad = this.pads.get(tag);
     if (!pad) throw new Error(`no fake pad ${tag} is plugged in`);

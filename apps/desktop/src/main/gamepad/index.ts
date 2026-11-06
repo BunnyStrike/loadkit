@@ -19,6 +19,8 @@ const POLL_INTERVAL_MS = 16;
 export interface EvdevGamepadReaderHandle {
   stop(): void;
   getState(): GamepadReaderSnapshot;
+  /** A Steam Input virtual pad is open, so there is a pad that can work Steam's own UI. */
+  steamPadOpen(): boolean;
 }
 
 /**
@@ -57,5 +59,6 @@ export function createEvdevGamepadReader(
       reader.stop();
     },
     getState: () => reader.getState(),
+    steamPadOpen: () => reader.steamPadOpen(),
   };
 }

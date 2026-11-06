@@ -130,6 +130,11 @@ export class GamepadReader {
     };
   }
 
+  steamPadOpen(): boolean {
+    for (const d of this.devices.values()) if (d.vendor === '28de' && d.product === '11ff') return true;
+    return false;
+  }
+
   subscribe(cb: IntentListener): () => void {
     this.subscribers.add(cb);
     return () => this.subscribers.delete(cb);

@@ -130,9 +130,12 @@ export const describeFocus = (f: FocusInfo) => `window ${f.window}, app ${f.app}
 export const LOADKIT_PIN_URL = new RegExp(`forceinputappid/(?:${LOADKIT_STEAM_APP_ID}|769)\\b`);
 const alsoIgnoring = (ignore?: RegExp) => (ignore ? new RegExp(`${LOADKIT_PIN_URL.source}|${ignore.source}`) : LOADKIT_PIN_URL);
 
+/** Loadkit's crash watcher and quit path close Steam's keyboard, open or not. That sends no press anywhere. */
+const STEAM_KEYBOARD_CLOSE = /close\/keyboard/;
+
 export async function strayUrl(ctx: Pick<RunContext, 'h'>, mark: SteamLogMark, ignore?: RegExp): Promise<string | null> {
   const since = await ctx.h.request<SteamLogSince>('steamlog.since', mark);
-  const url = since.urls.find((u) => !ignore?.test(u));
+  const url = since.urls.find((u) => !ignore?.test(u) && !STEAM_KEYBOARD_CLOSE.test(u));
   return url === undefined ? null : `new ExecuteSteamURL ${url}`;
 }
 

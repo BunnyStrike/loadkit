@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from 'node:child_process';
-import { STEAM_FORCE_INPUT_RELEASE_URL } from './force-input';
+import { STEAM_FORCE_INPUT_RELEASE_URL, STEAM_KEYBOARD_CLOSE_URL } from './force-input';
 import { envSetenvArgs } from './relaunch';
 
 /**
@@ -39,7 +39,9 @@ export function inputReleaseWatcherScript(pid: number): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   return (
     `while kill -0 ${pid} 2>/dev/null; do sleep 1; done; ` +
-    `exec steam -ifrunning "${STEAM_FORCE_INPUT_RELEASE_URL}"`
+    `steam -ifrunning "${STEAM_FORCE_INPUT_RELEASE_URL}"; ` +
+    // After the release, which is the one that has to be quick. See STEAM_KEYBOARD_CLOSE_URL.
+    `exec steam -ifrunning "${STEAM_KEYBOARD_CLOSE_URL}"`
   );
 }
 

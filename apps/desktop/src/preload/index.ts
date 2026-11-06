@@ -191,6 +191,7 @@ const baseApi: LoadkitApi = {
   },
   getGamepadReaderStats: () => ipcRenderer.invoke('loadkit:getGamepadReaderStats'),
   gamepadHeld: () => ipcRenderer.invoke('loadkit:gamepadHeld'),
+  openSteamKeyboard: () => ipcRenderer.invoke('loadkit:openSteamKeyboard'),
   testChannel: {
     enabled: () => ipcRenderer.invoke('loadkit:testChannelEnabled'),
     // Not awaited: a report must never slow or fail the press it describes.

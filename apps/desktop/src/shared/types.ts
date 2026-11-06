@@ -204,6 +204,8 @@ export interface LoadkitApi {
   getGamepadReaderStats(): Promise<{ devices: number; eventsRead: number; intentsEmitted: number }>;
   /** True while a game in front of Loadkit owns the controller (main/gamepad/game-gate.ts). */
   gamepadHeld(): Promise<boolean>;
+  /** Asks Steam for its on-screen keyboard. False when Steam isn't in charge here or no Steam pad could work it. */
+  openSteamKeyboard(): Promise<boolean>;
   /** The on-device test channel (shared/test-channel.ts). `enabled()` is false unless `<userData>/test-channel`
    *  exists; `emit` is not awaited and main drops it when the channel is off. */
   testChannel?: { enabled(): Promise<boolean>; emit(e: RendererTestChannelEvent): void };

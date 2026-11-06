@@ -10,6 +10,11 @@ import { join } from 'node:path';
  *  itself. */
 export const STEAM_FORCE_INPUT_RELEASE_URL = 'steam://forceinputappid/0';
 
+/** Closes Steam's keyboard. Loadkit going away with it open leaves gamescope with no focused window and a frozen screen
+ *  until Guide is pressed; this URL brings Steam back without one (Steam Machine, 2026-11-06). Nothing else closes it:
+ *  sending `steam://open/keyboard` again doesn't. */
+export const STEAM_KEYBOARD_CLOSE_URL = 'steam://close/keyboard';
+
 /** Steam's own UI, as gamescope's focused app and as a pin target. */
 export const STEAM_UI_APP_ID = '769';
 

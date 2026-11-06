@@ -1,7 +1,8 @@
 import { initNavigation, isEditing } from './input/navigation';
 import { isInstalledLibraryGame, libraryGameKey } from '@shared/types';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom, useStore } from 'jotai';
+import { wantsSteamKeyboard, watchTextFields } from './input/steamKeyboard';
 import { setFocus } from '@noriginmedia/norigin-spatial-navigation';
 import type {
   AppEntry, DeveloperStatus, DiagnosticsSnapshot, GlyphFamily, InputModality, LibraryGame, GameLibraryEntry, PlatformInfo,
@@ -171,6 +172,7 @@ export function App() {
   const [platform, setPlatform] = useAtom(platformAtom);
   const [presentation, setPresentation] = useAtom(presentationAtom);
   const modality = useAtomValue(modalityAtom);
+  const jotaiStore = useStore();
   const sawNonGamepadInput = useAtomValue(sawNonGamepadInputAtom);
   const mode = useAtomValue(displayModeAtom);
   const handheldRef = useRef(false);
@@ -537,8 +539,14 @@ export function App() {
     if (!canSearch(routeRef.current)) return;
     setSearchOpen(true);
     setFocus(LIBRARY_SEARCH_FOCUS_KEY);
-  }, []);
+    // The box may still have text, and so DOM focus, from last time: no focus event will ask for the keyboard then.
+    if (wantsSteamKeyboard(document.activeElement, jotaiStore.get(modalityAtom))) void window.loadkit?.openSteamKeyboard?.();
+  }, [jotaiStore]);
   useInput(setFamily, onMenu, onTab, onSearch);
+  useEffect(() => watchTextFields(document, {
+    modality: () => jotaiStore.get(modalityAtom),
+    open: () => { void window.loadkit?.openSteamKeyboard?.(); },
+  }), [jotaiStore]);
 
   return (
     <div ref={shellRef} className="app-root flex flex-col" style={{ padding: 'var(--overscan)' }}>

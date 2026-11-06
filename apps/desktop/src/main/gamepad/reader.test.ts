@@ -699,6 +699,13 @@ describe('GamepadReader and the pads Steam wraps', () => {
     expect(reader.getState().devices.map((d) => d.path)).toEqual(['/dev/input/event14']);
   });
 
+  it('says whether a Steam pad is open', () => {
+    const reader = new GamepadReader({ platform: 'linux', sysfs, openDevice: () => fakeHandle().handle, now: () => 0, log: () => {} });
+    expect(reader.steamPadOpen()).toBe(false);
+    reader.rescan();
+    expect(reader.steamPadOpen()).toBe(true);
+  });
+
   it('keeps both nodes when the slot file cannot be read', () => {
     const reader = new GamepadReader({
       platform: 'linux',

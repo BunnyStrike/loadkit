@@ -43,16 +43,15 @@ export const SETTINGS_ENTRY_FOCUS = 'settings-nav-display';
 /** Loadkit re-reports the settled focus 350 ms after a press (FOCUS_SETTLE_MS), and the route change itself reports the old screen's focus first. */
 const SETTINGS_NAV_WAIT_MS = 1500;
 /**
- * Y opens the search box, and SteamOS's input module opens Steam's keyboard with it. While the keyboard is up the pad
- * belongs to Steam, so B closes the keyboard and Loadkit must act on nothing. The next B closes the search box, which
- * opens the keyboard again, and one more B closes that (Steam Machine, 2026-11-06). A pad Steam does not take cannot
- * reach the keyboard at all, so those models do not press Y.
+ * Y opens the search box, and on a pad Steam takes Loadkit asks for Steam's keyboard too. While the keyboard is up the pad
+ * belongs to Steam, so B closes the keyboard and Loadkit must act on nothing. The next B closes the search box. A pad Steam
+ * does not take gets no keyboard, so its first B closes the box.
  */
 const STEAM_KEYBOARD_WAIT_MS = 2000;
-const SCRIPT: { button: string; needs: Needs; then?: 'home'; steamKeyboard?: boolean; search?: boolean }[] = [
+const SCRIPT: { button: string; needs: Needs; then?: 'home'; steamKeyboard?: boolean }[] = [
   { button: 'up', needs: 'any' }, { button: 'down', needs: 'any' }, { button: 'left', needs: 'any' }, { button: 'right', needs: 'any' },
   { button: 'lb', needs: 'any' }, { button: 'rb', needs: 'any' },
-  { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home', search: true }, { button: 'b', needs: 'any', search: true, steamKeyboard: true }, { button: 'b', needs: 'any', search: true }, { button: 'b', needs: 'any', search: true, steamKeyboard: true },
+  { button: 'x', needs: 'home' }, { button: 'b', needs: 'any' }, { button: 'y', needs: 'home' }, { button: 'b', needs: 'any', steamKeyboard: true }, { button: 'b', needs: 'any' },
   { button: 'start', needs: 'home' }, { button: 'a', needs: 'settingsEntry' }, { button: 'start', needs: 'settings', then: 'home' },
 ];
 /** Back presses allowed to get Loadkit home before a model's script. */
@@ -190,15 +189,14 @@ async function buttonsCheck(ctx: RunContext, t: Timing, model: string, navWaitMs
     const { buttons } = await ctx.h.request<{ buttons: string[] }>('pad.buttons', { tag: ctx.tag });
     // A needs Settings, which only Start opens: without Start the script has no safe place for A.
     const noSettings = !buttons.includes('start');
-    const noKeyboardSteps = pad.steamNode === null && buttons.includes('y');
-    const script = noKeyboardSteps ? SCRIPT.filter((s) => !s.search) : SCRIPT;
+    const script = pad.steamNode === null ? SCRIPT.filter((s) => !s.steamKeyboard) : SCRIPT;
     const steps = script.filter((s) => buttons.includes(s.button) && !(noSettings && s.button === 'a'))
       .map((s) => ({ ...s, tag: ctx.tag, expect: EXPECTED_INTENT[s.button]!, nodes }));
     const skipped = [...new Set(SCRIPT.filter((s) => !buttons.includes(s.button)).map((s) => s.button))];
     const problems = await pressAll(ctx, t, steps, nodes, navWaitMs);
     if (noSettings && buttons.includes('a')) problems.push('a: not pressed (this model has no start, so Settings, the only screen where a is known to be safe, cannot be opened)');
     if (problems.length > 0) return failed(ctx, id, problems.join('; '), { since, model });
-    return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}${noKeyboardSteps ? ` (Y not pressed: Steam does not take this pad, so it could not close Steam's keyboard)` : ''}`, { model });
+    return check(id, 'pass', `${steps.length} presses each acted once as the right action${skipped.length > 0 ? ` (not on this model: ${skipped.join(', ')})` : ''}`, { model });
   } finally {
     await unplug(ctx, ctx.tag).catch(() => {});
   }

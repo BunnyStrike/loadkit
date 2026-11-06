@@ -19,7 +19,8 @@ describe('inputReleaseWatcherScript', () => {
   it('waits for our pid to be gone with no time cap, then releases Steam Input', () => {
     const s = inputReleaseWatcherScript(4016)!;
     expect(s).toContain('while kill -0 4016 2>/dev/null; do sleep 1; done');
-    expect(s).toContain(`exec steam -ifrunning "${STEAM_FORCE_INPUT_RELEASE_URL}"`);
+    // The release first, because it has to be quick; then Steam's keyboard, which would otherwise freeze the screen.
+    expect(s).toContain(`steam -ifrunning "${STEAM_FORCE_INPUT_RELEASE_URL}"; exec steam -ifrunning "steam://close/keyboard"`);
     // It must never signal Loadkit itself — it only observes.
     expect(s).not.toContain('kill -KILL');
     expect(s).not.toContain('pkill');

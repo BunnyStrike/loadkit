@@ -73,16 +73,16 @@ describe('models scenario', () => {
   });
 
 
-  it('Y on a pad Steam takes opens Steam\'s keyboard: B closes it, Loadkit acts on nothing, and the box closes on the next B', async () => {
+  it('Y on a pad Steam takes opens Steam\'s keyboard: B closes it and Loadkit acts on nothing, then B closes the box', async () => {
     const { get, world } = await run({ steamNode: true, steamModel: 'xbox360', steamModels: ['xbox360'] });
     expect(get('models.ds4.buttons').status).toBe('pass');
-    expect(world.presses.filter((p) => p.button === 'y').length).toBe(MODELS.length);
+    expect(world.presses.filter((p) => p.button === 'b').length).toBeGreaterThanOrEqual(3 * MODELS.length - 1);
   });
 
-  it('a pad Steam does not take skips Y, because it could not close Steam\'s keyboard', async () => {
+  it('Y on a pad Steam does not take opens no keyboard, so the first B closes the box', async () => {
     const { get, world } = await run();
-    expect(get('models.ds4.buttons')).toMatchObject({ status: 'pass', detail: expect.stringMatching(/Y not pressed/) });
-    expect(world.presses.some((p) => p.button === 'y')).toBe(false);
+    expect(get('models.ds4.buttons').status).toBe('pass');
+    expect(world.presses.some((p) => p.button === 'y')).toBe(true);
   });
   it('a press acted on twice, or not at all, fails and says which', async () => {
     const doubled = await run({ doubleTags: ['suite'] });
@@ -303,8 +303,8 @@ describe('models scenario', () => {
     it('stops pressing at the refusal: the press after the one that was refused is never sent', async () => {
       const { world } = await run({ resume: 'probe', behavesAs: { 'ds4:b': 'a' } });
       const ds4 = world.presses.filter((p) => p.button === 'b');
-      // xbox360 and xboxone each pressed b once (no Steam pad here, so no search steps); ds4's b was refused.
-      expect(ds4).toHaveLength(1 + 1 + 1);
+      // xbox360 and xboxone each pressed b twice; ds4's first b was refused and its second never went out.
+      expect(ds4).toHaveLength(2 + 2 + 1);
     });
 
     it('a launch that goes out although the lock is set is caught by the tripwire: fails with the URL, stops the game, ends the scenario', async () => {

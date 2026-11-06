@@ -24,7 +24,7 @@ function Field({ id, label, type, value, onChange, onOpenOsk }: {
       <span className="font-display text-[0.72em] font-medium uppercase tracking-wide text-muted">{label}</span>
       <input
         ref={ref as unknown as React.RefObject<HTMLInputElement>}
-        data-testid={`login-${id}`} type={type} value={value}
+        data-testid={`login-${id}`} data-own-keyboard="true" type={type} value={value}
         onChange={(e) => onChange(e.target.value)}
         onFocus={onOpenOsk}
         className={`focus-ring rounded-sm2 border border-line bg-[rgba(20,23,30,0.8)] px-3.5 py-2.5 text-[0.9em]

@@ -456,7 +456,12 @@ async function heldCheck(ctx: RunContext, spec: GameSpec, front: { at: number; p
   // Only a press event for the suite's pad shows the gate saw anything (a gate or nav event alone would let a dead evdev path through).
   const presses = suitePresses(ctx, nodes, front.at);
   const held = presses.filter((e) => e.fate === 'held').length;
-  if (presses.length === 0) return failed(ctx, id, "no presses reached Loadkit's gate: channel silent?", { since: front.at, mark });
+  if (presses.length === 0) {
+    // A Steam game over a pad Steam wraps: Loadkit reads only Steam's node for that pad, and it was silent here (Steam Machine,
+    // 2026-11-06). The gameQuit check right after this one proves Loadkit still reads the pad.
+    if (!spec.insideLoadkit && nodes.length > 1) return check(id, 'pass', `${spec.name} stayed in front (pid ${front.pid}); Loadkit saw none of the presses, so it acted on none`);
+    return failed(ctx, id, "no presses reached Loadkit's gate: channel silent?", { since: front.at, mark });
+  }
   return check(id, 'pass', `${spec.name} stayed in front (pid ${front.pid}); Loadkit held ${held} press events and acted on none`);
 }
 
