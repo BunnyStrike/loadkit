@@ -38,9 +38,15 @@ export type Timing = {
   steamSettleMs: number;
   /** After Loadkit starts, how long each probe press waits for Loadkit to act on it and report where it went. */
   takesPressMs: number;
+  /**
+   * From Steam's menu taking focus to the check's first press. Even with no pin at all, Steam gave a press to the game
+   * at 25 ms and not at 50 ms (Steam Machine, 2026-11-06), so pressing sooner tests Steam. Loadkit's old route through
+   * the `steam` command still leaked at about 200 ms, so this still catches a slow pin.
+   */
+  menuTakesPadMs: number;
 };
 export const REAL_TIMING: Timing = {
-  settleMs: 400, landWaitMs: 60, pollMs: 20, quietMs: 800, connectMs: 30_000, focusMs: 20_000, steamSettleMs: 250, takesPressMs: 1000,
+  settleMs: 400, landWaitMs: 60, pollMs: 20, quietMs: 800, connectMs: 30_000, focusMs: 20_000, steamSettleMs: 250, takesPressMs: 1000, menuTakesPadMs: 100,
 };
 
 export type Press = Extract<TestChannelEvent, { t: 'press' }>;

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   steamForceInputPlan,
   forceSteamInput,
+  writeSteamPipe,
   createFocusRefireThrottle,
   createSteamInputArbiter,
   otherSteamGameRunning,
@@ -44,8 +45,59 @@ describe('STEAM_FORCE_INPUT_RELEASE_URL', () => {
   });
 });
 
+describe('writeSteamPipe', () => {
+  const url = 'steam://forceinputappid/769';
+  const fakeFs = (fifo = true) => ({
+    open: vi.fn(() => 7),
+    isFifo: vi.fn(() => fifo),
+    write: vi.fn(),
+    close: vi.fn(),
+  });
+
+  it('writes the line steam -ifrunning would, to the pipe in the home directory', () => {
+    const fs = fakeFs();
+    writeSteamPipe(url, '/home/deck', fs);
+    expect(fs.open).toHaveBeenCalledWith('/home/deck/.steam/steam.pipe');
+    expect(fs.write).toHaveBeenCalledWith(7, "'/home/deck/.steam/root/ubuntu12_32/steam' '-ifrunning' 'steam://forceinputappid/769'\n");
+    expect(fs.close).toHaveBeenCalledWith(7);
+  });
+
+  it('writes nothing to something that is not a pipe, and closes it', () => {
+    const fs = fakeFs(false);
+    expect(() => writeSteamPipe(url, '/home/deck', fs)).toThrow(/not a pipe/);
+    expect(fs.write).not.toHaveBeenCalled();
+    expect(fs.close).toHaveBeenCalledWith(7);
+  });
+
+  it('refuses a URL or a home it cannot quote, without opening anything', () => {
+    const fs = fakeFs();
+    expect(() => writeSteamPipe("steam://x' 'y", '/home/deck', fs)).toThrow();
+    expect(() => writeSteamPipe(url, "/home/o'neil", fs)).toThrow();
+    expect(fs.open).not.toHaveBeenCalled();
+  });
+
+  it('throws when the pipe is missing, so the command can take over', () => {
+    expect(() => writeSteamPipe(url, '/nonexistent-home-for-this-test')).toThrow(/ENOENT/);
+  });
+});
+
 describe('forceSteamInput', () => {
   const target = { url: 'steam://forceinputappid/3219050300' };
+
+  it('uses the pipe when it works, and never starts the command', async () => {
+    const exec = vi.fn().mockResolvedValue(undefined);
+    const writePipe = vi.fn();
+    await expect(forceSteamInput(target, { exec, writePipe })).resolves.toEqual({ ok: true, via: 'steam-pipe' });
+    expect(writePipe).toHaveBeenCalledWith(target.url);
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the command when the pipe fails', async () => {
+    const exec = vi.fn().mockResolvedValue(undefined);
+    const writePipe = vi.fn(() => { throw new Error('ENXIO'); });
+    await expect(forceSteamInput(target, { exec, writePipe })).resolves.toEqual({ ok: true, via: 'steam-cli' });
+    expect(exec).toHaveBeenCalledWith('steam', ['-ifrunning', target.url]);
+  });
 
   it('succeeds via steam-cli, calling exec with the exact documented args', async () => {
     const exec = vi.fn().mockResolvedValue(undefined);

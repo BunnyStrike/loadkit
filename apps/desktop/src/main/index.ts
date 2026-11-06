@@ -103,7 +103,7 @@ import { loadCatalog } from './catalog';
 import { getSteamRoot, listSteamUsers } from './steam/paths';
 import { createSteamService } from './steam/index';
 import {
-  steamForceInputPlan, forceSteamInput, createSteamInputArbiter, scanOtherSteamGame, releaseSteamInputBeforeExit,
+  steamForceInputPlan, forceSteamInput, writeSteamPipe, createSteamInputArbiter, scanOtherSteamGame, releaseSteamInputBeforeExit,
   STEAM_FORCE_INPUT_RELEASE_URL,
   type SteamForceInputPlan,
 } from './steam/force-input';
@@ -1170,7 +1170,7 @@ let launchBlocked: (what: string) => boolean = () => false;
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
 function fireSteamForceInput(target: { url: string; appId?: string }): Promise<void> {
-  return forceSteamInput(target, { openExternal: (url) => shell.openExternal(url) }).then((result) => {
+  return forceSteamInput(target, { writePipe: (url) => writeSteamPipe(url), openExternal: (url) => shell.openExternal(url) }).then((result) => {
     steamForceInputState = {
       lastFiredAt: Date.now(),
       via: result.via,

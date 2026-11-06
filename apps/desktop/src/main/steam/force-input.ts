@@ -1,4 +1,7 @@
 import { execFile, spawnSync } from 'node:child_process';
+import { closeSync, constants as fsConstants, fstatSync, openSync, writeSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 
 /** Steam's own release value: appId 0 = "give input control back to whatever Steam would
  *  otherwise assign" (its own UI/menu), fired on quit so Steam Input doesn't stay pinned to an
@@ -47,7 +50,7 @@ export function steamForceInputPlan(
   return { appId, url: `steam://forceinputappid/${appId}` };
 }
 
-export type ForceSteamInputVia = 'steam-cli' | 'open-external' | 'none';
+export type ForceSteamInputVia = 'steam-pipe' | 'steam-cli' | 'open-external' | 'none';
 
 export interface ForceSteamInputResult {
   ok: boolean;
@@ -56,6 +59,9 @@ export interface ForceSteamInputResult {
 }
 
 export interface ForceSteamInputDeps {
+  /** Hands the URL straight to the running Steam (see writeSteamPipe). Throws when it can't, and the
+   *  `steam` command takes over. Left out, only the command is used. */
+  writePipe?: (url: string) => void;
   /** Runs `steam -ifrunning <url>`. Defaults to `child_process.execFile('steam', args)` wrapped
    *  in a promise that rejects on a nonzero exit / spawn failure (e.g. ENOENT when `steam` isn't
    *  on PATH — a Flatpak Steam install commonly has no CLI wrapper exposed this way). Injectable
@@ -77,13 +83,54 @@ function defaultExec(file: string, args: string[]): Promise<void> {
   });
 }
 
+export interface SteamPipeFs {
+  open(path: string): number;
+  isFifo(fd: number): boolean;
+  write(fd: number, line: string): void;
+  close(fd: number): void;
+}
+
+const REAL_PIPE_FS: SteamPipeFs = {
+  // Never blocks: with no Steam reading the pipe, the open fails with ENXIO.
+  open: (path) => openSync(path, fsConstants.O_WRONLY | fsConstants.O_NONBLOCK),
+  isFifo: (fd) => fstatSync(fd).isFIFO(),
+  write: (fd, line) => void writeSync(fd, line),
+  close: (fd) => closeSync(fd),
+};
+
+/**
+ * Hands a steam:// URL to the running Steam through its command pipe, `~/.steam/steam.pipe`, which is
+ * where `steam -ifrunning` ends up. Throws if the pipe is missing, nothing reads it, or the URL or home
+ * can't be quoted. The pipe is Steam's own and undocumented, so the caller keeps the command as a fallback.
+ *
+ * WHY. Steam's menu has to get the pad as soon as it opens. Measured on the Steam Machine (2026-11-06),
+ * from the moment Steam's menu took focus over a game:
+ * - `steam -ifrunning` from Loadkit took about 190 ms to get through Steam's wrapper scripts, and a press
+ *   still reached the game about 200 ms after focus (none at about 400 ms).
+ * - Writing to the pipe took under 1 ms, and a press reached the game at 25 ms but not at 50 ms. With no
+ *   pin at all, Steam itself gives the same result.
+ *
+ * Synchronous on purpose: the open can't block, and it stays off the libuv threadpool.
+ */
+export function writeSteamPipe(url: string, home: string = homedir(), fs: SteamPipeFs = REAL_PIPE_FS): void {
+  if (!/^steam:\/\/[\w/]+$/.test(url)) throw new Error(`refusing to quote ${url}`);
+  if (home.includes("'") || /[\r\n]/.test(home)) throw new Error('refusing to quote the home directory');
+  const fd = fs.open(join(home, '.steam', 'steam.pipe'));
+  try {
+    if (!fs.isFifo(fd)) throw new Error('steam.pipe is not a pipe');
+    fs.write(fd, `'${join(home, '.steam', 'root', 'ubuntu12_32', 'steam')}' '-ifrunning' '${url}'\n`);
+  } finally {
+    fs.close(fd);
+  }
+}
+
 /**
  * Fires a Steam Input force-apply target (either `steamForceInputPlan`'s own url, or the release
  * url) at Steam. Never throws — this is called fire-and-forget from a startup timer, a window
  * `focus` handler, and the quit fallback in main/index.ts, none of which may be blocked or crashed by a failed
  * OS call.
  *
- * Tries `steam -ifrunning <url>` first (the mechanism the ticket measured working); on failure,
+ * Tries the pipe first when `writePipe` is given. Then `steam -ifrunning <url>` (the mechanism the ticket measured working); on failure,
  * falls back to `shell.openExternal(url)` so the OS's own registered `steam://` handler gets a
  * shot at it (covers a `steam` binary missing from PATH). Reports `{ ok:false, via:'none' }` only
  * when both paths fail, and never when only `openExternal` was never provided at all — a caller
@@ -94,6 +141,14 @@ export async function forceSteamInput(
   target: { url: string },
   deps: ForceSteamInputDeps = {},
 ): Promise<ForceSteamInputResult> {
+  if (deps.writePipe) {
+    try {
+      deps.writePipe(target.url);
+      return { ok: true, via: 'steam-pipe' };
+    } catch {
+      // Steam moved or dropped the pipe, or isn't running: the command below still decides.
+    }
+  }
   const exec = deps.exec ?? defaultExec;
   try {
     await exec('steam', ['-ifrunning', target.url]);

@@ -7,7 +7,7 @@ import type { TestChannelEvent } from '../../../src/shared/test-channel';
 import type { RunContext } from '../context';
 import { actedSince, evidenceFor, isRealPadPress, navChangesSince, toLoadkit, toProbeGame, whose, type Timing } from './observe';
 
-const T: Timing = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 10, focusMs: 10, steamSettleMs: 250, takesPressMs: 0 };
+const T: Timing = { settleMs: 0, landWaitMs: 0, pollMs: 1, quietMs: 0, connectMs: 10, focusMs: 10, steamSettleMs: 250, takesPressMs: 0, menuTakesPadMs: 0 };
 const REAL = '/dev/input/event12';
 const press = (at: number, node?: string, fate: 'acted' | 'held' = 'acted'): TestChannelEvent =>
   ({ t: 'press', at, path: 'evdev', intent: 'down', fate, ...(node ? { node } : {}) });

@@ -507,6 +507,7 @@ async function steamMenuOnce(
   const opened = await ctx.h.request<FocusWaitResult>('focus.wait', { app: STEAM_UI_APP, timeoutMs: MENU_OPEN_WAIT_MS, since: openAt }, MENU_OPEN_WAIT_MS + 5000)
     .then((f) => f, () => null);
   if (!opened) return unsettled(failed(ctx, id, `Steam's menu did not open: the focused app stayed ${owner.app} (the ${o.owner})`, { since: openAt, mark, model: o.model }));
+  await sleep(t.menuTakesPadMs);
   for (const button of STEAM_UI.menuProbe) await padPress(ctx, t, button);
   const closeAt = (await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: STEAM_UI.menuClose })).at;
   const back = await ctx.h.request<FocusWaitResult>('focus.wait', { app: owner.app, timeoutMs: t.focusMs, since: closeAt }, t.focusMs + 5000);
