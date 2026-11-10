@@ -7,14 +7,9 @@ import { navTrace } from './navTrace';
 import { rendererTestChannel } from './testChannel';
 import { holdForGames } from '@shared/hold-for-games';
 import { glyphFamily } from './glyphs';
+import { createPressFolder } from './pressFold';
 import type { GlyphFamily, NavIntent } from '@shared/types';
 
-// Two input sources can both fire the SAME physical press: on Linux outside Steam Game Mode,
-// Chromium's Gamepad API works fine (GamepadPoller) AND the main-process evdev reader is also
-// running (see src/main/gamepad/). Within this window, treat a repeat of the same intent from
-// the other source as the same press rather than a second one. Comfortably under GamepadPoller/
-// evdev's own 120ms REPEAT_EVERY, so a genuine held-button repeat still comes through.
-const DEDUPE_WINDOW_MS = 40;
 
 /** `onTab` receives the bumpers (LB = -1, RB = +1). Optional so harness/test callers that only
  *  care about the mouse/keyboard listeners need not wire it; App.tsx always does. */
@@ -32,7 +27,8 @@ export function useInput(
     if (onTab) bridge.onTab(onTab, { base: true });
     if (onSearch) bridge.onSearch(onSearch);
     const poller = new GamepadPoller();
-    const lastFired = new Map<NavIntent, number>();
+    // Chromium and the evdev reader can both report one press: see pressFold.ts.
+    const fold = createPressFolder();
     // A press can outlive this effect while it waits on the game gate below; it must not reach a disposed bridge.
     let disposed = false;
     const testChannel = rendererTestChannel();
@@ -42,12 +38,9 @@ export function useInput(
     // game gate holds.
     const dispatch = (intent: NavIntent, path: 'chromium' | 'evdev', node?: string) => {
       if (disposed) return;
-      const now = performance.now();
-      const last = lastFired.get(intent);
-      const folded = last !== undefined && now - last < DEDUPE_WINDOW_MS;
-      testChannel.emit({ t: 'press', path, intent, fate: folded ? 'folded' : 'acted', ...(node ? { node } : {}) });
-      if (folded) return;
-      lastFired.set(intent, now);
+      const fate = fold(intent, path, performance.now());
+      testChannel.emit({ t: 'press', path, intent, fate, ...(node ? { node } : {}) });
+      if (fate === 'folded') return;
       setModality('gamepad');
       // Safety net + trail, in that order (see navTrace.ts). When nothing on screen is drawn as
       // selected, a direction press re-enters focus through Norigin's own delegation instead of
