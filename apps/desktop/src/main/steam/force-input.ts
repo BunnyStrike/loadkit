@@ -103,6 +103,15 @@ const REAL_PIPE_FS: SteamPipeFs = {
   close: (fd) => closeSync(fd),
 };
 
+export function steamPipePath(home: string): string {
+  return join(home, '.steam', 'steam.pipe');
+}
+
+/** The line Steam reads from its pipe to act on a URL: what `steam -ifrunning <url>` itself writes there. */
+export function steamPipeLine(url: string, home: string): string {
+  return `'${join(home, '.steam', 'root', 'ubuntu12_32', 'steam')}' '-ifrunning' '${url}'`;
+}
+
 /**
  * Hands a steam:// URL to the running Steam through its command pipe, `~/.steam/steam.pipe`, which is
  * where `steam -ifrunning` ends up. Throws if the pipe is missing, nothing reads it, or the URL or home
@@ -120,10 +129,10 @@ const REAL_PIPE_FS: SteamPipeFs = {
 export function writeSteamPipe(url: string, home: string = homedir(), fs: SteamPipeFs = REAL_PIPE_FS): void {
   if (!/^steam:\/\/[\w/]+$/.test(url)) throw new Error(`refusing to quote ${url}`);
   if (home.includes("'") || /[\r\n]/.test(home)) throw new Error('refusing to quote the home directory');
-  const fd = fs.open(join(home, '.steam', 'steam.pipe'));
+  const fd = fs.open(steamPipePath(home));
   try {
     if (!fs.isFifo(fd)) throw new Error('steam.pipe is not a pipe');
-    fs.write(fd, `'${join(home, '.steam', 'root', 'ubuntu12_32', 'steam')}' '-ifrunning' '${url}'\n`);
+    fs.write(fd, `${steamPipeLine(url, home)}\n`);
   } finally {
     fs.close(fd);
   }

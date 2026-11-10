@@ -1,5 +1,5 @@
 import { spawn as nodeSpawn } from 'node:child_process';
-import { STEAM_FORCE_INPUT_RELEASE_URL, STEAM_KEYBOARD_CLOSE_URL } from './force-input';
+import { STEAM_FORCE_INPUT_RELEASE_URL, STEAM_KEYBOARD_CLOSE_URL, steamPipeLine, steamPipePath } from './force-input';
 import { envSetenvArgs } from './relaunch';
 
 /**
@@ -34,11 +34,33 @@ import { envSetenvArgs } from './relaunch';
  * so this release always lands before the new pin.
  */
 
-/** The shell program. Pure. No time cap: it lives exactly as long as Loadkit does. */
-export function inputReleaseWatcherScript(pid: number): string | null {
+/**
+ * Writes the release and the keyboard close to Steam's pipe, which gets there about 190 ms sooner than the command
+ * (see writeSteamPipe). Empty when the home can't safely go in the script, which only skips the fast route.
+ *
+ * - `-p` first, or a missing pipe would become a regular file.
+ * - `1<>` opens it read-write, which doesn't block when Steam is gone. A plain `>` would wait forever for a reader.
+ * - `echo`, not `printf`, and no `$`: systemd-run expands % and $ in what it is given.
+ */
+function pipeSteps(home: string | undefined): string {
+  if (!home || !/^\/[\w./-]*$/.test(home)) return '';
+  const pipe = steamPipePath(home);
+  const send = (url: string) => `echo "${steamPipeLine(url, home)}" 1<>"${pipe}"`;
+  return `if [ -p "${pipe}" ]; then ${send(STEAM_FORCE_INPUT_RELEASE_URL)}; ${send(STEAM_KEYBOARD_CLOSE_URL)}; fi; `;
+}
+
+/**
+ * The shell program. Pure. No time cap: it lives exactly as long as Loadkit does.
+ *
+ * The pin has to be gone within 500 ms of a crash, or a press can land on the wrong app. A one-second poll alone used
+ * that up (`crash.killLoadkit.*`, ticket 01a18956). The command stays after the pipe because the pipe is Steam's own and
+ * undocumented, and nothing here can tell if Steam acted on the line; a second release is harmless.
+ */
+export function inputReleaseWatcherScript(pid: number, home?: string): string | null {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   return (
-    `while kill -0 ${pid} 2>/dev/null; do sleep 1; done; ` +
+    `while kill -0 ${pid} 2>/dev/null; do sleep 0.25; done; ` +
+    pipeSteps(home) +
     `steam -ifrunning "${STEAM_FORCE_INPUT_RELEASE_URL}"; ` +
     // After the release, which is the one that has to be quick. See STEAM_KEYBOARD_CLOSE_URL.
     `exec steam -ifrunning "${STEAM_KEYBOARD_CLOSE_URL}"`
@@ -53,8 +75,9 @@ export function inputReleaseWatcherCommands(
   pid: number,
   unitSuffix: string,
   setenvArgs: string[] = [],
+  home?: string,
 ): { primary: WatcherCommand; fallback: WatcherCommand } | null {
-  const script = inputReleaseWatcherScript(pid);
+  const script = inputReleaseWatcherScript(pid, home);
   if (!script) return null;
   const suffix = unitSuffix.replace(/[^A-Za-z0-9._-]/g, '') || 'x';
   return {
@@ -89,7 +112,7 @@ const defaultDeps = (): InputReleaseWatcherDeps => ({
  */
 export function armSteamInputReleaseWatcher(override: Partial<InputReleaseWatcherDeps> = {}): boolean {
   const deps: InputReleaseWatcherDeps = { ...defaultDeps(), ...override };
-  const cmds = inputReleaseWatcherCommands(deps.pid, String(deps.now()), envSetenvArgs(deps.env));
+  const cmds = inputReleaseWatcherCommands(deps.pid, String(deps.now()), envSetenvArgs(deps.env), deps.env['HOME']);
   if (!cmds) return false;
   const opts = { detached: true as const, stdio: 'ignore' as const };
   const startFallback = (why: string): boolean => {
