@@ -14,17 +14,19 @@
     "./protocol-v3": "./src/protocol-v3.ts",
     "./approval-request-v3": "./src/approval-request-v3.ts",
     "./local-approval": "./src/local-approval/index.ts",
+    "./sign-challenge": "./src/local-approval/sign-challenge.ts",
     "./cache-v3": "./src/cache-v3.ts",
     "./slug": "./src/slug.ts",
     "./content-checks": "./src/content-checks.ts",
     "./mods-format": "./src/mods-format.ts",
     "./protocol-mods": "./src/protocol-mods.ts",
-    "./cache-mods": "./src/cache-mods.ts"
+    "./cache-mods": "./src/cache-mods.ts",
+    "./review-render": "./src/review-render.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "build:keychain-helper": "sh native/build.sh"
+    "build:keychain-helper": "/bin/sh native/build.sh"
   },
   "dependencies": {
     "zod": "^4.6.5",
