@@ -178,3 +178,7 @@ export function parseModsCatalog(value: unknown): ModsCatalogV1 {
 export async function modsCatalogSha256(catalog: ModsCatalogV1): Promise<string> {
   return sha256V3(canonicalBytesV3(modsCatalogSchema, catalog, MAX_MODS_CATALOG_BYTES));
 }
+
+/** One `catalog/mods/<id>.json` file: the mod document plus whether it goes into the signed catalog. */
+export const modFileSchema = z.object({ published: z.boolean(), mod: modReleaseSchema }).strict();
+export type ModFileV1 = z.infer<typeof modFileSchema>;
