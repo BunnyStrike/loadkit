@@ -14,6 +14,9 @@ const BASE_GAME_FOLDERS = ["valve", "valve_hd", "gearbox", "bshift", "cstrike"];
 
 export const MOD_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const id = z.string().regex(MOD_ID_PATTERN);
+/** Path words the operator API uses for its own routes (`/mods/releases/...`, `/mods/sync`); a mod with one of these ids could not be opened. */
+export const RESERVED_MOD_IDS = ["releases", "sync"];
+const modIdField = id.refine((v) => !RESERVED_MOD_IDS.includes(v), { message: `"${RESERVED_MOD_IDS.join('" and "')}" are reserved and cannot be mod ids` });
 const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const nonnegative = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -70,7 +73,7 @@ const artworkEntry = z.object({ url: httpsUrl, sha256: sha, source: text(512) })
  */
 export const modReleaseSchema = z
   .object({
-    modId: id,
+    modId: modIdField,
     releaseId: id,
     title: text(200),
     authors: z.array(text(200)).max(50),
@@ -178,3 +181,7 @@ export function parseModsCatalog(value: unknown): ModsCatalogV1 {
 export async function modsCatalogSha256(catalog: ModsCatalogV1): Promise<string> {
   return sha256V3(canonicalBytesV3(modsCatalogSchema, catalog, MAX_MODS_CATALOG_BYTES));
 }
+
+/** One `catalog/mods/<id>.json` file: the mod document plus whether it goes into the signed catalog. */
+export const modFileSchema = z.object({ published: z.boolean(), mod: modReleaseSchema }).strict();
+export type ModFileV1 = z.infer<typeof modFileSchema>;
