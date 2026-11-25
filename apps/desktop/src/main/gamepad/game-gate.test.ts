@@ -130,7 +130,7 @@ describe('createGameGate', () => {
     running = new Error('proc unreadable');
     at = 1000;
     expect(await g.suspended()).toBe(false);
-    expect(log.mock.calls).toEqual([[true, 'gamescope'], [false, 'failed']]);
+    expect(log.mock.calls).toEqual([[true, 'gamescope', 'gameRunning'], [false, 'failed', 'failed']]);
   });
   it('lets presses through when a check hangs past the timeout', async () => {
     vi.useFakeTimers();
@@ -165,6 +165,59 @@ describe('createGameGate', () => {
     at = 250;
     await g.suspended();
     expect(front).toHaveBeenCalledTimes(2);
+  });
+  it('reuses a hold only briefly, so the pad comes back soon after a game quits (LOAD-159)', async () => {
+    let at = 0;
+    let front: { pid: number } = { pid: GAME };
+    const g = createGameGate({ pid: LOADKIT, front: async () => front, gameRunning: async () => true, startedByLoadkit: async () => false,
+      windowFocused: () => false, now: () => at }, 250, 2000, 50);
+    expect(await g.suspended()).toBe(true);
+    front = { pid: LOADKIT };
+    at = 49;
+    expect(await g.suspended()).toBe(true);
+    at = 50;
+    expect(await g.suspended()).toBe(false);
+  });
+  it('checks again at once after invalidate(), when gamescope says the focus moved', async () => {
+    let at = 0;
+    let front: { pid: number; app?: number } = { pid: GAME, app: 70 };
+    const log = vi.fn();
+    const g = createGameGate({ pid: LOADKIT, front: async () => front, gameRunning: async () => true, startedByLoadkit: async () => false,
+      windowFocused: () => false, now: () => at, log }, 250, 2000, 50);
+    expect(await g.suspended()).toBe(true);
+    front = { pid: LOADKIT, app: 3219050300 };
+    at = 1;
+    g.invalidate();
+    expect(await g.suspended()).toBe(false);
+    expect(log.mock.calls).toEqual([[true, 'gamescope', 'gameRunning'], [false, 'gamescope', 'loadkit']]);
+  });
+  it('does not reuse an answer from a check that started before invalidate()', async () => {
+    let at = 0;
+    let release!: () => void;
+    const front = vi.fn(async () => { await new Promise<void>((r) => { release = r; }); return { pid: LOADKIT }; });
+    const g = createGameGate({ pid: LOADKIT, front, gameRunning: async () => false, startedByLoadkit: async () => false,
+      windowFocused: () => true, now: () => at }, 250);
+    const first = g.suspended();
+    await Promise.resolve();
+    g.invalidate();
+    release();
+    expect(await first).toBe(false);
+    front.mockResolvedValue({ pid: LOADKIT });
+    at = 1;
+    await g.suspended();
+    expect(front).toHaveBeenCalledTimes(2);
+  });
+  it('says why it holds or lets go', async () => {
+    const reasons = async (o: Parameters<typeof gate>[0]) => {
+      const log = vi.fn();
+      const { g } = gate(o, { log });
+      await g.suspended();
+      return log.mock.calls[0]?.[2];
+    };
+    expect(await reasons({ front: LOADKIT, app: 769 })).toBe('steamUi');
+    expect(await reasons({ front: GAME, running: true })).toBe('gameRunning');
+    expect(await reasons({ front: GAME, running: false, child: true })).toBe('loadkitChild');
+    expect(await reasons({ front: 'none', running: true, focused: false })).toBe('focus');
   });
 });
 

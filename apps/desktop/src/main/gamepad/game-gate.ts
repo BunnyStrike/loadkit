@@ -78,9 +78,16 @@ export interface GameGateDeps {
   /** Electron's own focus, for when gamescope cannot say (a desktop session). */
   windowFocused(): boolean;
   now?: () => number;
-  /** Each change of mind, with how it was decided: so a pad that stopped working can be explained. */
-  log?: (suspended: boolean, via: 'gamescope' | 'focus' | 'failed') => void;
+  /** Each change of mind, with how it was decided and why: so a pad that stopped working, or came back late, can be
+   *  explained from the log alone. */
+  log?: (suspended: boolean, via: 'gamescope' | 'focus' | 'failed', why: GateReason) => void;
 }
+
+/** Why the gate decided as it did. `steamUi`: Steam's UI has the focus. `loadkit`: Loadkit's own window is in front.
+ *  `gameRunning`: a game runs and something other than Loadkit is in front. `loadkitChild`: Loadkit started what is in
+ *  front. `other`: none of those. `focus`: gamescope could not say, so Electron's focus decided. `failed`: the check
+ *  failed or timed out. */
+export type GateReason = 'steamUi' | 'loadkit' | 'gameRunning' | 'loadkitChild' | 'other' | 'focus' | 'failed';
 
 /**
  * Decides, per press, whether it belongs to a game in front of Loadkit, or to Steam's UI. Asks gamescope
@@ -91,35 +98,48 @@ export interface GameGateDeps {
  * else in front leaves things as they were. With the game in the
  * background and Loadkit back in front, the pad is Loadkit's again. Without gamescope, Electron's focus
  * stands in for "in front". A check that fails or outlasts `timeoutMs` lets the press through: a pad that
- * wrongly stops working in Loadkit is worse than the old leak. A result is reused for `freshMs`, so a held
- * direction's repeats do not each pay for a check.
+ * wrongly stops working in Loadkit is worse than the old leak. A result that lets presses through is reused for
+ * `freshMs`, so a held direction's repeats do not each pay for a check. A result that holds them is reused only for
+ * `heldFreshMs`: while a game has the pad nobody waits on the check, but a stale hold is what keeps the pad from
+ * Loadkit after the game quits (LOAD-159: Half-Life's handback took 550-650 ms against a 500 ms limit). `invalidate()`
+ * drops the reused result at once, for a caller that hears gamescope's focus change.
  */
-export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 2000) {
+export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 2000, heldFreshMs = 50) {
   const now = deps.now ?? Date.now;
   let last: { at: number; suspended: boolean } | null = null;
   let pending: Promise<boolean> | null = null;
-  async function decide(): Promise<[boolean, 'gamescope' | 'focus']> {
+  // Bumped by invalidate(): a check that started before the focus changed answers its own presses but is not reused.
+  let generation = 0;
+  async function decide(): Promise<[boolean, 'gamescope' | 'focus', GateReason]> {
     const front = await deps.front().catch(() => null);
-    if (!front) return [!deps.windowFocused() && (await deps.gameRunning()), 'focus'];
-    if (front.app === STEAM_UI_APP) return [true, 'gamescope'];
-    if (front.pid === deps.pid) return [false, 'gamescope'];
-    if (await deps.gameRunning()) return [true, 'gamescope'];
-    return [front.pid !== null && (await deps.startedByLoadkit(front.pid)), 'gamescope'];
+    if (!front) return [!deps.windowFocused() && (await deps.gameRunning()), 'focus', 'focus'];
+    if (front.app === STEAM_UI_APP) return [true, 'gamescope', 'steamUi'];
+    if (front.pid === deps.pid) return [false, 'gamescope', 'loadkit'];
+    if (await deps.gameRunning()) return [true, 'gamescope', 'gameRunning'];
+    const child = front.pid !== null && (await deps.startedByLoadkit(front.pid));
+    return [child, 'gamescope', child ? 'loadkitChild' : 'other'];
   }
   async function check(): Promise<boolean> {
+    const startedIn = generation;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timed out')), timeoutMs); });
-    const [suspended, via] = await Promise.race([decide(), late])
-      .catch((): [boolean, 'failed'] => [false, 'failed'])
+    const [suspended, via, why] = await Promise.race([decide(), late])
+      .catch((): [boolean, 'failed', GateReason] => [false, 'failed', 'failed'])
       .finally(() => clearTimeout(timer));
-    if (suspended !== (last?.suspended ?? false)) deps.log?.(suspended, via);
-    last = { at: now(), suspended };
+    if (suspended !== (last?.suspended ?? false)) deps.log?.(suspended, via, why);
+    last = { at: startedIn === generation ? now() : Number.NEGATIVE_INFINITY, suspended };
     return suspended;
   }
   return {
     suspended(): Promise<boolean> {
-      if (last && now() - last.at < freshMs) return Promise.resolve(last.suspended);
+      if (last && now() - last.at < (last.suspended ? heldFreshMs : freshMs)) return Promise.resolve(last.suspended);
       return (pending ??= check().finally(() => { pending = null; }));
+    },
+    /** Forget the reused result, so the next press checks again: gamescope's focused app just changed. The next
+     *  change of mind is still logged against the last answer. */
+    invalidate(): void {
+      generation++;
+      if (last) last = { ...last, at: Number.NEGATIVE_INFINITY };
     },
   };
 }

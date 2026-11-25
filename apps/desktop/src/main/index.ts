@@ -2968,16 +2968,6 @@ if (!gotLock) {
     // spawned. So does a press while Steam's UI has the focus (its menu). Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
     // focus does. Checked when a press arrives, not polled.
     const xpropFront = promisify(execFile);
-    // The pin follows gamescope's focused app, or no pad can move Steam's menu (createSteamInputArbiter).
-    if (steamForceInputPlanValue) {
-      const stopFocusedAppWatch = watchFocusedApp({
-        display: ':0',
-        spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
-        onApp: (app) => void steamInputArbiter.focusedApp(app),
-        log: (message) => console.warn(`[loadkit] ${message}`),
-      });
-      app.on('will-quit', stopFocusedAppWatch);
-    }
     const gameGate = gameGateRef = createGameGate({
       pid: process.pid,
       gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
@@ -2988,11 +2978,25 @@ if (!gotLock) {
       }),
       startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
       windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
-      log: (suspended, via) => {
-        diagnostics.log.info('gamepad.gate', { suspended, via });
-        testChannelEmit({ t: 'gate', suspended, via });
+      log: (suspended, via, why) => {
+        diagnostics.log.info('gamepad.gate', { suspended, via, why });
+        testChannelEmit({ t: 'gate', suspended, via, why });
       },
     });
+    // The pin follows gamescope's focused app, or no pad can move Steam's menu (createSteamInputArbiter).
+    if (steamForceInputPlanValue) {
+      const stopFocusedAppWatch = watchFocusedApp({
+        display: ':0',
+        spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
+        onApp: (app) => {
+          // A press right after the focus moves must not reuse the gate's answer from before it (LOAD-159).
+          gameGate.invalidate();
+          void steamInputArbiter.focusedApp(app);
+        },
+        log: (message) => console.warn(`[loadkit] ${message}`),
+      });
+      app.on('will-quit', stopFocusedAppWatch);
+    }
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
     // the commit message for the two on-hardware measurements). No-ops on non-Linux; on Linux it
