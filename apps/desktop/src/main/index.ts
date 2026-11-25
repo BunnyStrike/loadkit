@@ -235,7 +235,7 @@ import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
-import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
+import type { InstallProgress, LibraryData, NavIntent, Presentation } from '../shared/types';
 import { libraryGameKey, libraryIdentity } from '../shared/types';
 import type { ManagedGameInstall } from '../shared/game-install';
 import { createGameStatusService, type GameStatusService } from './game-status';
@@ -3013,10 +3013,24 @@ if (!gotLock) {
     // ~1k events/s doesn't turn into a disk write per event.
     // The test channel sees a press the game gate holds; the renderer reports the rest, so the source device
     // node(s) ride along with the intent, and only while the channel is on (gamepad/evdev-route.ts).
+    // A press that reaches no input hook used to vanish without a trace (LOAD-155: early presses after a cold
+    // start). Main reports one with no window; the preload reports one that arrived before the renderer's
+    // input hook subscribed. Logged for the first few only, so a pad held through a slow start can't flood the log.
+    let droppedLogged = 0;
+    const reportDroppedPress = (intent: NavIntent, why: 'noWindow' | 'rendererNotReady', node?: string) => {
+      if (droppedLogged < 20) { droppedLogged += 1; diagnostics.log.info('gamepad.dropped', { intent, why }); }
+      testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'dropped', why, ...(node ? { node } : {}) });
+    };
+    ipcMain.handle('loadkit:gamepadDropped', (_e, intent: unknown, node: unknown) => {
+      if (typeof intent !== 'string' || intent.length > 32) return;
+      reportDroppedPress(intent as NavIntent, 'rendererNotReady', typeof node === 'string' && node.length <= 512 ? node : undefined);
+    });
     const forwardEvdevIntent = createGamepadIntentForwarder({
       sendToRenderer: (intent, node) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent, ...(testChannel.enabled && node ? [node] : []));
+        } else {
+          reportDroppedPress(intent, 'noWindow', node);
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),

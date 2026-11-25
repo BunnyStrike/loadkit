@@ -1,5 +1,6 @@
 import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
 import { subscribeWithCurrent } from './subscribe-current';
+import { createIntentRelay } from './intent-relay';
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AgentRoute, DeveloperStatus, InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
@@ -40,6 +41,12 @@ const submissionApi: SubmissionApi = {
   context: (launcher) => ipcRenderer.invoke('loadkit:submission:context', launcher),
   send: (draft, launcher) => ipcRenderer.invoke('loadkit:submission:send', draft, launcher),
 };
+
+// Evdev presses from main, listened for from the start so a press made before the renderer's input hook mounts is
+// reported as dropped instead of vanishing (LOAD-155; see intent-relay.ts).
+const gamepadIntents = createIntentRelay((intent, node) => {
+  void ipcRenderer.invoke('loadkit:gamepadDropped', intent, node).catch(() => undefined);
+});
 
 const baseApi: LoadkitApi = {
   mods: {
@@ -184,11 +191,7 @@ const baseApi: LoadkitApi = {
     ipcRenderer.on('loadkit:installProgress', listener);
     return () => ipcRenderer.removeListener('loadkit:installProgress', listener);
   },
-  onGamepadIntent: (cb) => {
-    const listener = (_e: unknown, intent: NavIntent, node?: string) => cb(intent, node);
-    ipcRenderer.on('loadkit:gamepadIntent', listener);
-    return () => ipcRenderer.removeListener('loadkit:gamepadIntent', listener);
-  },
+  onGamepadIntent: (cb) => gamepadIntents.subscribe(cb),
   onEngineOwnsPads: (cb) => {
     const listener = (_e: unknown, owns: boolean) => cb(owns);
     ipcRenderer.on('loadkit:engineOwnsPads', listener);
@@ -325,6 +328,7 @@ const api = { ...baseApi, benchmark: benchmarkApi, submission: submissionApi };
 const documentUrl = preloadDocument(process.argv);
 if (process.isMainFrame && isTrustedDocument(window.location.href, documentUrl)) {
   contextBridge.exposeInMainWorld('loadkit', api);
+  ipcRenderer.on('loadkit:gamepadIntent', (_e: unknown, intent: NavIntent, node?: string) => gamepadIntents.receive(intent, node));
   // Capture ordinary and auxiliary link activation before the renderer navigates. Synthetic
   // events never open the system browser; keyboard/controller button activation remains a
   // genuine browser event. Main independently validates sender and URL before opening.
