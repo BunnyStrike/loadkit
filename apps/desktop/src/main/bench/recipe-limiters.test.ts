@@ -30,7 +30,7 @@ describe('readRecipeLimiters', () => {
     expect(readRecipeLimiters('\u0000{not yaml')).toEqual({ kind: null, gameSettings: {}, linuxRunMode: null });
   });
   it('reads the real Alien Isolation recipe fixture', () => {
-    const recipeBody = readFileSync(join(__dirname, '../../../../../rigbench/recipes/games/alien-isolation.yaml'), 'utf8');
+    const recipeBody = readFileSync(join(__dirname, '../../../../../bench/rigbench/recipes/games/alien-isolation.yaml'), 'utf8');
     expect(readRecipeLimiters(recipeBody)).toEqual({ kind: 'standalone_benchmark', gameSettings: { 'Vertical Sync': 'Off' }, linuxRunMode: 'proton' });
   });
 });

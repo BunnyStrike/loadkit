@@ -1,0 +1,26 @@
+{
+  "name": "loadkit",
+  "version": "0.0.0",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "pnpm -r --filter ./apps/** run build",
+    "typecheck": "pnpm -r run typecheck",
+    "test": "pnpm -r run test",
+    "lint": "pnpm -r --if-present run lint",
+    "test:bench": "make -C bench/rigbench test-go",
+    "test:engine": "cargo test --workspace"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "electron",
+      "esbuild",
+      "unrs-resolver"
+    ]
+  }
+}

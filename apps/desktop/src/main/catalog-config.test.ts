@@ -8,7 +8,7 @@ import { configuredCatalog, readCatalogConfig } from './signed-catalog';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const bundled = join(here, 'catalog-trust.production.json');
-const source = join(here, '../../../../docs/hosting/catalog-release-public-config.production.json');
+const source = join(here, '../../../../config/catalog-release-public-config.production.json');
 
 it('the committed production trust is exactly what the public release configuration derives', () => {
   const derived = deriveDesktopTrust(JSON.parse(readFileSync(source, 'utf8')));

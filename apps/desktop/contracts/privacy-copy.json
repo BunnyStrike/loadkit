@@ -1,0 +1,17 @@
+{
+  "_source": "getloadkit.com site, lib/privacy-copy.ts (closed)",
+  "TIP_SENDS": [
+    "what you wrote",
+    "the game you named, if you named one",
+    "any links you added",
+    "your email address, only if you chose to fill it in",
+    "which app version, platform, device type, game launcher and window mode you are on, if the tip came from the Loadkit app"
+  ],
+  "TIP_NEVER_SENT": [
+    "your library",
+    "your account",
+    "file paths",
+    "hardware ids",
+    "your IP address"
+  ]
+}

@@ -52,7 +52,7 @@ export function readSuiteToken(deps: TokenSources = {}): string | undefined {
     });
   const fromEnv = env[TOKEN_KEY];
   if (fromEnv) return fromEnv;
-  for (const path of [deps.appEnvPath ?? `${REPO_ROOT}apps/loadkit-desktop/.env.prod`, deps.rootEnvPath ?? `${REPO_ROOT}.env`]) {
+  for (const path of [deps.appEnvPath ?? `${REPO_ROOT}apps/desktop/.env.prod`, deps.rootEnvPath ?? `${REPO_ROOT}.env`]) {
     const text = readFile(path);
     const value = text === undefined ? undefined : parseEnvFile(text)[TOKEN_KEY];
     if (value) return value;
@@ -60,7 +60,7 @@ export function readSuiteToken(deps: TokenSources = {}): string | undefined {
   return undefined;
 }
 
-const NO_TOKEN = `${TOKEN_KEY} is not set (environment, apps/loadkit-desktop/.env.prod or the root .env)`;
+const NO_TOKEN = `${TOKEN_KEY} is not set (environment, apps/desktop/.env.prod or the root .env)`;
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const without = (text: string, secret: string | undefined) => (secret ? text.split(secret).join('[token]') : text);
 

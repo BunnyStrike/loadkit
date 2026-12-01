@@ -1,0 +1,18 @@
+node_modules/
+dist/
+out/
+*.tsbuildinfo
+target/
+
+# electron-builder output
+apps/desktop/release/
+
+# env files never belong here (the catalog signing key and hosted-service config stay out of this repo)
+.env
+.env.*
+*.sops
+secrets.env
+
+.DS_Store
+*.log
+.superpowers/

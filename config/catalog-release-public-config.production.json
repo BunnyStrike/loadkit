@@ -1,0 +1,23 @@
+{
+  "trust": {
+    "environment": "production",
+    "catalogOrigin": "https://dl.getloadkit.com",
+    "releaseKeys": {
+      "loadkit-release-2026-10b": {
+        "role": "release",
+        "publicKey": "dunHnrXHID5zPp8h9d8MMon7gMAgEGjelmbCJCuDW4o"
+      }
+    },
+    "minimumReleaseVersion": 1,
+    "minimumPolicyEpoch": 1,
+    "legacyPredecessor": {
+      "version": 0,
+      "snapshotSha256": null
+    }
+  },
+  "policyAuthority": {
+    "epoch": 1,
+    "keyId": "loadkit-policy-2026-10",
+    "publicKey": "lxuSffR7b_uRCghyXOY0P-Vn75dm3dihN-NkrDm6pj0"
+  }
+}

@@ -1,15 +1,14 @@
 // @vitest-environment node
-// The runner's summary is checked against rig-api's real schema, not a copy of it: when either side's limits move, this fails.
-import { fileURLToPath } from 'node:url';
+// The runner's summary is checked against the hosted API's schema (snapshot in contracts/): when either side's limits move, this fails.
 import { describe, expect, it } from 'vitest';
 import { buildRunSummary } from './report';
 import type { SuiteRun } from './main';
 import type { CheckResult } from './results';
 
 type Parse = { success: boolean; error?: { issues: { path: PropertyKey[]; message: string }[] } };
+// The hosted API is closed source, so this checks against the snapshot in contracts/ rather than the server's file.
 async function schema(): Promise<{ safeParse(v: unknown): Parse }> {
-  const path = fileURLToPath(new URL('../../../rig-api/src/loadkit/device-suite.ts', import.meta.url));
-  return ((await import(/* @vite-ignore */ path)) as { runSummarySchema: { safeParse(v: unknown): Parse } }).runSummarySchema;
+  return (await import('../../contracts/device-suite-run-summary')).runSummarySchema as { safeParse(v: unknown): Parse };
 }
 
 const meta = { runId: 'run-1', version: '0.1.58', gitSha: 'a'.repeat(40), appImageSha256: 'b'.repeat(64) };

@@ -1,0 +1,13 @@
+{
+  "_source": "hosted API, src/loadkit/ingest.ts (closed)",
+  "kinds": [
+    "game-fix",
+    "game-broken",
+    "app-request",
+    "product-feedback",
+    "guide-broken"
+  ],
+  "maxTextChars": 4000,
+  "maxLinks": 3,
+  "gameNameMaxChars": 120
+}

@@ -164,7 +164,7 @@ it.skipIf(!process.env.LOADKIT_TEST_MOD_ARCHIVE)(
     expect(staged.archiveEntryCount).toBe(125);
     const evidence = JSON.parse(
       await readFile(
-        new URL('../../../../../docs/research/2026-10-07-they-hunger-evidence.json', import.meta.url),
+        new URL('./__fixtures__/they-hunger-evidence.json', import.meta.url),
         'utf8',
       ),
     );

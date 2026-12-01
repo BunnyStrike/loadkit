@@ -1,0 +1,17 @@
+**/node_modules
+**/.next
+**/.turbo
+**/dist
+.git
+*.log
+**/.env
+**/.env.local
+# Build output and agent worktrees are never build inputs. Without these, every
+# loadkit `pack:linux` COPY'd ~4 GB of old release/ AppImages and full worktree
+# copies into the image (measured 2026-10-06; novalite fixed the same on 2026-09-11).
+**/release
+.claude/worktrees
+.superpowers
+**/.env.*
+**/*.sops
+target

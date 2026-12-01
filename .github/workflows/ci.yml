@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+  engine:
+    name: Engine (Rust)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --locked
+
+  bench:
+    name: Benchmark runner (Go)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: bench/rigbench/go.mod
+          cache-dependency-path: bench/rigbench/go.sum
+      - run: make -C bench/rigbench test-go
+
+  package-linux:
+    name: Package AppImage
+    needs: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @novalite/loadkit-desktop run pack
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loadkit-appimage
+          path: apps/desktop/release/*.AppImage
+          retention-days: 7
+
+  package-mac:
+    name: Package macOS (unsigned)
+    needs: test
+    runs-on: macos-15
+    env:
+      # Signing and notarizing happen in the closed release pipeline, not here.
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - working-directory: apps/desktop
+        run: |
+          pnpm exec electron-vite build
+          node scripts/electron-builder-stock.mjs --mac dmg --x64 --arm64 --publish never -c.mac.identity=null -c.mac.notarize=false
+          node scripts/assert-packaged-electron.mjs release/mac/Loadkit.app release/mac-arm64/Loadkit.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loadkit-macos
+          path: apps/desktop/release/*.dmg
+          retention-days: 7

@@ -16,7 +16,7 @@ const HERE = new URL('.', import.meta.url);
 const DEVICE_DIR = fileURLToPath(new URL('../device/', HERE));
 // The benchmark's script, copied rather than assumed to be on the device: the suite must not
 // depend on a superbench deploy having happened.
-const SESSION_ENV_SCRIPT = fileURLToPath(new URL('../../../../superbench/tools/session-env.sh', HERE));
+const SESSION_ENV_SCRIPT = fileURLToPath(new URL('../../../../bench/superbench/tools/session-env.sh', HERE));
 
 /** Copies the Python helper (and the session-env script it runs under) to the device. */
 export async function deployHelperFiles(

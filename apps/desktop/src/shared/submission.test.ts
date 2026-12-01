@@ -1,19 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import privacyCopy from '../../contracts/privacy-copy.json';
+import ingest from '../../contracts/ingest.json';
 import {
   KIND_LABELS, MAX_TIP_BODY_CHARS, MAX_TIP_GAME_NAME_CHARS, MAX_TIP_LINKS, SUBMISSION_KINDS,
   TIP_NEVER_SENT, TIP_SENDS,
 } from './submission';
 
-/** The site cannot import from this package, so the arrays are pinned equal BY VALUE against
- *  the site's source, exactly as privacy-copy.test.ts pins the heartbeat list. */
-function siteArray(name: string): string[] {
-  const src = readFileSync(resolve(__dirname, '../../../loadkit-site/lib/privacy-copy.ts'), 'utf8');
-  const block = new RegExp(`export const ${name} = \\[([^\\]]*)\\]`, 's').exec(src);
-  if (!block) throw new Error(`${name} not found in privacy-copy.ts`);
-  const values = [...block[1].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
-  if (values.length === 0) throw new Error(`${name} matched zero strings in privacy-copy.ts - regex is broken`);
+/** The site and the hosted API are closed source, so these values are pinned against the snapshots
+ *  in contracts/, which the hosted repo keeps in step with its own source. */
+function siteArray(name: 'TIP_SENDS' | 'TIP_NEVER_SENT'): string[] {
+  const values = privacyCopy[name];
+  if (values.length === 0) throw new Error(`${name} is empty in contracts/privacy-copy.json`);
   return values;
 }
 
@@ -37,10 +34,7 @@ describe('tip disclosure copy', () => {
 // the server refuses: the user picks it, writes a tip, and gets a 400 that no test anywhere
 // predicted.
 describe('SUBMISSION_KINDS is pinned to the catalog', () => {
-  const source = readFileSync(resolve(__dirname, '../../../rig-api/src/loadkit/ingest.ts'), 'utf8');
-  const found = /const KINDS = new Set\(\[([^\]]+)\]/.exec(source);
-  if (!found) throw new Error('KINDS not found in rig-api src/loadkit/ingest.ts - update this pin');
-  const catalogKinds = [...found[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const catalogKinds = ingest.kinds;
 
   it('found a non-empty array to pin against', () => {
     expect(catalogKinds.length).toBeGreaterThan(0);
@@ -54,24 +48,15 @@ describe('SUBMISSION_KINDS is pinned to the catalog', () => {
 // The client caps exist only to keep the user off a refusal they cannot see coming, so they are
 // worth nothing if they drift from the numbers the server actually enforces.
 describe('the client caps are the catalog caps', () => {
-  const source = readFileSync(resolve(__dirname, '../../../rig-api/src/loadkit/ingest.ts'), 'utf8');
-  const constant = (name: string) => {
-    const found = new RegExp(`${name}: (\\d+),`).exec(source);
-    if (!found) throw new Error(`${name} not found in rig-api src/loadkit/ingest.ts - update this pin`);
-    return Number(found[1]);
-  };
-
   it('caps the body where the catalog caps it', () => {
-    expect(MAX_TIP_BODY_CHARS).toBe(constant('maxTextChars'));
+    expect(MAX_TIP_BODY_CHARS).toBe(ingest.maxTextChars);
   });
 
   it('caps the link count where the catalog caps it', () => {
-    expect(MAX_TIP_LINKS).toBe(constant('maxLinks'));
+    expect(MAX_TIP_LINKS).toBe(ingest.maxLinks);
   });
 
   it("caps the game name where the catalog's NAME_RE caps it", () => {
-    const found = /const NAME_RE = \/\^\[\^\\p\{Cc\}\]\{1,(\d+)\}\$\/u/.exec(source);
-    if (!found) throw new Error('NAME_RE not found in rig-api src/loadkit/ingest.ts - update this pin');
-    expect(MAX_TIP_GAME_NAME_CHARS).toBe(Number(found[1]));
+    expect(MAX_TIP_GAME_NAME_CHARS).toBe(ingest.gameNameMaxChars);
   });
 });

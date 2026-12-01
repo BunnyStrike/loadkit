@@ -1,7 +1,7 @@
 # Build a Linux AppImage of loadkit-desktop from a CLEAN Linux install, so the dev host
 # (macOS) never has to cross-build Linux packaging. Build context = monorepo ROOT:
-#   docker build -f apps/loadkit-desktop/Dockerfile.appimage -t loadkit-appimage .
-# The AppImage lands at /repo/apps/loadkit-desktop/release/ — extract it with `docker cp`
+#   docker build -f apps/desktop/Dockerfile.appimage -t loadkit-appimage .
+# The AppImage lands at /repo/apps/desktop/release/ — extract it with `docker cp`
 # (see scripts/pack-linux.sh). electronuserland/builder is Ubuntu-based and carries the
 # AppImage/fpm tooling electron-builder needs.
 FROM electronuserland/builder:latest
