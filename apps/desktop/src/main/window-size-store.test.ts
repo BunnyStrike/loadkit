@@ -78,6 +78,11 @@ describe('window-size-store', () => {
   });
 
   it('never throws on an unwritable directory', () => {
-    expect(() => writeWindowSize('/proc/nonexistent-loadkit', { width: 1600, height: 1000 })).not.toThrow();
+    // A path under a regular file can't be created on any OS (ENOTDIR). Don't use /proc here:
+    // on Linux, Node's recursive mkdir loops forever under /proc, which hung CI.
+    const blocker = join(dir, 'not-a-dir');
+    writeFileSync(blocker, '');
+    expect(() => writeWindowSize(join(blocker, 'nested'), { width: 1600, height: 1000 })).not.toThrow();
+    expect(readWindowSize(join(blocker, 'nested'))).toBeNull();
   });
 });

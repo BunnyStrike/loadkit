@@ -21,7 +21,9 @@ export const existing = { AppName: 'Netflix', Exe: '/usr/bin/flatpak', LaunchOpt
 
 const roots: string[] = [];
 export async function cleanupFixtures() {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  // A spawned script can still be writing into the root when a test ends, which makes a single
+  // rm fail with ENOTEMPTY under load. Let rm retry for that race.
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 }
 export function track(dir: string) {
   roots.push(dir);
