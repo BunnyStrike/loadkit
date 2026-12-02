@@ -40,7 +40,7 @@ printf '\n%-42s %8s %9s %8s %8s %s\n' FILE FRAMES SECONDS FPS CORRUPT ""
 printf '%s\n' "----------------------------------------------------------------------------------------"
 
 for f in "${LOGS[@]}"; do
-  # Row layout established in FINDINGS.md: 2-line preamble, header on line 3,
+  # Row layout established in the findings log: 2-line preamble, header on line 3,
   # frametime = field 2 in MILLISECONDS, elapsed = last field in NANOSECONDS.
   read -r FRAMES SECS FPS CORRUPT <<EOF
 $(awk -F, '

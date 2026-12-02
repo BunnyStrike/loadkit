@@ -40,8 +40,8 @@ publish:
 # ~/.var/app/com.heroicgameslauncher.hgl/... which is what would have made a
 # research-derived Epic scanner find nothing. Accepted cost: no Flathub.
 linux: { target: [AppImage], category: Game }
-# SIGNED + NOTARIZED (Developer ID, team V6FYX6K2TV). Nothing secret lives here: the cert is
-# found in the login keychain by the name below, and notarization is driven by the notarytool
+# SIGNED + NOTARIZED (Developer ID). Nothing secret lives here: pack-mac.sh passes the signing
+# identity from LOADKIT_MAC_IDENTITY (as CSC_NAME) and the cert is found in the login keychain, and notarization is driven by the notarytool
 # keychain profile named in APPLE_KEYCHAIN_PROFILE (electron-builder reads that env var and hands
 # it to @electron/notarize; scripts/pack-mac.sh sets it and refuses to build without it).
 # `notarize: true` is the default, stated so a future reader sees notarization is intended; note
@@ -69,7 +69,6 @@ mac:
     - { target: dmg, arch: [x64, arm64] }
     - { target: zip, arch: [x64, arm64] }
   category: public.app-category.games
-  identity: "Example Developer (V6FYX6K2TV)"
   hardenedRuntime: true
   notarize: true
   # Stable, arch-explicit names: Loadkit-<version>-<arch>.<ext>. (Default would be the same shape

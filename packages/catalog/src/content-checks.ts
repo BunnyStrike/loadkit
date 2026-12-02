@@ -1,5 +1,5 @@
 // Content health vocabularies shared by rig-api, rig-monitor, the desktop and the admin
-// (docs/superpowers/specs/2026-10-14-content-health-design.md). Keep in sync with the CHECK
+// (the content health design notes). Keep in sync with the CHECK
 // constraints in apps/rig-api/migrations/0038_content_checks.sql.
 import { z } from "zod";
 

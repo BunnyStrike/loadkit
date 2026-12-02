@@ -48,7 +48,7 @@ static func center(index: int) -> Vector3:
 ## - The zone gets the whole 1.5 s transition to settle (SDFGI, fog history,
 ##   particle fill) before its statistics begin.
 ## The operator's S4 decision (2026-09-23) was to cut switch cost; see
-## docs/superpowers/plans/2026-09-23-superbench-s4a.md.
+## the superbench s4a plan.
 static func active_index(t_ms: float) -> int:
 	var z := zones()
 	for i in range(z.size() - 1, -1, -1):

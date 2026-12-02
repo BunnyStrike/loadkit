@@ -18,7 +18,7 @@ import { envSetenvArgs } from './relaunch';
  * cleared the pin. On every session that DID reach `before-quit` (all of 2026-09-23) those lines
  * stop at the quit, so the release itself works; it just must not depend on a graceful exit,
  * which this app never reliably gets in Game Mode (see exit-killer.ts, and the SIGBUS note in
- * RUNBOOK.md).
+ * the release runbook).
  *
  * WHAT. At startup (only when Steam launched us — the same gate as the force itself) we spawn a
  * detached watcher that polls our pid with `kill -0` and, once it is gone, fires the release.

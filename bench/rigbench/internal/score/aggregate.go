@@ -39,7 +39,7 @@ type Aggregate struct {
 	// building the Raster (and therefore Efficiency) axis - see ComputeAxes.
 	//
 	// This deliberately does NOT set InvalidReason/Valid=false: pacing and
-	// stutter are untouched by a cap - FINDINGS.md's "Game mode vs desktop
+	// stutter are untouched by a cap - the findings log's "Game mode vs desktop
 	// mode" found the capped run's consistency figures were arguably
 	// BETTER, not corrupted - so invalidating the whole aggregate would
 	// throw away good pacing evidence over a throughput problem alone. FPSAvg

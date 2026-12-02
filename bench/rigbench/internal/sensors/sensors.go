@@ -2,9 +2,9 @@
 //
 // Every channel is tracked with an explicit PRESENCE bit (Sample.Present)
 // rather than inferred from a non-zero value. The distinction matters twice
-// over: amdgpu genuinely reports a 0 MHz shader clock at idle (FINDINGS.md,
+// over: amdgpu genuinely reports a 0 MHz shader clock at idle (the findings log,
 // "gpu_clock=0 false alarm"), so 0 can be a real reading; and a missing
-// power1_average file must never masquerade as "0 W" (FINDINGS.md, doctor's
+// power1_average file must never masquerade as "0 W" (the findings log, doctor's
 // gpu_power_field check). WriteCSV and Summarize both honour the bit: an
 // absent channel is an empty cell / a nil stat, never a fabricated zero.
 package sensors

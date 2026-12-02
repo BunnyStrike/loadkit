@@ -9,7 +9,7 @@ import (
 
 // fakeRoot's GPU lives at sys/bus/pci/devices/0000:03:00.0 - a display-class
 // (0x03) PCI device with vendor:device 1002:7481, the same identity the real
-// Steam Machine fixture reports (FINDINGS.md). Detect now requires at least
+// Steam Machine fixture reports (the findings log). Detect now requires at least
 // one GPU-class device to succeed (see the "no GPU found" guard in Detect),
 // so every test that expects a plain successful Detect needs one present.
 func fakeRoot() fstest.MapFS {

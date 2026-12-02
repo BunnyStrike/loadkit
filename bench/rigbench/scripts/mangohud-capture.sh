@@ -3,7 +3,7 @@
 # benchmark yields a per-frame frametime CSV importable via
 # `rigbench import --format mangohud`. This is the capture path for benchmarks
 # that show results ON-SCREEN but write NO result file (e.g. Shadow of the Tomb
-# Raider - see FINDINGS "SOTTR benchmark result = ON-SCREEN ONLY"). Pair with a
+# Raider - see the findings log "SOTTR benchmark result = ON-SCREEN ONLY"). Pair with a
 # screenshot of the result screen for the aggregate cross-check.
 #
 # MangoHud's toggle_logging KEYBIND does NOT reach MangoHud under kwin-wayland
@@ -42,7 +42,7 @@ export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
 log(){ echo "mangohud-capture: $*" >&2; }
 
 # log_interval=0 = log EVERY frame (per-frame frametimes - mandatory for accurate
-# 1%/0.1% lows; FINDINGS "MangoHud log format"). autostart_log=1 begins logging
+# 1%/0.1% lows; the findings log "MangoHud log format"). autostart_log=1 begins logging
 # ~1s after the game starts and logs the whole session until it exits.
 MHCONFIG="output_folder=$LOGDIR,log_interval=0,autostart_log=1,fps_limit=0"
 

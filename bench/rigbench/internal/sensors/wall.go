@@ -15,7 +15,7 @@ type wall struct {
 // NewWall reads true system power from a smart plug's local HTTP API. The
 // response shape below is Shelly's ("apower" in watts, e.g. a Shelly Plus
 // Plug S) - adjust the field for a different meter and record which meter
-// was used in FINDINGS.md.
+// was used in the findings log.
 //
 // The 2s client timeout is not incidental: Read is called synchronously by
 // Sampler's tick loop (sensors.go), so a wall meter that's unplugged,

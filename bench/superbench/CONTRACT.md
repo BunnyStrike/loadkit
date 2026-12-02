@@ -6,7 +6,7 @@ bumps `schema_version` and is a breaking change for every reader (rigbench, `too
 and any future engine's scene).
 
 Section references of the form §N.N point to the design spec,
-docs/superpowers/specs/2026-09-22-superbench-design.md.
+the superbench design notes.
 
 ## Input
 

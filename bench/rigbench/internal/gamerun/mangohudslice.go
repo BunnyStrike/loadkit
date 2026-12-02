@@ -13,7 +13,7 @@ import (
 
 // This is the Go port of scripts/mangohud-capture.sh's awk slice. A fixed_route
 // logs MangoHud for the WHOLE game session (autostart_log=1 — the toggle keybind
-// does not reach MangoHud under Wayland, see FINDINGS), so the runner must carve
+// does not reach MangoHud under Wayland, see the findings log), so the runner must carve
 // out just the capture window it measured. The window is expressed in wall-clock
 // time (the runner recorded when it started/ended the hold); MangoHud rows carry
 // `elapsed` = ns since the log started, and the log's start wall-clock is encoded

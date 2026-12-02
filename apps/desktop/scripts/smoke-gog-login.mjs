@@ -1,4 +1,4 @@
-// Run with Electron, not Node. See RUNBOOK for the bundle command and invocation.
+// Run with Electron, not Node. See the release runbook for the bundle command and invocation.
 // This opens the real login form but never exchanges a code or reads account data.
 import { app, BrowserWindow } from 'electron';
 import { mkdtempSync, rmSync } from 'node:fs';

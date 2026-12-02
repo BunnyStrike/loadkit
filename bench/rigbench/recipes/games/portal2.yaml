@@ -3,7 +3,7 @@
 # Linux/SteamOS, but this recipe runs the native binary; switch process_name to
 # "portal2.exe" if you switch this platform back to Proton. Benchmark =
 # `timedemo <demo>` via launch args; needs a recorded .dem demo in the game dir
-# (see RUNBOOK - not yet recorded). The .dem must be recorded on the SAME build
+# (see the release runbook - not yet recorded). The .dem must be recorded on the SAME build
 # the timedemo runs on - Source demos are build-pinned and will desync/garbage-out
 # on a mismatched build (see the pts3-demo-version-incompatible finding).
 # -forcenovsync + fps_max 0 => UNCAPPED (unlike the 60Hz-capped Alien: Isolation).

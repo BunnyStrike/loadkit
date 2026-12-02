@@ -113,7 +113,7 @@ type Metrics struct {
 // pacing - is derived from tr.ValidFrames(), never tr.Frames. tr.Frames
 // includes rows capture flagged Corrupt - MangoHud's confirmed bug of
 // writing its ~11.3-hour absolute clock into the frametime column instead of
-// a per-frame delta (FINDINGS.md, capture/trace.go). Iterating tr.Frames
+// a per-frame delta (the findings log, capture/trace.go). Iterating tr.Frames
 // directly would let those rows dominate the slowest-percentile metrics
 // below: fps_0p1pct_low is the mean of the slowest 0.1% of frames, which on
 // the real 8631-frame fixture is exactly 8 rows, 7 of which are corrupt -

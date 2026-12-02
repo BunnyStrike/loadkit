@@ -70,7 +70,7 @@ type fixedRouteCmdOpts struct {
 	// NOTE: cache_warmed is only one of two gates aggregate.go checks; the
 	// other is Primed, which this path correctly does NOT set (see
 	// fixedRoutePassImportOptions - it stays at its zero value, false, by
-	// design, per FINDINGS.md). Recording this claim does not by itself make
+	// design, per the findings log). Recording this claim does not by itself make
 	// a fixed_route run scoreable.
 	cacheWarmed bool
 	ambientC    *float64
@@ -287,7 +287,7 @@ func fixedRoutePassImportOptions(o fixedRouteCmdOpts, recipe gamerecipe.GameReci
 		// claim. Setting Primed true here would assert a preflight gate that
 		// never ran, on top of settings_hash staying empty (nothing here read
 		// a config file back - see bundle.Manifest.SettingsHash's own doc) -
-		// self-contradictory evidence in one bundle. FINDINGS.md records
+		// self-contradictory evidence in one bundle. The findings log records
 		// primed=false for fixed_route as an intentional "weaker evidence, by
 		// design" choice, not an oversight; leave it alone. Because Primed
 		// stays false, internal/score/aggregate.go's gate still invalidates a

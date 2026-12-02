@@ -12,7 +12,7 @@
 //
 // The is-running check deliberately excludes two false positives: the checker's
 // own ps/pgrep/grep lines - a bare `pgrep -f <exe>` self-matches the command
-// containing the string, which cost real debugging time (FINDINGS 2026-07-23) -
+// containing the string, which cost real debugging time (the findings log 2026-07-23) -
 // and the Proton wrapper chain, which carries the game's exe path in its own
 // argv and therefore matches long after the game has exited (see isWrapperLine).
 package steam

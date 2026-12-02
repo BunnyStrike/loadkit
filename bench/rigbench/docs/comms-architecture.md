@@ -41,11 +41,11 @@ hash. Needs **HMAC or signing** first, which changes the `Verify` interface.
 **Done via Ed25519** (chosen over HMAC so the tool can be open-sourced and third parties can verify
 with only a public key). Two layers shipped:
 - **At-rest bundle signing** — `rigbench sign`/`keygen`, signature in the `seal.json` sidecar, verified
-  against a configured `RIGBENCH_TRUSTED_PUBKEY` (spec `docs/superpowers/specs/2026-09-14-rigbench-ed25519-signing-design.md`).
+  against a configured `RIGBENCH_TRUSTED_PUBKEY` (spec the rigbench ed25519 signing design notes).
 - **Upload signing** — `rigbench push` signs the exact upload payload with the runner's key
   (`X-Rigbench-Signature` header); couchrig's ingest verifies it against `Runners.signingPublicKey`
   and rejects a key-registered runner's unsigned/invalid uploads (spec
-  `docs/superpowers/specs/2026-09-14-couchrig-verify-ingest-signature-design.md`). Go-sign ↔ Node-verify
+  the couchrig verify ingest signature design notes). Go-sign ↔ Node-verify
   interop proven.
 
 Enforcement is per-runner and opt-in: a runner with no registered key is grandfathered until the

@@ -20,7 +20,7 @@
 //     1e6) is UNVERIFIED against real hardware. A human staring at this
 //     line at 1am is what settles it. See checkGPUClock.
 //   - session_mode treats gamescope-vs-desktop as a platform discriminator
-//     on par with the OS, not a footnote: FINDINGS.md records a game-mode
+//     on par with the OS, not a footnote: the findings log records a game-mode
 //     capture hard-capped at 60 fps against an uncapped desktop-mode
 //     capture on the same hardware, so averaging the two would be
 //     meaningless. See checkSessionMode.
@@ -43,7 +43,7 @@ import (
 // cases without depending on the real /dev/uinput of whatever machine runs
 // `go test` - this repo's own dev machine is a Mac, which has no
 // /dev/uinput at all, and even on Linux CI the writability answer would
-// vary by whether the ACL from FINDINGS.md happens to be present.
+// vary by whether the ACL from the findings log happens to be present.
 var uinputStatus = input.UinputStatus
 
 // Check statuses.
@@ -188,7 +188,7 @@ func findGPUHwmon(root fs.FS) (dir, driver string, err error) {
 // reported separately from gpu_sensor, and fails the report on its own even
 // if the node itself was found.
 //
-// On Device A (FINDINGS.md, "Sensors (§H5)"), power1_average reads ~7000000
+// On Device A (the findings log, "Sensors (§H5)"), power1_average reads ~7000000
 // (7 W) as the unprivileged `deck` user with no elevation - that is the
 // passing shape this check expects to see in the field.
 func checkGPUPowerField(root fs.FS, dir string) Check {
@@ -219,13 +219,13 @@ func checkGPUPowerField(root fs.FS, dir string) Check {
 // checkGPUClock prints the ACTUAL converted clock value rather than a bare
 // pass/fail, because the conversion itself is unverified: hwmon.go assumes
 // freq1_input is hertz and divides by 1e6 for MHz, but nobody has read the
-// raw value off real hardware under load (FINDINGS.md, "freq1_input's unit
+// raw value off real hardware under load (the findings log, "freq1_input's unit
 // is UNVERIFIED"). A human reading this line is what settles it.
 //
 // A zero reading needs to be idle-aware, not treated as automatically
 // implausible: `rigbench doctor` will almost always run on an idle machine,
 // and amdgpu genuinely powers the shader clock down to 0 there (confirmed on
-// Device A - FINDINGS.md - via gpu_busy_percent=0 and pp_dpm_sclk's current
+// Device A - the findings log - via gpu_busy_percent=0 and pp_dpm_sclk's current
 // state reading "0Mhz *"). Warning on every idle run trains the operator to
 // ignore the check, which defeats the point of having it. So:
 //
@@ -248,7 +248,7 @@ func checkGPUPowerField(root fs.FS, dir string) Check {
 // This check never fails the report - the unit question is exactly what is
 // open, not something doctor can unilaterally resolve.
 func checkGPUClock(root fs.FS, dir string) Check {
-	const expectedRange = "MangoHud measured 811-2259 MHz on Device A's own GPU (FINDINGS.md); a correct reading here should be roughly that order of magnitude"
+	const expectedRange = "MangoHud measured 811-2259 MHz on Device A's own GPU (the findings log); a correct reading here should be roughly that order of magnitude"
 	if dir == "" {
 		return Check{"gpu_clock", StatusWarn, "no GPU node to read a clock from (see gpu_sensor)"}
 	}
@@ -380,7 +380,7 @@ func maxDPMState(root fs.FS, dir string) (maxMHz float64, ok bool) {
 
 // checkSessionMode reports gamescope-vs-desktop as a first-class platform
 // discriminator, not a footnote. On SteamOS the two use different
-// compositors and different frame-pacing paths, and FINDINGS.md records a
+// compositors and different frame-pacing paths, and the findings log records a
 // concrete case where it mattered: a game-mode capture was hard-capped at
 // 60 fps while a desktop-mode capture on the same hardware ran uncapped, so
 // averaging or comparing the two would be meaningless. Desktop-mode runs are

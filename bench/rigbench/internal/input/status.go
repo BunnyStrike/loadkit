@@ -8,7 +8,7 @@ type Status struct {
 	// Writable is true when the current process can open /dev/uinput for
 	// writing. This is a real permission check (access(2) on Linux), not a
 	// guess from file mode bits - a POSIX ACL grant (verified on Device A,
-	// FINDINGS.md: /dev/uinput writable by the unprivileged `deck` user via
+	// the findings log: /dev/uinput writable by the unprivileged `deck` user via
 	// an ACL, no udev rule or group membership involved) does not show up
 	// in a plain rwx mode at all, so a mode-bit check would report "not
 	// writable" and be wrong.

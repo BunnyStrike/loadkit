@@ -12,7 +12,7 @@ const (
 )
 
 // TestCyberpunkParsesRealFixture asserts the invariants the report needs
-// against the REAL committed fixture (FINDINGS.md, "benchmark-mode games
+// against the REAL committed fixture (the findings log, "benchmark-mode games
 // self-report clean per-frame data"): ~3711 frames, every frametime
 // plausible, and the trace's implied average fps agrees with summary.json's
 // averageFps (57.76768...) within a small tolerance.

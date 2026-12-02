@@ -11,7 +11,7 @@ import (
 )
 
 // cyberpunkFrametimeCol is the frames.csv header name for the per-frame
-// present time (FINDINGS.md, "benchmark-mode games self-report clean
+// present time (the findings log, "benchmark-mode games self-report clean
 // per-frame data"; fixture:
 // testdata/cyberpunk-benchmark/steammachine-rtlow-1440p-frames.csv). Matched
 // by NAME, not fixed column offset - the standing rule (see mangohud.go) - a
@@ -27,7 +27,7 @@ const cyberpunkFrametimeCol = "frame time (ms)"
 // cyberpunkMaxPlausibleFrametimeMs is a broad defensive ceiling on a single
 // frame's reported present time, NOT a targeted corruption detector like
 // mangohud.go's isCorruptFrametime/isImplausibleForSpan. Those exist because
-// MangoHud has a DIAGNOSED bug (FINDINGS.md, "MangoHud absolute-clock leak")
+// MangoHud has a DIAGNOSED bug (the findings log, "MangoHud absolute-clock leak")
 // with a known signature to check for. Cyberpunk's benchmark writer has shown
 // no equivalent corruption - it IS the benchmark's own authoritative
 // measurement, not a shared log format several tools write into - so there is
@@ -121,7 +121,7 @@ func isImplausibleCyberpunkFrametime(ft float64) bool {
 }
 
 // CyberpunkSummaryData is the "Data" object inside a Cyberpunk benchmark
-// summary.json (FINDINGS.md, "summary.json is richer than MangoHud"; fixture:
+// summary.json (the findings log, "summary.json is richer than MangoHud"; fixture:
 // testdata/cyberpunk-benchmark/steammachine-rtlow-1440p-summary.json). Only
 // the fields this project actually consumes are declared - encoding/json
 // ignores the rest (DLSSPreset, DRSEnabled, gpuMemory, ...) rather than
@@ -160,7 +160,7 @@ type CyberpunkSummaryData struct {
 	CpuName string `json:"cpuName"`
 
 	// OsName is Proton's FAKED guest OS ("Windows 10 Pro" in the real
-	// fixture), never the real host (FINDINGS.md, "GOTCHA: the game reports
+	// fixture), never the real host (the findings log, "GOTCHA: the game reports
 	// a Proton-faked OS" - the third tool observed doing this, after
 	// MangoHud's "Steam Runtime 3 (sniper)" preamble and Proton itself).
 	// Kept here for completeness/logging only - NEVER read for device or
@@ -232,7 +232,7 @@ func (d CyberpunkSummaryData) Settings() map[string]string {
 // (e.g. FSR2Quality=0 in the real fixture), not a decoded name like "Auto" or
 // "Quality" - Cyberpunk's summary.json does not document that enum's mapping
 // anywhere this project has read, and guessing one would be exactly the kind
-// of fabricated figure the project's own citation discipline (FINDINGS.md,
+// of fabricated figure the project's own citation discipline (the findings log,
 // "a citation is a number you read") forbids.
 func (d CyberpunkSummaryData) upscaler() (name string, quality int, ok bool) {
 	switch {

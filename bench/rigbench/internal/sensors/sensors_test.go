@@ -37,7 +37,7 @@ func TestHwmonReadsPowerAndTemp(t *testing.T) {
 
 // TestHwmonReadsClockMHz uses values in the range MangoHud actually reported
 // on Device A during a real game capture (gpu_core_clock 811-2259 MHz,
-// FINDINGS.md). freq1_input's unit is UNVERIFIED on real hardware - nobody
+// the findings log). freq1_input's unit is UNVERIFIED on real hardware - nobody
 // has read it off the box yet - so this test only proves the brief's assumed
 // Hz-to-MHz conversion is internally consistent; `rigbench doctor` on the
 // real device is what confirms or refutes the divisor.
@@ -73,7 +73,7 @@ func TestHwmonWithoutAnyGPUIsAnError(t *testing.T) {
 	}
 }
 
-// TestHwmonSkipsNonGPUNodes mirrors the real Device A layout (FINDINGS.md):
+// TestHwmonSkipsNonGPUNodes mirrors the real Device A layout (the findings log):
 // several non-GPU hwmon nodes (acpitz, nvme, k10temp, ...) sit alongside the
 // one that matters. NewHwmon must find hwmon5/amdgpu and not be fooled by
 // earlier-numbered nodes that also expose temp1_input.

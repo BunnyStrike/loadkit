@@ -16,7 +16,7 @@ steps:
   - wait:1200
   # TODO determinism guard: author an `expect:<signature>` checkpoint that
   # confirms we're inside Settings (SOUND tab visible) before tab-seeking.
-  # Seek-to-edge tab navigation (verified on hardware, FINDINGS 2026-07-23):
+  # Seek-to-edge tab navigation (verified on hardware, the findings log 2026-07-23):
   # timed btn:rb bumper presses drop under gamescope and over/under-shoot (3x
   # rb from SOUND landed on LANGUAGE, not GRAPHICS) — unsafe blind. Tabs do NOT
   # wrap, so mashing btn:lb far past the leftmost tab is a no-op once there,

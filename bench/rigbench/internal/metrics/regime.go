@@ -7,7 +7,7 @@ import (
 )
 
 // This file implements multi-regime detection (plan A3,
-// docs/superpowers/plans/2026-07-22-rigbench-p1.md): recognising a capture
+// the rigbench p1 plan): recognising a capture
 // whose frametimes are not one coherent workload but a MIX of several - the
 // human-marked-route problem. A route is supposed to bound one thing, but a
 // route can accidentally include a menu, a loading screen, and a cutscene
@@ -15,7 +15,7 @@ import (
 // mean of unrelated regimes: a true statement about the capture and a false
 // one about the hardware.
 //
-// Proven on real data (FINDINGS.md): the desktop-mode Control capture
+// Proven on real data (the findings log): the desktop-mode Control capture
 // (testdata/mangohud-game/steamos-navi33-control-dx12-1.csv) mixes a sub-5ms
 // menu/loading tail, an actual-gameplay body, and a ~33.3ms cutscene cap.
 // Its fps_avg of 74.48 describes none of the three.

@@ -19,7 +19,7 @@ Recommended order (revised 2026-07-26 after checking which games ACTUALLY have a
 4. **Portal 2** — Source timedemo; recipe exists but it's a 2011 title → likely light/cap-bound (Alien problem). Low value.
 5. **Spider-Man / Starfield / Alan Wake 2** — DEMANDING and owned, but **NO built-in benchmark** → all need the generic **fixed-route** capture (unbuilt). Spider-Man is the best FIRST fixed-route target. Alan Wake 2 also needs the Epic launcher path.
 
-**DEAD/weak:** Alien — 60fps-capped via its own config + too light to differentiate (see FINDINGS). couchrig row (id 6) left mapped, data-less.
+**DEAD/weak:** Alien — 60fps-capped via its own config + too light to differentiate (see the findings log). couchrig row (id 6) left mapped, data-less.
 
 **Lesson:** "owned + has a benchmark" is NOT the filter — it must be **demanding AND has a clean result AND isn't cap-bound**. Most demanding modern games (Spider-Man, Starfield, Alan Wake 2, and per the strategic note MOST new releases) ship NO benchmark → the **fixed-route capability is the real unlock**, not more per-game adapters.
 

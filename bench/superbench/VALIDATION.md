@@ -777,8 +777,7 @@ GPU/content problem — the operator set a **per-zone reproducibility bar**: `dr
 **CV < 5 %**; every other zone keeps the spec's default **CV < 2 %**. No retune, no
 re-export, no re-deploy, no new hardware runs for this decision. `superbench/tools/repro.py`
 now encodes this as `ZONE_MAX_CV = {"drawcalls": 0.05}`, printing each zone's limit in an
-explicit `limit` column so the table is self-explanatory. `docs/superpowers/specs/
-2026-09-22-superbench-design.md` §8.4.2 and §5.2, and the S4a plan's Global Constraints, were
+explicit `limit` column so the table is self-explanatory. The superbench design notes' §8.4.2 and §5.2, and the S4a plan's Global Constraints, were
 updated to match (see those files' own S4a-dated outcome notes).
 
 **Re-running the existing 10-pass result under the new per-zone bar (no new hardware runs —

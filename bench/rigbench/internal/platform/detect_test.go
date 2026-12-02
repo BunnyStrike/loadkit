@@ -46,7 +46,7 @@ func TestDifferentOSYieldsDifferentPlatformID(t *testing.T) {
 	}
 }
 
-// TestSessionIsAPlatformDiscriminator guards the finding in FINDINGS.md
+// TestSessionIsAPlatformDiscriminator guards the finding in the findings log
 // ("Consequence for the data model: session mode ... is a platform
 // discriminator on par with the OS itself"): game mode (gamescope) and
 // desktop mode on the SAME OS/kernel/driver/packaging must never collapse to

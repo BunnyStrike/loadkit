@@ -3,7 +3,7 @@
 // Every override is journaled BEFORE it is written: the journal holds each file's original bytes
 // (or that it did not exist) and the hash of what rigbench is about to write. Restore puts a file
 // back only while it still holds rigbench's bytes, so a change the player made meanwhile is never
-// overwritten. See docs/superpowers/specs/2026-09-23-benchmark-frame-limiters-design.md.
+// overwritten. See the benchmark frame limiters design notes.
 package limiters
 
 import (

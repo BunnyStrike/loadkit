@@ -4,7 +4,7 @@ import { isAutomaticRecipe } from '@shared/recipe-automation';
 /** State and policy for the pre-launch interstitial.
  *
  *  DELIBERATE DEVIATION FROM THE SPEC. §4 of
- *  docs/superpowers/specs/2026-08-26-loadkit-patches-and-mods-design.md says dismissals persist in
+ *  the loadkit patches and mods design notes says dismissals persist in
  *  `userData` alongside the apply journal. They persist in `localStorage` instead, because this
  *  codebase already has a precedent for exactly this class of state — RecipeView's manual-step
  *  ticks and theme.ts both keep per-user UI preference in `loadkit:`-prefixed localStorage

@@ -14,7 +14,7 @@ import (
 )
 
 // superbench is rig's own benchmark (superbench/, spec
-// docs/superpowers/specs/2026-09-22-superbench-design.md). Its result file is
+// the superbench design notes). Its result file is
 // self-timed and self-describing: line 1 is "# superbench-meta: {json}", then a
 // per-frame CSV. Unlike third-party benchmark writers we control this format,
 // so the adapter is STRICT: a malformed row or an inconsistent field is an

@@ -2,9 +2,9 @@
 // not itself produce into a sealed, indexed bundle.
 //
 // Why this exists at all: `rigbench run` can only bundle a workload it
-// executed. Every real game benchmark is menu-gated (FINDINGS.md, §H7), so a
+// executed. Every real game benchmark is menu-gated (the findings log, §H7), so a
 // game capture is made either by a human playing a route with MangoHud
-// logging via Steam launch options, or (stronger evidence - FINDINGS.md,
+// logging via Steam launch options, or (stronger evidence - the findings log,
 // "benchmark-mode games self-report clean per-frame data") by the game's OWN
 // benchmark mode writing its own per-frame trace. Either way the result is a
 // loose file with no manifest, no hash, no device/platform attribution -

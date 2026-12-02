@@ -31,7 +31,7 @@ platforms:
   # device-type CPU is not a preference here, it is the only option on SteamOS:
   # the launcher reports just "AMD Custom CPU 1772  CPU" with no HIP/GPU device,
   # because ROCm is not present. Blender therefore provides CPU coverage only on
-  # this platform - see FINDINGS.md for the corpus consequence.
+  # this platform - see the findings log for the corpus consequence.
   #
   # Measured: 37 s wall for one scene, of which Blender's own time_limit is 30 s.
   linux:

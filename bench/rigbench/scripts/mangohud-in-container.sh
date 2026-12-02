@@ -32,7 +32,7 @@
 #
 # NOTE FIRST, THOUGH: many benchmarks write their own result files (SOTTR, Metro, Cyberpunk,
 # Alien: Isolation all do). `find` the game's data dir for files newer than the run BEFORE
-# reaching for MangoHud - see FINDINGS "SOTTR". MangoHud is for titles that DON'T self-report.
+# reaching for MangoHud - see the findings log "SOTTR". MangoHud is for titles that DON'T self-report.
 #
 # Usage (runs ON the box):
 #   mangohud-in-container.sh install     # stage lib + layer JSON (idempotent)

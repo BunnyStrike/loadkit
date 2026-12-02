@@ -12,7 +12,7 @@ import (
 const RunSetSchema = "rigbench.runset/1"
 
 // RunSet is the run-set manifest: the full matrix with per-cell completion.
-// It is rewritten after every cell so a hard-frozen box (FINDINGS.md: SteamOS
+// It is rewritten after every cell so a hard-frozen box (the findings log: SteamOS
 // on the Steam Machine hard-freezes mid-run) still leaves a truthful partial
 // manifest behind.
 type RunSet struct {

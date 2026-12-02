@@ -8,7 +8,7 @@ import (
 )
 
 func steamMachineHwmon() fstest.MapFS {
-	// Mirrors FINDINGS "Sensors (§H5)": the real Device A hwmon layout.
+	// Mirrors the findings log "Sensors (§H5)": the real Device A hwmon layout.
 	return fstest.MapFS{
 		"sys/class/hwmon/hwmon1/name":                    &fstest.MapFile{Data: []byte("steamdeck_hwmon\n")},
 		"sys/class/hwmon/hwmon1/fan1_input":              &fstest.MapFile{Data: []byte("2310\n")},

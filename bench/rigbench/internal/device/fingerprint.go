@@ -23,7 +23,7 @@
 //     "(rev xx)" suffix to normalize away. See enumerateGPUs.
 //   - hostname is NEVER read here. SteamOS sets it to "steamdeck" on every
 //     device regardless of model (confirmed on the Device A fixture,
-//     FINDINGS.md), so it carries zero discriminating information and would
+//     the findings log), so it carries zero discriminating information and would
 //     silently collide unrelated hardware.
 //   - kernel version, driver strings, and anything else that only exists on
 //     one OS belongs in platform.Info, not here.
@@ -177,7 +177,7 @@ func parseMemTotal(s string) uint64 {
 // other display controller subclasses). Read from each device's `class` file
 // under /sys/bus/pci/devices, e.g. "0x030000" for a VGA compatible
 // controller - the exact value the Steam Machine fixture's GPU reports
-// (FINDINGS.md).
+// (the findings log).
 const gpuClassPrefix = "0x03"
 
 // enumerateGPUs walks /sys/bus/pci/devices - one subdirectory per PCI device,

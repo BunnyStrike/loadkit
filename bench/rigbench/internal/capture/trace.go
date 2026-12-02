@@ -9,7 +9,7 @@ import "math"
 type Frame struct {
 	// TimeMs is milliseconds since the start of the trace. This is the
 	// TRUSTWORTHY column: on MangoHud logs it comes from the `elapsed`
-	// field, which is monotonic and matches wall-clock (FINDINGS.md,
+	// field, which is monotonic and matches wall-clock (the findings log,
 	// "MangoHud log format" - a 60s capture's last row reads 60000110441ns
 	// == 60.0001s). Corruption detection below is anchored to this field,
 	// never the other way around.
@@ -20,7 +20,7 @@ type Frame struct {
 	// Corrupt marks a frame whose reported FrametimeMs disagrees with the
 	// elapsed-time delta from the previous frame by far more than any real
 	// present interval plausibly could. See isCorruptFrametime for the rule
-	// and FINDINGS.md ("MangoHud absolute-clock leak") for the diagnosed
+	// and the findings log ("MangoHud absolute-clock leak") for the diagnosed
 	// root cause. Corrupt frames stay IN Frames - the parser reports what
 	// the file contains - and are excluded only by Trace.ValidFrames.
 	Corrupt bool
@@ -64,7 +64,7 @@ type Trace struct {
 // DurationMs is wall time covered by the trace. It deliberately keeps using
 // the full Frames span (including corrupt rows), because it is built from
 // TimeMs - the trustworthy elapsed column - which corruption never touches
-// (only the frametime column leaks the absolute clock; FINDINGS.md). A
+// (only the frametime column leaks the absolute clock; the findings log). A
 // corrupt row's own elapsed value is fine; only its frametime is fiction.
 func (t Trace) DurationMs() float64 {
 	if len(t.Frames) == 0 {
@@ -102,7 +102,7 @@ func (t Trace) HasCorruption() bool {
 // interval and elapsed delta are the same measurement told two ways, so they
 // agree to well under 1ms in every real fixture sampled (observed agreement:
 // <0.01ms, e.g. FrametimeMs=6.21595 vs elapsed delta 6.218423ms). The
-// diagnosed corruption (FINDINGS.md: MangoHud intermittently writes its
+// diagnosed corruption (the findings log: MangoHud intermittently writes its
 // ~11.3-hour monotonic uptime into the frametime cell instead of a per-frame
 // delta) disagrees by roughly 40,000,000ms against an elapsed delta of
 // ~20ms - about 2 million times over. That leaves an empty margin of about

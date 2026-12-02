@@ -2945,7 +2945,7 @@ if (!gotLock) {
         if (warnings.length) console.warn('[loadkit] refreshArtwork warnings', warnings);
       })
       .catch((err) => console.error('[loadkit] refreshArtwork failed', err));
-    // Loadkit's OWN tile. The RUNBOOK tells the operator to add Loadkit as a non-Steam game;
+    // Loadkit's OWN tile. The release runbook tells the operator to add Loadkit as a non-Steam game;
     // Steam creates that shortcut with no artwork, so this fills it in. Deliberately NOT
     // chained onto loadCatalog above - this needs no catalog, and a catalog failure must not
     // take our own tile down with it. Same fire-and-forget contract: never blocks startup,

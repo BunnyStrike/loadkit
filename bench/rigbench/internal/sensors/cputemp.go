@@ -7,7 +7,7 @@ import (
 
 // cpuTempDrivers are the hwmon `name` values that carry a CPU package
 // temperature: k10temp (AMD, Tctl on temp1 - what the Steam Machine exposes,
-// FINDINGS.md "Sensors (§H5)"), coretemp (Intel), zenpower (AMD alternative).
+// the findings log "Sensors (§H5)"), coretemp (Intel), zenpower (AMD alternative).
 var cpuTempDrivers = []string{"k10temp", "zenpower", "coretemp"}
 
 type cpuTemp struct {

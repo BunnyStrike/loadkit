@@ -150,7 +150,7 @@ func (s *Server) Handler() http.Handler {
 //     a stylesheet - is a cross-origin GET that carries no Origin header at
 //     all, so it passes this check by falling into the same "absent" branch
 //     curl does. That is precisely the hole behind the documented GET
-//     work-amplification residual (see docs/ui-api.md and SESSION-STATE.md):
+//     work-amplification residual (see docs/ui-api.md and the session log):
 //     an <img> pointed at /api/runs/{id}/events makes this server ssh + cat
 //     the device under test on a poll loop for as long as the tag is on the
 //     page. The page cannot READ any of it (no Access-Control-Allow-Origin is

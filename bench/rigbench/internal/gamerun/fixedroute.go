@@ -13,7 +13,7 @@ import (
 // This is the fixed_route executor: benchmark a game with NO built-in benchmark
 // by loading a rigbench-curated save, holding a deterministic camera over a busy
 // scene while MangoHud logs, and slicing that window into an importable trace.
-// Design: docs/superpowers/specs/2026-07-26-fixed-route-capture-design.md.
+// Design: the fixed route capture design notes.
 //
 // It is a sibling of Execute (menu-nav) and ExecuteStandalone (trigger-file). The
 // difference that makes it worth its own file is the SAFETY PROTOCOL around the

@@ -3,7 +3,7 @@
 rig's in-house benchmark: a pinned-engine Godot scene that renders a fixed, deterministic
 workload and reports frame timing in a machine-readable format that rigbench can ingest. See
 [`CONTRACT.md`](CONTRACT.md) for the normative input/output contract, and the design spec at
-`docs/superpowers/specs/2026-09-22-superbench-design.md` for the full rationale.
+the superbench design notes for the full rationale.
 
 ## Zones
 

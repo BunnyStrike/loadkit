@@ -137,7 +137,7 @@ Paste those four values into a `runner-release` row once the catalog is deployed
    bundles carry a bare `0.1.0`.)
 
 Upload command shape (creds live in `apps/loadkit-catalog/.env`; the same S3 endpoint the AppImage
-release process uses — see `apps/loadkit-site/RUNBOOK.md`):
+release process uses — see the release runbook):
 
 ```
 aws s3 cp <binary> s3://loadkit-catalog/releases/rigbench-<ver>-linux-amd64 --endpoint-url "$S3_ENDPOINT"

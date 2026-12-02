@@ -24,7 +24,7 @@ import (
 //
 //  1. DETACHED via `systemd-run --user`. A run started over SSH dies when the
 //     connection closes - nohup/setsid were tried and were not enough
-//     (FINDINGS). The run must outlive the request that started it.
+//     (the findings log). The run must outlive the request that started it.
 //  2. ABSOLUTE --recipes/--routes. Without them the remote working directory
 //     decides which recipe runs, which is how a run silently benchmarks the
 //     wrong thing.

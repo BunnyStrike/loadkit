@@ -218,7 +218,7 @@ func benchRunOptions(o ExecOptions) RunOptions {
 // launchToMenu launches the game and drives it to the drivable main menu:
 // steam://rungameid, clear the launcher (recipe.Launcher.Clear, e.g. btn:a),
 // pass the "PRESS TO CONTINUE" splash (btn:start), and wait. Verified sequence
-// (FINDINGS 2026-07-23). Screenshots are saved for evidence via d.Shoot.
+// (the findings log 2026-07-23). Screenshots are saved for evidence via d.Shoot.
 func launchToMenu(p Plan, d Driver, o ExecOptions) error {
 	// Clean slate: a launcher left over from a prior pass (e.g. a clear that
 	// missed) would otherwise accumulate and can bog the box down.

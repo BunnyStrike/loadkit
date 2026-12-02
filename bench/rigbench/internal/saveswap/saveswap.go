@@ -1,6 +1,6 @@
 // Package saveswap does a NON-DESTRUCTIVE swap of a game's save directory so a
 // fixed_route can load a rigbench-curated benchmark save without ever losing the
-// user's saves. Design: docs/superpowers/specs/2026-07-26-fixed-route-capture-design.md.
+// user's saves. Design: the fixed route capture design notes.
 //
 // Everything is built around ONE invariant:
 //

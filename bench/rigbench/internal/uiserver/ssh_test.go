@@ -22,7 +22,7 @@ func TestSSHBuildsADetachedGamerunCommand(t *testing.T) {
 	}, 1785785553)
 
 	if !strings.Contains(cmd, "systemd-run --user") {
-		t.Fatal("launch is not detached; a run started over SSH dies when the connection closes (FINDINGS: nohup was not enough, systemd-run --user was required)")
+		t.Fatal("launch is not detached; a run started over SSH dies when the connection closes (the findings log: nohup was not enough, systemd-run --user was required)")
 	}
 	if !strings.Contains(cmd, "--status-file") {
 		t.Fatal("launch does not pass --status-file; without it the console cannot follow the run at all")

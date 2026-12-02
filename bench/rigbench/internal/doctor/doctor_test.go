@@ -179,7 +179,7 @@ func TestGPUClockNeverFailsTheReport(t *testing.T) {
 }
 
 // A zero clock reading on an idle GPU is expected, not a defect - this is
-// the real Steam Machine case (FINDINGS.md): amdgpu powers the shader clock
+// the real Steam Machine case (the findings log): amdgpu powers the shader clock
 // down to 0 at idle. `rigbench doctor` will almost always run on an idle
 // machine, so this must report ok, not warn - a check that cries wolf on
 // every run trains the operator to ignore it.
@@ -469,7 +469,7 @@ func findCheck(r Report, name string) (Check, bool) {
 // rather than the real filesystem, because the real answer depends on the
 // machine running `go test` (this repo's own dev machine has no
 // /dev/uinput at all; a real Linux box's answer depends on whether the ACL
-// from FINDINGS.md happens to be present) - none of that should change
+// from the findings log happens to be present) - none of that should change
 // whether these specific present/writable/absent combinations are reported
 // correctly.
 

@@ -8,9 +8,9 @@ import (
 )
 
 // TestRealFixturesMultiRegimeClassification is the headline acceptance test
-// from plan A3 (docs/superpowers/plans/2026-07-22-rigbench-p1.md): the real
+// from plan A3 (the rigbench p1 plan): the real
 // desktop-mode Control capture (menu + gameplay + a capped cutscene,
-// FINDINGS.md) must be flagged multi-regime, while the game-mode capture of
+// the findings log) must be flagged multi-regime, while the game-mode capture of
 // the SAME title on the SAME box - which is a frame cap, not a mix of
 // workloads - must not, and the two steady-state vkcube captures must not
 // either. The desktop/game-mode pair is the important discriminator: both
@@ -23,7 +23,7 @@ func TestRealFixturesMultiRegimeClassification(t *testing.T) {
 		wantMulti bool
 	}{
 		{
-			name:      "desktop mode - MULTI-REGIME (FINDINGS.md: menu + gameplay + a ~33.3ms cutscene cap)",
+			name:      "desktop mode - MULTI-REGIME (the findings log: menu + gameplay + a ~33.3ms cutscene cap)",
 			path:      "../../testdata/mangohud-game/steamos-navi33-control-dx12-1.csv",
 			wantMulti: true,
 		},

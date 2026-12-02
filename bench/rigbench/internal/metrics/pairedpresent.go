@@ -13,7 +13,7 @@ package metrics
 // TWICE the displayed rate. That is not a less-comparable number, it is a
 // wrong one.
 //
-// It was found on The Witcher 3 (2026-08-26, FINDINGS.md). Measured on real
+// It was found on The Witcher 3 (2026-08-26, the findings log). Measured on real
 // captures of the same scene: 14.4% fast-fraction on the DX12/VKD3D build and
 // 49.1% on DX11/DXVK, both at 100% alternation, against a true displayed rate
 // of ~31 and ~34 fps while FPSAvg would have reported ~60 and ~42. Crucially

@@ -9,7 +9,7 @@ notes: |
   run Benchmark.exe via the game's Proton prefix onto the XWayland display
   (DISPLAY=:0), then drive it with xdotool — select a preset (e.g. Extreme) so
   Run enables, click Run, dismiss the RTX/DLSS-override dialog (Yes) and the
-  "previous launch unsuccessful / safe mode?" dialog (No). See FINDINGS
+  "previous launch unsuccessful / safe mode?" dialog (No). See the findings log
   "Metro Exodus EE: REAL benchmark captured in DESKTOP mode via the GUI".
   RESULT: written to (inside the Proton prefix)
     Documents/4A Games/METRO EXODUS ENHANCED/Benchmark/<timestamp>/run_0/res_csv.csv

@@ -2,7 +2,7 @@
 
 `internal/uiserver` is an HTTP adapter over rigbench's existing packages (`gamerecipe`, `route`,
 `plan`, `store`, `profile`) — it holds no benchmark logic of its own. `rigbench ui` starts it. This
-document is Phase 2 of `docs/superpowers/specs/2026-08-02-rigbench-operator-console-design.md`:
+document is Phase 2 of the rigbench operator console design notes:
 **the API only, no frontend.** Every example below was captured by actually running the built
 binary and curling it — see "How this document was produced" at the bottom for exactly how, so it
 can be reproduced.
@@ -74,7 +74,7 @@ route added later cannot forget it) and enforces three things:
    the same "absent, therefore accepted" branch as `curl`. The page still cannot read the response
    (no `Access-Control-Allow-Origin` is ever sent, and check 1 still closes DNS rebinding) — but it
    can make this server do repeated real work against the device under test. See
-   `SESSION-STATE.md`'s residual paragraph, which states the same thing.
+   the session log's residual paragraph, which states the same thing.
 3. **`POST` must be `Content-Type: application/json`.** `application/json` is *not* CORS-safelisted,
    so requiring it forces a preflight that a cross-origin page cannot satisfy (this server sends no
    `Access-Control-Allow-Origin` at all). That single requirement kills the form above by itself; it
@@ -591,7 +591,7 @@ testable with `httptest` and a fake `Launcher`/`StatusSource`, with no device pr
 
 - launches via `systemd-run --user`, detached, so the run survives the SSH connection closing
   (bare `nohup`/`setsid` were tried against the real hardware and were not enough — see
-  `FINDINGS.md`);
+  the findings log);
 - passes **absolute** `--recipes`/`--routes`/`--bundles`/`--store` to the remote `rigbench gamerun`,
   so the remote working directory can never silently decide which recipe or route runs;
 - multiplexes all traffic to a device over one SSH `ControlMaster` connection (`ControlPersist=10m`),
@@ -624,11 +624,11 @@ except the SSH driver's actual command-building, which is pinned by a pure unit 
 which used a fake `StatusSource`/`Launcher` in-process rather than a real device (see below). **No endpoint in this API has been
 exercised against the real Steam Machine.** `POST /api/runs` has never launched a real run over SSH;
 `POST /api/doctor` and `GET /api/runs/{id}/events` have never talked to a real device's `doctor` or
-status file. See `SESSION-STATE.md`'s dated entry for this phase for the full statement of that gap.
+status file. See the session log's dated entry for this phase for the full statement of that gap.
 
 ## Console UI
 
-Phase 3 (`docs/superpowers/specs/2026-08-02-rigbench-operator-console-design.md`) added a React 19 +
+Phase 3 (the rigbench operator console design notes) added a React 19 +
 Vite SPA at `internal/uiserver/web/` — five screens (Devices, New Run, Live Run, Results, Score) —
 `go:embed`ed into the `rigbench` binary and served from `/` by the same process and origin as the
 API documented above. This section covers the build, why same-origin serving is not a stylistic
@@ -722,7 +722,7 @@ been `404`, the SPA would be shadowing the API and that would be a bug in `stati
 not a footnote. The server was killed and the port and process confirmed clear afterward. This
 confirms the build and serving arrangement works end to end on this machine — it is **not** a
 hardware verification of anything the console can *do* (launching or watching a real run); see
-`SESSION-STATE.md`'s dated entry for this phase for that distinction.
+the session log's dated entry for this phase for that distinction.
 
 ## How this document was produced
 

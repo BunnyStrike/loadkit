@@ -27,7 +27,7 @@ const (
 // OS is read from the HOST's /etc/os-release, never from a MangoHud capture
 // preamble. A game runs inside the Steam Runtime container on SteamOS, and
 // the container's own os-release reports "Steam Runtime 3 (sniper)" - a real
-// capture from Device A confirmed this (FINDINGS.md, "The MangoHud preamble
+// capture from Device A confirmed this (the findings log, "The MangoHud preamble
 // reports the CONTAINER, not the host"). Taking OS from a capture would
 // mislabel every game-derived platform record as running "Steam Runtime 3"
 // instead of SteamOS.
@@ -35,7 +35,7 @@ const (
 // Session is a platform discriminator on par with OS, not a footnote: on
 // SteamOS, game mode (gamescope) and desktop mode use different compositors
 // and different frame-pacing paths, and figures from the two are not
-// comparable (FINDINGS.md, "Capture conditions - DESKTOP MODE, and that
+// comparable (the findings log, "Capture conditions - DESKTOP MODE, and that
 // matters more than it sounds"). It is included in the ID hash below so game
 // mode and desktop mode on identical hardware/OS always produce two distinct
 // platform ids.
@@ -141,7 +141,7 @@ func Detect(root fs.FS) (Info, error) {
 // deliberately and is NOT a footnote field: on SteamOS, game mode
 // (gamescope) and desktop mode are different compositors with different
 // frame-pacing paths, so the same OS/kernel/driver/packaging under the two
-// session types must still produce two distinct platform ids (FINDINGS.md,
+// session types must still produce two distinct platform ids (the findings log,
 // "session mode ... is a platform discriminator on par with the OS itself").
 //
 // EVERY element of the join below is part of the identity. Changing one,
@@ -161,7 +161,7 @@ func Detect(root fs.FS) (Info, error) {
 // does not "shatter a device's history into one-run fragments" - an OS update
 // bumps the kernel and does exactly that. Both positions are defensible and
 // the trade-off is argued in
-// docs/superpowers/specs/2026-08-09-platform-identity-guard-design.md.
+// the platform identity guard design notes.
 func computeID(p Info) string {
 	canon := strings.Join([]string{p.OS, p.Kernel, p.Driver, p.SteamPackaging, p.Session}, "\n")
 	sum := sha256.Sum256([]byte(canon))
@@ -247,7 +247,7 @@ func procComms(root fs.FS) []string {
 // whatever the machine's display is doing. A doctor run over SSH on a
 // gamescope box previously read that "tty" value and reported "desktop mode
 // (tty)" - a confident claim about something it could not actually observe
-// (see FINDINGS.md / the session-detection defect). Session is a platform
+// (see the findings log / the session-detection defect). Session is a platform
 // discriminator on par with the OS (game mode and desktop mode use different
 // compositors and produce non-comparable figures - see computeID's doc
 // comment), so a wrong label here silently mislabels every run made over

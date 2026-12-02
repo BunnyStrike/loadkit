@@ -8,8 +8,8 @@ import { deriveOutcome } from './status';
 import type { StatusEvent, StatusSnapshot } from './status';
 
 // This is the load-bearing file of the whole loadkit-rigbench-bench feature. Read the spec's
-// "Renderer suspension" section (docs/superpowers/specs/2026-08-02-loadkit-rigbench-local-benchmark-
-// design.md) before touching it.
+// "Renderer suspension" section (the loadkit rigbench local benchmark
+// design notes) before touching it.
 //
 // WHY: a Chromium renderer running on the device under test during a capture is a compositor
 // process competing for the exact GPU and CPU budget the benchmark is measuring. It does not merely

@@ -1,7 +1,7 @@
 # SSH into a SteamOS device (Steam Machine / Steam Deck)
 
 Why this matters for rigbench: **game mode has no terminal.** Game mode is the configuration
-worth benchmarking (see FINDINGS — desktop mode is a different platform), so the only way to
+worth benchmarking (see the findings log — desktop mode is a different platform), so the only way to
 drive a capture, copy a binary over, or harvest logs while the device is in game mode is over
 the network.
 

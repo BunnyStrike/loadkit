@@ -6,11 +6,11 @@ import (
 )
 
 // This file implements frame-cap detection (plan A2,
-// docs/superpowers/plans/2026-07-22-rigbench-p1.md): recognising a run whose
+// the rigbench p1 plan): recognising a run whose
 // frametimes are pinned by a compositor/engine cap (e.g. vsync to a 60Hz
 // display) rather than free-running at whatever the hardware can do.
 //
-// Why this matters: FINDINGS.md's "Game mode vs desktop mode" section shows a
+// Why this matters: the findings log's "Game mode vs desktop mode" section shows a
 // real Control capture where game mode ran 88.6% of its frames at ~16.67ms
 // (a hard 60fps cap) while a desktop-mode capture of the same title ran
 // uncapped. Averaging fps_avg across those two runs compares a compositor
@@ -42,7 +42,7 @@ import (
 //     easy moments within it. This is what separates the real "desktop
 //     mode" Control capture (NOT capped: only 40% of its frames happen to
 //     land near its fastest achievable interval, because only the easiest
-//     scenes get there - see FINDINGS.md) from the real "game mode" capture
+//     scenes get there - see the findings log) from the real "game mode" capture
 //     (CAPPED: 89.6% pinned to the interval, because the cap governs every
 //     frame regardless of scene difficulty).
 //  2. very few frames sit meaningfully FASTER than that cluster

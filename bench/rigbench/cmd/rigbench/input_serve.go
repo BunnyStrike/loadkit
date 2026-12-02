@@ -1,5 +1,5 @@
 // This file backs `rigbench input serve`. It exists to fix the
-// persistent-device requirement recorded in FINDINGS.md's "Screenshot
+// persistent-device requirement recorded in the findings log's "Screenshot
 // capability + the persistent-device requirement" entry (2026-07-22):
 // `rigbench input send` creates its virtual keyboard+gamepad pair, sends
 // its steps, and destroys them on exit. Verified on hardware, that is fine

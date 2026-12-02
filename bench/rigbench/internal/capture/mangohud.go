@@ -18,7 +18,7 @@ const (
 )
 
 // mangoHudLayout describes one known MangoHud CSV layout. Recorded from real
-// logs in FINDINGS.md - never inferred.
+// logs in the findings log - never inferred.
 type mangoHudLayout struct {
 	frametimeCol  string
 	frametimeUnit unit
@@ -29,7 +29,7 @@ type mangoHudLayout struct {
 // knownLayouts is matched against the real header. Add an entry when a new
 // MangoHud version is observed; do NOT loosen the matching.
 //
-// frametime is milliseconds, not microseconds (FINDINGS.md, Device A /
+// frametime is milliseconds, not microseconds (the findings log, Device A /
 // SteamOS Navi 33: fps=141.938, frametime=7.04531, and 1000/141.938 = 7.045).
 // elapsed is nanoseconds (a 60s capture's last row reads 60000110441 ==
 // 60.0001s).
@@ -160,7 +160,7 @@ func matchLayout(idx map[string]int) (mangoHudLayout, bool) {
 }
 
 // readCSVSkippingPreamble finds the real header row. MangoHud writes a
-// two-line system-info preamble before it (FINDINGS.md): a system-info
+// two-line system-info preamble before it (the findings log): a system-info
 // header on line 1, system-info values on line 2, then the real per-frame
 // header on line 3. The real header is the first row containing a column
 // name we recognise ("frametime").
@@ -186,7 +186,7 @@ func readCSVSkippingPreamble(r io.Reader) ([]string, [][]string, error) {
 
 // mangoHudTelemetryColumns are the per-frame MangoHud columns worth keeping
 // beyond frametime/elapsed. cpu_power is deliberately absent: on the Steam
-// Machine it is 0 on every row (FINDINGS.md "CPU package power is genuinely
+// Machine it is 0 on every row (the findings log "CPU package power is genuinely
 // unavailable"), and keeping a column that is always a placeholder invites a
 // consumer to chart it.
 var mangoHudTelemetryColumns = []string{"cpu_temp", "gpu_temp", "gpu_power", "gpu_core_clock", "gpu_load", "cpu_load"}

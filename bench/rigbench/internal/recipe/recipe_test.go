@@ -62,7 +62,7 @@ func TestExtractScoreMissingIsNotZero(t *testing.T) {
 // TestExtractScoreStripsANSI uses the real y-cruncher output captured on
 // Device A (a Steam Machine), ESC bytes included. Without stripping, the
 // \x1b[01;33m sequence sits between the colon and the digits and defeats a
-// plain \s* - the exact failure this device turned up. See FINDINGS.md.
+// plain \s* - the exact failure this device turned up. See the findings log.
 func TestExtractScoreStripsANSI(t *testing.T) {
 	real := "\x1b[01;32mTotal Computation Time:     \x1b[01;33m0.608 seconds  ( 0.010 minutes )\x1b[01;37m\n" +
 		"\x1b[01;32mStart-to-End Wall Time:     \x1b[01;33m0.672 seconds  ( 0.011 minutes )\x1b[01;37m\n"

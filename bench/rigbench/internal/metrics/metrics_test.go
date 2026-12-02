@@ -81,7 +81,7 @@ func closeTo(a, b, tol float64) bool {
 }
 
 // TestCorruptFramesExcludedFromLows is the regression test for the failure
-// mode documented in FINDINGS.md and internal/capture/trace.go: MangoHud
+// mode documented in the findings log and internal/capture/trace.go: MangoHud
 // intermittently writes its ~11.3-hour absolute monotonic clock into the
 // frametime column instead of a per-frame delta. On the real fixture that is
 // 7 corrupt rows out of 8631 - and fps_0p1pct_low is defined as the mean of
@@ -385,7 +385,7 @@ func TestSourceTimedemoMetrics(t *testing.T) {
 }
 
 // TestRealFixtures computes metrics over the real, committed MangoHud
-// captures (FINDINGS.md: SteamOS/Navi33, vkcube, ~144fps, 8631 and 8639
+// captures (the findings log: SteamOS/Navi33, vkcube, ~144fps, 8631 and 8639
 // rows, 7 and 1 corrupt rows respectively) and asserts the figures are sane
 // for that run. Exact values aren't pinned - they are whatever the capture
 // contains - but they must land in a plausible range for a smooth ~144fps
@@ -407,7 +407,7 @@ func TestRealFixtures(t *testing.T) {
 				t.Fatalf("parse %s: %v", name, err)
 			}
 			if !tr.HasCorruption() {
-				t.Fatalf("fixture %s: expected at least one corrupt row per FINDINGS.md, got none", name)
+				t.Fatalf("fixture %s: expected at least one corrupt row per the findings log, got none", name)
 			}
 
 			m := Compute(tr)
@@ -425,7 +425,7 @@ func TestRealFixtures(t *testing.T) {
 				t.Errorf("StutterPct = %v, want a low, sane percentage for a steady vkcube run", m.StutterPct)
 			}
 			if m.CorruptFrames == 0 {
-				t.Errorf("CorruptFrames = 0, want > 0 (FINDINGS.md documents corrupt rows in this fixture)")
+				t.Errorf("CorruptFrames = 0, want > 0 (the findings log documents corrupt rows in this fixture)")
 			}
 			if m.FrameCount != len(tr.Frames)-tr.CorruptFrames {
 				t.Errorf("FrameCount = %d, want %d (len(Frames)-CorruptFrames)", m.FrameCount, len(tr.Frames)-tr.CorruptFrames)

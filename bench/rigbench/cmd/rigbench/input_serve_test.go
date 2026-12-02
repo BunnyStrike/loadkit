@@ -251,5 +251,5 @@ func TestInputServeRefusesWhenSocketIsLive(t *testing.T) {
 // Steam Machine, then several `rigbench input cmd <step>` calls from
 // another shell with a gamescopectl screenshot between each, and confirm
 // no "CONTROLLER DISCONNECTED" modal ever appears in Cyberpunk 2077 - the
-// exact failure `input send`'s per-call teardown reproduced (FINDINGS.md,
+// exact failure `input send`'s per-call teardown reproduced (the findings log,
 // 2026-07-22).

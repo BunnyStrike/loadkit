@@ -522,8 +522,8 @@ describe('recipeApplyStatus', () => {
 
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 // archive steps — the all-or-nothing guarantee across a step whose footprint is unknowable
-// until the archive has been downloaded. Spec: docs/superpowers/specs/2026-08-26-loadkit-
-// patches-and-mods-design.md, and the "verified-archive extraction" ticket.
+// until the archive has been downloaded. Spec: the loadkit patches and mods
+// design notes, and the "verified-archive extraction" ticket.
 // ─────────────────────────────────────────────────────────────────────────────────────────────
 
 function buildZip(entries: { name: string; data: Buffer }[]): Buffer {

@@ -19,7 +19,7 @@ CAPTURE_SECONDS=60
 OUT_ROOT="${HOME}/rigbench-fixtures"
 STAMP="$(hostname -s 2>/dev/null || echo host)-$(date +%Y%m%d-%H%M%S)"
 OUT="${OUT_ROOT}/${STAMP}"
-NOTES="${OUT}/FINDINGS-raw.md"
+NOTES="${OUT}/the findings log-raw.md"
 
 mkdir -p "${OUT}/mangohud" "${OUT}/sysfs/proc" "${OUT}/sysfs/sys/class/dmi/id"
 

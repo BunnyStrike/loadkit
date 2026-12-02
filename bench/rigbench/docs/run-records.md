@@ -1,6 +1,6 @@
 # Run records, suites and soak mode (video pipeline Phase 1)
 
-**Since:** 2026-09-05. Design: `docs/superpowers/specs/2026-09-05-canonical-run-export-design.md`.
+**Since:** 2026-09-05. Design: the canonical run export design notes.
 
 Every benchmark run leaves one JSON record behind, including the runs that fail. A suite
 runs a whole matrix and writes a run-set manifest. Soak mode logs a thermal/acoustic
@@ -17,7 +17,7 @@ verbatim. Bundles stay the evidence; nothing is indexed, scored or pushed from a
 |---|---|---|
 | `device` | `device.Detect` + `~/.rigbench/devices.json` | Add `label`, `class`, `display_out`, `storage`, `msrp_usd` to the device's registry entry **once**; absent keys are `null`. `ram_gb` is what the kernel reports (15 on the Steam Machine), not the marketed 16. |
 | `os` | `platform.Detect` | `gpu_driver` / `gpu_driver_info` come from `vulkaninfo`; they are provenance, not identity (`platform_id` is unchanged). |
-| `runtime.proton` | `compatdata/<appid>/version` | `proton_source: compatdata-version`. **Format not yet confirmed on hardware** — see FINDINGS. `dxvk`/`vkd3d` are `null` (no reliable source). |
+| `runtime.proton` | `compatdata/<appid>/version` | `proton_source: compatdata-version`. **Format not yet confirmed on hardware** — see the findings log. `dxvk`/`vkd3d` are `null` (no reliable source). |
 | `title.build_id` | `appmanifest_<appid>.acf` (`build_id_source: appmanifest`), Cyberpunk's own summary (`game-reported`), or `--build-id` (`operator`) | The suite passes the appmanifest id automatically. |
 | `telemetry` | sampler during a suite cell (`source: sampler`), or MangoHud's per-frame columns for an import (`source: mangohud`) | A channel with no source is `null`. `fan_dba` is `null` until a meter exists. |
 | `environment.ambient_c` | `--ambient-c` / one TTY prompt per `suite run` | Also sealed into the manifest. |

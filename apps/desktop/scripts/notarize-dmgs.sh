@@ -5,7 +5,7 @@
 # show "no usable signature" to spctl and carry no ticket. Called by pack-mac.sh.
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/release"
-IDENTITY="Developer ID Application: Example Developer (V6FYX6K2TV)"
+IDENTITY="${LOADKIT_MAC_IDENTITY:?set LOADKIT_MAC_IDENTITY to your Developer ID Application identity}"
 PROFILE="${APPLE_KEYCHAIN_PROFILE:-bunnystrike-notary}"
 
 for dmg in Loadkit-*.dmg; do

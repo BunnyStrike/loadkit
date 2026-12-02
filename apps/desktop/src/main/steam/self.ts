@@ -65,7 +65,7 @@ export function gridIdFor(entry: Record<string, unknown>, exe: string, appName: 
 /** Put a stored Exe and our own path into the same shape before comparing.
  *
  *  Whether Steam quotes the path it writes has NOT been verified - Loadkit writes unquoted, and
- *  RUNBOOK.md carries the same open question from the other side. Normalising both forms is
+ *  the release runbook carries the same open question from the other side. Normalising both forms is
  *  correct under either answer. */
 export function normalizeExe(raw: string, realpath: (p: string) => string): string {
   const unquoted = raw.trim().replace(/^"([\s\S]*)"$/, '$1');
@@ -80,7 +80,7 @@ export function normalizeExe(raw: string, realpath: (p: string) => string): stri
 const MOD_TILE = /(^|\s)--play-mod=/;
 
 // This module only FINDS Loadkit's own shortcut entry (for refreshSelfArtwork's icon/grid-art
-// backfill) — it never WRITES one. The operator adds Loadkit to Steam manually (see RUNBOOK.md,
+// backfill) — it never WRITES one. The operator adds Loadkit to Steam manually (see the release runbook,
 // "Loadkit's own Steam tile"), and that manual add is what determines AllowDesktopConfig for the
 // entry today. See the longer comment in ./shortcut.ts for why that field matters (measured
 // 2026-09-0x: Steam defaults it to true and never clears it for an Electron app, which starves the
@@ -115,7 +115,7 @@ export function findSelfShortcuts(
 
     if (index === -1) {
       // The user moved the AppImage after adding it. The stable download name is fixed
-      // (Loadkit-x86_64.AppImage - loadkit-site's RUNBOOK forbids renaming it because
+      // (Loadkit-x86_64.AppImage - the site's release runbook forbids renaming it because
       // auto-update overwrites in place), so the basename is a sound secondary signal.
       // Require exactly one candidate: ambiguity must fail safe rather than guess, or we
       // would paint Loadkit art onto somebody else's shortcut.

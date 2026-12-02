@@ -7,12 +7,12 @@ import (
 	"testing"
 )
 
-// syntheticLog mirrors the REAL MangoHud structure recorded in FINDINGS.md
+// syntheticLog mirrors the REAL MangoHud structure recorded in the findings log
 // (Task 2 fixtures, Device A / SteamOS Navi 33): a two-line system-info
 // preamble, then the real per-frame header on line 3. frametime is
 // milliseconds (not microseconds - the plan's original guess was wrong,
 // proven by fps=141.938/frametime=7.04531 => 1000/141.938 = 7.045) and
-// elapsed is nanoseconds. If FINDINGS.md ever shows different names or
+// elapsed is nanoseconds. If the findings log ever shows different names or
 // units, fix THIS constant to match reality - never adjust reality to match
 // the plan.
 const syntheticLog = `os,cpu,gpu,ram,kernel,driver,cpuscheduler
@@ -48,7 +48,7 @@ func TestMangoHudParsesSyntheticLog(t *testing.T) {
 	}
 }
 
-// corruptLog mirrors the real corruption diagnosed in FINDINGS.md
+// corruptLog mirrors the real corruption diagnosed in the findings log
 // ("MangoHud absolute-clock leak"): one row's frametime cell holds MangoHud's
 // ~11.3-hour monotonic uptime instead of a per-frame delta, while its own
 // elapsed column keeps advancing normally (~20ms, like every other row).
@@ -94,7 +94,7 @@ func TestMangoHudFlagsAbsoluteClockLeak(t *testing.T) {
 // stutterLog contains a GENUINE 500ms stutter: a frame whose frametime is
 // huge (500ms, versus a steady ~6.9ms elsewhere) but whose own elapsed delta
 // agrees with it almost exactly - because the frame really did take 500ms,
-// and the elapsed clock (trustworthy; FINDINGS.md) advanced by the same
+// and the elapsed clock (trustworthy; the findings log) advanced by the same
 // amount. This is the case the detection rule must NEVER flag: a real
 // stutter is the exact event rigbench exists to measure, and the low-fps
 // metrics (fps_1pct_low, fps_0p1pct_low) are worthless if stutters are
@@ -213,7 +213,7 @@ func TestMangoHudRejectsUnknownHeader(t *testing.T) {
 }
 
 // wantCorruptFrames is the known corrupt-row count per real fixture, verified
-// by direct inspection (FINDINGS.md, "MangoHud absolute-clock leak") and by
+// by direct inspection (the findings log, "MangoHud absolute-clock leak") and by
 // `grep -c 'e+07'` over each file. Recorded here as an exact expectation
 // (not a tolerance band) because these fixtures are fixed, committed files -
 // unlike the frame count or duration, the corrupt count for a specific byte
@@ -226,7 +226,7 @@ var wantCorruptFrames = map[string]int{
 // TestMangoHudRealFixtures asserts invariants over every committed real log.
 // It deliberately asserts properties, not values: the values depend on which
 // machine captured them. The one exception is DurationMs: every fixture is a
-// 60s capture (FINDINGS.md), so a duration far from 60000ms is the specific
+// 60s capture (the findings log), so a duration far from 60000ms is the specific
 // signature of a unit conversion bug (e.g. treating frametime as microseconds
 // instead of milliseconds would not move this number - but treating elapsed's
 // unit wrong would, and this is the check the original plan lacked).
@@ -259,7 +259,7 @@ func TestMangoHudRealFixtures(t *testing.T) {
 			// frametime reads ~4e7ms (e.g. steamos-navi33-vkcube-1.csv line
 			// 4164 verbatim: "2.45665e-05,4.07058e+07,..."), while the
 			// surrounding elapsed timestamps stay perfectly normal (~20ms
-			// apart). Diagnosed in FINDINGS.md: MangoHud intermittently
+			// apart). Diagnosed in the findings log: MangoHud intermittently
 			// writes its own ~11.3-hour monotonic uptime into the frametime
 			// cell instead of a per-frame delta. The parser flags these via
 			// Frame.Corrupt rather than dropping them (Frames stays a

@@ -137,7 +137,7 @@ func TestFixedRoutePassImportOptionsDefaultsCacheWarmedFalse(t *testing.T) {
 // setting and never confirms one. Asserting Primed: true here would fabricate
 // a preflight gate that never ran - a worse defect than the one CacheWarmed
 // fixes, since that one discarded a claim and this one would manufacture one.
-// FINDINGS.md already records primed=false for fixed_route as deliberate
+// The findings log already records primed=false for fixed_route as deliberate
 // ("weaker evidence, by design"); this test pins that it stays that way.
 func TestFixedRoutePassImportOptionsNeverClaimsPrimed(t *testing.T) {
 	o := fixedRouteCmdOpts{devID: "dev-test", platID: "plat-test"}
@@ -148,7 +148,7 @@ func TestFixedRoutePassImportOptionsNeverClaimsPrimed(t *testing.T) {
 	if got.Primed {
 		t.Error("fixedRoutePassImportOptions().Primed = true; this path never confirms in-game settings " +
 			"were applied (no settings.Write, no readback), so it must NOT claim Primed - see " +
-			"FINDINGS.md's \"primed=false ... weaker evidence, by design\" for fixed_route imports")
+			"the findings log's \"primed=false ... weaker evidence, by design\" for fixed_route imports")
 	}
 }
 

@@ -47,7 +47,7 @@ function HashList({ hashes }: { hashes: string[] }) {
  * on a self-baseline fixture, false the moment device and baseline diverge.
  * "eligible" is the word that matches the evidence actually in hand; serving
  * the baseline's aggregate validity so this can say "contributed" truthfully
- * is tracked as a follow-up in SESSION-STATE.md, not built here.
+ * is tracked as a follow-up in the session log, not built here.
  */
 function AggregateRow({ name, agg }: { name: string; agg: Aggregate }) {
   return (

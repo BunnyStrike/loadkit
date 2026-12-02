@@ -3,7 +3,7 @@
  * published catalog, so the shipped bundle can never contain something the backend would not
  * serve. See src/main/catalog-seed.ts for why each refusal exists.
  *
- * Run before cutting a release (see RUNBOOK). Deliberately NOT part of `pack:linux`: the build
+ * Run before cutting a release (see the release runbook). Deliberately NOT part of `pack:linux`: the build
  * runs in Docker and a network hiccup would then fail the release itself, or worse, quietly
  * bake an outage into the bundle. This is an explicit, reviewable step whose diff you read.
  *

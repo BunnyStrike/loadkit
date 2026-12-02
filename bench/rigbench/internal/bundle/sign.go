@@ -2,7 +2,7 @@
 //
 // A signature proves who signed the exact manifest bytes; TRUST (is this key
 // authorised) is a separate decision made against TrustedKey, never the key
-// embedded in the bundle. See docs/superpowers/specs/2026-09-14-rigbench-ed25519-signing-design.md.
+// embedded in the bundle. See the rigbench ed25519 signing design notes.
 package bundle
 
 import (

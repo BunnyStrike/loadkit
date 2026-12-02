@@ -28,8 +28,8 @@ func loadFixture(t *testing.T, path string) capture.Trace {
 }
 
 // TestRealFixturesClassifyCorrectly is the headline acceptance test from
-// plan A2 (docs/superpowers/plans/2026-07-22-rigbench-p1.md): the three real
-// captures with independently known ground truth (FINDINGS.md, "Game mode
+// plan A2 (the rigbench p1 plan): the three real
+// captures with independently known ground truth (the findings log, "Game mode
 // vs desktop mode") must each classify correctly. This is the exact
 // distinction a hardcoded refresh-rate list cannot make: the desktop and
 // game-mode captures are the SAME title on the SAME box, and only one of
@@ -43,13 +43,13 @@ func TestRealFixturesClassifyCorrectly(t *testing.T) {
 		wantHzMax float64
 	}{
 		{
-			name:      "game mode - CAPPED at 60Hz (FINDINGS.md: 88.6% of frames at ~16.67ms)",
+			name:      "game mode - CAPPED at 60Hz (the findings log: 88.6% of frames at ~16.67ms)",
 			path:      "../../testdata/mangohud-game/steamos-navi33-control-dx12-gamemode-1.csv",
 			wantCap:   true,
 			wantHzMin: 59, wantHzMax: 61,
 		},
 		{
-			name:    "desktop mode - NOT capped (FINDINGS.md: 41.7% of frames faster than 10ms)",
+			name:    "desktop mode - NOT capped (the findings log: 41.7% of frames faster than 10ms)",
 			path:    "../../testdata/mangohud-game/steamos-navi33-control-dx12-1.csv",
 			wantCap: false,
 		},
@@ -78,7 +78,7 @@ func TestRealFixturesClassifyCorrectly(t *testing.T) {
 					t.Errorf("FrameCapHz = %v, want in [%v,%v]", *m.FrameCapHz, c.wantHzMin, c.wantHzMax)
 				}
 				if m.FrameCapFraction < 0.5 {
-					t.Errorf("FrameCapFraction = %v, want a majority of frames (this fixture is 88.6%% per FINDINGS.md)", m.FrameCapFraction)
+					t.Errorf("FrameCapFraction = %v, want a majority of frames (this fixture is 88.6%% per the findings log)", m.FrameCapFraction)
 				}
 			} else {
 				if m.FrameCapHz != nil {

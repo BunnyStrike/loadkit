@@ -30,7 +30,7 @@ func (hwmon) Name() string { return "hwmon" }
 
 // Read marks each channel present only when its file exists and parses.
 // power1_average is microwatts, temp1_input millidegrees, freq1_input hertz
-// (confirmed against the device's DPM ceiling - FINDINGS.md), and
+// (confirmed against the device's DPM ceiling - the findings log), and
 // gpu_busy_percent a bare integer.
 func (h hwmon) Read() (Sample, error) {
 	var s Sample

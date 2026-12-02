@@ -28,7 +28,7 @@ import (
 // the device open, others send it steps - needed because send's per-call
 // teardown makes a real route (or interactive authoring) trip a
 // CONTROLLER DISCONNECTED modal between calls (see input_serve.go's
-// package doc, and FINDINGS.md's 2026-07-22 persistent-device entry).
+// package doc, and the findings log's 2026-07-22 persistent-device entry).
 func runInput(args []string) int {
 	if len(args) == 0 {
 		fmt.Fprintln(os.Stderr, "usage: rigbench input <send|serve|cmd> ... (see 'rigbench input <subcommand> --help')")

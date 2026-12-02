@@ -31,7 +31,7 @@ titles:
     presets:
       couch-1080: { resolution: "1920x1080" }
       couch-4k:   { resolution: "3840x2160" }
-    notes: "60 Hz-capped on the box's display at 1080p (FINDINGS); the cap detector will mark it."
+    notes: "60 Hz-capped on the box's display at 1080p (the findings log); the cap detector will mark it."
 
   - id: metro-exodus
     label: "Metro Exodus Enhanced Edition"
@@ -45,7 +45,7 @@ titles:
     tier: A
     presets:
       couch-1080: {}
-    notes: "Source timedemo; the demo must be build-matched (FINDINGS) or the aggregate is garbage."
+    notes: "Source timedemo; the demo must be build-matched (the findings log) or the aggregate is garbage."
 
   - id: spider-man-remastered
     label: "Marvel's Spider-Man Remastered"

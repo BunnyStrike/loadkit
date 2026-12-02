@@ -273,7 +273,7 @@ flags:
 	// goos MUST be runtime.GOOS, not a detected distro string - see the
 	// package doc comment above and gamerecipe.PlatformFor's own doc.
 	// --passes used to be honoured only by the fixed_route path and silently
-	// discarded for the other two kinds (SESSION-STATE open item). The recipe
+	// discarded for the other two kinds (an open item in the session log). The recipe
 	// is a value copy here, so overriding its Passes reaches every executor.
 	if *passesOverride > 0 {
 		recipe.Passes = *passesOverride

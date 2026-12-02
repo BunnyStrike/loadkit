@@ -22,7 +22,7 @@ $ErrorActionPreference = 'Continue'
 
 $stamp = "$env:COMPUTERNAME-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 $out   = Join-Path $env:USERPROFILE "rigbench-fixtures\$stamp"
-$notes = Join-Path $out 'FINDINGS-raw.md'
+$notes = Join-Path $out 'the findings log-raw.md'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 function Note($text) { Add-Content -Path $notes -Value $text }

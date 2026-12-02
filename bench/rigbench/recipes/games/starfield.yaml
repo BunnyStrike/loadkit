@@ -8,7 +8,7 @@ notes: |
   installed game before trusting numbers. Starfield has NO built-in benchmark → fixed-route
   (curated save → held/orbit camera over a demanding scene → MangoHud → import --format mangohud,
   capture_source=imported — weaker evidence, never presented as equal to a benchmark writer).
-  This reuses the PROVEN Spider-Man flow; see docs/superpowers/plans/2026-07-26-starfield-fixed-route.md.
+  This reuses the PROVEN Spider-Man flow; see the starfield fixed route plan.
 
   TO VERIFY / DO WHEN INSTALLED (learned from Spider-Man):
   1. process_name — confirm the OS process (likely "Starfield.exe"; check `pgrep -f Starfield`).
@@ -37,7 +37,7 @@ notes: |
   no-op), so the curated single-Akila-save isolation does NOT hold and CONTINUE loads the NEWEST save
   (the ship) instead. A clean, durable, reproducible curated-scene Starfield number REQUIRES a real
   Steam Cloud guard (disable cloud for the app, or bench Steam-offline) — the deferred hardening. Not
-  pushed until then. See FINDINGS "Starfield fixed-route".
+  pushed until then. See the findings log "Starfield fixed-route".
 platforms:
   linux:
     run_mode: proton
