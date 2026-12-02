@@ -205,7 +205,10 @@ describe('the shell wrapper around the resident process', () => {
     const script = async (name: string, body: string) => { await writeFile(join(dir, 'bin', name), `#!/bin/sh\n${body}\n`); await chmod(join(dir, 'bin', name), 0o755); };
     await script('app', `echo "app $*" >> "$LOG"\n${appBody}`);
     await script('steam', 'echo "steam $*" >> "$LOG"');
-    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"');
+    // Like the real systemd-run, report success once the unit is started, whatever the app later
+    // exits with. Passing the app's exit 1 through would trip the wrapper's detached setsid
+    // fallback, a second launch that races the log read and the temp-dir cleanup.
+    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"; exit 0');
     const backupDir = join(dir, "back'up");
     const text = steamChangesWrapper({
       appImage: join(dir, 'bin/app'), changeFile: join(dir, "a'b.json"), pid: 77, resultFile: res, steamBin: join(dir, 'bin/steam'), relaunchUrl,
@@ -250,7 +253,10 @@ describe('a Loadkit started from a mod’s Steam tile', () => {
     await script('app', 'echo "app $*" >> "$LOG"; echo "sees ${SteamAppId:-no SteamAppId}" >> "$LOG"; exit 1');
     await script('steam', 'echo "steam $*" >> "$LOG"');
     await script('pgrep', 'exit 0'); // Steam is up
-    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"');
+    // Like the real systemd-run, report success once the unit is started, whatever the app later
+    // exits with. Passing the app's exit 1 through would trip the wrapper's detached setsid
+    // fallback, a second launch that races the log read and the temp-dir cleanup.
+    await script('systemd-run', 'while [ "${1#--}" != "$1" ]; do shift; done; echo "unit $*" >> "$LOG"; "$@"; exit 0');
     const env = { SteamAppId: MOD, SteamGameId: '12452935467224424448', HOME: '/home/deck', PATH: '/usr/bin' };
     const target = relaunchTarget({ platform: 'linux', argv: [join(bin, 'app'), '--play-mod=poke646'], env, selfAppId: () => selfAppId });
     const q = queueContext(f.ctx, { appImage: join(bin, 'app'), steamAppId: target.steamAppId ?? undefined, env: target.env, findSteam: () => join(bin, 'steam') });
