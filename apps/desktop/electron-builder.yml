@@ -60,7 +60,7 @@ linux: { target: [AppImage], category: Game }
 #                                  signed by electron-builder, but Electron upstream still ships
 #                                  with it for plugin/native-module compatibility
 # The Hardened Runtime does NOT sandbox the filesystem or restrict spawning `brew`/`open`, so
-# it does not fight what Loadkit does. See docs/research/2026-08-26-loadkit-macos-notarization.md.
+# it does not fight what Loadkit does.
 # TARGETS: dmg is the human download; zip is REQUIRED by electron-updater (Squirrel.Mac cannot
 # apply a dmg) and makes the build emit latest-mac.yml. Separate x64 and arm64 builds, not universal:
 # Electron universal doubles the download and the updater matches by arch in the file name anyway.

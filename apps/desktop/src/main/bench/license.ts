@@ -1,13 +1,10 @@
 // The single permission check-point every benchmark run entry point passes through before a run
-// starts. apps/loadkit-site/components/Rigbench.tsx already publicly advertises "Free for
-// personal use. Paid for content creators and professional use." — Layer 1 enforces none of
-// that, but the seam has to exist NOW so a future paid tier is a change to the body of this one
-// function, not a scavenger hunt through every call site that can kick off a run.
+// starts. LoadKit is GPL-3.0 software, so this never restricts who may run a benchmark; it exists so
+// that anything a run needs from a hosted service (for example, uploading results to a leaderboard)
+// is decided in one place, not scattered through every call site that can kick off a run.
 //
-// Deliberately no arguments and no tier logic here: Layer 1 doesn't know what "content creator"
-// or "professional use" even means yet (no account/tier data flows into loadkit-desktop). Adding
-// a param or a branch pre-emptively would be guessing at a shape nothing has designed — see the
-// task brief: "do not implement tiers, and do not scatter tier logic."
+// Deliberately no arguments and no tier logic here: adding a parameter or a branch pre-emptively
+// would be guessing at a shape nothing has designed.
 export interface BenchmarkPermission {
   permitted: true;
 }

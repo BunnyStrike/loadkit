@@ -1,8 +1,74 @@
-# LoadKit
+<p align="center">
+  <img src="apps/desktop/brand/loadkit-lockup.svg" alt="LoadKit" width="320">
+</p>
 
-LoadKit is a free game launcher for PC, Steam Deck and Steam Machine, with recipes that set games
-up for you. This repository holds everything that runs on your machine. It is free software under
-the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)).
+<p align="center">
+  <strong>Every game you own, ready on the couch.</strong><br>
+  A free, open-source game launcher for Steam Machines, Steam Decks and living-room PCs.
+</p>
+
+<p align="center">
+  <a href="https://getloadkit.com">Website</a> ·
+  <a href="https://getloadkit.com/#download">Download</a> ·
+  <a href="https://getloadkit.com/changelog/">Changelog</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+> **Beta.** LoadKit works day to day on Linux and macOS, but controller handling on the Steam
+> Machine still has known bugs, and some features have only been tested on one machine. Expect rough
+> edges, and please [report what you hit](https://github.com/BunnyStrike/loadkit/issues/new/choose).
+
+## What it does
+
+- **One library:** Steam, Epic and GOG games in one controller-friendly grid. Epic and GOG games
+  install and run with LoadKit's own runner, it adopts existing Heroic installs, and you can add any
+  other game by pointing at its executable.
+- **Fixes before you play:** LoadKit applies tested fixes, patches and mods (recipes) when you
+  launch. Every recipe lists the files it will change first, and undo puts the originals back.
+- **Press Play benchmarks:** a repeatable benchmark on your own machine, with a plain verdict.
+- **Also on the couch:** one-click Flatpaks and AppImages, any app or stream as a Steam shortcut
+  with artwork, a streaming kiosk for Game Mode, and sign-in by scanning a code with your phone.
+
+LoadKit sends an anonymous daily usage report, which you can turn off on first launch or in
+Settings. The [privacy page](https://getloadkit.com/privacy/) lists exactly what it sends.
+
+## Install
+
+Download from [getloadkit.com](https://getloadkit.com/#download):
+
+| Platform | Build | Status |
+| --- | --- | --- |
+| SteamOS, Bazzite and other x86-64 Linux | AppImage (updates itself) | Available |
+| macOS 13 or later | Apple silicon and Intel `.dmg`, signed and notarized | Available |
+| Windows | | In development |
+
+On a Steam Deck or Steam Machine: switch to Desktop Mode, download the AppImage, open it once, then
+add it to Steam as a non-Steam game to launch it from Game Mode. On other distros, run
+`chmod +x Loadkit-x86_64.AppImage` first.
+
+## Build from source
+
+You need:
+
+- [Node.js](https://nodejs.org/) 24 (see `.nvmrc`) and [pnpm](https://pnpm.io/) 10
+  (`corepack enable` sets up the version pinned in `package.json`)
+- [Rust](https://rustup.rs/) (stable) for the engine
+- [Go](https://go.dev/) 1.25 for the benchmark runner
+- Linux or macOS. Windows builds are not supported yet.
+
+```sh
+pnpm install
+pnpm typecheck
+pnpm test
+pnpm --filter @novalite/loadkit-desktop run dev    # run the app in development
+pnpm --filter @novalite/loadkit-desktop run pack   # build a Linux AppImage
+cargo test --workspace                             # engine
+make -C bench/rigbench test-go                     # benchmark runner
+```
+
+Electron is pinned to one exact version in `apps/desktop/package.json`, and every package gets its
+own `node_modules` (no hoisting), so a dev run uses the same Electron a release ships. Builds from
+source are unsigned; official releases are signed by the project.
 
 ## What's here
 
@@ -17,25 +83,24 @@ the GNU General Public License v3.0 or later (see [LICENSE](LICENSE)).
 | `bench/superbench` | The Godot scene the benchmark runner drives. |
 | `config` | Public catalog trust config (public keys only). |
 
-The hosted services (catalog API, admin, downloads, billing, release signing and the benchmark
+The hosted services (catalog API, admin, downloads, accounts, release signing and the benchmark
 leaderboard) are not in this repository. The app talks to them over their public APIs; snapshots of
-the contracts it relies on live in `apps/desktop/contracts`.
+the contracts it relies on live in `apps/desktop/contracts`. Package names such as
+`@novalite/loadkit-desktop` and `@rig/catalog` are kept from the project's earlier home because the
+app's data folder is derived from them.
 
-## Build and test
+## Contributing
 
-```sh
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm --filter @novalite/loadkit-desktop run pack   # Linux AppImage
-cargo test --workspace                             # engine
-make -C bench/rigbench test-go                     # benchmark runner
-```
+Bug reports, game fixes and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+For a fix that worked for a game, or a game that's broken with no fix, the quickest route is
+[Send a tip](https://getloadkit.com/tip/). Security problems go through [SECURITY.md](SECURITY.md),
+not public issues.
 
-Electron is pinned to one exact version in `apps/desktop/package.json`, and every package gets its
-own `node_modules` (no hoisting), so a dev run uses the same Electron a release ships.
+## License
 
-## History
+LoadKit is free software under the [GNU General Public License v3.0 or later](LICENSE). Anyone may
+use, study, share and change it, including for commercial work, as long as what they distribute
+stays under the same license.
 
 This repository was split out of a private monorepo with its history kept, so older commit messages
-mention paths and services from there.
+and some code comments mention paths, services and ticket numbers from there.

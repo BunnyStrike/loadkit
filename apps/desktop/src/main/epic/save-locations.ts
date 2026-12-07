@@ -1,7 +1,7 @@
 import { isAbsolute, join, normalize, relative } from 'node:path';
 
 export const FALLBACK_SAVE_FOLDERS: Record<string, string[]> = {
-  // PCGamingWiki: {{P|localappdata}}\Remedy\AlanWake2\ (docs/research/2026-07-29-alan-wake-2-epic-steamos.md)
+  // PCGamingWiki: {{P|localappdata}}\Remedy\AlanWake2\
   dc9d2e595d0e4650b35d659f90d41059: ['{AppData}/Remedy/AlanWake2'],
 };
 

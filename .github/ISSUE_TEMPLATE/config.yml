@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Share a game fix or a broken game
+    url: https://getloadkit.com/tip/
+    about: Fixes are tested and signed before they reach the catalog. Send them as a tip on the website.
+  - name: Report a security problem
+    url: https://github.com/BunnyStrike/loadkit/security/advisories/new
+    about: Please report security problems privately, not as a public issue.
