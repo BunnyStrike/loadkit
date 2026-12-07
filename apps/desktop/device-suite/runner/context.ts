@@ -1,4 +1,6 @@
 // What a scenario is handed, and the device's fixed locations. Every path on the device is here.
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG } from '../../src/shared/test-channel';
 import type { HelperClient } from './helper-client';
 import type { Stats } from './measure';
@@ -106,9 +108,10 @@ export const WATCHDOG_KEEPALIVE_MS = 15_000;
 /** A scenario that has not finished by then fails with `<id>.timeout`; a `Scenario` can ask for longer or shorter. */
 export const DEFAULT_SCENARIO_TIMEOUT_MS = 10 * 60_000;
 
-const DEFAULT_OUTPUT_ROOT = '/Volumes/SSD-05/NovaGuard Build/outputs.noindex/rig/loadkit-device-suite';
-
-/** Runs write reports and captures to the Build drive, never the internal disk. */
+/**
+ * Where runs write reports and captures. Captures are large, so point DEVICE_SUITE_OUTPUT_ROOT at a
+ * roomy drive; without it they go to ~/loadkit-device-suite.
+ */
 export function outputRoot(env: Record<string, string | undefined> = process.env): string {
-  return env.DEVICE_SUITE_OUTPUT_ROOT || DEFAULT_OUTPUT_ROOT;
+  return env.DEVICE_SUITE_OUTPUT_ROOT || join(homedir(), 'loadkit-device-suite');
 }

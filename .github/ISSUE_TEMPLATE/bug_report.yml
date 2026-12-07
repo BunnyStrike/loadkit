@@ -1,0 +1,64 @@
+name: Bug report
+description: Something in LoadKit doesn't work the way it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open LoadKit in Game Mode
+        2. ...
+  - type: dropdown
+    id: machine
+    attributes:
+      label: Machine
+      options:
+        - Steam Machine
+        - Steam Deck
+        - Other Linux PC
+        - Mac (Apple silicon)
+        - Mac (Intel)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: LoadKit version
+      description: Shown in Settings.
+      placeholder: "0.1.58"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      placeholder: SteamOS 3.8, Bazzite 43, macOS 15.2...
+  - type: dropdown
+    id: mode
+    attributes:
+      label: How you launched LoadKit
+      options:
+        - Game Mode (from Steam)
+        - Desktop Mode or a normal desktop
+  - type: dropdown
+    id: input
+    attributes:
+      label: Input
+      options:
+        - Built-in controls (Steam Deck)
+        - Steam Controller
+        - Other controller
+        - Keyboard and mouse
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Anything that helps. Please remove personal details first.
