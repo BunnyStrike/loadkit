@@ -91,6 +91,8 @@ import {
   renameSync,
   statSync,
   realpathSync,
+  symlinkSync,
+  readlinkSync,
 } from 'node:fs';
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
@@ -149,7 +151,7 @@ import { createKeyStore, existingKeyLines } from './developer/keys';
 import { createPairingServer, randomPairingCode } from './developer/pairing-server';
 import { detectFirewall } from './developer/firewall';
 import { isPrivateIPv4, privateIPv4 } from './developer/network';
-import { applyDevModeFlag, devModeRequested } from './developer/launch-flag';
+import { applyDevModeFlag, devModeRequested, stripDevModeFlag } from './developer/launch-flag';
 import { createDeveloperTools } from './developer/tools/service';
 import { createRecentLogs, exportRecentLogs } from './developer/tools/recent-logs';
 import { createKeepAwake } from './developer/tools/keep-awake';
@@ -1121,6 +1123,8 @@ async function buildMinecraft() {
 let activeWebContents: Electron.WebContents | null = null;
 /** The evdev reader, once it exists: the developer doctor counts its controllers. */
 let evdevGamepadReaderRef: { getState(): { devices: unknown[] } } | null = null;
+/** The game gate, once the controller reader has made it: the agent honours it too. */
+let gameGateRef: { suspended(): Promise<boolean> } | null = null;
 
 /** Applies the native desktop menu, including standard editing commands. macOS retains it in
  *  fullscreen; Linux/Windows use `null` for fullscreen Game Mode/big-picture — see
@@ -1382,7 +1386,12 @@ if (!gotLock) {
     developerStartFile = startup.file;
     developerDevtoolsLive = startup.live;
     // `--dev-mode` / LOADKIT_DEV_MODE=1: the same as the Settings switch, so no tool turns on.
-    if (devModeRequested(process.argv, process.env)) applyDevModeFlag(createDeveloperStore(userData), () => Date.now());
+    if (devModeRequested(process.argv, process.env)) {
+      applyDevModeFlag(createDeveloperStore(userData), () => Date.now());
+      // Once only: a later app.relaunch() or a game Loadkit starts must not carry the flag on,
+      // or turning developer mode off wouldn't last past the next restart.
+      stripDevModeFlag(process.argv, process.env);
+    }
   }
   app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
@@ -1575,11 +1584,13 @@ if (!gotLock) {
       agent: createAgentServer({
         runtimeDir: process.env.XDG_RUNTIME_DIR,
         uid: developerUser.uid,
-        fs: { mkdirSync, chmodSync, lstatSync, writeFileSync, rmSync },
+        pid: process.pid,
+        alive: (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } },
+        fs: { mkdirSync, chmodSync, lstatSync, writeFileSync, renameSync, rmSync, readdirSync: (p) => readdirSync(p), symlinkSync: (t, p) => symlinkSync(t, p), readlinkSync: (p) => readlinkSync(p, 'utf8') },
         join,
         createServer: listener => createHttpServer(listener),
         randomToken: () => randomBytes(32).toString('base64url'),
-        ui: createAgentUi(() => activeWebContents),
+        ui: createAgentUi(() => activeWebContents, async () => (process.platform === 'linux' && gameGateRef ? gameGateRef.suspended() : false)),
         logs: () => developerRecentLogs.snapshot(),
         now: () => Date.now(),
         onChanged: () => developerTools.notify(),
@@ -2965,7 +2976,7 @@ if (!gotLock) {
       });
       app.on('will-quit', stopFocusedAppWatch);
     }
-    const gameGate = createGameGate({
+    const gameGate = gameGateRef = createGameGate({
       pid: process.pid,
       gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
       front: readGamescopeFront({

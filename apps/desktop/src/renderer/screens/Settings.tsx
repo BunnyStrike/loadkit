@@ -548,7 +548,7 @@ const DEV_MODE_CANCEL_KEY = 'settings-developer-mode-cancel';
 /** What turning on developer mode opens up, said before it happens. */
 function DeveloperModeConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
   return (
-    <div role="dialog" aria-label="Turn on developer mode?" data-testid="developer-mode-confirm" className="mt-3 rounded-sm2 border border-warn/60 bg-warn/5 p-4 text-[0.85em]">
+    <div role="dialog" aria-label="Turn on developer mode?" data-testid="developer-mode-confirm" data-agent-off-limits className="mt-3 rounded-sm2 border border-warn/60 bg-warn/5 p-4 text-[0.85em]">
       <p className="font-display font-semibold text-fg">Turn on developer mode?</p>
       <p className="mt-1.5 text-muted">It adds a Developer section to Settings with tools for testing this device from another computer: logs, a device check, keep awake, remote shell setup, pushed test builds and agent control.</p>
       <ul className="mt-1.5 list-disc space-y-1 pl-5 text-muted">

@@ -238,7 +238,7 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
             <div className="mt-2 text-[0.85em]">
               <p className="text-muted">Listening on a local socket. From another computer, over SSH:</p>
               <code data-testid="developer-agent-command" className={code}>{`ssh ${user}@${host} 'curl -s --unix-socket ${tools.agent.socketPath} -H "Authorization: Bearer $(cat ${tools.agent.tokenPath})" http://agent/v1/state'`}</code>
-              <p className="mt-2 text-muted">It can read the screen (GET /v1/state, /v1/screenshot, /v1/logs), press controller buttons (POST /v1/input), open a screen (POST /v1/navigate) and press a button by its test id (POST /v1/press). Every press it makes is one you could make with a controller, so only use it with a script or agent you trust.</p>
+              <p className="mt-2 text-muted">It can read the screen (GET /v1/state, /v1/screenshot, /v1/logs), press controller buttons (POST /v1/input), open a screen (POST /v1/navigate) and press a button by its test id (POST /v1/press). It can press any button on screen that a person could reach, but not the Developer settings, and its controller presses wait while a game has the controller. Only use it with a script or agent you trust.</p>
               {tools.agent.lastUsedAt && <p className="mt-1 text-muted">Last used {new Date(tools.agent.lastUsedAt).toLocaleTimeString()}.</p>}
             </div>
           )}

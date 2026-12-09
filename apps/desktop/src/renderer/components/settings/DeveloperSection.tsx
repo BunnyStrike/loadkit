@@ -152,7 +152,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   const reusable = existing?.filter((k) => !addedFingerprints.has(k.fingerprint)) ?? null;
 
   return (
-    <div className="flex flex-col gap-4">
+    // Off limits to the agent: it can't change developer mode or its tools.
+    <div className="flex flex-col gap-4" data-agent-off-limits>
       <DeveloperTools status={status} api={api} />
 
       <section aria-label="Developer access" className={panel}>

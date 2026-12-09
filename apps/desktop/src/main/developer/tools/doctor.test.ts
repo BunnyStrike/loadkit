@@ -79,6 +79,8 @@ describe('doctor parsers', () => {
   it('parses Tailscale status loosely', () => {
     expect(parseTailscaleStatus('nope', 'deck')).toEqual({ installed: true, running: false });
     expect(parseTailscaleStatus(JSON.stringify({ BackendState: 'Stopped' }), 'deck')).toEqual({ installed: true, running: false });
+    const odd = parseTailscaleStatus(JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'x; rm -rf ~.', TailscaleIPs: ['100.64.0.9'] } }), 'deck');
+    expect(odd.sshCommand).toBe('ssh deck@100.64.0.9');
   });
   it('finds the default route and the Wake-on line', () => {
     expect(defaultInterface(ROUTE)).toBe('enp1s0');

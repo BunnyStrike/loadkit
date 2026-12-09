@@ -16,6 +16,8 @@ export interface DoctorDeps {
 }
 
 type Tailscale = DoctorReport['tailscale'];
+/** A tailnet name or address that is safe to put in a copyable ssh command. */
+const SAFE_HOST_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$/;
 
 /** Reads `tailscale status --json`. Only the fields the screen shows are kept. */
 export function parseTailscaleStatus(json: string, user: string): Tailscale {
@@ -27,7 +29,7 @@ export function parseTailscaleStatus(json: string, user: string): Tailscale {
     const dnsName = typeof self.DNSName === 'string' && self.DNSName ? self.DNSName.replace(/\.$/, '') : undefined;
     const ips = Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs.filter((x): x is string => typeof x === 'string') : [];
     const ipv4 = ips.find(ip => /^\d+\.\d+\.\d+\.\d+$/.test(ip));
-    const host = dnsName ?? ipv4;
+    const host = [dnsName, ipv4].find((h): h is string => !!h && SAFE_HOST_RE.test(h));
     return {
       installed: true, running,
       ...(name ? { name } : {}), ...(dnsName ? { dnsName } : {}), ...(ipv4 ? { ipv4 } : {}),
@@ -53,7 +55,7 @@ export function parseWakeOn(ethtool: string): string | undefined {
   return m?.[1];
 }
 
-const SAFE_IFACE = /^[A-Za-z0-9_.-]{1,15}$/;
+const SAFE_IFACE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$/;
 
 export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
@@ -114,7 +116,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<DoctorReport> {
   let route = '';
   try { route = deps.readFile('/proc/net/route'); } catch { /* no route table */ }
   const iface = defaultInterface(route);
-  if (iface && SAFE_IFACE.test(iface)) {
+  if (iface && SAFE_IFACE.test(iface) && !iface.includes('..')) {
     wakeOnLan.interface = iface;
     try { const mac = deps.readFile(`/sys/class/net/${iface}/address`).trim(); if (/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/i.test(mac)) wakeOnLan.mac = mac; } catch { /* unknown */ }
     const eth = await quiet('ethtool', [iface]);

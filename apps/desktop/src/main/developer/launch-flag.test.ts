@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { devModeRequested, applyDevModeFlag } from './launch-flag';
+import { devModeRequested, applyDevModeFlag, stripDevModeFlag } from './launch-flag';
 
 describe('launch flag', () => {
   it('is requested by --dev-mode or LOADKIT_DEV_MODE=1 only', () => {
@@ -21,6 +21,15 @@ describe('launch flag', () => {
     expect(store.appendHistory).toHaveBeenCalledWith({ at: 5, event: 'mode-on', detail: 'launch flag' });
     expect(applyDevModeFlag(store, () => 6)).toBe(false);
     expect(store.write).toHaveBeenCalledTimes(1);
+  });
+
+  it('strips the flag so a relaunch or a started game does not carry it on', () => {
+    const argv = ['loadkit', '--dev-mode', '--other'];
+    const env: Record<string, string | undefined> = { LOADKIT_DEV_MODE: '1', HOME: '/h' };
+    stripDevModeFlag(argv, env);
+    expect(argv).toEqual(['loadkit', '--other']);
+    expect(env).toEqual({ HOME: '/h' });
+    expect(devModeRequested(argv, env)).toBe(false);
   });
 
   it('never throws', () => {

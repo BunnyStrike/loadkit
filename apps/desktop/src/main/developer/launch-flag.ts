@@ -6,6 +6,12 @@ export function devModeRequested(argv: readonly string[], env: Readonly<Record<s
   return argv.includes('--dev-mode') || env['LOADKIT_DEV_MODE'] === '1';
 }
 
+/** Removes the flag from this process's own argv and env, in place. */
+export function stripDevModeFlag(argv: string[], env: Record<string, string | undefined>): void {
+  for (let i = argv.length - 1; i >= 0; i--) if (argv[i] === '--dev-mode') argv.splice(i, 1);
+  delete env['LOADKIT_DEV_MODE'];
+}
+
 /** Applies the flag once, before the window opens. Never throws. */
 export function applyDevModeFlag(store: Pick<DeveloperStore, 'read' | 'write' | 'appendHistory'>, now: () => number): boolean {
   try {
