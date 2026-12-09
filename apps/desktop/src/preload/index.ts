@@ -1,7 +1,7 @@
 import { browserLink, isTrustedDocument, preloadDocument } from '../shared/renderer-trust';
 import { subscribeWithCurrent } from './subscribe-current';
 import { contextBridge, ipcRenderer } from 'electron';
-import type { DeveloperStatus, InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
+import type { AgentRoute, DeveloperStatus, InstallProgress, LoadkitApi, NavIntent, UpdateStatus } from '../shared/types';
 import type { BenchmarkApi } from '../shared/bench-types';
 import type { SubmissionApi } from '../shared/submission';
 
@@ -275,6 +275,19 @@ const baseApi: LoadkitApi = {
     listExistingKeys: () => ipcRenderer.invoke('loadkit:developer:listExistingKeys'),
     clearLogs: () => ipcRenderer.invoke('loadkit:developer:clearLogs'),
     addExistingKey: (fingerprint: string) => ipcRenderer.invoke('loadkit:developer:addExistingKey', fingerprint),
+    setTool: (tool, on) => ipcRenderer.invoke('loadkit:developer:setTool', tool, on),
+    getLogs: () => ipcRenderer.invoke('loadkit:developer:getLogs'),
+    exportLogs: () => ipcRenderer.invoke('loadkit:developer:exportLogs'),
+    runDoctor: () => ipcRenderer.invoke('loadkit:developer:runDoctor'),
+    rescanInbox: () => ipcRenderer.invoke('loadkit:developer:rescanInbox'),
+    removePushed: (kind, name) => ipcRenderer.invoke('loadkit:developer:removePushed', kind, name),
+    runBuild: (name) => ipcRenderer.invoke('loadkit:developer:runBuild', name),
+    rotateAgentToken: () => ipcRenderer.invoke('loadkit:developer:rotateAgentToken'),
+    onAgentNavigate: (cb) => {
+      const handler = (_event: Electron.IpcRendererEvent, route: AgentRoute) => cb(route);
+      ipcRenderer.on('loadkit:agent:navigate', handler);
+      return () => ipcRenderer.removeListener('loadkit:agent:navigate', handler);
+    },
     onChanged: (cb) => subscribeWithCurrent(
       () => ipcRenderer.invoke('loadkit:developer:getStatus'),
       listener => {

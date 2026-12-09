@@ -6,6 +6,7 @@ import { QrCode } from '../QrCode';
 import { minutesLeft, useNow } from '../../lib/useDeveloperClock';
 import { DeveloperAddKey } from './DeveloperAddKey';
 import { FirewallNote, KeyFolderProblems } from './DeveloperNotes';
+import { DeveloperTools, FIRST_TOOL_FOCUS_KEY } from './DeveloperTools';
 
 export const DEVELOPER_HIDE_FOCUS_KEY = 'settings-developer-hide';
 export const DEVELOPER_SWITCH_FOCUS_KEY = 'settings-developer-switch';
@@ -68,6 +69,7 @@ function DevtoolsRestart({ on, label, onRestart }: { on: boolean; label: string;
 const EVENT_TEXT: Record<DeveloperHistoryEntry['event'], string> = {
   on: 'Access turned on', off: 'Access turned off', timeout: 'Access timed out', extended: 'Added an hour',
   login: 'Someone logged in', 'key-added': 'Key added', 'key-removed': 'Key removed',
+  'mode-on': 'Developer mode turned on', 'mode-off': 'Developer mode turned off', 'tool-on': 'Tool turned on', 'tool-off': 'Tool turned off',
 };
 
 const panel = 'rounded-tile border border-line bg-surface/80 p-5';
@@ -82,9 +84,10 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
   // The access state the logs were cleared under; the note is stale once access changes.
   const [clearedWhile, setClearedWhile] = useState<boolean | null>(null);
 
-  // Opening the pane puts focus on the switch, a real leaf.
+  // Opening the pane puts focus on the first tool switch (or the LAN switch without tools), a real leaf.
   // Mount only: the add-key screen places its own focus, and leaving it hands focus to Add a key.
-  useEffect(() => { setFocus(DEVELOPER_SWITCH_FOCUS_KEY); }, []);
+  const hasTools = !!status?.tools;
+  useEffect(() => { setFocus(hasTools ? FIRST_TOOL_FOCUS_KEY : DEVELOPER_SWITCH_FOCUS_KEY); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!status) return null;
   const { access } = status;
@@ -150,16 +153,20 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
 
   return (
     <div className="flex flex-col gap-4">
+      <DeveloperTools status={status} api={api} />
+
       <section aria-label="Developer access" className={panel}>
-        <h2 className={heading}>Developer</h2>
-        <div className="mt-3">
+        <h2 className={heading}>LAN SSH (opt-in)</h2>
+        <p className="mt-1.5 text-[0.82em] text-muted">Tailscale is the easier way in from anywhere (see Remote shell). This is for your home network: an SSH server that only takes keys you pair from this screen, and turns itself off after an hour.</p>
+        {access.unavailableReason && <p data-testid="developer-access-unavailable" className="mt-3 text-[0.85em] text-muted">LAN SSH can&rsquo;t run here: {access.unavailableReason} The other tools still work.</p>}
+        {!access.unavailableReason && <div className="mt-3">
           <FocusButton focusKey={DEVELOPER_SWITCH_FOCUS_KEY} scrollOnFocus ariaLabel="Developer access" pressed={access.on} testId="developer-switch"
             variant={access.on ? 'primary' : 'ghost'} onPress={onSwitch}>
             Developer access: {access.on ? 'On' : 'Off'}
           </FocusButton>
-        </div>
+        </div>}
 
-        {!access.on && !status.devtools.live && <p className="mt-3 text-[0.85em] text-muted">Developer access is off. Nothing is listening.</p>}
+        {!access.on && !status.devtools.live && !access.unavailableReason && <p className="mt-3 text-[0.85em] text-muted">Developer access is off. Nothing is listening.</p>}
         {!access.on && status.devtools.live && (
           <div className="mt-3 text-[0.85em]">
             <p data-testid="developer-devtools-lingering" className="text-muted">DevTools is still allowed until Loadkit restarts.</p>
@@ -254,7 +261,8 @@ export function DeveloperSection({ status, api, onHide }: { status: DeveloperSta
       </section>
 
       <div>
-        <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus disabled={status.devtools.live} onPress={onHide}>Hide developer settings</FocusButton>
+        <FocusButton focusKey={DEVELOPER_HIDE_FOCUS_KEY} scrollOnFocus disabled={status.devtools.live} onPress={onHide}>Turn off developer mode</FocusButton>
+        {!status.devtools.live && <p className="mt-2 text-[0.82em] text-muted">Turns off every tool and LAN SSH, and hides this section.</p>}
         {status.devtools.live && <p className="mt-2 text-[0.85em] text-muted">Restart Loadkit to fully turn off DevTools.</p>}
       </div>
     </div>

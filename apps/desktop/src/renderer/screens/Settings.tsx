@@ -25,7 +25,6 @@ import { deviceSentences, layoutReason } from '../lib/deviceSentences';
 import type { Presentation } from '@shared/types';
 import { Screen } from '../components/Screen';
 import { DeveloperSection } from '../components/settings/DeveloperSection';
-import { useDeveloperUnlock } from '../lib/useDeveloperUnlock';
 
 const OPTIONS: Array<{ label: string; value: 'auto' | DisplayMode }> = [
   { label: 'Auto', value: 'auto' }, { label: 'Desktop', value: 'desktop' },
@@ -78,13 +77,13 @@ function BackButton({ onPress }: { onPress: () => void }) {
   );
 }
 
-function ToggleRow({ label, description, on, onPress }: {
-  label: string; description?: string; on: boolean; onPress: () => void;
+function ToggleRow({ label, description, on, onPress, focusKey, testId }: {
+  label: string; description?: string; on: boolean; onPress: () => void; focusKey?: string; testId?: string;
 }) {
   const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
+  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus, ...(focusKey ? { focusKey } : {}) });
   return (
-    <button ref={ref} onClick={onPress} role="switch" aria-checked={on}
+    <button ref={ref} onClick={onPress} role="switch" aria-checked={on} data-testid={testId}
       className={`focus-ring flex w-full items-center justify-between gap-4 rounded-sm2 border border-line
         bg-surface px-4 py-3 text-left transition-colors hover:border-line-strong ${focused ? 'is-focused' : ''}`}>
       <span>
@@ -138,23 +137,8 @@ function useAppInfo() {
   return { info, unavailable };
 }
 
-/** The Version value as a hidden developer-unlock target. It looks exactly like the plain value
- *  but is a focus stop, so a controller (or a mouse) can press it seven times. */
-function VersionPress({ children, onPress }: { children: ReactNode; onPress: () => void }) {
-  const centerOnFocus = useFocusScroll();
-  const { ref, focused } = useFocusable({ onEnterPress: onPress, onFocus: centerOnFocus });
-  return (
-    <button ref={ref} type="button" onClick={onPress} data-testid="settings-version-row" data-focusable="true"
-      className={`focus-ring m-0 cursor-default border-0 bg-transparent p-0 text-left font-medium text-fg ${focused ? 'is-focused' : ''}`}>
-      {children}
-    </button>
-  );
-}
-
-function About({ info, unavailable, install, onInstallStart, onVersionPress }: {
+function About({ info, unavailable, install, onInstallStart }: {
   info: AppInfo | null; unavailable: boolean; install: Install; onInstallStart?: (version: string) => void;
-  /** Present only where developer mode can exist (Linux with the bridge). */
-  onVersionPress?: () => void;
 }) {
   const updateLine = (): string => {
     if (!info) return '—';
@@ -180,9 +164,7 @@ function About({ info, unavailable, install, onInstallStart, onVersionPress }: {
     <section aria-label="Updates" className="rounded-tile border border-line bg-surface/80 p-5">
       <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">About</h2>
       <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 text-[0.9em]">
-        <Row label="Version" value={onVersionPress
-          ? <VersionPress onPress={onVersionPress}>{unavailable ? 'unavailable' : (info?.version ?? '—')}</VersionPress>
-          : (unavailable ? 'unavailable' : (info?.version ?? '—'))} />
+        <Row label="Version" value={unavailable ? 'unavailable' : (info?.version ?? '—')} />
         <Row label="Updates" value={unavailable ? 'unavailable' : updateLine()} />
       </dl>
       {info?.updateStatus.kind === 'ready' && install.state !== 'installing' ? (
@@ -394,20 +376,29 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
   }, [toast]);
   // Also shown while hidden if access or DevTools is somehow live (e.g. a stuck unit), so it can be turned off.
   const developerShown = !!developerApi && !!developer?.available && (developer.unlocked || developer.access.on || developer.devtools.live);
-  const unlockPress = useDeveloperUnlock(() => {
+  // Settings → This device → Developer mode. Turning it on asks first; turning it off is one press.
+  const [devConfirm, setDevConfirm] = useState(false);
+  const askDeveloperMode = () => { setDevConfirm(true); setTimeout(() => setFocus(DEV_MODE_CANCEL_KEY), 0); };
+  const cancelDeveloperMode = () => { setDevConfirm(false); setTimeout(() => setFocus(DEV_MODE_TOGGLE_KEY), 0); };
+  const turnOnDeveloperMode = () => {
     if (!developerApi) return;
-    if (developer?.unlocked) { setToast('Developer settings are already unlocked'); return; }
+    setDevConfirm(false);
     void developerApi.unlock().then(() => developerApi.getStatus()).then((s) => {
       setDeveloper(s);
-      if (s.unlocked) setToast('Developer settings unlocked');
-    }).catch(() => {});
-  });
+      if (s.unlocked) { setToast('Developer mode on'); setSection('developer'); }
+    }).catch(() => setToast("Couldn't turn on developer mode"));
+  };
   const onHideDeveloper = () => {
     if (!developerApi) return;
-    // The Hide button unmounts with the section, so hand focus to a nav entry that stays.
-    setSection('display');
-    setFocus(settingsNavItemKey('display'));
-    void developerApi.hide().then(() => developerApi.getStatus()).then(setDeveloper).catch(() => {});
+    // From the Developer section the button unmounts with it, so hand focus to a nav entry that stays.
+    if (sectionRef.current === 'developer') {
+      setSection('display');
+      setFocus(settingsNavItemKey('display'));
+    }
+    void developerApi.hide().then(() => developerApi.getStatus()).then((s) => {
+      setDeveloper(s);
+      if (!s.unlocked) setToast('Developer mode off');
+    }).catch(() => {});
   };
 
   const sentences = deviceSentences(platform, { modality, mode, app: info ?? { version: '', updateStatus: { kind: 'idle' }, lastCheck: { state: 'never' } } });
@@ -461,8 +452,7 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
 
             {section === 'updates' && (
               <>
-                <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart}
-                  onVersionPress={developerApi ? unlockPress.press : undefined} />
+                <About info={info} unavailable={unavailable} install={install} onInstallStart={onInstallStart} />
                 <ModsCatalogRow />
               </>
             )}
@@ -528,6 +518,16 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
                       onPress={() => { void onCopyDiagnostics(); }}>Copy diagnostics</FocusButton>
                   </div>
                 </div>
+                {developerApi && developer?.available && (
+                  <div className="border-t border-line px-5 py-3.5">
+                    <ToggleRow label="Developer mode" focusKey={DEV_MODE_TOGGLE_KEY} testId="developer-mode-toggle"
+                      description={developer.unlocked
+                        ? 'On. The tools are in Settings → Developer, each with its own switch.'
+                        : 'Tools for testing this device from another computer. Off until you turn it on.'}
+                      on={developer.unlocked} onPress={developer.unlocked ? onHideDeveloper : askDeveloperMode} />
+                    {devConfirm && !developer.unlocked && <DeveloperModeConfirm onConfirm={turnOnDeveloperMode} onCancel={cancelDeveloperMode} />}
+                  </div>
+                )}
               </div>
             )}
           </PaneFocus>
@@ -541,6 +541,29 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
 }
 
 const COPY_FOCUS_KEY = 'settings-copy-diagnostics';
+export const DEV_MODE_TOGGLE_KEY = 'settings-developer-mode';
+const DEV_MODE_CONFIRM_KEY = 'settings-developer-mode-confirm';
+const DEV_MODE_CANCEL_KEY = 'settings-developer-mode-cancel';
+
+/** What turning on developer mode opens up, said before it happens. */
+function DeveloperModeConfirm({ onConfirm, onCancel }: { onConfirm: () => void; onCancel: () => void }) {
+  return (
+    <div role="dialog" aria-label="Turn on developer mode?" data-testid="developer-mode-confirm" className="mt-3 rounded-sm2 border border-warn/60 bg-warn/5 p-4 text-[0.85em]">
+      <p className="font-display font-semibold text-fg">Turn on developer mode?</p>
+      <p className="mt-1.5 text-muted">It adds a Developer section to Settings with tools for testing this device from another computer: logs, a device check, keep awake, remote shell setup, pushed test builds and agent control.</p>
+      <ul className="mt-1.5 list-disc space-y-1 pl-5 text-muted">
+        <li>Nothing starts by itself. Each tool has its own switch, and every switch starts off.</li>
+        <li>Nothing listens on your network unless you turn on LAN SSH, and that only takes a key you confirm on this screen.</li>
+        <li>The shell, pushed builds and agent control are reached over SSH (Tailscale or a paired key). Agent control also needs a token.</li>
+        <li>A &ldquo;Developer mode on&rdquo; badge shows at the top while it&rsquo;s on. One press turns it all off.</li>
+      </ul>
+      <div className="mt-3 flex flex-wrap gap-3">
+        <FocusButton focusKey={DEV_MODE_CONFIRM_KEY} testId="developer-mode-confirm-on" scrollOnFocus variant="primary" onPress={onConfirm}>Turn on</FocusButton>
+        <FocusButton focusKey={DEV_MODE_CANCEL_KEY} scrollOnFocus variant="ghost" onPress={onCancel}>Cancel</FocusButton>
+      </div>
+    </div>
+  );
+}
 
 /** The content pane as one Norigin group, so the nav can hand focus to "whatever is first". */
 function PaneFocus({ children }: { children: ReactNode }) {

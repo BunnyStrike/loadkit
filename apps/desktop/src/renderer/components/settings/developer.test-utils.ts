@@ -1,5 +1,5 @@
 import { vi } from 'vitest';
-import type { DeveloperStatus, LoadkitApi } from '@shared/types';
+import type { DeveloperStatus, DeveloperToolsStatus, LoadkitApi } from '@shared/types';
 
 export const mkStatus = (over: Partial<DeveloperStatus> = {}): DeveloperStatus => ({
   available: true, unlocked: true, access: { on: false, user: 'deck', port: 2222 },
@@ -19,4 +19,18 @@ export const mkApi = (): LoadkitApi['developer'] => ({
   clearLogs: vi.fn(() => Promise.resolve({ ok: true as const })),
   addExistingKey: vi.fn(() => Promise.resolve({ ok: true as const })),
   onChanged: vi.fn(() => () => {}),
+  setTool: vi.fn(() => Promise.resolve({ ok: true as const })),
+  getLogs: vi.fn(() => Promise.resolve({ lines: ['[main] started'], engineNote: 'Engine logs are separate.' })),
+  exportLogs: vi.fn(() => Promise.resolve({ ok: true as const, path: '/home/deck/loadkit-export.log' })),
+  runDoctor: vi.fn(() => Promise.resolve(null)),
+  rescanInbox: vi.fn(() => Promise.resolve({ ok: true as const })),
+  removePushed: vi.fn(() => Promise.resolve({ ok: true as const })),
+  runBuild: vi.fn(() => Promise.resolve({ ok: true as const })),
+  rotateAgentToken: vi.fn(() => Promise.resolve({ ok: true as const })),
+  onAgentNavigate: vi.fn(() => () => {}),
 } as unknown as LoadkitApi['developer']);
+
+export const mkTools = (over: Partial<DeveloperToolsStatus> = {}): DeveloperToolsStatus => ({
+  on: { logs: false, doctor: false, keepAwake: false, shell: false, push: false, agent: false },
+  keepAwake: { active: false }, agent: { listening: false }, push: { builds: [], recipes: [] }, ...over,
+});

@@ -1,0 +1,157 @@
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+import { mkdtempSync, rmSync, statSync, readFileSync, existsSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { createAgentServer, tokenMatches, TEST_ID_RE, type AgentUi } from './agent-server';
+
+type Res = { status: number; body: string; type?: string };
+function call(socketPath: string, method: string, path: string, token?: string, body?: unknown): Promise<Res> {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body);
+    const req = request({ socketPath, method, path, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(data ? { 'content-type': 'application/json' } : {}) } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'), type: res.headers['content-type'] }));
+    });
+    req.on('error', reject);
+    if (data) req.write(data);
+    req.end();
+  });
+}
+
+const dirs: string[] = [];
+const servers: Array<{ stop(): Promise<void> }> = [];
+afterEach(async () => {
+  for (const s of servers.splice(0)) await s.stop();
+  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+});
+
+function mk(over: Partial<Parameters<typeof createAgentServer>[0]> = {}) {
+  const runtimeDir = mkdtempSync(join(tmpdir(), 'lk-agent-'));
+  dirs.push(runtimeDir);
+  const ui: AgentUi = {
+    state: vi.fn(async () => ({ route: 'library', focused: { testId: 'tile-1', text: 'Tile' }, title: 'Loadkit', text: 'hello' })),
+    input: vi.fn(() => true),
+    navigate: vi.fn(() => true),
+    press: vi.fn(async (id: string) => id === 'present'),
+    screenshot: vi.fn(async () => Buffer.from([0x89, 0x50, 0x4e, 0x47])),
+  };
+  let n = 0;
+  const onChanged = vi.fn();
+  let now = 1_000_000;
+  const srv = createAgentServer({
+    runtimeDir, uid: process.getuid!(), fs, join, createServer,
+    randomToken: () => `tok-${++n}`, ui, logs: () => ['a', 'b'], now: () => now, onChanged, log: () => {},
+    ...over,
+  });
+  servers.push(srv);
+  return { srv, ui, runtimeDir, onChanged, sock: join(runtimeDir, 'loadkit', 'agent.sock'), tokenFile: join(runtimeDir, 'loadkit', 'agent.token'), tick: (ms: number) => { now += ms; } };
+}
+
+describe.skipIf(process.platform === 'win32')('agent server', () => {
+  it('listens on a 0600 socket in a 0700 folder, with a 0600 token file', async () => {
+    const { srv, sock, tokenFile, runtimeDir } = mk();
+    await srv.start();
+    const st = srv.state();
+    expect(st.listening).toBe(true);
+    expect(st.socketPath).toBe(sock);
+    expect(statSync(join(runtimeDir, 'loadkit')).mode & 0o777).toBe(0o700);
+    expect(statSync(sock).mode & 0o777).toBe(0o600);
+    expect(statSync(tokenFile).mode & 0o777).toBe(0o600);
+    expect(readFileSync(tokenFile, 'utf8')).toBe('tok-1\n');
+  });
+
+  it('refuses every request without the right token', async () => {
+    const { srv, sock, ui } = mk();
+    await srv.start();
+    expect((await call(sock, 'GET', '/v1/state')).status).toBe(401);
+    expect((await call(sock, 'GET', '/v1/state', 'wrong')).status).toBe(401);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-2', { testId: 'present' })).status).toBe(401);
+    expect(ui.press).not.toHaveBeenCalled();
+    expect(srv.state().lastUsedAt).toBeUndefined();
+  });
+
+  it('serves state, logs and a PNG screenshot with the token', async () => {
+    const { srv, sock } = mk();
+    await srv.start();
+    const s = await call(sock, 'GET', '/v1/state', 'tok-1');
+    expect(s.status).toBe(200);
+    expect(JSON.parse(s.body).route).toBe('library');
+    expect(JSON.parse((await call(sock, 'GET', '/v1/logs', 'tok-1')).body)).toEqual({ lines: ['a', 'b'] });
+    const shot = await call(sock, 'GET', '/v1/screenshot', 'tok-1');
+    expect(shot.status).toBe(200);
+    expect(shot.type).toBe('image/png');
+  });
+
+  it('accepts only known intents, routes and well-formed test ids', async () => {
+    const { srv, sock, ui } = mk();
+    await srv.start();
+    expect((await call(sock, 'POST', '/v1/input', 'tok-1', { intent: 'confirm' })).status).toBe(200);
+    expect(ui.input).toHaveBeenCalledWith('confirm');
+    expect((await call(sock, 'POST', '/v1/input', 'tok-1', { intent: 'reboot' })).status).toBe(400);
+    expect((await call(sock, 'POST', '/v1/navigate', 'tok-1', { route: 'settings' })).status).toBe(200);
+    expect((await call(sock, 'POST', '/v1/navigate', 'tok-1', { route: 'javascript:alert(1)' })).status).toBe(400);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-1', { testId: 'present' })).status).toBe(200);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-1', { testId: 'absent' })).status).toBe(404);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-1', { testId: '"]); alert(1); //' })).status).toBe(400);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-1', 'not json')).status).toBe(400);
+    expect((await call(sock, 'POST', '/v1/press', 'tok-1', { testId: 'x'.repeat(5000) })).status).toBe(413);
+    expect((await call(sock, 'DELETE', '/v1/state', 'tok-1')).status).toBe(404);
+    expect(ui.navigate).toHaveBeenCalledTimes(1);
+    expect(ui.press).toHaveBeenCalledTimes(2);
+  });
+
+  it('rotating changes the token; stopping removes the socket and the token file', async () => {
+    const { srv, sock, tokenFile } = mk();
+    await srv.start();
+    expect(await srv.rotate()).toBe(true);
+    expect((await call(sock, 'GET', '/v1/logs', 'tok-1')).status).toBe(401);
+    expect((await call(sock, 'GET', '/v1/logs', 'tok-2')).status).toBe(200);
+    await srv.stop();
+    expect(srv.state().listening).toBe(false);
+    expect(existsSync(sock)).toBe(false);
+    expect(existsSync(tokenFile)).toBe(false);
+    expect(await srv.rotate()).toBe(false);
+  });
+
+  it('announces last use at most every 30 seconds', async () => {
+    const { srv, sock, onChanged, tick } = mk();
+    await srv.start();
+    onChanged.mockClear();
+    await call(sock, 'GET', '/v1/logs', 'tok-1');
+    await call(sock, 'GET', '/v1/logs', 'tok-1');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    tick(31_000);
+    await call(sock, 'GET', '/v1/logs', 'tok-1');
+    expect(onChanged).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not start without a runtime folder', async () => {
+    const { srv } = mk({ runtimeDir: undefined });
+    await srv.start();
+    expect(srv.state().listening).toBe(false);
+    expect(srv.state().error).toMatch(/runtime folder/);
+  });
+
+  it('refuses a folder owned by someone else or a symlink', async () => {
+    const { srv } = mk({ uid: process.getuid!() + 1 });
+    await srv.start();
+    expect(srv.state()).toEqual({ listening: false, error: "The agent folder isn't safe to use." });
+  });
+});
+
+describe('tokenMatches', () => {
+  it('is false for missing or different tokens', () => {
+    expect(tokenMatches(undefined, 'a')).toBe(false);
+    expect(tokenMatches('a', '')).toBe(false);
+    expect(tokenMatches('ab', 'a')).toBe(false);
+    expect(tokenMatches('abc', 'abc')).toBe(true);
+  });
+  it('TEST_ID_RE allows plain ids only', () => {
+    expect(TEST_ID_RE.test('developer-tool-logs')).toBe(true);
+    expect(TEST_ID_RE.test('a"b')).toBe(false);
+    expect(TEST_ID_RE.test('')).toBe(false);
+  });
+});

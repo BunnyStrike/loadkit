@@ -71,7 +71,7 @@ import { listProcfsProcesses } from './epic/processes';
 import { createEpicCloudClient } from './epic/cloud';
 import { openEpicLogin } from './epic/login-window';
 import { createAccountSyncService } from './account-sync';
-import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, powerMonitor, safeStorage, screen, shell } from 'electron';
+import { app, BrowserWindow, Menu, dialog, ipcMain as electronIpcMain, nativeImage, powerMonitor, powerSaveBlocker, safeStorage, screen, shell } from 'electron';
 import { join, dirname, parse, resolve, sep } from 'node:path';
 import {
   readFileSync,
@@ -81,6 +81,11 @@ import {
   readdirSync,
   rmSync,
   rmdirSync,
+  lstatSync,
+  openSync,
+  readSync,
+  closeSync,
+  createReadStream,
   appendFileSync,
   chmodSync,
   renameSync,
@@ -144,6 +149,15 @@ import { createKeyStore, existingKeyLines } from './developer/keys';
 import { createPairingServer, randomPairingCode } from './developer/pairing-server';
 import { detectFirewall } from './developer/firewall';
 import { isPrivateIPv4, privateIPv4 } from './developer/network';
+import { applyDevModeFlag, devModeRequested } from './developer/launch-flag';
+import { createDeveloperTools } from './developer/tools/service';
+import { createRecentLogs, exportRecentLogs } from './developer/tools/recent-logs';
+import { createKeepAwake } from './developer/tools/keep-awake';
+import { createAgentServer } from './developer/tools/agent-server';
+import { createAgentUi } from './developer/tools/agent-ui';
+import { createPushInbox } from './developer/tools/push-inbox';
+import { runDoctor as runDeviceDoctor } from './developer/tools/doctor';
+import { createRunBuild } from './developer/tools/run-build';
 import { createServer as createHttpServer } from 'node:http';
 import { gatedHandle } from './flags/ipc';
 import { initTelemetry, type TelemetryHandle } from './telemetry/index';
@@ -1105,6 +1119,8 @@ async function buildMinecraft() {
 // Loadkit only ever has the one window open (see the win.focus() comment below), so "the most
 // recently created window" is always the right target.
 let activeWebContents: Electron.WebContents | null = null;
+/** The evdev reader, once it exists: the developer doctor counts its controllers. */
+let evdevGamepadReaderRef: { getState(): { devices: unknown[] } } | null = null;
 
 /** Applies the native desktop menu, including standard editing commands. macOS retains it in
  *  fullscreen; Linux/Windows use `null` for fullscreen Game Mode/big-picture — see
@@ -1365,6 +1381,8 @@ if (!gotLock) {
     });
     developerStartFile = startup.file;
     developerDevtoolsLive = startup.live;
+    // `--dev-mode` / LOADKIT_DEV_MODE=1: the same as the Settings switch, so no tool turns on.
+    if (devModeRequested(process.argv, process.env)) applyDevModeFlag(createDeveloperStore(userData), () => Date.now());
   }
   app.whenReady().then(async () => {
     // Console-OS UI driven by a gamepad on a TV: the stock "File / Edit / View / Window / Help"
@@ -1516,8 +1534,17 @@ if (!gotLock) {
     const developerStore = createDeveloperStore(app.getPath('userData'));
     const developerUser = os.userInfo();
     // Live logs for the SSH session: a file that is written only while developer access is on.
-    const developerLogSink = createLogSink(join(app.getPath('userData'), 'logs'),
+    const developerFileSink = createLogSink(join(app.getPath('userData'), 'logs'),
       { mkdirSync, chmodSync, appendFileSync, statSync, renameSync, rmSync }, () => new Date());
+    // The logs tool and the agent read the same lines from memory (tools/recent-logs.ts).
+    const developerRecentLogs = createRecentLogs();
+    const developerLogSink: typeof developerFileSink = {
+      ...developerFileSink,
+      write(entry) {
+        try { developerRecentLogs.push(JSON.stringify({ t: new Date().toISOString(), ...entry })); } catch { /* never */ }
+        developerFileSink.write(entry);
+      },
+    };
     const developerSsh = createSshServer({
       execFile: (file, args, opts) => promisify(execFile)(file, args, { timeout: opts?.timeout, encoding: 'utf8' }),
       fs: { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync },
@@ -1534,7 +1561,70 @@ if (!gotLock) {
       logs: developerLogSink,
       onOff: () => developerStore.write({ devtools: false, relaunchKeepUntil: undefined }),
     });
+    // The developer tools (LOAD-171). Each has its own switch and starts off; see tools/service.ts.
+    const developerTools = createDeveloperTools({
+      store: developerStore,
+      recentLogs: developerRecentLogs,
+      exportLogs: lines => exportRecentLogs(lines, { dir: join(app.getPath('userData'), 'logs'), now: () => new Date(), mkdirSync, writeFileSync, join }),
+      keepAwake: createKeepAwake({
+        spawn: (file, args) => spawn(file, args, { stdio: 'ignore' }),
+        blocker: { start: () => powerSaveBlocker.start('prevent-app-suspension'), stop: id => powerSaveBlocker.stop(id) },
+        onChanged: () => developerTools.notify(),
+        log: m => console.warn(m),
+      }),
+      agent: createAgentServer({
+        runtimeDir: process.env.XDG_RUNTIME_DIR,
+        uid: developerUser.uid,
+        fs: { mkdirSync, chmodSync, lstatSync, writeFileSync, rmSync },
+        join,
+        createServer: listener => createHttpServer(listener),
+        randomToken: () => randomBytes(32).toString('base64url'),
+        ui: createAgentUi(() => activeWebContents),
+        logs: () => developerRecentLogs.snapshot(),
+        now: () => Date.now(),
+        onChanged: () => developerTools.notify(),
+        log: m => console.warn(m),
+      }),
+      inbox: createPushInbox({
+        dir: join(app.getPath('userData'), 'developer', 'inbox'),
+        fs: {
+          mkdirSync, chmodSync, readdirSync, lstatSync, rmSync,
+          readFileSync: (p, enc) => readFileSync(p, enc),
+          readHead: (p, bytes) => { const fd = openSync(p, 'r'); try { const b = Buffer.alloc(bytes); const n = readSync(fd, b, 0, bytes, 0); return b.subarray(0, n); } finally { closeSync(fd); } },
+        },
+        join,
+        hashFile: p => new Promise((resolve, reject) => {
+          const h = createHash('sha256');
+          createReadStream(p).on('data', c => h.update(c)).on('error', reject).on('end', () => resolve(h.digest('hex')));
+        }),
+      }),
+      doctor: () => runDeviceDoctor({
+        run: (file, args) => promisify(execFile)(file, args, { timeout: 10_000, encoding: 'utf8' }).then(r => r.stdout),
+        readFile: p => readFileSync(p, 'utf8'),
+        lanSshProblem: () => developerSsh.unavailableReason(),
+        controllers: () => { try { return evdevGamepadReaderRef?.getState().devices.length ?? null; } catch { return null; } },
+        keepAwake: () => developerTools.status().keepAwake.active,
+        user: developerUser.username,
+        now: () => Date.now(),
+      }),
+      runBuild: createRunBuild({
+        chmod: chmodSync,
+        spawn: (file, args, env) => spawn(file, args, { detached: true, stdio: 'ignore', env }),
+        env: process.env,
+        releaseLock: () => app.releaseSingleInstanceLock(),
+        retakeLock: () => { app.requestSingleInstanceLock(); },
+        quit: () => app.quit(),
+        log: m => console.warn(m),
+      }),
+      runBlocked: () => (developerPlatform.isGameMode
+        ? 'In Game Mode, Steam only shows the build it started. Switch to Desktop Mode to run a pushed build.'
+        : null),
+      setInterval: (fn, ms) => { const t = setInterval(fn, ms); t.unref?.(); return t; },
+      clearInterval: h => clearInterval(h as ReturnType<typeof setInterval>),
+      now: () => Date.now(),
+    });
     const developerService = createDeveloperService({
+      tools: developerTools,
       platform: developerPlatform,
       store: developerStore,
       ssh: developerSsh,
@@ -1572,8 +1662,11 @@ if (!gotLock) {
       void developerSsh.adoptOrCleanup(developerStartFile ?? developerStore.read());
       // The DevTools relaunch keeps the unit running (and its end time) for the next start to adopt.
       app.on('before-quit', () => onBeforeQuit(developerService, developerSsh));
+      // Tools the person left on come back (only while developer mode is on); all stop on quit.
+      void developerTools.resume();
+      app.on('before-quit', () => { void developerTools.shutdown(); });
     }
-    registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform });
+    registerDeveloperIpc(ipcMain, { service: developerService, platform: developerPlatform, tools: developerTools });
     developerService.onChanged(status => { try { sendToLoadkitWindows('loadkit:developer:changed', status); } catch { /* a closing window must not break the action */ } });
     const pinnedGames = createPinnedGamesService({
       getToken: auth.getToken,
@@ -2911,7 +3004,7 @@ if (!gotLock) {
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
     });
-    const evdevGamepadReader = createEvdevGamepadReader(
+    const evdevGamepadReader = evdevGamepadReaderRef = createEvdevGamepadReader(
       routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) }),
       (devices) => testChannelEmit({ t: 'devices', devices }),
     );
