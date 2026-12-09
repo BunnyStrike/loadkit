@@ -488,7 +488,7 @@ describe('Settings — sections, This device, Copy diagnostics', () => {
   });
 });
 
-describe('Settings developer unlock', () => {
+describe('Settings developer mode', () => {
   const mkPlatform = (os: 'linux' | 'macos'): PlatformInfo => ({
     os, nodePlatform: os === 'linux' ? 'linux' : 'darwin', isSteamDeck: false, isGameMode: false,
     deviceClass: 'generic-desktop', screen: { width: 1920, height: 1080 },
@@ -522,68 +522,78 @@ describe('Settings developer unlock', () => {
     const store = createStore();
     store.set(platformAtom, mkPlatform(os));
     render(<Provider store={store}><Settings /></Provider>);
-    openSection('updates');
     return { developer };
   }
 
-  const pressVersion = async (n: number) => {
-    const row = await screen.findByTestId('settings-version-row');
-    for (let i = 0; i < n; i++) fireEvent.click(row);
-  };
+  const toggle = () => screen.findByTestId('developer-mode-toggle');
 
-  it('7 presses on the Version row unlock, toast, and add a Developer nav entry', async () => {
+  it('the toggle asks first; Turn on unlocks, toasts and opens the Developer section', async () => {
     const { developer } = setup('linux');
+    openSection('device');
     expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
-    await pressVersion(7);
+    fireEvent.click(await toggle());
+    expect(developer.unlock).not.toHaveBeenCalled();
+    const dialog = await screen.findByTestId('developer-mode-confirm');
+    expect(dialog.textContent).toContain('Each tool has its own switch, and every switch starts off.');
+    fireEvent.click(screen.getByTestId('developer-mode-confirm-on'));
     expect(developer.unlock).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText('Developer settings unlocked')).toBeTruthy();
+    expect(await screen.findByText('Developer mode on')).toBeTruthy();
     expect(await screen.findByTestId('settings-nav-developer')).toBeTruthy();
+    expect(await screen.findByText('Developer access is off. Nothing is listening.')).toBeTruthy();
   });
 
-  it('fewer than 7 presses do nothing', async () => {
+  it('Cancel closes the confirm without turning anything on', async () => {
     const { developer } = setup('linux');
-    await pressVersion(6);
+    openSection('device');
+    fireEvent.click(await toggle());
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByTestId('developer-mode-confirm')).toBeNull());
     expect(developer.unlock).not.toHaveBeenCalled();
     expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
   });
 
-  it('does nothing on macOS', async () => {
+  it('is not offered on macOS', async () => {
     const { developer } = setup('macos');
-    await screen.findByText('0.1.56');
-    // The Version value is a plain value on macOS, not a press target.
-    expect(screen.queryByTestId('settings-version-row')).toBeNull();
+    openSection('device');
+    await screen.findByTestId('copy-diagnostics');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByTestId('developer-mode-toggle')).toBeNull();
     expect(developer.unlock).not.toHaveBeenCalled();
-    expect(screen.queryByTestId('settings-nav-developer')).toBeNull();
   });
 
-  it('the Developer section says access is off and Hide removes the entry, focusing a real control', async () => {
+  it('pressing the toggle while on turns developer mode off in one press', async () => {
+    const { developer } = setup('linux');
+    openSection('device');
+    fireEvent.click(await toggle());
+    fireEvent.click(await screen.findByTestId('developer-mode-confirm-on'));
+    await screen.findByTestId('settings-nav-developer');
+    openSection('device');
+    fireEvent.click(await toggle());
+    expect(developer.hide).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByTestId('settings-nav-developer')).toBeNull());
+    expect(screen.queryByTestId('developer-mode-confirm')).toBeNull();
+  });
+
+  it('Turn off developer mode in the Developer section removes the entry, focusing a real control', async () => {
     setup('linux');
-    await pressVersion(7);
-    fireEvent.click(await screen.findByTestId('settings-nav-developer'));
-    expect(screen.getByText('Developer access is off. Nothing is listening.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Hide developer settings' }));
+    openSection('device');
+    fireEvent.click(await toggle());
+    fireEvent.click(await screen.findByTestId('developer-mode-confirm-on'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Turn off developer mode' }));
     await waitFor(() => expect(screen.queryByTestId('settings-nav-developer')).toBeNull());
     await waitFor(() => {
       expect(document.querySelector('.is-focused')).toBe(screen.getByTestId('settings-nav-display'));
     });
   });
 
-  it('pressing 7 more times while unlocked says so and does not unlock again', async () => {
-    const { developer } = setup('linux');
-    await pressVersion(7);
-    await screen.findByText('Developer settings unlocked');
-    await pressVersion(7);
-    expect(await screen.findByText('Developer settings are already unlocked')).toBeTruthy();
-    expect(developer.unlock).toHaveBeenCalledTimes(1);
-  });
-
   it('falls back to Display when status flips to locked while Developer is open', async () => {
     const { developer } = setup('linux');
-    await pressVersion(7);
-    fireEvent.click(await screen.findByTestId('settings-nav-developer'));
-    expect(await screen.findByRole('button', { name: 'Hide developer settings' })).toBeTruthy();
+    openSection('device');
+    fireEvent.click(await toggle());
+    fireEvent.click(await screen.findByTestId('developer-mode-confirm-on'));
+    expect(await screen.findByRole('button', { name: 'Turn off developer mode' })).toBeTruthy();
     act(() => { developer.hide(); });
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Hide developer settings' })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn off developer mode' })).toBeNull());
     expect(screen.getByTestId('detected-mode')).toBeTruthy();
   });
 

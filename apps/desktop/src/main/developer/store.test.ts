@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDeveloperStore, readDeveloperFileSync } from './store';
+import { createDeveloperStore, readDeveloperFileSync, toolsOff } from './store';
 
 describe('developer store', () => {
   let dir: string;
@@ -12,21 +12,21 @@ describe('developer store', () => {
   const plant = (text: string) => { mkdirSync(join(dir, 'loadkit'), { recursive: true }); writeFileSync(file(), text); };
 
   it('returns defaults when the file is missing', () => {
-    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [] });
+    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
   });
 
   it('returns defaults when the file is corrupt or the wrong shape', () => {
     plant('{not json');
-    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [] });
+    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
     plant(JSON.stringify({ unlocked: 'yes', devtools: 3, history: 'x', relaunchKeepUntil: 'soon' }));
-    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [] });
+    expect(createDeveloperStore(dir).read()).toEqual({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
   });
 
   it('write merges a patch into what is stored', () => {
     const store = createDeveloperStore(dir);
     store.write({ unlocked: true });
     store.write({ devtools: true, relaunchKeepUntil: 5 });
-    expect(store.read()).toEqual({ unlocked: true, devtools: true, relaunchKeepUntil: 5, history: [] });
+    expect(store.read()).toEqual({ unlocked: true, devtools: true, relaunchKeepUntil: 5, history: [], tools: toolsOff() });
     expect(JSON.parse(readFileSync(file(), 'utf8')).unlocked).toBe(true);
   });
 

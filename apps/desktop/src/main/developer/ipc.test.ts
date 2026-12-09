@@ -55,7 +55,10 @@ describe('developer ipc', () => {
       'loadkit:developer:addExistingKey', 'loadkit:developer:clearLogs', 'loadkit:developer:confirmPairedKey', 'loadkit:developer:extend',
       'loadkit:developer:getStatus', 'loadkit:developer:hide', 'loadkit:developer:listExistingKeys',
       'loadkit:developer:removeKey', 'loadkit:developer:setAccess', 'loadkit:developer:setDevtools', 'loadkit:developer:startPairing',
-      'loadkit:developer:stopPairing', 'loadkit:developer:unlock']);
+      'loadkit:developer:stopPairing', 'loadkit:developer:unlock',
+      // The developer tools (LOAD-171).
+      'loadkit:developer:exportLogs', 'loadkit:developer:getLogs', 'loadkit:developer:removePushed', 'loadkit:developer:rescanInbox',
+      'loadkit:developer:rotateAgentToken', 'loadkit:developer:runBuild', 'loadkit:developer:runDoctor', 'loadkit:developer:setTool'].sort());
   });
 
   it('non-Linux reports unavailable and unlock is a no-op', async () => {
@@ -137,11 +140,12 @@ describe('developer ipc', () => {
     expect(ssh.extend).not.toHaveBeenCalled();
   });
 
-  it('no sshd: unavailable with a reason, still unlockable, and the switch refuses', async () => {
+  it('no sshd: developer mode still works, LAN SSH says why and the switch refuses', async () => {
     const { call, store, ssh } = setup('linux', fakeSsh({ reason: "The OpenSSH server (sshd) isn't installed on this device." }));
     await call('loadkit:developer:unlock');
     expect(store.read().unlocked).toBe(true);
-    expect(await call('loadkit:developer:getStatus')).toMatchObject({ available: false, unlocked: true, unavailableReason: expect.stringContaining('sshd') });
+    // A SteamOS update can remove sshd: the doctor and the Tailscale helper are needed exactly then.
+    expect(await call('loadkit:developer:getStatus')).toMatchObject({ available: true, unlocked: true, access: { on: false, unavailableReason: expect.stringContaining('sshd') } });
     expect(await call('loadkit:developer:setAccess', true)).toMatchObject({ ok: false });
     expect(ssh.start).not.toHaveBeenCalled();
   });
