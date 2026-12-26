@@ -1,0 +1,56 @@
+name: Mac release rehearsal
+
+# Runs the Mac release path on pull requests that touch it: build, sign and package, with ad-hoc signatures. It uses no
+# secret and no environment, sends nothing to Apple and uploads nothing, so it is safe for pull requests from forks.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/mac-release*.yml"
+      - "apps/desktop/scripts/*mac*"
+      - "apps/desktop/scripts/*electron*"
+      - "apps/desktop/electron-builder.yml"
+      - "apps/desktop/package.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-release-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rehearsal:
+    name: Build and sign ad hoc
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @novalite/loadkit-desktop run pack:mac:ci
+      - run: apps/desktop/scripts/sign-mac-ci.sh apps/desktop/release/ci signed
+        env: { REHEARSAL: "1" }
+      - name: Check the packages the way a Mac will use them
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p 'require("./apps/desktop/package.json").version')"
+          cat signed/latest-mac.yml signed/mac-build-record.json
+          for arch in x64 arm64; do
+            ditto -x -k "signed/Loadkit-$VERSION-$arch.zip" "unpacked/$arch"
+            APP="unpacked/$arch/Loadkit.app"
+            codesign --verify --strict --deep "$APP"
+            UNREADABLE="$(find "$APP" ! -type l ! -perm -o+r)"
+            [ -z "$UNREADABLE" ] || { echo "::error::Other users could not open the app: $UNREADABLE"; exit 1; }
+            hdiutil verify -quiet "signed/Loadkit-$VERSION-$arch.dmg"
+          done
+          # The signed program must run: V8 dies at once under the hardened runtime when an entitlement is missing. As plain
+          # Node, so the app itself never starts and nothing contacts the live services.
+          for arch in arm64 x64; do
+            if [ "$arch" = x64 ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then echo "x64 not run: no Rosetta here"; continue; fi
+            ELECTRON_RUN_AS_NODE=1 "unpacked/$arch/Loadkit.app/Contents/MacOS/Loadkit" -p \
+              '[...Array(1e5).keys()].reduce((a, b) => a + b), `${process.arch} Electron ${process.versions.electron}`'
+          done

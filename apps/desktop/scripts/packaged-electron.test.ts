@@ -86,6 +86,7 @@ describe('pack scripts', () => {
     const pkg = JSON.parse(read('package.json')).scripts as Record<string, string>;
     for (const name of ['pack', 'pack:win']) expect(pkg[name], name).toContain('assert-packaged-electron.mjs');
     expect(read('scripts/pack-mac.sh')).toContain('assert-packaged-electron.mjs');
+    expect(read('scripts/pack-mac-ci.sh')).toContain('assert-packaged-electron.mjs');
     expect(read('scripts/pack-linux.sh')).toContain('assert-packaged-electron.mjs');
     expect(read('Dockerfile.appimage')).toContain('assert-packaged-electron.mjs');
   });
