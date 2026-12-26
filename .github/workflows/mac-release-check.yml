@@ -32,6 +32,8 @@ jobs:
         with: { node-version-file: .nvmrc }
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @novalite/loadkit-desktop run pack:mac:ci
+        # electron-builder skips even ad-hoc signing on a pull request unless told otherwise. No key is in reach here.
+        env: { CSC_FOR_PULL_REQUEST: "true" }
       - run: apps/desktop/scripts/sign-mac-ci.sh apps/desktop/release/ci signed
         env: { REHEARSAL: "1" }
       - name: Check the packages the way a Mac will use them

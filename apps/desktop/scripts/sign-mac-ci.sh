@@ -48,6 +48,9 @@ VERSION="$(/usr/bin/plutil -extract version raw -o - "$IN/build.json")"
 COMMIT="$(/usr/bin/plutil -extract commit raw -o - "$IN/build.json")"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "unexpected version in build.json"
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || fail "unexpected commit in build.json"
+if [ -z "$REHEARSAL" ]; then
+  [ "$COMMIT" = "${GITHUB_SHA:-}" ] || fail "the build says it is from $COMMIT, not from this run's commit"
+fi
 
 # In a folder of its own, so nothing in the tar can stand where a key is written below. The apps keep normal
 # permissions: under the 077 above, only the person who installed one could open it.
@@ -139,10 +142,11 @@ done
 notarize() {
   local file="$1" id status
   xcrun notarytool submit "$file" --key "$WORK/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" \
-    --wait --timeout 45m --output-format plist > "$WORK/notary.plist" \
-    || { cat "$WORK/notary.plist"; fail "Apple's notary service could not be used: check the NOTARY_ secrets"; }
-  id="$(/usr/bin/plutil -extract id raw -o - "$WORK/notary.plist")"
-  status="$(/usr/bin/plutil -extract status raw -o - "$WORK/notary.plist")"
+    --wait --timeout 45m --output-format plist > "$WORK/notary.plist" || true
+  # notarytool can exit non-zero for a refusal too, so its answer decides, not its exit code.
+  id="$(/usr/bin/plutil -extract id raw -o - "$WORK/notary.plist" 2>/dev/null)" \
+    && status="$(/usr/bin/plutil -extract status raw -o - "$WORK/notary.plist" 2>/dev/null)" \
+    || { cat "$WORK/notary.plist"; fail "Apple's notary service gave no answer: check the NOTARY_ secrets"; }
   if [ "$status" != "Accepted" ]; then
     xcrun notarytool log "$id" --key "$WORK/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER_ID" || true
     fail "Apple did not accept $(basename "$file"): $status"
@@ -153,7 +157,8 @@ if [ -z "$REHEARSAL" ]; then
   echo "==> Apple is checking the apps"
   ditto -c -k --keepParent "$APPS" "$WORK/apps.zip"
   notarize "$WORK/apps.zip"
-  for arch in x64 arm64; do xcrun stapler staple "$APPS/$arch/Loadkit.app"; done
+  # Outside the 077 above: the ticket is a file in the app that every user of the Mac must be able to read.
+  for arch in x64 arm64; do (umask 022; xcrun stapler staple "$APPS/$arch/Loadkit.app"); done
 fi
 
 # --- 4. For each arch: the zip installed copies update from, and the disk image people download
@@ -170,6 +175,8 @@ for arch in x64 arm64; do
   APP="$APPS/$arch/Loadkit.app"
   BASE="$OUT/Loadkit-$VERSION-$arch"
   rm -f "$BASE.dmg" "$BASE.zip"
+  HIDDEN="$(find "$APP" ! -type l ! -perm -o+r)"
+  [ -z "$HIDDEN" ] || fail "other users of the Mac could not open the app: $HIDDEN"
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$BASE.zip"
   mkdir "$WORK/image-$arch"
   ditto "$APP" "$WORK/image-$arch/Loadkit.app"

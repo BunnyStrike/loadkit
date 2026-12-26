@@ -1,7 +1,8 @@
 name: Sign Mac release
 
-# Builds the Mac app from main and signs and notarizes it with the project's Developer ID. It publishes nothing: the
-# signed files stay on the run as an artifact. How it works and how it is set up: apps/desktop/MAC-SIGNING.md.
+# Builds the Mac app from main and signs and notarizes it with the project's Developer ID. It doesn't publish a release:
+# the signed files stay on the run for 3 days, where anyone signed in to GitHub can download them. How it works and how
+# it is set up: apps/desktop/MAC-SIGNING.md.
 #
 # This repository is public, so:
 #   - it starts by hand only, never from a push or a pull request, and only on main;
@@ -81,4 +82,4 @@ jobs:
             signed/latest-mac.yml
             signed/mac-build-record.json
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 3
