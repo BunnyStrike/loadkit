@@ -141,7 +141,11 @@ export function App() {
   const [route, setRoute] = useState<Route>({ name: 'library' });
   // Route changes are trail entries (see navTrace.ts): a lost selector almost always straddles
   // one, and the trail is unreadable without knowing which screen each press landed on.
-  useEffect(() => { navTrace.setRoute(route.name); }, [route.name]);
+  useEffect(() => {
+    navTrace.setRoute(route.name);
+    // The developer agent reads the screen's name from here (main/developer/tools/agent-ui.ts).
+    document.documentElement.dataset.loadkitRoute = route.name;
+  }, [route.name]);
   const [entries, setEntries] = useState<AppEntry[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [catalogError, setCatalogError] = useState<string | undefined>(undefined);
@@ -279,6 +283,10 @@ export function App() {
     if (!developerApi) return;
     return developerApi.onChanged(setDeveloperStatus);
   }, [developerApi]);
+  // The developer agent's "open this screen" (main only sends it while Agent control is on).
+  useEffect(() => developerApi?.onAgentNavigate?.((name) => {
+    setRoute((r) => (r.name === name ? r : name === 'downloads' ? { name: 'downloads', from: r } : { name }));
+  }), [developerApi]);
 
   useEffect(() => {
     // Register the subscription BEFORE firing the initial fetch, so no pushed update is lost

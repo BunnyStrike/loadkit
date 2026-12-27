@@ -2,10 +2,14 @@ import type { IpcMain } from 'electron';
 import type { PlatformInfo } from '../../shared/types';
 import type { DeveloperService } from './service';
 import { UNSUPPORTED_REASON, unavailableStatus } from './service';
+import { ENGINE_NOTE } from './tools/recent-logs';
+import type { DeveloperTools } from './tools/service';
 
 export interface DeveloperIpcDeps {
   service: DeveloperService;
   platform: PlatformInfo;
+  /** The per-tool switches. Every channel below checks the switch again in main. */
+  tools?: DeveloperTools;
 }
 
 /** Registers the developer channels. `ipc` must be the renderer-boundary adapter so only the
@@ -52,4 +56,16 @@ export function registerDeveloperIpc(ipc: Pick<IpcMain, 'handle'>, deps: Develop
     if (typeof fingerprint !== 'string') return { ok: false, error: 'Invalid request' };
     return deps.service.addExistingKey(fingerprint);
   });
+
+  // The developer tools (LOAD-171). Arguments are checked in the tools service; none is a path.
+  const tools = linux ? deps.tools : undefined;
+  const off = { ok: false, error: UNSUPPORTED_REASON } as const;
+  ipc.handle('loadkit:developer:setTool', async (_e, tool: unknown, on: unknown) => (tools ? tools.setTool(tool, on) : off));
+  ipc.handle('loadkit:developer:getLogs', () => (tools ? tools.getLogs() : { lines: [], engineNote: ENGINE_NOTE }));
+  ipc.handle('loadkit:developer:exportLogs', () => (tools ? tools.exportLogs() : off));
+  ipc.handle('loadkit:developer:runDoctor', async () => (tools ? tools.runDoctor() : null));
+  ipc.handle('loadkit:developer:rescanInbox', async () => (tools ? tools.rescanInbox() : off));
+  ipc.handle('loadkit:developer:removePushed', async (_e, kind: unknown, name: unknown) => (tools ? tools.removePushed(kind, name) : off));
+  ipc.handle('loadkit:developer:runBuild', async (_e, name: unknown) => (tools ? tools.runBuild(name) : off));
+  ipc.handle('loadkit:developer:rotateAgentToken', async () => (tools ? tools.rotateAgentToken() : off));
 }

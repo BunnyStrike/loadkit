@@ -174,7 +174,7 @@ describe('DeveloperSection', () => {
     it('every control is a focusable leaf', () => {
       renderIt(onStatus({ keys: [{ fingerprint: 'SHA256:abc', type: 't', comment: 'c' }] }));
       const names = Array.from(document.querySelectorAll('[data-focusable="true"]')).map((e) => e.textContent);
-      for (const n of ['Add an hour', 'Turn off', 'Remove', 'Add a key', 'Reuse a key already on this machine', 'Hide developer settings']) {
+      for (const n of ['Add an hour', 'Turn off', 'Remove', 'Add a key', 'Reuse a key already on this machine', 'Turn off developer mode']) {
         expect(names.some((t) => t?.includes(n))).toBe(true);
       }
       expect(document.querySelector('[data-testid="developer-switch"][data-focusable="true"]')).toBeTruthy();
@@ -298,12 +298,12 @@ describe('DeveloperSection DevTools restart confirm', () => {
 describe('DeveloperSection hide and logs note', () => {
   it('Hide is disabled with a note while DevTools is live', () => {
     renderIt(onStatus({ devtools: { enabled: true, live: true, tunnelCommand: 'x' } }));
-    expect((screen.getByRole('button', { name: 'Hide developer settings' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Turn off developer mode' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Restart Loadkit to fully turn off DevTools.')).toBeTruthy();
   });
   it('Hide is enabled otherwise, even with access on', () => {
     renderIt(onStatus());
-    expect((screen.getByRole('button', { name: 'Hide developer settings' }) as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByRole('button', { name: 'Turn off developer mode' }) as HTMLButtonElement).disabled).toBe(false);
     expect(screen.queryByText('Restart Loadkit to fully turn off DevTools.')).toBeNull();
   });
   it('a failed clear shows the error; the cleared note resets when access changes', async () => {

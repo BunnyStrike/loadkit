@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { NetworkInterfaceInfo } from 'node:os';
-import type { DeveloperFile } from './store';
+import { toolsOff, type DeveloperFile } from './store';
 import type { DeveloperHistoryEntry } from '../../shared/types';
 import { createSshServer, type SshServerDeps } from './ssh-server';
 
@@ -360,7 +360,7 @@ describe('teardown that fails never reports off', () => {
   it('adoptOrCleanup whose stop fails keeps on + error and retries, then reports off without history', async () => {
     let broken = true;
     const h = harness({ exec: (f, a) => (broken && f === 'systemctl' && a[1] === 'stop' ? busFail : undefined) });
-    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [] });
+    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
     expect(h.server.state().on).toBe(true);
     expect(h.server.state().error).toBeTruthy();
     broken = false;
@@ -370,7 +370,7 @@ describe('teardown that fails never reports off', () => {
   });
   it('an unloaded unit during cleanup is success', async () => {
     const h = harness({ exec: (f, a) => (f === 'systemctl' && a[1] === 'stop' ? { error: { code: 5, stderr: 'Unit loadkit-dev-ssh.service not loaded.' } } : undefined) });
-    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [] });
+    await h.server.adoptOrCleanup({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
     expect(h.server.state().on).toBe(false);
   });
 });
@@ -404,7 +404,7 @@ describe('suspend / resume', () => {
 });
 
 describe('adoptOrCleanup', () => {
-  const file: DeveloperFile = { unlocked: true, devtools: false, history: [] };
+  const file: DeveloperFile = { unlocked: true, devtools: false, history: [], tools: toolsOff() };
   it('with no keepUntil stops any leftover unit and reports off', async () => {
     const h = harness();
     await h.server.adoptOrCleanup(file);
@@ -501,7 +501,7 @@ describe('relaunch guard', () => {
   it('a failed unit stop does not disarm the guard', async () => {
     vi.useFakeTimers();
     const h = harness({ exec: (f, a) => (f === 'systemctl' && a[2] === 'loadkit-dev-ssh' && a[1] === 'stop' ? { error: { code: 1, stderr: 'bus' } } : undefined) });
-    await h.server.adoptOrCleanup({ unlocked: true, devtools: false, history: [] });
+    await h.server.adoptOrCleanup({ unlocked: true, devtools: false, history: [], tools: toolsOff() });
     expect(h.calls).not.toContainEqual(GUARD_STOP);
     vi.useRealTimers();
   });

@@ -114,14 +114,41 @@ export interface LibraryData {
 export type GameStatus = { installing?: { percent: number; queued?: boolean }; needsRepair: boolean; updateReady: boolean; unappliedFixes: number; unappliedFixIds: string[] };
 
 export type DeveloperKey = { fingerprint: string; type: string; comment: string };
-export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed'; detail?: string };
+export type DeveloperHistoryEntry = { at: number; event: 'on' | 'off' | 'timeout' | 'extended' | 'login' | 'key-added' | 'key-removed' | 'mode-on' | 'mode-off' | 'tool-on' | 'tool-off'; detail?: string };
+/** The developer-mode tools, each with its own switch (LOAD-171). Only `agent` listens on anything,
+ *  and only on a local unix socket. `push` only reads a folder in Loadkit's own data. */
+export const DEVELOPER_TOOL_IDS = ['logs', 'doctor', 'keepAwake', 'shell', 'push', 'agent'] as const;
+export type DeveloperToolId = typeof DEVELOPER_TOOL_IDS[number];
+export type DeveloperPushedBuild = { name: string; size: number; sha256: string; at: number; valid: boolean; problem?: string };
+export type DeveloperPushedRecipe = { name: string; size: number; at: number; valid: boolean; problem?: string; recipeId?: string; title?: string; steps?: number };
+export type DeveloperToolsStatus = {
+  on: Record<DeveloperToolId, boolean>;
+  keepAwake: { active: boolean; error?: string };
+  agent: { listening: boolean; socketPath?: string; tokenPath?: string; error?: string; lastUsedAt?: number };
+  push: { inboxPath?: string; builds: DeveloperPushedBuild[]; recipes: DeveloperPushedRecipe[]; error?: string; runBlocked?: string };
+};
+/** One read-only check in the device doctor. `fix` is a command shown to the person, never run. */
+export type DoctorCheck = { id: string; label: string; state: 'ok' | 'warn' | 'fail' | 'unknown'; detail: string; fix?: string };
+export type DoctorReport = {
+  at: number;
+  checks: DoctorCheck[];
+  tailscale: { installed: boolean; running: boolean; ssh?: boolean; name?: string; dnsName?: string; ipv4?: string; sshCommand?: string };
+  wakeOnLan: { interface?: string; mac?: string; wol?: string };
+};
+export type DeveloperLogs = { lines: string[]; engineNote: string };
+/** Screens the agent tool may open by name: the ones that need nothing else to show. */
+export const AGENT_ROUTES = ['library', 'games', 'apps', 'guides', 'downloads', 'settings', 'account'] as const;
+export type AgentRoute = typeof AGENT_ROUTES[number];
+export type DeveloperExportResult = { ok: true; path: string } | { ok: false; error: string };
 /** Outcome of turning developer access on or extending it. `error` is a plain reason for the person. */
 export type DeveloperAccessResult = { ok: true } | { ok: false; error: string };
 export type DeveloperStatus = {
-  available: boolean;            // Linux + (later tasks) sshd + systemd-run present
+  available: boolean;            // Linux. LAN SSH itself also needs sshd + systemd-run: see access.unavailableReason
   unavailableReason?: string;
   unlocked: boolean;
-  access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string };
+  access: { on: boolean; endsAt?: number; user: string; port: 2222; address?: string; command?: string; firewallBlocked?: boolean; firewallCommand?: string; error?: string;
+    /** Why LAN SSH can't run on this device (no sshd, no systemd-run). The other tools still work. */
+    unavailableReason?: string };
   keys: DeveloperKey[];
   pairing?: { url: string; code: string; pendingKey?: DeveloperKey; firewallBlocked?: boolean; firewallCommand?: string };
   /** Why the pairing page last stopped listening, so the screen can say. Cleared on the next start. */
@@ -132,6 +159,8 @@ export type DeveloperStatus = {
   /** Full path of the `loadkit-logs` helper (shown while access is on). */
   logScriptPath?: string;
   history: DeveloperHistoryEntry[];   // newest first, max 50
+  /** The per-tool switches and what they are doing. Absent where developer mode can't exist. */
+  tools?: DeveloperToolsStatus;
 };
 
 export interface LoadkitApi {
@@ -258,8 +287,26 @@ export interface LoadkitApi {
     addExistingKey(fingerprint: string): Promise<DeveloperAccessResult>;
     /** Deletes the developer log files. */
     clearLogs(): Promise<DeveloperAccessResult>;
+    /** Turns one developer tool on or off. Every tool starts off. */
+    setTool(tool: DeveloperToolId, on: boolean): Promise<DeveloperAccessResult>;
+    /** Recent app log lines (needs the logs tool on). */
+    getLogs(): Promise<DeveloperLogs>;
+    /** Writes the recent log lines to a file in Loadkit's logs folder and returns its path. */
+    exportLogs(): Promise<DeveloperExportResult>;
+    /** Runs the read-only device checks (needs the doctor, shell or keep-awake tool on). */
+    runDoctor(): Promise<DoctorReport | null>;
+    /** Rescans the push inbox (needs the push tool on). */
+    rescanInbox(): Promise<DeveloperAccessResult>;
+    /** Removes one pushed build or recipe file from the inbox. */
+    removePushed(kind: 'build' | 'recipe', name: string): Promise<DeveloperAccessResult>;
+    /** Quits this Loadkit and starts a pushed build in its place (Desktop Mode only for now). */
+    runBuild(name: string): Promise<DeveloperAccessResult>;
+    /** Makes a new agent token; the old one stops working. */
+    rotateAgentToken(): Promise<DeveloperAccessResult>;
     /** Delivers the current status immediately, then after every change. */
     onChanged(cb: (status: DeveloperStatus) => void): () => void;
+    /** The agent tool asked to open a screen. Only fires while that tool is on. */
+    onAgentNavigate(cb: (route: AgentRoute) => void): () => void;
   };
   flags: {
     get(): Promise<FlagState>;

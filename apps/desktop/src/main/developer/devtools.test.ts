@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { devtoolsSwitches, tunnelCommand, diagnosticsDeveloperFields } from './devtools';
-import type { DeveloperFile } from './store';
+import { toolsOff, type DeveloperFile } from './store';
 
-const f = (over: Partial<DeveloperFile>): DeveloperFile => ({ unlocked: true, devtools: false, history: [], ...over });
+const f = (over: Partial<DeveloperFile>): DeveloperFile => ({ unlocked: true, devtools: false, history: [], tools: toolsOff(), ...over });
 
 describe('devtoolsSwitches', () => {
   it('truth table: devtools x keepUntil missing/past/future', () => {
