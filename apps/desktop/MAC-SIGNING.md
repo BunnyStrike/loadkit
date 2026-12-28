@@ -32,17 +32,23 @@ its lockfile installs, is what gets signed.
 About five minutes once you have the two files from step 2. It costs nothing: GitHub's Mac machines, environments and
 approvals are free for public repositories. Every secret goes from your Mac straight into GitHub.
 
+Run the commands inside your clone of this repository. They ask GitHub for its current name, so they work for whichever
+account or organisation it belongs to. If you plan to move it, move it first, so there are no keys to check afterwards.
+
 **1. Make the environment** that holds the keys and waits for you.
 
 ```sh
+R="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" && echo "$R"
 ME="$(gh api user --jq .id)"
-gh api -X PUT repos/BunnyStrike/loadkit/environments/mac-release --input - <<JSON
+gh api -X PUT "repos/$R/environments/mac-release" --input - <<JSON
 {"reviewers": [{"type": "User", "id": $ME}],
  "prevent_self_review": false,
  "deployment_branch_policy": {"protected_branches": false, "custom_branch_policies": true}}
 JSON
-gh api -X POST repos/BunnyStrike/loadkit/environments/mac-release/deployment-branch-policies -f name=main -f type=branch
+gh api -X POST "repos/$R/environments/mac-release/deployment-branch-policies" -f name=main -f type=branch
 ```
+
+The first line prints the repository's name. If it prints nothing or another repository, stop there.
 
 Check it under **Settings > Environments > mac-release**: you are the required reviewer, and `main` is the only branch.
 
@@ -59,11 +65,12 @@ if you just made them for another app and still have the files.
 the key id and the issuer id. Replace the X's with the key id.
 
 ```sh
-base64 -i ~/Desktop/signing.p12 | gh secret set MACOS_CERT_P12 --env mac-release -R BunnyStrike/loadkit
-gh secret set MACOS_CERT_PASSWORD --env mac-release -R BunnyStrike/loadkit
-gh secret set NOTARY_KEY_P8 --env mac-release -R BunnyStrike/loadkit < ~/Downloads/AuthKey_XXXXXXXXXX.p8
-gh secret set NOTARY_KEY_ID --env mac-release -R BunnyStrike/loadkit
-gh secret set NOTARY_ISSUER_ID --env mac-release -R BunnyStrike/loadkit
+R="$(gh repo view --json nameWithOwner --jq .nameWithOwner)" && echo "$R"
+base64 -i ~/Desktop/signing.p12 | gh secret set MACOS_CERT_P12 --env mac-release -R "$R"
+gh secret set MACOS_CERT_PASSWORD --env mac-release -R "$R"
+gh secret set NOTARY_KEY_P8 --env mac-release -R "$R" < ~/Downloads/AuthKey_XXXXXXXXXX.p8
+gh secret set NOTARY_KEY_ID --env mac-release -R "$R"
+gh secret set NOTARY_ISSUER_ID --env mac-release -R "$R"
 ```
 
 Keep `--env mac-release` on every line: without it, the secret would belong to the whole repository.
