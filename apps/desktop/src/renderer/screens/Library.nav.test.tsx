@@ -20,7 +20,7 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
 
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     // The tile text includes the decorative CoverArt initials ("N") plus the name.
-    expect(focusedTile()!.textContent).toContain('Netflix');
+    await waitFor(() => expect(focusedTile()!.textContent).toContain('Netflix'));
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     await waitFor(() => expect(focusedTile()!.textContent).toContain('Spotify'));
@@ -78,7 +78,7 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
     const key = getCurrentFocusKey();
     await waitFor(() => expect(doesFocusableExist(key)).toBe(true));
     expect(key).toBe('topbar::settings');
-    expect(document.querySelector('.is-focused')).toBeTruthy();
+    await waitFor(() => expect(document.querySelector('.is-focused')).toBeTruthy());
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 });

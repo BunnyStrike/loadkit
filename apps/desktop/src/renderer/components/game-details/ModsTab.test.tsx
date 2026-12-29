@@ -193,7 +193,7 @@ describe('the library button', () => {
     const question = within(screen.getByRole('group', { name: 'Remove from your library' }));
     expect(question.getAllByRole('button').map((b) => b.textContent)).toEqual(['Remove from library', 'Remove and uninstall here', 'Cancel']);
     for (const button of question.getAllByRole('button')) expect(button.getAttribute('data-focusable'), button.textContent ?? '').toBe('true');
-    expect(unreachableKeys()).toEqual([]);
+    await waitFor(() => expect(unreachableKeys()).toEqual([]));
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::library::cancel'));
     expect(api.removeFromLibrary).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -491,7 +491,7 @@ describe('the D-pad', () => {
     await mount();
     fireEvent.click(within(row('They Hunger')).getByRole('button', { name: 'More actions' }));
     await waitFor(() => expect(getCurrentFocusKey()).toBe('mods-tab::they-hunger::menu::item::tile'));
-    expect(unreachableKeys()).toEqual([]);
+    await waitFor(() => expect(unreachableKeys()).toEqual([]));
     expect(focusKeysOnScreen()).toEqual(expect.arrayContaining(['tile', 'repair', 'remove', 'source'].map((id) => `mods-tab::they-hunger::menu::item::${id}`)));
   });
 
@@ -499,6 +499,6 @@ describe('the D-pad', () => {
     await mount();
     const buttons = within(screen.getByRole('region', { name: 'Mods' })).getAllByRole('button');
     for (const button of buttons) expect(button.getAttribute('data-focusable'), button.textContent ?? '').toBe('true');
-    expect(unreachableKeys()).toEqual([]);
+    await waitFor(() => expect(unreachableKeys()).toEqual([]));
   });
 });

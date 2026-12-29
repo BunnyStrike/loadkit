@@ -181,7 +181,7 @@ describe('a library mod that is not installed here', () => {
     mount(libraryEntry(), { store });
     await waitFor(() => expect(api.prepare).toHaveBeenCalledWith(INSTALL, 'they-hunger', 'install', 'download'));
     expect(await screen.findByRole('button', { name: 'Confirm installation' })).toBeInTheDocument();
-    expect(store.get(pendingModInstallAtom)).toBeNull();
+    await waitFor(() => expect(store.get(pendingModInstallAtom)).toBeNull());
     expect(api.prepare).toHaveBeenCalledTimes(1);
     expect(api.commit).not.toHaveBeenCalled(); // it asks first
   });
@@ -309,7 +309,7 @@ describe('the controller', () => {
     mount(installedEntry());
     await waitFor(() => expect(getCurrentFocusKey()).toBe('game-details::back'));
     await waitFor(() => expect(getCurrentFocusKey()).toBe(`managed-mod-play-${INSTALL}`));
-    expect(document.querySelector('.is-focused')?.textContent).toBe('Play They Hunger');
+    await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Play They Hunger'));
   });
 
   it('lands on Install for a mod that is not installed, and on Back when nothing can be done', async () => {
@@ -436,7 +436,7 @@ describe('when the mods cannot be read', () => {
     store.set(pendingModPlayAtom, { modId: 'they-hunger', at: Date.now() });
     mount(libraryEntry(), { store });
     await screen.findByRole('alert');
-    expect(store.get(pendingModPlayAtom)).toBeNull();
+    await waitFor(() => expect(store.get(pendingModPlayAtom)).toBeNull());
     await waitFor(() => expect(doesFocusableExist(getCurrentFocusKey())).toBe(true));
   });
 

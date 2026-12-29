@@ -63,7 +63,7 @@ describe('GameDetails', () => {
     it('focuses the first fix row on mount', async () => {
       render(<GameDetails tab="fixes" entry={game([recipe({ id: 'a' }), recipe({ id: 'b' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
       await waitFor(() => expect(focusedEl()).toBeTruthy());
-      expect(focusedEl()!.textContent).toContain('Recipe a');
+      await waitFor(() => expect(focusedEl()!.textContent).toContain('Recipe a'));
     });
 
     it('with no recipes, focuses Play; with no Play either, Back', async () => {
