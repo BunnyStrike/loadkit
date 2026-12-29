@@ -58,9 +58,9 @@ describe('LaunchSettings', () => {
     expect(screen.getByText('Applies the next time you play.')).toBeTruthy();
     expect(screen.getByText('· interim')).toBeTruthy();
     expect(screen.getAllByText('FSR 4 upgrade').length).toBeGreaterThan(0);
-    expect(doesFocusableExist('launch-settings::runner::ge-10')).toBe(true);
-    expect(doesFocusableExist('launch-settings::toggle::mangohud')).toBe(true);
-    expect(doesFocusableExist('launch-settings::advanced')).toBe(true);
+    await waitFor(() => expect(doesFocusableExist('launch-settings::runner::ge-10')).toBe(true));
+    await waitFor(() => expect(doesFocusableExist('launch-settings::toggle::mangohud')).toBe(true));
+    await waitFor(() => expect(doesFocusableExist('launch-settings::advanced')).toBe(true));
   });
 
   it('picking GE-Proton saves the runner; unsupported toggle says why', async () => {

@@ -65,6 +65,11 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @novalite/loadkit-desktop run pack
+      # The same record and checks linux-release.yml runs, so a pull request can't break them unnoticed.
+      - working-directory: apps/desktop
+        run: |
+          node scripts/release-files.mjs record release
+          node scripts/release-files.mjs verify release --linux-only
       - uses: actions/upload-artifact@v4
         with:
           name: loadkit-appimage

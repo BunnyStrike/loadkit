@@ -193,6 +193,7 @@ describe('DeveloperSection', () => {
       renderIt();
       fireEvent.click(screen.getByRole('button', { name: 'Add a key' }));
       await screen.findByRole('region', { name: 'Add a key' });
+      await waitFor(() => expect(getCurrentFocusKey()).toBe(ADDKEY_DONE_FOCUS_KEY));
       await new Promise((r) => setTimeout(r, 20));
       expect(getCurrentFocusKey()).toBe(ADDKEY_DONE_FOCUS_KEY);
     });

@@ -653,7 +653,7 @@ describe('Games filter bar', () => {
     (window as any).loadkit.getGameLibrary = vi.fn(async () => []);
     renderGames();
     await waitFor(() => expect(screen.getByText('No games found.')).toBeInTheDocument());
-    expect(setFocus).toHaveBeenLastCalledWith('games-back');
+    await waitFor(() => expect(setFocus).toHaveBeenLastCalledWith('games-back'));
     expect(nodelessFocusableKeys()).toEqual([]);
   });
 });

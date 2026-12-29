@@ -467,6 +467,7 @@ describe('Settings — sections, This device, Copy diagnostics', () => {
     const text = await screen.findByTestId('diagnostics-text');
     expect(text.textContent).toContain('"app": 1');
     expect(screen.queryByText('Copied')).toBeNull();
+    await act(async () => {}); // let the sheet start listening for Back
     fireEvent.keyDown(window, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByTestId('diagnostics-text')).toBeNull());
     await waitFor(() => expect(document.querySelector('.is-focused')?.textContent).toBe('Copy diagnostics'));
@@ -579,7 +580,9 @@ describe('Settings developer mode', () => {
     openSection('device');
     fireEvent.click(await toggle());
     fireEvent.click(await screen.findByTestId('developer-mode-confirm-on'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Turn off developer mode' }));
+    const off = await screen.findByRole('button', { name: 'Turn off developer mode' });
+    await act(async () => {}); // let the section join controller navigation first
+    fireEvent.click(off);
     await waitFor(() => expect(screen.queryByTestId('settings-nav-developer')).toBeNull());
     await waitFor(() => {
       expect(document.querySelector('.is-focused')).toBe(screen.getByTestId('settings-nav-display'));
@@ -592,9 +595,10 @@ describe('Settings developer mode', () => {
     fireEvent.click(await toggle());
     fireEvent.click(await screen.findByTestId('developer-mode-confirm-on'));
     expect(await screen.findByRole('button', { name: 'Turn off developer mode' })).toBeTruthy();
+    await act(async () => {}); // let Settings record that Developer is the open section
     act(() => { developer.hide(); });
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Turn off developer mode' })).toBeNull());
-    expect(screen.getByTestId('detected-mode')).toBeTruthy();
+    expect(await screen.findByTestId('detected-mode')).toBeTruthy();
   });
 
   it('hidden but access stuck on: Developer opens with the error and a working Turn off', async () => {
