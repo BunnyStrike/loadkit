@@ -23,12 +23,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { persist-credentials: false }
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-      # No package cache: a release installs only what the lockfile names, fresh from the registry.
+      # No package cache, so nothing an earlier run left behind can end up in a release.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version-file: .nvmrc }
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
+      - run: cargo test --workspace --locked
       - run: pnpm --filter @novalite/loadkit-desktop run pack
       - name: Record the commit and check the files
         working-directory: apps/desktop

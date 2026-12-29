@@ -3,18 +3,21 @@
 //
 //   node scripts/release-files.mjs record <dir>
 //     Writes <dir>/linux-build-record.json next to the AppImage and latest-linux.yml, in the shape
-//     sign-mac-ci.sh gives mac-build-record.json. The commit is the checkout's HEAD, which must have no changes.
+//     sign-mac-ci.sh gives mac-build-record.json. Runs on GitHub only, straight after `pack` in the same job: it can't
+//     tell an older AppImage in <dir> from a fresh one, and a fresh machine has no older one.
 //
-//   node scripts/release-files.mjs verify <dir> [--linux-only]
+//   node scripts/release-files.mjs verify <dir> [--commit <sha>] [--linux-only]
 //     Fails unless the Linux and Mac files in <dir> come from one commit and one version, every file is the one its
-//     record names, both update feeds describe those exact files, and the Mac build is signed.
+//     record names, both update feeds describe those exact files, the Mac build is signed, and no other release file is
+//     in <dir>. With --commit, that must also be the commit they come from.
 //
 // verify finds mix-ups and damaged downloads. It can't prove who made a file: the records aren't signed.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
 const PLATFORMS = {
   linux: { record: 'linux-build-record.json', feed: 'latest-linux.yml', files: (v) => [`Loadkit-${v}.AppImage`] },
@@ -95,13 +98,22 @@ function checkPlatform(dir, platform) {
   return record;
 }
 
-export function verifyRelease(dir, { linuxOnly = false } = {}) {
+/** A leftover from another version would go out with the release if the files are uploaded by pattern. */
+function refuseExtras(dir, version) {
+  const known = Object.values(PLATFORMS).flatMap((p) => [p.record, p.feed, ...p.files(version)]);
+  const extra = readdirSync(dir).filter((f) => /^(Loadkit-.*|latest.*\.yml|.*build-record\.json)$/.test(f) && !known.includes(f));
+  if (extra.length > 0) throw new Error(`not part of ${version}: ${extra.join(', ')}`);
+}
+
+export function verifyRelease(dir, { linuxOnly = false, commit } = {}) {
   const linux = checkPlatform(dir, 'linux');
+  if (commit !== undefined && linux.gitSha !== commit) throw new Error(`built from ${linux.gitSha}, not ${commit}`);
   if (!linuxOnly) {
     const mac = checkPlatform(dir, 'mac');
     if (mac.version !== linux.version) throw new Error(`Linux is version ${linux.version} and Mac is ${mac.version}`);
     if (mac.gitSha !== linux.gitSha) throw new Error(`Linux was built from ${linux.gitSha} and Mac from ${mac.gitSha}`);
   }
+  refuseExtras(dir, linux.version);
   return { version: linux.version, gitSha: linux.gitSha };
 }
 
@@ -111,17 +123,27 @@ function git(...args) {
   return r.stdout.trim();
 }
 
-function main([command, dir, ...flags]) {
-  if (!dir || !['record', 'verify'].includes(command) || flags.some((f) => command !== 'verify' || f !== '--linux-only')) {
-    throw new Error('usage: release-files.mjs record <dir> | verify <dir> [--linux-only]');
-  }
+const USAGE = 'usage: release-files.mjs record <dir> | verify <dir> [--commit <sha>] [--linux-only]';
+
+function main(argv) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: { commit: { type: 'string' }, 'linux-only': { type: 'boolean', default: false } },
+  });
+  const [command, dir, ...rest] = positionals;
+  if (!dir || rest.length > 0 || !['record', 'verify'].includes(command)) throw new Error(USAGE);
   if (command === 'record') {
+    if (values.commit !== undefined || values['linux-only']) throw new Error(USAGE);
+    const head = git('rev-parse', 'HEAD');
+    if (process.env.GITHUB_SHA !== head) throw new Error('record only runs on GitHub, on the commit the run is for');
     if (git('status', '--porcelain')) throw new Error('the checkout has changes, so no commit describes this build');
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    console.log(JSON.stringify(recordLinux(resolve(dir), { version, gitSha: git('rev-parse', 'HEAD') }), null, 2));
+    console.log(JSON.stringify(recordLinux(resolve(dir), { version, gitSha: head }), null, 2));
   } else {
-    const linuxOnly = flags.length > 0;
-    const { version, gitSha } = verifyRelease(resolve(dir), { linuxOnly });
+    if (values.commit !== undefined && !/^[0-9a-f]{40}$/.test(values.commit)) throw new Error('--commit needs the full 40-character commit');
+    const linuxOnly = values['linux-only'];
+    const { version, gitSha } = verifyRelease(resolve(dir), { linuxOnly, commit: values.commit });
     console.log(`${linuxOnly ? 'Linux files' : 'Linux and Mac files'} OK: Loadkit ${version} from ${gitSha}`);
   }
 }

@@ -16,17 +16,29 @@ A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built f
 
 Neither workflow publishes anything, and the Linux one uses no secret.
 
+Download both results as soon as they are ready and keep them until the release is out. The device check below can take
+longer than the 3 days, and a new Mac build would come from a newer commit.
+
 ## Check
 
-Unzip both downloads into one folder, then run this from `apps/desktop`:
+Download by run id, from the two runs you started yourself, into one empty folder:
 
 ```sh
-node scripts/release-files.mjs verify <folder>
+gh run download <linux run id> -n loadkit-linux-release -D <folder>
+gh run download <mac run id> -n loadkit-mac-signed -D <folder>
 ```
 
-It fails unless both builds have the same version and commit, every file matches its record and its update feed, and the
-Mac build is signed. Add `--linux-only` to check the Linux files alone. It catches mix-ups and broken downloads. It does
-not prove who built the files, so download them from this repository's own runs.
+Never leave the run id out. Pull requests run workflows in this public repository too, and a hostile one could upload
+an artifact with the same name. Then run this from `apps/desktop`, with the commit both run pages show:
+
+```sh
+node scripts/release-files.mjs verify <folder> --commit <full commit>
+```
+
+It fails unless both builds have the same version and come from that commit, every file matches its record and its update
+feed, the Mac build is signed, and nothing from another version is in the folder. Add `--linux-only` to check the Linux
+files alone. It catches mix-ups and broken downloads. The records aren't signed, so it can't prove who built the files:
+that rests on downloading from your own runs.
 
 ## Before publishing
 
