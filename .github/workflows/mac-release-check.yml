@@ -9,6 +9,7 @@ on:
       - ".github/workflows/mac-release*.yml"
       - "apps/desktop/scripts/*mac*"
       - "apps/desktop/scripts/*electron*"
+      - "apps/desktop/scripts/release-files.mjs"
       - "apps/desktop/electron-builder.yml"
       - "apps/desktop/package.json"
 
@@ -36,6 +37,8 @@ jobs:
         env: { CSC_FOR_PULL_REQUEST: "true" }
       - run: apps/desktop/scripts/sign-mac-ci.sh apps/desktop/release/ci signed
         env: { REHEARSAL: "1" }
+      # The check a release's files go through before publishing (RELEASE.md), for the part this run can make.
+      - run: node apps/desktop/scripts/release-files.mjs verify signed --mac-rehearsal --commit "$(git rev-parse HEAD)"
       - name: Check the packages the way a Mac will use them
         run: |
           set -euo pipefail

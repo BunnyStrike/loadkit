@@ -87,9 +87,8 @@ picture; making that here would mean running npm packages next to the keys.
 
 ## Publishing
 
-Publishing stays a separate step with its own gate. A release goes out only after the controller suite passed the Linux
-AppImage on a Steam Machine, and the Mac build must come from the same commit as that AppImage. Until the release's
-AppImage is built from this repository too (LOAD-172), use the signed Mac build to test, not to publish.
-`mac-build-record.json` holds the commit, so the release tooling can check it then.
+This workflow never publishes. [RELEASE.md](RELEASE.md) has the whole path: start this build and the Linux one from the
+same commit, check both with `release-files.mjs`, pass the controller suite on a Steam Machine, then `release:publish`.
+`mac-build-record.json` holds the commit, and that check refuses a Mac build from another one.
 
 `pnpm --filter @novalite/loadkit-desktop pack:mac` still builds and signs on a Mac that has the certificate.

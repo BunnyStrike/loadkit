@@ -22,6 +22,11 @@ describe('mac-release.yml', () => {
     const used = [...job('sign').matchAll(/secrets\.(\w+)/g)].map(m => m[1]).sort();
     expect(used).toEqual(['MACOS_CERT_P12', 'MACOS_CERT_PASSWORD', 'NOTARY_ISSUER_ID', 'NOTARY_KEY_ID', 'NOTARY_KEY_P8']);
   });
+  it('can only read the repository, and uses no cache', () => {
+    expect(release.match(/permissions:\n(?: +.*\n)+/g)).toEqual(['permissions:\n  contents: read\n']);
+    expect(release).not.toMatch(/\bcache:|github\.token/);
+    expect(release.match(/persist-credentials: false/g)).toHaveLength(release.match(/actions\/checkout@/g)!.length);
+  });
   it('runs no npm package where the secrets are, and pins its actions', () => {
     expect(job('sign')).not.toMatch(/\b(pnpm|npm|npx|corepack)\b/);
     expect(code(readFileSync(new URL('./sign-mac-ci.sh', import.meta.url), 'utf8'))).not.toMatch(/\b(pnpm|npm|npx|corepack)\b/);
