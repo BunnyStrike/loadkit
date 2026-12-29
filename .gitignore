@@ -7,7 +7,7 @@ target/
 # electron-builder output
 apps/desktop/release/
 # built by apps/desktop/scripts/build-engine.mjs
-apps/desktop/build/engine/
+apps/desktop/build/engine/loadkit-engine
 
 # env files never belong here (the catalog signing key and hosted-service config stay out of this repo)
 .env

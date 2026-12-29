@@ -26,9 +26,9 @@ extraResources:
   # self-art.ts's relative urls, which resolve against process.resourcesPath when packaged.
   - { from: "src/renderer/steamart", to: "steamart" }
   # loadkit-engine, built by scripts/build-engine.mjs. `to` MUST stay "engine": controller-input.ts looks for
-  # engine/loadkit-engine. Only Linux packages build it (macOS still reads pads through Chromium); elsewhere the folder
-  # does not exist and electron-builder skips it. assert-packaged-electron.mjs fails a Linux package without it.
-  - { from: "build/engine", to: "engine" }
+  # engine/loadkit-engine. Only Linux packages build it (macOS still reads pads through Chromium); elsewhere there is no
+  # binary to match. assert-packaged-electron.mjs fails a Linux package without it.
+  - { from: "build/engine", to: "engine", filter: ["loadkit-engine"] }
 # Generic provider = "the artifacts sit at this URL". electron-builder never uploads for
 # us (Task 6's release script does that against R2's S3 API); this block exists so the
 # build WRITES the update feed at all. Both `release/latest-linux.yml` and the packaged
