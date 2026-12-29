@@ -1,0 +1,134 @@
+// @vitest-environment node
+import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseEngineLine } from './engine-protocol';
+import { createEngineReader, HANDSHAKE_MS, HEALTHY_MS, RESTART_AFTER_MS, type EngineProcess } from './engine-reader';
+
+const protocolLines = readFileSync(new URL('../../../../../crates/engine/tests/protocol-v1.jsonl', import.meta.url), 'utf8').trim().split('\n');
+const [hello, , devices, intent, state] = protocolLines as [string, string, string, string, string];
+
+describe('parseEngineLine', () => {
+  it('reads every message the engine sends', () => {
+    expect(protocolLines).toHaveLength(6);
+    for (const line of protocolLines) expect(parseEngineLine(line), line).toEqual(JSON.parse(line));
+  });
+
+  it('passes over what it does not know', () => {
+    for (const line of ['', 'not json', '{"event":"v2.new","params":{}}', '{"event":"v1.input.intent","params":{"intent":"selfDestruct","sources":[],"at":1}}']) {
+      expect(parseEngineLine(line)).toBeNull();
+    }
+  });
+});
+
+class FakeEngine extends EventEmitter {
+  stdin = new PassThrough();
+  stdout = new PassThrough();
+  kill = vi.fn();
+  sent: { id: number; method: string; params: unknown }[] = [];
+  constructor() {
+    super();
+    this.stdin.on('data', (chunk: Buffer) => {
+      for (const line of chunk.toString().trim().split('\n')) this.sent.push(JSON.parse(line));
+    });
+  }
+  async say(...lines: string[]) {
+    this.stdout.write(`${lines.join('\n')}\n`);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+}
+
+function setup() {
+  const engines: FakeEngine[] = [];
+  const deps = {
+    start: vi.fn((): EngineProcess => { const e = new FakeEngine(); engines.push(e); return e as unknown as EngineProcess; }),
+    steamSlotFile: '/tmp/slots',
+    debug: false,
+    log: vi.fn(),
+    onIntent: vi.fn(),
+    onDevicesChanged: vi.fn(),
+    onGiveUp: vi.fn(),
+  };
+  const reader = createEngineReader(deps);
+  return { reader, deps, engines };
+}
+
+describe('createEngineReader', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('shakes hands, starts input with Steam\'s slot file, and hands on pads, presses and counters', async () => {
+    const { reader, deps, engines } = setup();
+    const engine = engines[0]!;
+    await engine.say(hello);
+    expect(engine.sent).toEqual([
+      { id: 1, method: 'v1.engine.hello', params: {} },
+      { id: 2, method: 'v1.input.start', params: { steamSlotFile: '/tmp/slots', debug: false } },
+    ]);
+    expect(reader.steamPadOpen()).toBe(false);
+    await engine.say(devices, intent);
+    expect(reader.steamPadOpen()).toBe(true);
+    expect(deps.onDevicesChanged).toHaveBeenCalledWith(JSON.parse(devices).params.devices);
+    expect(deps.onIntent.mock.calls).toEqual([['altAction', ['/dev/input/event20']]]);
+    // Counted at once: the "no controller" hint must not wait for the next counters.
+    expect(reader.getState()).toMatchObject({ intentsEmitted: 1, lastIntent: { intent: 'altAction' } });
+    await engine.say(state);
+    expect(reader.getState()).toMatchObject({ eventsRead: 42, intentsEmitted: 3, devices: [{ path: '/dev/input/event20' }, { path: '/dev/input/event9' }] });
+    await vi.advanceTimersByTimeAsync(HANDSHAKE_MS * 2);
+    expect(deps.onGiveUp).not.toHaveBeenCalled();
+  });
+
+  it('restarts a crashed engine, reports its pads gone, and gives up when it keeps crashing', async () => {
+    const { deps, engines } = setup();
+    await engines[0]!.say(hello, devices);
+    for (const [i, wait] of RESTART_AFTER_MS.entries()) {
+      engines[i]!.emit('exit', null, 'SIGSEGV');
+      expect(deps.onDevicesChanged).toHaveBeenLastCalledWith([]);
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(engines).toHaveLength(i + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(engines).toHaveLength(i + 2);
+    }
+    expect(deps.onGiveUp).not.toHaveBeenCalled();
+    engines.at(-1)!.emit('exit', 1, null);
+    expect(deps.onGiveUp).toHaveBeenCalledOnce();
+  });
+
+  it('forgets old crashes once it has run for a while', async () => {
+    const { deps, engines } = setup();
+    for (let i = 0; i < 10; i++) {
+      await engines[i]!.say(hello);
+      await vi.advanceTimersByTimeAsync(HEALTHY_MS);
+      engines[i]!.emit('exit', 1, null);
+      await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS[0]!);
+    }
+    expect(deps.onGiveUp).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (e: FakeEngine) => unknown]>([
+    ['cannot be started', (e) => e.emit('error', new Error('ENOENT'))],
+    ['never answers', () => vi.advanceTimersByTimeAsync(HANDSHAKE_MS)],
+    ['speaks another protocol', (e) => e.say('{"id":1,"result":{"protocol":2,"version":"9.0.0"}}')],
+    ['refuses to start input', (e) => e.say(hello, '{"id":2,"error":{"code":"failed","message":"no threads"}}')],
+  ])('gives up at once when the engine %s', async (_what, fail) => {
+    const { deps, engines } = setup();
+    await fail(engines[0]!);
+    expect(deps.onGiveUp).toHaveBeenCalledOnce();
+    engines[0]!.emit('exit', 1, null);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deps.onGiveUp).toHaveBeenCalledOnce();
+    expect(engines).toHaveLength(1);
+  });
+
+  it('stop closes stdin, which ends the engine, and does not restart it', async () => {
+    const { reader, deps, engines } = setup();
+    await engines[0]!.say(hello);
+    reader.stop();
+    expect(engines[0]!.stdin.writableEnded).toBe(true);
+    engines[0]!.emit('exit', 0, null);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(engines).toHaveLength(1);
+    expect(deps.onGiveUp).not.toHaveBeenCalled();
+  });
+});
