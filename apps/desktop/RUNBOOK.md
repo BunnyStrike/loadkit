@@ -8,7 +8,7 @@ Copy the AppImage to the device as `~/Applications/Loadkit-x86_64.AppImage`, mak
 a non-Steam game.
 
 Don't keep the version number in the name. The updater replaces the installed file only if its name has no version in
-it. Otherwise it puts each new version beside the old one, and the Steam shortcut keeps starting the old one.
+it. Otherwise the new version gets a new name, the old file is deleted, and the Steam shortcut stops working.
 
 ## Updates
 
@@ -23,12 +23,14 @@ LoadKit checks `https://dl.getloadkit.com/releases` at startup, downloads in the
 - Updates are off in a development build. `APPIMAGE env is not defined` in the log means the app wasn't started from an
   AppImage.
 
-What happened during an update or a quit is written to `~/.config/@novalite/loadkit-desktop/update-debug.log`.
+Quitting, "Restart to update" and the restart through Steam are written to
+`~/.config/@novalite/loadkit-desktop/update-debug.log`. Errors from checking or downloading are not: they go to the app's
+own log.
 
 ## Quitting in Game Mode
 
-A process outside the app ends LoadKit if it is still running a few seconds after you quit, because a blocked read from
-a controller can keep it alive. If the screen stays black, connect over SSH, find the main process with
+A process outside the app ends LoadKit if it is still running a few seconds after you quit, because older
+versions could hang there. It stays as a safeguard. If the screen stays black, connect over SSH, find the main process with
 `pgrep -fa mount_Loadki` (the one without `--type=`) and end it with `kill -KILL <pid>`. Steam then returns to the library.
 
 ## Controller suite
@@ -38,6 +40,13 @@ Real controller checks on a Steam Machine. Every release needs a full pass on th
 ```sh
 pnpm --filter @novalite/loadkit-desktop run device-suite --device <ssh alias> --appimage <path>
 ```
+
+The device needs this once, before its first run. The exact paths and ids are in `device-suite/runner/context.ts`:
+
+- `/home/deck/Loadkit-0.1.0.AppImage` is a **symlink** to `/home/deck/Applications/Loadkit-x86_64.AppImage`. The suite points
+  it at the build under test and puts it back. It refuses a regular file there.
+- LoadKit's Steam shortcut starts that symlink, and its Steam app id is `LOADKIT_STEAM_APP_ID`.
+- Half-Life and the They Hunger mod are installed.
 
 Before you start, make sure nobody is playing and wake the screen: LoadKit can't come to the front over Steam's
 screensaver. The suite refuses to start if someone presses a real controller while it is getting ready. **When it

@@ -5,8 +5,8 @@
  *
  * --dry-run     every check, the read-only ones against the bucket included, and no upload
  * --linux-only  publish the AppImage alone; the Mac files can follow with a second run without it and with --force
- * --force       publish a version that is already up, to finish an upload that broke off. Skips no other check
- * --site        the download page's releases.ts, to write the new version and hashes into
+ * --force       finish an upload that broke off, or add the Mac files. Only with the same files: never replaces a published one
+ * --site        the download page's releases.ts, to write the new version and hashes into. Not with --linux-only
  *
  * Needs a Mac unless --linux-only is given: only Apple's tools can say whether Gatekeeper accepts the .dmg files.
  * Everything private comes from the environment, never from this repository: S3_ENDPOINT, S3_ACCESS_KEY_ID,
@@ -14,9 +14,9 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 // @ts-expect-error plain .mjs helper without types
@@ -75,6 +75,7 @@ async function orMissing<T>(request: Promise<T>): Promise<T | null> {
     return await request;
   } catch (err) {
     const e = err as { name?: string; $metadata?: { httpStatusCode?: number } };
+    if (e.name === 'NoSuchBucket') throw new Error('that bucket does not exist. Check LOADKIT_RELEASE_BUCKET');
     if (e.$metadata?.httpStatusCode === 404 || e.name === 'NotFound' || e.name === 'NoSuchKey') return null;
     throw err;
   }
@@ -121,10 +122,15 @@ export function rewriteSite(text: string, version: string, shas: Record<string, 
   return out;
 }
 
+/** The files a feed names, with their hashes: two feeds that agree on this offer the same build. */
+const offered = (feed: string) => (parseFeed(feed).files as { url: string; sha512: string }[]).map((f) => `${f.url} ${f.sha512}`).sort().join('\n');
+
 export async function publish(o: PublishOptions, d: PublishDeps): Promise<void> {
   const missing = NEEDED.filter((k) => !d.env[k]);
   if (missing.length > 0) throw new Error(`not set: ${missing.join(', ')}`);
   if (!o.linuxOnly && d.platform !== 'darwin') throw new Error('checking the Mac files needs a Mac. Use one, or --linux-only');
+  // The page has one version for all its downloads, so it can only move when the Mac files do too.
+  if (o.linuxOnly && o.site !== undefined) throw new Error('--site needs the Mac files too. Leave it out, or leave out --linux-only');
   const Bucket = d.env.LOADKIT_RELEASE_BUCKET!;
 
   // --- 1. Every check, before the first upload
@@ -143,24 +149,39 @@ export async function publish(o: PublishOptions, d: PublishDeps): Promise<void> 
   const site = o.site === undefined ? null : rewriteSite(readFileSync(o.site, 'utf8'), version, shas);
   if (!o.linuxOnly) for (const a of MAC_ARCHES) requireNotarized(join(o.folder, `Loadkit-${version}-${a}.dmg`), d.tool);
   d.log(`controller suite: ${await requireSuitePass(sha256(bytes.get(appImage.name)!), d.env.LOADKIT_DEVICE_SUITE_TOKEN!, d.fetch)}`);
+  const sums = new Map([...bytes].map(([name, b]) => [name, sha256(b)]));
+  const alreadyUp = new Set<string>();
   for (const p of platforms) {
     // From the bucket, not the public address, which can answer with an older cached copy.
-    const live = await orMissing(d.s3.send(new GetObjectCommand({ Bucket, Key: `${PREFIX}/${p.feed}` })));
-    if (live) {
-      const advertised = parseFeed(await live.Body.transformToString()).version as string | undefined;
+    const published = await orMissing(d.s3.send(new GetObjectCommand({ Bucket, Key: `${PREFIX}/${p.feed}` })));
+    if (published) {
+      const text = (await published.Body.transformToString()) as string;
+      const advertised = parseFeed(text).version as string | undefined;
       if (!advertised || !/^\d+\.\d+\.\d+$/.test(advertised)) throw new Error(`the published ${p.feed} names no version`);
       // Installed copies only move up, so an equal or older version would reach nobody.
       if (isNewer(advertised, version) || (advertised === version && !o.force)) throw new Error(`${p.feed} already offers ${advertised}, and ${version} is not newer`);
+      if (advertised === version && offered(text) !== offered(bytes.get(p.feed)!.toString('utf8'))) {
+        throw new Error(`${p.feed} already offers a different build of ${version}. Copies that have it would never update, so release a new version`);
+      }
+    } else {
+      // Nothing in the bucket but something at the public address means this is not the bucket behind it.
+      const res = await d.fetch(`${DOWNLOADS}/${PREFIX}/${p.feed}`, { method: 'GET', cache: 'no-store' });
+      if (res.status !== 404) throw new Error(`the bucket has no ${p.feed}, but ${DOWNLOADS} answers ${res.status} for it. Check LOADKIT_RELEASE_BUCKET`);
     }
-    if (o.force) continue;
     for (const u of p.versioned) {
-      if (await orMissing(d.s3.send(new HeadObjectCommand({ Bucket, Key: u.key })))) throw new Error(`${u.key} is already published. --force finishes a broken upload`);
+      const there = await orMissing(d.s3.send(new HeadObjectCommand({ Bucket, Key: u.key })));
+      if (!there) continue;
+      if (!o.force) throw new Error(`${u.key} is already published. --force finishes a broken upload`);
+      if (there.Metadata?.sha256 !== sums.get(u.name)) throw new Error(`${u.key} is already published and is not known to be this file. Release a new version`);
+      alreadyUp.add(u.key);
     }
   }
 
-  const put = async (Key: string, Body: Buffer | string, ContentType: string) => {
+  const put = async (Key: string, Body: Buffer | string, ContentType: string, fixedName = true) => {
     if (o.dryRun) return d.log(`would upload ${Key}`);
-    await d.s3.send(new PutObjectCommand({ Bucket, Key, Body, ContentType }));
+    // A name that is written again each release must not be served from an old cached copy.
+    const extra = fixedName ? { CacheControl: 'no-cache' } : { Metadata: { sha256: sha256(Body as Buffer) } };
+    await d.s3.send(new PutObjectCommand({ Bucket, Key, Body, ContentType, ...extra }));
     d.log(`uploaded ${Key}`);
   };
   const live = async (key: string, method: 'GET' | 'HEAD') => {
@@ -170,14 +191,16 @@ export async function publish(o: PublishOptions, d: PublishDeps): Promise<void> 
   };
 
   // --- 2. In the order that fails safest: files, then the feed that names them, and the public download names only
-  //        once the feeds are seen live. A run that stops early leaves the site on the previous, working release.
-  for (const p of platforms) for (const u of p.versioned) await put(u.key, bytes.get(u.name)!, u.type);
+  //        once the feeds are seen live. Until the feeds go up, nobody gets anything new. RELEASE.md says what a later stop means.
+  for (const p of platforms) for (const u of p.versioned) if (!alreadyUp.has(u.key)) await put(u.key, bytes.get(u.name)!, u.type, false);
   if (!o.dryRun) for (const p of platforms) for (const u of p.versioned) await live(u.key, 'HEAD');
   for (const p of platforms) await put(`${PREFIX}/${p.feed}`, bytes.get(p.feed)!, 'text/yaml');
   if (!o.dryRun) {
     for (const p of platforms) {
-      const got = parseFeed(await (await live(`${PREFIX}/${p.feed}`, 'GET')).text()).version;
-      if (got !== version) throw new Error(`the live ${p.feed} offers ${got}, not ${version}. If that is an old cached copy, run this again with --force`);
+      const text = await (await live(`${PREFIX}/${p.feed}`, 'GET')).text();
+      if (offered(text) !== offered(bytes.get(p.feed)!.toString('utf8'))) {
+        throw new Error(`the live ${p.feed} offers ${parseFeed(text).version}, not this build of ${version}. If that is an old cached copy, run this again with --force`);
+      }
     }
   }
   for (const p of platforms) {
@@ -185,6 +208,12 @@ export async function publish(o: PublishOptions, d: PublishDeps): Promise<void> 
       const name = u.key.slice(PREFIX.length + 1);
       await put(u.key, bytes.get(u.name)!, u.type);
       await put(`${u.key}.sha256`, `${shas[name]}  ${name}\n`, 'text/plain');
+    }
+  }
+  if (!o.dryRun) {
+    for (const [name, sha] of Object.entries(shas)) {
+      const text = await (await live(`${PREFIX}/${name}.sha256`, 'GET')).text();
+      if (!text.startsWith(sha)) throw new Error(`${version} is published, but ${name} is still served from an old copy. Clear the cache, or run this again later with --force`);
     }
   }
   if (site !== null && !o.dryRun) writeFileSync(o.site!, site);
@@ -224,7 +253,7 @@ async function main(): Promise<void> {
   );
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(`release:publish: ${err instanceof Error ? err.message : err}`);
     process.exit(1);

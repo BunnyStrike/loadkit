@@ -70,12 +70,17 @@ The dry run makes every check and uploads nothing. Run it again without `--dry-r
 - the version is newer than the published one.
 
 It uploads the versioned files first, then the update feeds, then the fixed download names the website links to, and
-looks at the live address between steps. If it stops early, people still get the previous release: run the same command
-with `--force` to finish. `--force` skips no other check.
+looks at the live address between steps. If it stops early, run the same command with `--force` and the same folder:
+
+- before the feeds go up, everyone still gets the previous release;
+- after that, installed copies start to update, and the website's downloads may be old or mixed until you finish.
+
+`--force` skips no other check and never replaces a published file with a different one. If you had to build again,
+release a new version.
 
 - `--linux-only` publishes the AppImage alone. The Mac files can follow from the same folder, without `--linux-only` and
-  with `--force`.
-- `--site <file>` writes the new version and hashes into the download page's `releases.ts`. That page isn't in this
+  with `--force`. Keep the AppImage: a rebuilt one is refused.
+- `--site <file>` writes the new version and hashes into the download page's `releases.ts`. It needs the Mac files too. That page isn't in this
   repository; deploy it afterwards.
 
 Published versioned files stay up. An installed copy only moves to a newer version, so the way back from a bad release

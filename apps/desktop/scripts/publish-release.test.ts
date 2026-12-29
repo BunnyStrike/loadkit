@@ -32,6 +32,8 @@ let dir: string;
 let calls: string[];
 let logs: string[];
 let bucket: Map<string, string>;
+let sent: Map<string, any>;
+let failPut: string | undefined;
 
 function deps(over: Partial<PublishDeps> = {}, gate: { status?: number; body?: unknown } = {}): PublishDeps {
   return {
@@ -43,16 +45,19 @@ function deps(over: Partial<PublishDeps> = {}, gate: { status?: number; body?: u
       send: async (cmd: any) => {
         const { Key, Body } = cmd.input;
         if (cmd.constructor.name === 'PutObjectCommand') {
+          if (Key === failPut) throw new Error('connection lost');
           calls.push(`put ${Key}`);
+          sent.set(Key, cmd.input);
           bucket.set(Key, String(Body));
           return {};
         }
         if (!bucket.has(Key)) throw Object.assign(new Error('no'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
-        return { Body: { transformToString: async () => bucket.get(Key) } };
+        return { Body: { transformToString: async () => bucket.get(Key) }, Metadata: sent.get(Key)?.Metadata };
       },
     },
     fetch: (async (url: string, init?: RequestInit) => {
       if (url.includes('/device-suite/gate')) {
+        if (new Headers(init?.headers).get('authorization') !== 'Bearer t0ken' || init?.redirect !== 'error') return new Response('', { status: 401 });
         calls.push(`gate ${new URL(url).origin} ${new URL(url).searchParams.get('appimageSha256')}`);
         return new Response(JSON.stringify(gate.body ?? { allowed: true, runId: 'run-7' }), { status: gate.status ?? 200 });
       }
@@ -70,6 +75,8 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'publish-release-'));
   calls = [];
   logs = [];
+  sent = new Map();
+  failPut = undefined;
   bucket = new Map([['releases/latest-linux.yml', feed(['x'], '1.2.2')], ['releases/latest-mac.yml', feed(['x'], '1.2.2')]]);
   for (const n of [APPIMAGE, ...MAC]) writeFileSync(join(dir, n), n);
   writeFileSync(join(dir, 'latest-linux.yml'), feed([APPIMAGE]));
@@ -125,11 +132,68 @@ describe('publish', () => {
   it('refuses a version that is up already, or not newer than the feed', async () => {
     bucket.set(`releases/${MAC[0]}`, 'old');
     await expect(go()).rejects.toThrow(/x64\.zip is already published/);
-    bucket.set('releases/latest-linux.yml', feed(['x'], V));
+    bucket.set('releases/latest-linux.yml', feed([APPIMAGE]));
     await expect(go()).rejects.toThrow(/already offers 1\.2\.3/);
     expect(puts()).toEqual([]);
+  });
+  it('adds the Mac files to a Linux release with --force, without sending the AppImage again', async () => {
+    await go({ linuxOnly: true });
+    calls = [];
     await go({ force: true });
-    expect(puts()).toHaveLength(13);
+    expect(puts()).toContain(`put releases/${MAC[0]}`);
+    expect(puts()).not.toContain(`put releases/${APPIMAGE}`);
+    expect(bucket.get('releases/latest-mac.yml')).toBe(feed(MAC));
+  });
+  it.each([`Loadkit-${V}-x64.zip`, 'latest-mac.yml', 'Loadkit-arm64.dmg.sha256'])('finishes with --force after losing the connection at %s', async (name) => {
+    failPut = `releases/${name}`;
+    await expect(go()).rejects.toThrow('connection lost');
+    failPut = undefined;
+    await go({ force: true });
+    expect([...sent.keys()]).toHaveLength(13);
+  });
+  it('never replaces a published build with another one of the same version, even with --force', async () => {
+    bucket.set('releases/latest-linux.yml', feed(['x'], V));
+    await expect(go({ force: true })).rejects.toThrow(/different build of 1\.2\.3/);
+    bucket.set('releases/latest-linux.yml', feed(['x'], '1.2.2'));
+    bucket.set(`releases/${APPIMAGE}`, 'another build'); // files up, feed not yet
+    await expect(go({ force: true })).rejects.toThrow(/not known to be this file/);
+    sent.set(`releases/${APPIMAGE}`, { Metadata: { sha256: 'f'.repeat(64) } });
+    await expect(go({ force: true })).rejects.toThrow(/not known to be this file/);
+    expect(puts()).toEqual([]);
+  });
+  it('notices the wrong bucket, on a dry run too', async () => {
+    const missing = { send: async () => { throw Object.assign(new Error('x'), { name: 'NoSuchBucket', $metadata: { httpStatusCode: 404 } }); } };
+    await expect(go({ dryRun: true }, deps({ s3: missing }))).rejects.toThrow(/bucket does not exist/);
+    const empty = { send: async () => { throw Object.assign(new Error('x'), { name: 'NoSuchKey', $metadata: { httpStatusCode: 404 } }); } };
+    await expect(go({ dryRun: true }, deps({ s3: empty }))).rejects.toThrow(/bucket has no latest-linux\.yml, but/);
+    bucket.clear(); // a real first release: nothing at the public address either
+    await go({ dryRun: true });
+  });
+  it('refuses a published feed that names no version', async () => {
+    bucket.set('releases/latest-linux.yml', 'nothing');
+    await expect(go()).rejects.toThrow(/names no version/);
+  });
+  it('stops before the feeds when a file is not live', async () => {
+    const d = deps();
+    const real = d.fetch;
+    d.fetch = (async (url: string, init?: RequestInit) => init?.method === 'HEAD' ? new Response(null, { status: 404 }) : real(url, init)) as typeof fetch;
+    await expect(go({}, d)).rejects.toThrow(/answered 404/);
+    expect(puts().join()).not.toContain('latest');
+  });
+  it('says so when a public download is still an old copy', async () => {
+    const d = deps();
+    const real = d.fetch;
+    d.fetch = (async (url: string, init?: RequestInit) => String(url).endsWith('.sha256') ? new Response('old') : real(url, init)) as typeof fetch;
+    await expect(go({}, d)).rejects.toThrow(/still served from an old copy/);
+  });
+  it('sends the right types, and keeps names that are written again out of caches', async () => {
+    await go();
+    const of = (n: string) => [sent.get(`releases/${n}`).ContentType, sent.get(`releases/${n}`).CacheControl];
+    expect(of(APPIMAGE)).toEqual(['application/octet-stream', undefined]);
+    expect(of(MAC[0]!)).toEqual(['application/zip', undefined]);
+    expect(of('latest-mac.yml')).toEqual(['text/yaml', 'no-cache']);
+    expect(of('Loadkit-arm64.dmg')).toEqual(['application/x-apple-diskimage', 'no-cache']);
+    expect(of('Loadkit-arm64.dmg.sha256')).toEqual(['text/plain', 'no-cache']);
   });
   it('never moves the feed back, even with --force', async () => {
     bucket.set('releases/latest-linux.yml', feed(['x'], '1.2.10'));
@@ -139,12 +203,16 @@ describe('publish', () => {
   it('stops when the bucket refuses the key instead of reading that as "not published"', async () => {
     const s3 = { send: async () => { throw Object.assign(new Error('denied'), { name: 'AccessDenied', $metadata: { httpStatusCode: 403 } }); } };
     await expect(go({}, deps({ s3 }))).rejects.toThrow('denied');
+    const d = deps();
+    const real = d.s3.send;
+    d.s3 = { send: async (cmd: any) => cmd.constructor.name === 'HeadObjectCommand' ? s3.send() : real(cmd) };
+    await expect(go({}, d)).rejects.toThrow('denied');
   });
   it('keeps the public downloads on the old release while the live feed is stale', async () => {
     const d = deps();
     const real = d.fetch;
     d.fetch = (async (url: string, init?: RequestInit) => String(url).endsWith('latest-linux.yml') ? new Response(feed(['x'], '1.2.2')) : real(url, init)) as typeof fetch;
-    await expect(go({}, d)).rejects.toThrow(/offers 1\.2\.2, not 1\.2\.3/);
+    await expect(go({}, d)).rejects.toThrow(/offers 1\.2\.2, not this build of 1\.2\.3/);
     expect(puts()).not.toContain('put releases/Loadkit-x86_64.AppImage');
   });
   it('refuses a dmg Gatekeeper does not call notarized, and Mac files off a Mac', async () => {
@@ -159,6 +227,8 @@ describe('publish', () => {
   });
   it('writes the version and hashes into the site file, and checks it before uploading', async () => {
     const site = join(dir, 'site.ts');
+    writeFileSync(site, SITE);
+    await expect(go({ site, linuxOnly: true })).rejects.toThrow(/--site needs the Mac files/);
     writeFileSync(site, 'something else');
     await expect(go({ site })).rejects.toThrow(/no single place for the version/);
     expect(puts()).toEqual([]);
