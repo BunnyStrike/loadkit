@@ -225,6 +225,9 @@ export interface LoadkitApi {
   onInstallProgress(cb: (p: InstallProgress) => void): () => void;
   /** `node` is the source evdev device node(s); sent only while the test channel is on. */
   onGamepadIntent(cb: (intent: NavIntent, node?: string) => void): () => void;
+  /** True while loadkit-engine reads the pads, so Chromium's copy of each press must be ignored. Delivers the current
+   *  answer first, then every change. */
+  onEngineOwnsPads(cb: (owns: boolean) => void): () => void;
   /** Small poll-friendly snapshot of the main-process evdev gamepad reader — `devices` is a
    *  COUNT (unlike GamepadReaderSnapshot.devices, an array), because this exists for one thing:
    *  NoControllerHint's `desktopLayout` case (see noControllerHint.ts). Devices open with zero

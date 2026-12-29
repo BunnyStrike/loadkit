@@ -192,6 +192,8 @@ import { createGogProvider } from './gog/provider';
 import { openGogLogin } from './gog/login-window';
 import { registerGogIpc } from './gog/ipc';
 import { createEvdevGamepadReader } from './gamepad/index';
+import { createControllerInput, engineBinary, engineInputWanted } from './gamepad/controller-input';
+import { createEngineReader, spawnEngine } from './gamepad/engine-reader';
 import { createGamepadIntentForwarder } from './gamepad/intent-forwarder';
 import { createTestChannel } from './test-channel/index';
 import { flagState } from './test-channel/boot-id';
@@ -3015,10 +3017,29 @@ if (!gotLock) {
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
     });
-    const evdevGamepadReader = evdevGamepadReaderRef = createEvdevGamepadReader(
-      routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) }),
-      (devices) => testChannelEmit({ t: 'devices', devices }),
-    );
+    const onEvdevIntent = routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) });
+    // loadkit-engine reads the pads when it is turned on, else the reader in this process (gamepad/controller-input.ts).
+    let engineOwnsPads = false;
+    ipcMain.handle('loadkit:engineOwnsPads', () => engineOwnsPads);
+    const engineWanted = engineInputWanted({ platform: process.platform, env: process.env, userData: app.getPath('userData') });
+    const evdevGamepadReader = evdevGamepadReaderRef = createControllerInput({
+      engine: engineWanted ? (onDevicesChanged, onGiveUp) => createEngineReader({
+        start: () => spawnEngine(engineBinary({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, appPath: app.getAppPath() })),
+        steamSlotFile: process.env['SteamVirtualGamepadInfo'] ?? null,
+        debug: process.env['LOADKIT_GAMEPAD_DEBUG'] === '1',
+        log: (message) => { console.warn(message); diagnostics.log.info('gamepad.engine', { message }); },
+        onIntent: onEvdevIntent,
+        onDevicesChanged,
+        onGiveUp,
+      }) : null,
+      builtIn: (onDevicesChanged) => createEvdevGamepadReader(onEvdevIntent, onDevicesChanged),
+      onDevicesChanged: (devices) => testChannelEmit({ t: 'devices', devices }),
+      onEngineOwnsPads: (owns) => {
+        engineOwnsPads = owns;
+        if (activeWebContents && !activeWebContents.isDestroyed()) activeWebContents.send('loadkit:engineOwnsPads', owns);
+      },
+      log: (message) => { console.warn(message); diagnostics.log.warn('gamepad.engine', { message }); },
+    });
     app.on('before-quit', () => evdevGamepadReader.stop());
     // Feeds NoControllerHint's 'desktopLayout' case (see noControllerHint.ts): the renderer polls
     // this to learn whether the main-process reader has gamepad device nodes open that have never

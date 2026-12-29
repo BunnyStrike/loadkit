@@ -57,10 +57,15 @@ export function useInput(
     // failed check lets the press through.
     const gamepadHeld = window.loadkit?.gamepadHeld;
     const fromChromium = (intent: NavIntent) => dispatch(intent, 'chromium');
-    const unsub = poller.subscribe(gamepadHeld
+    // Chromium reads every node of a pad and guesses at layouts it doesn't know, so while loadkit-engine has the pads
+    // its presses are not used at all: folding only catches a twin that means the same thing.
+    let engineOwnsPads = false;
+    const unsubEngine = window.loadkit?.onEngineOwnsPads?.((owns) => { engineOwnsPads = owns; });
+    const forwardChromium = gamepadHeld
       ? holdForGames({ suspended: () => gamepadHeld().catch(() => false) }, fromChromium,
         (intent) => testChannel.emit({ t: 'press', path: 'chromium', intent, fate: 'held' }))
-      : fromChromium);
+      : fromChromium;
+    const unsub = poller.subscribe((intent) => { if (!engineOwnsPads) forwardChromium(intent); });
     // Main-process evdev reader (Linux only; no-ops elsewhere — see src/main/gamepad/reader.ts).
     // window.loadkit is undefined in some test/harness contexts, matching the `!window.loadkit`
     // guard used elsewhere in this app (e.g. screens/Detail.tsx).
@@ -100,7 +105,7 @@ export function useInput(
     poller.start();
     return () => {
       disposed = true;
-      unsub(); unsubEvdev?.(); poller.stop(); bridge.dispose();
+      unsub(); unsubEngine?.(); unsubEvdev?.(); poller.stop(); bridge.dispose();
       window.removeEventListener('gamepadconnected', onConnect);
       window.removeEventListener('mousemove', onMove, true);
       window.removeEventListener('mousedown', onMouse, true);

@@ -5,6 +5,7 @@ import { getDefaultStore } from 'jotai';
 import { Games } from './Games';
 import { DEFAULT_GAMES_FILTER, gamesFilterAtom } from '../lib/gamesFilter';
 import { nodelessFocusableKeys } from '../input/navTrace';
+import { settle } from '../test-utils/dpad';
 
 // Companion to Games.test.tsx, which mocks `setFocus` (a no-op) so its assertions can check
 // "which focus key was targeted" without depending on jsdom's zero-size layout engine. That mock
@@ -37,7 +38,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     const onLaunch = vi.fn(async () => ({ ok: true }));
     render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
-    await act(async () => {});
+    await settle();
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'Enter' });
     fireEvent.keyUp(window, { key: 'Enter' });
@@ -59,7 +60,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     const onLaunch = vi.fn(async () => ({ ok: true }));
     render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
-    await act(async () => {});
+    await settle();
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'x' });
     expect(screen.getByRole('menu')).toBeInTheDocument();
@@ -84,7 +85,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     // real Norigin focus/effects in act before testing a key against the open menu.
     await act(async () => { resolveLibrary([libraryGame('Dead Space', 1)]); });
     await waitFor(() => expect(focusedTile()?.textContent).toContain('Dead Space'));
-    await act(async () => {});
+    await settle();
     const tile = focusedTile();
     fireEvent.keyDown(window, { key: 'x' });
     expect(screen.getByRole('menu')).toBeInTheDocument();
@@ -122,6 +123,7 @@ it('owned-only activation opens details, and filtering leaves a real selector ev
   const onOpenGameDetails = vi.fn();
   render(<Games onOpenRecipe={onOpenRecipe} onOpenGameDetails={onOpenGameDetails} onLaunch={onLaunch} onBack={vi.fn()} />);
   await waitFor(() => expect(focusedTile()?.textContent).toContain('Owned game'));
+  await settle();
   fireEvent.keyDown(window, { key: 'Enter' });
   expect(onOpenGameDetails).toHaveBeenCalledWith(entry);
   expect(screen.queryByRole('button', { name: 'Details' })).not.toBeInTheDocument();
@@ -143,6 +145,7 @@ it('labels cached ownership with its timestamp and offers one game-details menu 
   (window as any).loadkit = { getGameLibrary: vi.fn(async () => [entry]) };
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={vi.fn()} onBack={vi.fn()} />);
   await waitFor(() => expect(focusedTile()?.textContent).toContain('Cached game'));
+  await settle();
   expect(screen.getByText(/Saved ownership · Last checked:/)).toHaveTextContent(new Date('2026-09-10T10:00:00Z').toLocaleString());
   fireEvent.keyDown(window, { key: 'x' });
   expect(screen.getAllByRole('menuitem', { name: 'Game details' })).toHaveLength(1);
@@ -154,6 +157,8 @@ it('controller can select an empty store and return to all stores', async () => 
   (window as any).loadkit = { getGameLibrary: vi.fn(async () => [libraryGame('Control', 0)]) };
   render(<Games onOpenRecipe={vi.fn()} onOpenGameDetails={vi.fn()} onLaunch={async () => ({ ok: true })} onBack={vi.fn()} />);
   await screen.findByText('Control');
+  // The tile can be on screen a moment before the filter bar's controls register (passive effects).
+  await settle();
   const press = async () => { fireEvent.keyDown(window, { key: 'Enter' }); fireEvent.keyUp(window, { key: 'Enter' }); await act(async () => {}); };
   await act(async () => { setFocus('games-bar::store'); });
   await press();

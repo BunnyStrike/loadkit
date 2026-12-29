@@ -1,0 +1,3 @@
+200 confirm /dev/input/event7
+2000 scrollDown /dev/input/event7
+2500 pageDown /dev/input/event7

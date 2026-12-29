@@ -189,6 +189,12 @@ const baseApi: LoadkitApi = {
     ipcRenderer.on('loadkit:gamepadIntent', listener);
     return () => ipcRenderer.removeListener('loadkit:gamepadIntent', listener);
   },
+  onEngineOwnsPads: (cb) => {
+    const listener = (_e: unknown, owns: boolean) => cb(owns);
+    ipcRenderer.on('loadkit:engineOwnsPads', listener);
+    void ipcRenderer.invoke('loadkit:engineOwnsPads').then(cb, () => undefined);
+    return () => ipcRenderer.removeListener('loadkit:engineOwnsPads', listener);
+  },
   getGamepadReaderStats: () => ipcRenderer.invoke('loadkit:getGamepadReaderStats'),
   gamepadHeld: () => ipcRenderer.invoke('loadkit:gamepadHeld'),
   openSteamKeyboard: () => ipcRenderer.invoke('loadkit:openSteamKeyboard'),

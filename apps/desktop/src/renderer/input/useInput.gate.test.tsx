@@ -155,3 +155,23 @@ describe('useInput — what the test channel is told about each Chromium press',
     unmount();
   });
 });
+
+describe('useInput — while loadkit-engine reads the pads', () => {
+  it('ignores Chromium until the engine lets go of them', async () => {
+    let owns!: (owns: boolean) => void;
+    (window as unknown as { loadkit: unknown }).loadkit = {
+      onGamepadIntent: () => () => {}, gamepadHeld: async () => false, onEngineOwnsPads: (cb: typeof owns) => { owns = cb; return () => {}; },
+    };
+    const store = createStore();
+    const { unmount } = renderHook(() => useInput(vi.fn(), vi.fn()), { wrapper: wrap(store) });
+    owns(true);
+    poller.emit!('down');
+    await flush();
+    expect(store.get(modalityAtom)).not.toBe('gamepad');
+    owns(false);
+    poller.emit!('down');
+    await flush();
+    expect(store.get(modalityAtom)).toBe('gamepad');
+    unmount();
+  });
+});

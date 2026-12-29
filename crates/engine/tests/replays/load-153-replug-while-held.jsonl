@@ -1,0 +1,22 @@
+{"note":"Written by hand, not recorded on a device. LOAD-153: presses while LoadKit starts, then the pad is unplugged with Down held and plugged back in under the same node."}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":""}}
+{"t":1,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
+{"t":5,"ev":["/dev/input/event20",3,17,1]}
+{"t":5,"ev":["/dev/input/event20",0,0,0]}
+{"t":25,"ev":["/dev/input/event20",3,17,0]}
+{"t":25,"ev":["/dev/input/event20",0,0,0]}
+{"t":60,"ev":["/dev/input/event20",3,17,1]}
+{"t":60,"ev":["/dev/input/event20",0,0,0]}
+{"t":80,"ev":["/dev/input/event20",3,17,0]}
+{"t":80,"ev":["/dev/input/event20",0,0,0]}
+{"t":1000,"ev":["/dev/input/event20",3,17,1]}
+{"t":1000,"ev":["/dev/input/event20",0,0,0]}
+{"t":1600,"gone":"/dev/input/event20"}
+{"t":1601,"scan":{"pads":[],"steamSlots":""}}
+{"t":3000,"scan":{"pads":[{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":""}}
+{"t":3001,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
+{"t":3500,"ev":["/dev/input/event20",3,17,1]}
+{"t":3500,"ev":["/dev/input/event20",0,0,0]}
+{"t":3560,"ev":["/dev/input/event20",3,17,0]}
+{"t":3560,"ev":["/dev/input/event20",0,0,0]}
+{"t":5000,"end":null}

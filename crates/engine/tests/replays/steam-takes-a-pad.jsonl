@@ -1,0 +1,20 @@
+{"note":"Written by hand, not recorded on a device. Steam starts wrapping a DualSense that was already being read raw, with a direction held across the change."}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event14","name":"Sony Interactive Entertainment DualSense Wireless Controller","vendor":"054c","product":"0ce6","family":"playstation"}],"steamSlots":""}}
+{"t":1,"open":{"path":"/dev/input/event14","ranges":[[0,0,255],[1,0,255],[2,0,255],[3,0,255],[4,0,255],[5,0,255]]}}
+{"t":300,"ev":["/dev/input/event14",1,308,1]}
+{"t":300,"ev":["/dev/input/event14",0,0,0]}
+{"t":360,"ev":["/dev/input/event14",1,308,0]}
+{"t":360,"ev":["/dev/input/event14",0,0,0]}
+{"t":600,"ev":["/dev/input/event14",3,17,1]}
+{"t":600,"ev":["/dev/input/event14",0,0,0]}
+{"t":700,"scan":{"pads":[{"path":"/dev/input/event14","name":"Sony Interactive Entertainment DualSense Wireless Controller","vendor":"054c","product":"0ce6","family":"playstation"},{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":"[slot 0]\nname=PS5 Controller\nVID=0x054c\nPID=0x0ce6\n"}}
+{"t":701,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
+{"t":900,"ev":["/dev/input/event14",3,17,0]}
+{"t":900,"ev":["/dev/input/event14",0,0,0]}
+{"t":1200,"ev":["/dev/input/event20",3,17,-1]}
+{"t":1200,"ev":["/dev/input/event20",0,0,0]}
+{"t":1210,"ev":["/dev/input/event14",3,17,-1]}
+{"t":1210,"ev":["/dev/input/event14",0,0,0]}
+{"t":1260,"ev":["/dev/input/event20",3,17,0]}
+{"t":1260,"ev":["/dev/input/event20",0,0,0]}
+{"t":2500,"end":null}
