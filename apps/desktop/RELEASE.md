@@ -2,17 +2,19 @@
 
 A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built from the same commit on `main`.
 
-> **Not finished (LOAD-172, LOAD-173).** Linux files can be built here now. Signed Mac files need the "Sign Mac release"
-> workflow from LOAD-173. The publish step and the operator runbook have not moved into this repository yet, so
-> publishing still runs from the maintainer's private tooling.
+> **Not finished (LOAD-172, LOAD-173).** Signed Mac files need the "Sign Mac release" workflow from LOAD-173. The publish
+> command below has only run against a test bucket in memory, so its first real use starts with `--dry-run`.
 
 ## Build
 
-1. Merge the version bump in `apps/desktop/package.json` to `main`. Don't merge anything else until both builds have
+1. Refresh the bundled offline catalog, read the diff and commit it:
+   `pnpm --filter @novalite/loadkit-desktop run refresh-seed`. The app shows this list when the live catalog can't be
+   reached. It isn't part of the build, so a network problem can't end up in a release.
+2. Merge the version bump in `apps/desktop/package.json` to `main`. Don't merge anything else until both builds have
    started, or they will come from different commits.
-2. **Actions > Build Linux release > Run workflow**. It runs the tests, builds the AppImage and keeps
+3. **Actions > Build Linux release > Run workflow**. It runs the tests, builds the AppImage and keeps
    `loadkit-linux-release` on the run for 14 days: the AppImage, `latest-linux.yml` and `linux-build-record.json`.
-3. **Actions > Sign Mac release > Run workflow**, once LOAD-173 has landed. Its files stay for 3 days.
+4. **Actions > Sign Mac release > Run workflow**, once LOAD-173 has landed. Its files stay for 3 days.
 
 Neither workflow publishes anything, and the Linux one uses no secret.
 
@@ -47,6 +49,37 @@ that rests on downloading from your own runs.
   reached, the release waits. It does not count as passed.
 - The signed Mac app opens from its `.dmg`.
 - The maintainer approves the release.
+
+How to run the suite and read its report: [RUNBOOK.md](RUNBOOK.md#controller-suite).
+
+## Publish
+
+`release:publish` uploads the folder you checked. It never builds, bumps or signs. Set these in your shell, from wherever
+you keep secrets, and never in a file in this repository: `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
+`LOADKIT_RELEASE_BUCKET` and `LOADKIT_DEVICE_SUITE_TOKEN`.
+
+```sh
+pnpm --filter @novalite/loadkit-desktop run release:publish <folder> --commit <full commit> --dry-run
+```
+
+The dry run makes every check and uploads nothing. Run it again without `--dry-run` to publish. It refuses unless:
+
+- the folder passes the check above,
+- the controller suite passed this exact AppImage, or the run was accepted with a written reason,
+- Apple's tools report both `.dmg` files as notarized (this part needs a Mac), and
+- the version is newer than the published one.
+
+It uploads the versioned files first, then the update feeds, then the fixed download names the website links to, and
+looks at the live address between steps. If it stops early, people still get the previous release: run the same command
+with `--force` to finish. `--force` skips no other check.
+
+- `--linux-only` publishes the AppImage alone. The Mac files can follow from the same folder, without `--linux-only` and
+  with `--force`.
+- `--site <file>` writes the new version and hashes into the download page's `releases.ts`. That page isn't in this
+  repository; deploy it afterwards.
+
+Published versioned files stay up. An installed copy only moves to a newer version, so the way back from a bad release
+is a new version with the fix.
 
 ## What stays out of this repository
 
