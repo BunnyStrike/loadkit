@@ -1,0 +1,3 @@
+300 altAction /dev/input/event14
+600 down /dev/input/event14
+1200 up /dev/input/event20

@@ -1,7 +1,7 @@
 // Pure helpers shared by the pack guards (and unit-tested in packaged-electron.test.ts).
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 /** Env that makes @electron/get fetch a custom Electron (an .npmrc mirror pin exports these). */
 export const ELECTRON_DOWNLOAD_OVERRIDES = [
@@ -79,6 +79,16 @@ export function assertPackagedCatalogTrust(appPaths, trustBytes) {
     const file = join(packagedResourcesDir(appPath), 'catalog-trust.json');
     if (!existsSync(file)) throw new Error(`${appPath}: ${file} is missing from the packaged app`);
     if (!readFileSync(file).equals(trustBytes)) throw new Error(`${appPath}: catalog-trust.json differs from src/main/catalog-trust.production.json`);
+  }
+}
+
+/** Throws unless every Linux app carries an executable loadkit-engine; without it the app quietly uses its built-in reader. */
+export function assertPackagedEngine(appPaths) {
+  for (const appPath of appPaths) {
+    if (!/linux.*-unpacked$/.test(basename(appPath))) continue;
+    const file = join(packagedResourcesDir(appPath), 'engine', 'loadkit-engine');
+    if (!existsSync(file)) throw new Error(`${appPath}: ${file} is missing from the packaged app`);
+    if (!(statSync(file).mode & 0o111)) throw new Error(`${appPath}: ${file} is not executable`);
   }
 }
 

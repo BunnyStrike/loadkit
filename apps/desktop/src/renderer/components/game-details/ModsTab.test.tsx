@@ -40,6 +40,8 @@ const row = (title: string) => screen.getByRole('article', { name: title });
 const mount = async (onOpenMod?: (id: string) => void) => {
   render(<Harness onOpenMod={onOpenMod} />);
   await screen.findAllByRole('article');
+  // A row can be on screen a moment before its controls register with spatial navigation (passive effects).
+  await settle();
 };
 const LINUX = { os: 'linux', nodePlatform: 'linux', isSteamDeck: false, isGameMode: false, deviceClass: 'generic-linux', screen: { width: 1280, height: 800 } } as const;
 

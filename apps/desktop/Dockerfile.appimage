@@ -4,10 +4,21 @@
 # The AppImage lands at /repo/apps/desktop/release/ — extract it with `docker cp`
 # (see scripts/pack-linux.sh). electronuserland/builder is Ubuntu-based and carries the
 # AppImage/fpm tooling electron-builder needs.
+FROM rust:1-bookworm AS engine
+WORKDIR /repo
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+# Static, like scripts/build-engine.mjs does it (this image has no Node to run that with).
+RUN target="$(uname -m)-unknown-linux-musl" \
+ && rustup target add "$target" \
+ && cargo build --release --locked --package loadkit-engine --target "$target" \
+ && cp "target/$target/release/loadkit-engine" /loadkit-engine
+
 FROM electronuserland/builder:latest
 WORKDIR /repo
 # .dockerignore keeps node_modules/.git out of the context, so this is source-only.
 COPY . .
+COPY --from=engine /loadkit-engine apps/desktop/build/engine/loadkit-engine
 # Fresh Linux install of just loadkit-desktop and its workspace deps.
 RUN corepack enable && pnpm install --frozen-lockfile --filter @novalite/loadkit-desktop...
 # electron-vite build (main/preload/renderer) then the AppImage. The backend host is baked

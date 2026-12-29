@@ -1,0 +1,33 @@
+{"note":"Written by hand, not recorded on a device. Stick noise from Steam's virtual pad in the first second after launch, then a real first push of the stick."}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":""}}
+{"t":1,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
+{"t":20,"ev":["/dev/input/event20",3,0,310]}
+{"t":20,"ev":["/dev/input/event20",3,1,-155]}
+{"t":20,"ev":["/dev/input/event20",0,0,0]}
+{"t":130,"ev":["/dev/input/event20",3,0,-2900]}
+{"t":130,"ev":["/dev/input/event20",3,1,1450]}
+{"t":130,"ev":["/dev/input/event20",0,0,0]}
+{"t":240,"ev":["/dev/input/event20",3,0,1500]}
+{"t":240,"ev":["/dev/input/event20",3,1,-750]}
+{"t":240,"ev":["/dev/input/event20",0,0,0]}
+{"t":350,"ev":["/dev/input/event20",3,0,18000]}
+{"t":350,"ev":["/dev/input/event20",3,1,-9000]}
+{"t":350,"ev":["/dev/input/event20",0,0,0]}
+{"t":460,"ev":["/dev/input/event20",3,0,-700]}
+{"t":460,"ev":["/dev/input/event20",3,1,350]}
+{"t":460,"ev":["/dev/input/event20",0,0,0]}
+{"t":570,"ev":["/dev/input/event20",3,0,3200]}
+{"t":570,"ev":["/dev/input/event20",3,1,-1600]}
+{"t":570,"ev":["/dev/input/event20",0,0,0]}
+{"t":680,"ev":["/dev/input/event20",3,0,-150]}
+{"t":680,"ev":["/dev/input/event20",3,1,75]}
+{"t":680,"ev":["/dev/input/event20",0,0,0]}
+{"t":1500,"ev":["/dev/input/event20",3,1,14000]}
+{"t":1500,"ev":["/dev/input/event20",0,0,0]}
+{"t":1510,"ev":["/dev/input/event20",3,1,30500]}
+{"t":1510,"ev":["/dev/input/event20",0,0,0]}
+{"t":1580,"ev":["/dev/input/event20",3,1,9000]}
+{"t":1580,"ev":["/dev/input/event20",0,0,0]}
+{"t":1590,"ev":["/dev/input/event20",3,1,0]}
+{"t":1590,"ev":["/dev/input/event20",0,0,0]}
+{"t":2500,"end":null}

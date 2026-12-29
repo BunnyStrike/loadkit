@@ -1,0 +1,6 @@
+{"id":1,"result":{"protocol":1,"version":"0.1.0"}}
+{"id":2,"error":{"code":"unknown_method","message":"no such method: v1.nope"}}
+{"event":"v1.input.devices","params":{"devices":[{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"},{"path":"/dev/input/event9","name":"Unnamed pad","vendor":null,"product":null}]}}
+{"event":"v1.input.intent","params":{"intent":"altAction","repeat":false,"sources":["/dev/input/event20"],"at":123456}}
+{"event":"v1.input.state","params":{"eventsRead":42,"intentsEmitted":3,"lastIntent":{"intent":"altAction","at":1798500000000},"lastEventAt":1798500000001,"errors":1,"lastError":{"message":"cannot open pad","at":1798500000002},"rescans":2,"lastRescanAt":1798500000003,"staleHoldReleases":0,"streamEnds":0}}
+{"event":"v1.engine.log","params":{"message":"[input] hello"}}
