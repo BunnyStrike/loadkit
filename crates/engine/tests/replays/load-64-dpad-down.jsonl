@@ -1,0 +1,32 @@
+{"note":"Written by hand, not recorded on a device. LOAD-64: Down held to walk a page, then tapped quickly. Nothing but Down may come out."}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":""}}
+{"t":1,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
+{"t":200,"ev":["/dev/input/event20",3,17,1]}
+{"t":200,"ev":["/dev/input/event20",0,0,0]}
+{"t":1205,"ev":["/dev/input/event20",3,17,0]}
+{"t":1205,"ev":["/dev/input/event20",0,0,0]}
+{"t":1400,"ev":["/dev/input/event20",3,17,1]}
+{"t":1400,"ev":["/dev/input/event20",0,0,0]}
+{"t":1440,"ev":["/dev/input/event20",3,17,0]}
+{"t":1440,"ev":["/dev/input/event20",0,0,0]}
+{"t":1490,"ev":["/dev/input/event20",3,17,1]}
+{"t":1490,"ev":["/dev/input/event20",0,0,0]}
+{"t":1530,"ev":["/dev/input/event20",3,17,0]}
+{"t":1530,"ev":["/dev/input/event20",0,0,0]}
+{"t":1580,"ev":["/dev/input/event20",3,17,1]}
+{"t":1580,"ev":["/dev/input/event20",0,0,0]}
+{"t":1620,"ev":["/dev/input/event20",3,17,0]}
+{"t":1620,"ev":["/dev/input/event20",0,0,0]}
+{"t":1670,"ev":["/dev/input/event20",3,17,1]}
+{"t":1670,"ev":["/dev/input/event20",0,0,0]}
+{"t":1710,"ev":["/dev/input/event20",3,17,0]}
+{"t":1710,"ev":["/dev/input/event20",0,0,0]}
+{"t":1760,"ev":["/dev/input/event20",3,17,1]}
+{"t":1760,"ev":["/dev/input/event20",0,0,0]}
+{"t":1800,"ev":["/dev/input/event20",3,17,0]}
+{"t":1800,"ev":["/dev/input/event20",0,0,0]}
+{"t":1850,"ev":["/dev/input/event20",3,17,1]}
+{"t":1850,"ev":["/dev/input/event20",0,0,0]}
+{"t":1890,"ev":["/dev/input/event20",3,17,0]}
+{"t":1890,"ev":["/dev/input/event20",0,0,0]}
+{"t":3000,"end":null}

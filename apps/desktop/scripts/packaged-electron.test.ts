@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs helper without types
-import { assertPackagedCatalogTrust, assertPackagedElectron, parsePlistBundleVersion, scanElectronVersions, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
+import { assertPackagedCatalogTrust, assertPackagedElectron, assertPackagedEngine, parsePlistBundleVersion, scanElectronVersions, readPackagedElectronVersion, stockElectronEnv } from './packaged-electron.mjs';
 
 const dirWithVersion = (v: string) => { const d = mkdtempSync(join(tmpdir(), 'unpacked-')); writeFileSync(join(d, 'version'), `${v}\n`); return d; };
 
@@ -93,5 +93,20 @@ describe('pack scripts', () => {
   it('the wrapper strips the overrides and no castLabs .npmrc pin is back', () => {
     expect(read('scripts/electron-builder-stock.mjs')).toContain('stockElectronEnv(process.env)');
     expect(existsSync(new URL('.npmrc', appDir))).toBe(false);
+  });
+});
+
+describe('assertPackagedEngine', () => {
+  const linuxApp = (mode?: number) => {
+    const d = join(mkdtempSync(join(tmpdir(), 'engine-')), 'linux-unpacked');
+    mkdirSync(join(d, 'resources/engine'), { recursive: true });
+    if (mode !== undefined) writeFileSync(join(d, 'resources/engine/loadkit-engine'), '', { mode });
+    return d;
+  };
+  it('wants an executable engine in a Linux app, and nothing in a Mac one', () => {
+    expect(() => assertPackagedEngine([linuxApp(0o755)])).not.toThrow();
+    expect(() => assertPackagedEngine([linuxApp()])).toThrow(/missing/);
+    expect(() => assertPackagedEngine([linuxApp(0o644)])).toThrow(/not executable/);
+    expect(() => assertPackagedEngine(['/release/mac/Loadkit.app'])).not.toThrow();
   });
 });

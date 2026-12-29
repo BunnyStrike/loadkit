@@ -191,9 +191,13 @@ describe('Developer badge in the TopBar', () => {
     render(<TopBar route="library" {...nav} />);
     expect(screen.queryByTestId('developer-badge')).toBeNull();
   });
-  it('is absent when access and DevTools are both off', () => {
-    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+  it('is absent when developer mode, access and DevTools are all off', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus({ unlocked: false }), onPress: noop }} />);
     expect(screen.queryByTestId('developer-badge')).toBeNull();
+  });
+  it('says developer mode is on while it is on with nothing else live', () => {
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+    expect(screen.getByTestId('developer-badge').textContent).toBe('Developer mode on');
   });
   it('shows the minutes left while access is on', () => {
     render(<TopBar route="library" {...nav} developerBadge={{ status: on(42), onPress: noop }} />);
@@ -208,7 +212,7 @@ describe('Developer badge in the TopBar', () => {
     expect(screen.getByTestId('developer-badge').textContent).toBe('DevTools on');
   });
   it('registers no focusable while hidden', () => {
-    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus(), onPress: noop }} />);
+    render(<TopBar route="library" {...nav} developerBadge={{ status: mkStatus({ unlocked: false }), onPress: noop }} />);
     setFocus(DEVELOPER_BADGE_FOCUS_KEY);
     expect(getCurrentFocusKey()).not.toBe(DEVELOPER_BADGE_FOCUS_KEY);
   });

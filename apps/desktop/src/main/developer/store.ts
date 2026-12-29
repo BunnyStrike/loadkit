@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { DeveloperHistoryEntry } from '../../shared/types';
+import { DEVELOPER_TOOL_IDS, type DeveloperHistoryEntry, type DeveloperToolId } from '../../shared/types';
 
 /** What developer mode keeps on disk. `unlocked` only controls whether the Settings section is
  *  visible; it never turns access on. Access state is deliberately NOT persisted here. */
@@ -10,6 +10,8 @@ export type DeveloperFile = {
   /** Set by the DevTools relaunch so the next start keeps the running SSH unit (Task 6). */
   relaunchKeepUntil?: number;
   history: DeveloperHistoryEntry[];
+  /** Which developer tools are on. Every tool starts off, and turning developer mode off clears them. */
+  tools: Record<DeveloperToolId, boolean>;
 };
 
 export const HISTORY_LIMIT = 50;
@@ -17,11 +19,14 @@ export const HISTORY_LIMIT = 50;
 /** The slice of node:fs this store uses, injectable for tests. */
 export type DeveloperFs = Pick<typeof import('node:fs'), 'readFileSync' | 'writeFileSync' | 'mkdirSync'>;
 
-const defaults = (): DeveloperFile => ({ unlocked: false, devtools: false, history: [] });
+export const toolsOff = (): Record<DeveloperToolId, boolean> =>
+  Object.fromEntries(DEVELOPER_TOOL_IDS.map(id => [id, false])) as Record<DeveloperToolId, boolean>;
+
+const defaults = (): DeveloperFile => ({ unlocked: false, devtools: false, history: [], tools: toolsOff() });
 
 const developerPath = (userDataDir: string): string => join(userDataDir, 'loadkit', 'developer.json');
 
-const EVENTS: ReadonlySet<string> = new Set(['on', 'off', 'timeout', 'extended', 'login', 'key-added', 'key-removed']);
+const EVENTS: ReadonlySet<string> = new Set(['on', 'off', 'timeout', 'extended', 'login', 'key-added', 'key-removed', 'mode-on', 'mode-off', 'tool-on', 'tool-off']);
 
 function isEntry(v: unknown): v is DeveloperHistoryEntry {
   if (!v || typeof v !== 'object') return false;
@@ -40,6 +45,12 @@ function parse(raw: unknown): DeveloperFile {
   if (typeof r['devtools'] === 'boolean') out.devtools = r['devtools'];
   if (typeof r['relaunchKeepUntil'] === 'number' && Number.isFinite(r['relaunchKeepUntil'])) out.relaunchKeepUntil = r['relaunchKeepUntil'];
   if (Array.isArray(r['history'])) out.history = r['history'].filter(isEntry).slice(0, HISTORY_LIMIT);
+  const tools = r['tools'];
+  // Only an explicit `true` turns a tool on; anything else (missing, wrong type, unknown id) is off.
+  // A tool can't be on while developer mode itself is off.
+  if (out.unlocked && tools && typeof tools === 'object') {
+    for (const id of DEVELOPER_TOOL_IDS) out.tools[id] = (tools as Record<string, unknown>)[id] === true;
+  }
   return out;
 }
 

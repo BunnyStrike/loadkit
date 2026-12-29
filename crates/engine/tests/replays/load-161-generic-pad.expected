@@ -1,0 +1,9 @@
+300 confirm /dev/input/event9
+500 back /dev/input/event9
+700 altAction /dev/input/event9
+900 search /dev/input/event9
+1100 tabPrev /dev/input/event9
+1300 tabNext /dev/input/event9
+1700 menu /dev/input/event9
+2100 menu /dev/input/event9
+2700 scrollDown /dev/input/event9

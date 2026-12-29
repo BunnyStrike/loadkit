@@ -38,6 +38,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - run: cargo fmt --check
       - run: cargo test --workspace --locked
 
   bench:
@@ -69,6 +70,19 @@ jobs:
           name: loadkit-appimage
           path: apps/desktop/release/*.AppImage
           retention-days: 7
+
+  package-linux-docker:
+    # The same package built in Docker, which is how it is made on a Mac (pnpm run pack:linux).
+    name: Package AppImage (Docker)
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - run: bash apps/desktop/scripts/pack-linux.sh
 
   package-mac:
     name: Package macOS (unsigned)

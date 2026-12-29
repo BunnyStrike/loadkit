@@ -1,4 +1,4 @@
-import type { DeveloperAccessResult, DeveloperKey, DeveloperStatus, PlatformInfo } from '../../shared/types';
+import type { DeveloperAccessResult, DeveloperKey, DeveloperStatus, DeveloperToolsStatus, PlatformInfo } from '../../shared/types';
 import { FINGERPRINT_RE, MAX_KEYS, fixPermissionsCommand, type KeyStore } from './keys';
 import { PAIRING_PORT, type PairingClosedReason, type PairingServer } from './pairing-server';
 import type { FirewallStatus } from './firewall';
@@ -70,6 +70,8 @@ export interface DeveloperServiceDeps {
   /** Relaunches Loadkit (releases the single-instance lock, `app.relaunch()`, `app.exit(0)`). */
   relaunch?: () => void;
   now?: () => number;
+  /** The per-tool switches (tools/service.ts). Optional so older callers and tests keep working. */
+  tools?: { status(): DeveloperToolsStatus; onChanged(l: () => void): () => void; allOff(): Promise<void> };
 }
 
 export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperService {
@@ -79,9 +81,10 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
   const capabilityReason = (): string | undefined => deps.ssh.unavailableReason() ?? undefined;
 
   const now = deps.now ?? Date.now;
-  const record = (event: 'key-added' | 'key-removed', detail: string): void => {
-    try { deps.store.appendHistory({ at: now(), event, detail }); } catch { /* history is best effort */ }
+  const record = (event: 'key-added' | 'key-removed' | 'mode-on' | 'mode-off', detail?: string): void => {
+    try { deps.store.appendHistory({ at: now(), event, ...(detail ? { detail } : {}) }); } catch { /* history is best effort */ }
   };
+  const tools = (): Pick<DeveloperStatus, 'tools'> => (deps.tools ? { tools: deps.tools.status() } : {});
   let pairing: { url: string; code: string; pendingKey?: DeveloperKey; pendingLine?: string; firewallBlocked?: boolean; firewallCommand?: string } | undefined;
   let pairingClosed: DeveloperStatus['pairingClosed'];
   let relaunching = false;
@@ -96,7 +99,13 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     if (platformWhy) return unavailableStatus(platformWhy, deps.user);
     const file = deps.store.read();
     const why = capabilityReason();
-    if (why) return { ...unavailableStatus(why, deps.user), unlocked: file.unlocked, history: file.history };
+    // No sshd (a SteamOS update can remove it): LAN SSH can't run, but developer mode and every
+    // other tool still can. The doctor and the Tailscale helper matter most exactly then.
+    if (why) return {
+      available: true, unlocked: file.unlocked,
+      access: { on: false, user: deps.user, port: 2222, unavailableReason: why },
+      keys: [], devtools: { enabled: false, live: deps.devtoolsLive === true }, history: file.history, ...tools(),
+    };
     const access = deps.ssh.state();
     const live = deps.devtoolsLive === true;
     return {
@@ -113,11 +122,13 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
       } } : {}),
       ...(pairingClosed ? { pairingClosed } : {}),
       ...keyFolderProblems(),
+      ...tools(),
     };
   };
   const emit = (): void => { const s = getStatus(); for (const l of [...listeners]) l(s); };
   // Timeouts and failed launches change access without a call from the UI.
   deps.ssh.onChanged(emit);
+  deps.tools?.onChanged(emit);
   // The not-Linux guard is on every method; pairing is also dropped whenever the section is hidden.
   const pairingServer = deps.createPairing({
     onKey(key, line) {
@@ -157,6 +168,7 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
     getStatus,
     unlock() {
       if (platformReason()) return;
+      if (!deps.store.read().unlocked) record('mode-on');
       deps.store.write({ unlocked: true });
       emit();
     },
@@ -169,7 +181,11 @@ export function createDeveloperService(deps: DeveloperServiceDeps): DeveloperSer
         await deps.ssh.stop('off');
         if (deps.ssh.state().on) { emit(); return; }
       }
+      // Every tool goes off with developer mode, so nothing is left listening or holding sleep off.
+      await deps.tools?.allOff();
+      const wasOn = deps.store.read().unlocked;
       deps.store.write({ unlocked: false, devtools: false, relaunchKeepUntil: undefined });
+      if (wasOn) record('mode-off');
       emit();
     },
     async setAccess(on) {
