@@ -423,9 +423,10 @@ describe('when the mods cannot be read', () => {
     const hero = within(screen.getByTestId('game-hero'));
     expect(hero.getByRole('button', { name: 'Choose Steam folder' })).toHaveAttribute('data-focusable', 'true');
     expect(hero.getByRole('button', { name: 'Try again' })).toHaveAttribute('data-focusable', 'true');
-    expect(doesFocusableExist('managed-mod-steam-folder')).toBe(true);
-    expect(doesFocusableExist('managed-mod-retry')).toBe(true);
-    expect(unreachableKeys()).toEqual([]);
+    // The buttons join the controller navigation in an effect, which can run after the alert is already on the page.
+    await waitFor(() => expect(doesFocusableExist('managed-mod-steam-folder')).toBe(true));
+    await waitFor(() => expect(doesFocusableExist('managed-mod-retry')).toBe(true));
+    await waitFor(() => expect(unreachableKeys()).toEqual([]));
     expect(screen.getAllByRole('alert')).toHaveLength(1);
   });
 
