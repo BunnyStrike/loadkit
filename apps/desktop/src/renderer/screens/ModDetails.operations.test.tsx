@@ -395,8 +395,8 @@ it('ignores a request that has gone stale, so opening the page later never start
   const store = asked('they-hunger', Date.now() - 5 * 60 * 1000);
   withStore(store);
   await screen.findByText('Play They Hunger');
+  await waitFor(() => expect(store.get(pendingModPlayAtom)).toBeNull());
   expect(api.launch).not.toHaveBeenCalled();
-  expect(store.get(pendingModPlayAtom)).toBeNull();
 });
 it('does nothing about play requests when there is none', async () => {
   vi.mocked(api.list).mockResolvedValue([playable]);
@@ -419,7 +419,7 @@ it('drops a request when the mods could not be loaded, rather than keeping it fo
   const store = asked();
   withStore(store);
   expect(await screen.findByRole('alert')).toHaveTextContent('Mod information is unavailable');
-  expect(store.get(pendingModPlayAtom)).toBeNull();
+  await waitFor(() => expect(store.get(pendingModPlayAtom)).toBeNull());
   expect(api.launch).not.toHaveBeenCalled();
 });
 

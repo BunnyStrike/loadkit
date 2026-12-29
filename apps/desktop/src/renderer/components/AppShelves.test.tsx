@@ -28,7 +28,7 @@ describe('AppShelves', () => {
     expect(doesFocusableExist('shelf-favorites')).toBe(false);
     expect(nodelessFocusableKeys()).toEqual([]);
     // The populated category shelf is registered under its own stable key.
-    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+    await waitFor(() => expect(doesFocusableExist('shelf-cat-Action')).toBe(true));
   });
 
   it('a Recent shelf arriving after the catalog gets its own key and does not take over the category shelf\'s', async () => {
@@ -38,13 +38,13 @@ describe('AppShelves', () => {
     // two mounted shelves, one registration, tiles parented to a key their shelf no longer held.
     const { rerender } = render(<AppShelves entries={entries} recent={[]} favorites={[]} onOpen={() => {}} />);
     await waitFor(() => expect(screen.getByText('Hades')).toBeInTheDocument());
-    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+    await waitFor(() => expect(doesFocusableExist('shelf-cat-Action')).toBe(true));
     expect(doesFocusableExist('shelf-recent')).toBe(false);
 
     rerender(<AppShelves entries={entries} recent={[{ slug: 'celeste', at: '2026-08-10' }]} favorites={[]} onOpen={() => {}} />);
     await waitFor(() => expect(screen.getByText('Recent')).toBeInTheDocument());
-    expect(doesFocusableExist('shelf-recent')).toBe(true);
-    expect(doesFocusableExist('shelf-cat-Action')).toBe(true);
+    await waitFor(() => expect(doesFocusableExist('shelf-recent')).toBe(true));
+    await waitFor(() => expect(doesFocusableExist('shelf-cat-Action')).toBe(true));
     expect(doesFocusableExist('home-first-shelf')).toBe(false);
   });
 });

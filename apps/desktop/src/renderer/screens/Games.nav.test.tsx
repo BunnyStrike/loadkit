@@ -110,7 +110,7 @@ describe('Games keyboard focus (real Norigin focus graph)', () => {
     // FocusableTile.test.tsx's "does not throw when centering under jsdom" assertion.
     await waitFor(() => expect(focusedTile()).toBeTruthy());
     // Default sort is last played; with no play history ties fall back to name, so Control leads.
-    expect(focusedTile()!.textContent).toContain('Control');
+    await waitFor(() => expect(focusedTile()!.textContent).toContain('Control'));
   });
 });
 

@@ -25,6 +25,7 @@ const release = (b = bytes, url = 'https://publisher.example/cover.jpg'): ModRel
   ...THEY_HUNGER,
   artwork: { cover: { url, sha256: digest(b), source: 'RTSL' }, hero: { url: 'https://publisher.example/hero.jpg', sha256: digest(Buffer.from('hero')), source: 'RTSL' } },
 });
+// Enough for work that only fails or does nothing. Saving a file has no upper limit on a busy machine: wait for its result instead.
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 describe('mod artwork for the renderer', () => {
@@ -39,7 +40,7 @@ describe('mod artwork for the renderer', () => {
     const fetchBytes = vi.fn(async (url: string) => (url.endsWith('cover.jpg') ? bytes : Buffer.from('hero')));
     const art = createModArt({ cacheDir: dir, fetchBytes, toUrl: artUrlFor });
     art.ensure([release()]);
-    await settled();
+    await vi.waitFor(() => expect(art.urls(release()).cover).toBeDefined());
     const urls = art.urls(release());
     expect(urls.cover).toBe(artUrlFor(tileArtPath(dir, digest(bytes))));
     expect(urls.cover).toMatch(/^loadkit-art:\/\//);
@@ -87,9 +88,8 @@ describe('mod artwork for the renderer', () => {
     now += 11 * 60 * 1000;
     fail = false;
     art.ensure([release()]);
-    await settled();
+    await vi.waitFor(() => expect(art.urls(release()).cover).toBeDefined());
     expect(fetchBytes.mock.calls.length).toBeGreaterThan(firstRound);
-    expect(art.urls(release()).cover).toBeDefined();
   });
 
   it('does nothing once everything the page draws is saved', async () => {
@@ -97,7 +97,7 @@ describe('mod artwork for the renderer', () => {
     const fetchBytes = vi.fn(async (url: string) => (url.endsWith('cover.jpg') ? bytes : Buffer.from('hero')));
     const art = createModArt({ cacheDir: dir, fetchBytes, toUrl: artUrlFor });
     art.ensure([release()]);
-    await settled();
+    await vi.waitFor(() => expect(Object.keys(art.urls(release()))).toEqual(expect.arrayContaining(['cover', 'hero'])));
     fetchBytes.mockClear();
     art.ensure([release()]);
     await settled();
