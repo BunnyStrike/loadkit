@@ -1,0 +1,55 @@
+name: Build Linux release
+
+# Builds the release AppImage from main, with its update feed and a record of the commit it came from. It holds no key
+# and publishes nothing: the files stay on the run for 14 days. How a release uses them: apps/desktop/RELEASE.md.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build AppImage
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      # No package cache: a release installs only what the lockfile names, fresh from the registry.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @novalite/loadkit-desktop run pack
+      - name: Record the commit and check the files
+        working-directory: apps/desktop
+        run: |
+          node scripts/release-files.mjs record release
+          node scripts/release-files.mjs verify release --linux-only
+          {
+            echo "## Built, not published"
+            echo
+            echo "Download **loadkit-linux-release** below. Next steps: apps/desktop/RELEASE.md."
+            echo
+            echo '```json'
+            cat release/linux-build-record.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loadkit-linux-release
+          path: |
+            apps/desktop/release/*.AppImage
+            apps/desktop/release/latest-linux.yml
+            apps/desktop/release/linux-build-record.json
+          if-no-files-found: error
+          retention-days: 14
