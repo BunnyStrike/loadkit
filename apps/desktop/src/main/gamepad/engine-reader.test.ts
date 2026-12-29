@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseEngineLine } from './engine-protocol';
-import { createEngineReader, HANDSHAKE_MS, HEALTHY_MS, RESTART_AFTER_MS, type EngineProcess } from './engine-reader';
+import { createEngineReader, HANDSHAKE_TICKS, HEALTHY_MS, RESTART_AFTER_MS, SILENT_TICKS, STALE_REPEAT_MS, TICK_MS, type EngineProcess } from './engine-reader';
 
 const protocolLines = readFileSync(new URL('../../../../../crates/engine/tests/protocol-v1.jsonl', import.meta.url), 'utf8').trim().split('\n');
 const [hello, , devices, intent, state] = protocolLines as [string, string, string, string, string];
@@ -49,6 +49,7 @@ function setup() {
     onIntent: vi.fn(),
     onDevicesChanged: vi.fn(),
     onGiveUp: vi.fn(),
+    now: vi.fn(() => 123456),
   };
   const reader = createEngineReader(deps);
   return { reader, deps, engines };
@@ -75,7 +76,7 @@ describe('createEngineReader', () => {
     expect(reader.getState()).toMatchObject({ intentsEmitted: 1, lastIntent: { intent: 'altAction' } });
     await engine.say(state);
     expect(reader.getState()).toMatchObject({ eventsRead: 42, intentsEmitted: 3, devices: [{ path: '/dev/input/event20' }, { path: '/dev/input/event9' }] });
-    await vi.advanceTimersByTimeAsync(HANDSHAKE_MS * 2);
+    await vi.advanceTimersByTimeAsync(HANDSHAKE_TICKS * TICK_MS * 2);
     expect(deps.onGiveUp).not.toHaveBeenCalled();
   });
 
@@ -95,11 +96,42 @@ describe('createEngineReader', () => {
     expect(deps.onGiveUp).toHaveBeenCalledOnce();
   });
 
+  it('kills an engine that has gone silent, and starts another', async () => {
+    const { deps, engines } = setup();
+    await engines[0]!.say(hello, devices);
+    await vi.advanceTimersByTimeAsync(SILENT_TICKS * TICK_MS - 1);
+    expect(engines[0]!.kill).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(engines[0]!.kill).toHaveBeenCalledWith('SIGKILL');
+    engines[0]!.emit('exit', null, 'SIGKILL');
+    await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS[0]!);
+    expect(engines).toHaveLength(2);
+    expect(deps.onGiveUp).not.toHaveBeenCalled();
+  });
+
+  it('drops repeats that queued up while the app was busy, but no presses', async () => {
+    const { deps, engines } = setup();
+    const at = (JSON.parse(intent) as { params: { at: number } }).params.at;
+    const repeat = intent.replace('"repeat":false', '"repeat":true');
+    await engines[0]!.say(hello);
+    deps.now.mockReturnValue(at + STALE_REPEAT_MS);
+    await engines[0]!.say(repeat);
+    expect(deps.onIntent).toHaveBeenCalledTimes(1);
+    deps.now.mockReturnValue(at + STALE_REPEAT_MS + 1);
+    await engines[0]!.say(repeat);
+    expect(deps.onIntent).toHaveBeenCalledTimes(1);
+    await engines[0]!.say(intent);
+    expect(deps.onIntent).toHaveBeenCalledTimes(2);
+  });
+
   it('forgets old crashes once it has run for a while', async () => {
     const { deps, engines } = setup();
     for (let i = 0; i < 10; i++) {
       await engines[i]!.say(hello);
-      await vi.advanceTimersByTimeAsync(HEALTHY_MS);
+      for (let t = 0; t < HEALTHY_MS; t += 3000) {
+        await engines[i]!.say(state);
+        await vi.advanceTimersByTimeAsync(3000);
+      }
       engines[i]!.emit('exit', 1, null);
       await vi.advanceTimersByTimeAsync(RESTART_AFTER_MS[0]!);
     }
@@ -108,7 +140,7 @@ describe('createEngineReader', () => {
 
   it.each<[string, (e: FakeEngine) => unknown]>([
     ['cannot be started', (e) => e.emit('error', new Error('ENOENT'))],
-    ['never answers', () => vi.advanceTimersByTimeAsync(HANDSHAKE_MS)],
+    ['never answers', () => vi.advanceTimersByTimeAsync(HANDSHAKE_TICKS * TICK_MS)],
     ['speaks another protocol', (e) => e.say('{"id":1,"result":{"protocol":2,"version":"9.0.0"}}')],
     ['refuses to start input', (e) => e.say(hello, '{"id":2,"error":{"code":"failed","message":"no threads"}}')],
   ])('gives up at once when the engine %s', async (_what, fail) => {

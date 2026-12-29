@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::codes::*;
 use super::discovery::{Pad, Ranges};
 use super::intent::{NavIntent, Repeater};
-use super::mapping::{Axis, Family};
+use super::mapping::{axis, Axis, Family};
 
 /// How far a stick or trigger must travel to count as pressed.
 const ENGAGE: f64 = 0.5;
@@ -29,6 +29,7 @@ pub type Raw = (u16, u16, i32);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fired {
     pub intent: NavIntent,
+    pub repeat: bool,
     /// The pads holding it, sorted. One press seen on two nodes is still one intent.
     pub sources: Vec<String>,
 }
@@ -42,9 +43,8 @@ pub struct Core {
 
 impl Core {
     pub fn add(&mut self, pad: &Pad, ranges: Ranges) {
-        let family = Family::of(pad.vendor.as_deref(), pad.numbered);
         self.pads
-            .insert(pad.path.clone(), PadState::new(family, ranges));
+            .insert(pad.path.clone(), PadState::new(pad.family, ranges));
     }
 
     /// Whatever the pad held is let go. Call [`Core::tick`] afterwards.
@@ -105,8 +105,9 @@ impl Core {
         self.repeater
             .update(&held, now)
             .into_iter()
-            .map(|intent| Fired {
+            .map(|(intent, repeat)| Fired {
                 intent,
+                repeat,
                 sources: self
                     .pads
                     .iter()
@@ -121,6 +122,7 @@ impl Core {
 #[derive(Debug)]
 struct PadState {
     family: Family,
+    right_stick_on_z: bool,
     ranges: Ranges,
     /// What each button or axis holds, by event type and code, so two controls with the same meaning
     /// don't release each other.
@@ -136,6 +138,7 @@ impl PadState {
     fn new(family: Family, ranges: Ranges) -> PadState {
         PadState {
             family,
+            right_stick_on_z: family.right_stick_on_z(&ranges),
             ranges,
             held: BTreeMap::new(),
             proven: false,
@@ -170,7 +173,7 @@ impl PadState {
                 (value != 0).then_some(intent)
             }
             EV_ABS => {
-                let Some(axis) = self.family.axis(code) else {
+                let Some(axis) = axis(code, self.right_stick_on_z) else {
                     return false;
                 };
                 self.axis_intent(code, axis, value)
@@ -197,7 +200,8 @@ impl PadState {
             position >= if was == Some(intent) { RELEASE } else { engage }
         };
         match axis {
-            Axis::Hat(negative, positive) => {
+            // Wider than -1 to 1 it is a touchpad (a Steam Deck's left one), so it reads as a stick.
+            Axis::Hat(negative, positive) if max <= 1 => {
                 self.proven = true;
                 match value.signum() {
                     -1 => Some(negative),
@@ -206,7 +210,7 @@ impl PadState {
                 }
             }
             Axis::Trigger(intent) => reaches(intent, ENGAGE, travel).then_some(intent),
-            Axis::Stick(negative, positive) => {
+            Axis::Hat(negative, positive) | Axis::Stick(negative, positive) => {
                 let position = travel * 2.0 - 1.0;
                 let engage = if self.proven { ENGAGE } else { FIRST_ENGAGE };
                 if reaches(negative, engage, -position) {
@@ -226,19 +230,19 @@ mod tests {
 
     const PATH: &str = "/dev/input/event5";
 
-    fn core(vendor: &str, numbered: bool) -> Core {
+    fn core(family: Family) -> Core {
         let mut core = Core::default();
-        add(&mut core, PATH, vendor, numbered);
+        add(&mut core, PATH, family);
         core
     }
 
-    fn add(core: &mut Core, path: &str, vendor: &str, numbered: bool) {
+    fn add(core: &mut Core, path: &str, family: Family) {
         let pad = Pad {
             path: path.into(),
             name: "pad".into(),
-            vendor: Some(vendor.into()),
+            vendor: None,
             product: None,
-            numbered,
+            family,
         };
         core.add(&pad, Ranges::new());
     }
@@ -270,24 +274,21 @@ mod tests {
     fn each_family_maps_its_own_buttons() {
         let table = [
             (
-                "28de",
-                false,
+                Family::Xbox,
                 [BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_START],
             ),
             (
-                "054c",
-                false,
+                Family::PlayStation,
                 [BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH, BTN_START],
             ),
             (
-                "057e",
-                false,
+                Family::Nintendo,
                 [BTN_EAST, BTN_SOUTH, BTN_NORTH, BTN_WEST, BTN_START],
             ),
-            ("1234", true, [0x120, 0x121, 0x122, 0x123, 0x127]),
+            (Family::Generic, [0x120, 0x121, 0x122, 0x123, 0x127]),
         ];
-        for (vendor, numbered, codes) in table {
-            let mut core = core(vendor, numbered);
+        for (family, codes) in table {
+            let mut core = core(family);
             let fired: Vec<_> = codes
                 .iter()
                 .flat_map(|&code| press(&mut core, code))
@@ -295,21 +296,21 @@ mod tests {
             assert_eq!(
                 fired,
                 [Confirm, Back, AltAction, Search, Menu],
-                "vendor {vendor}"
+                "{family:?}"
             );
         }
     }
 
     #[test]
     fn a_tap_inside_one_read_is_not_lost() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         assert_eq!(press(&mut core, BTN_SOUTH), [Confirm]);
         assert_eq!(press(&mut core, BTN_SOUTH), [Confirm]);
     }
 
     #[test]
     fn a_held_direction_waits_then_repeats_and_a_button_never_does() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         assert_eq!(
             frame(
                 &mut core,
@@ -336,7 +337,7 @@ mod tests {
 
     #[test]
     fn a_hold_with_no_release_ends_and_is_counted_once() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         frame(&mut core, PATH, &[(EV_ABS, ABS_HAT0Y, 1)], 0);
         let mut last = 0;
         while let Some(at) = core.next_deadline() {
@@ -358,7 +359,7 @@ mod tests {
 
     #[test]
     fn launch_noise_on_the_stick_is_ignored_but_a_real_first_push_is_not() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         for value in [900, -3200, 18_000, 200] {
             assert_eq!(axis(&mut core, ABS_Y, value), []);
         }
@@ -370,7 +371,7 @@ mod tests {
 
     #[test]
     fn a_stick_on_the_threshold_presses_once() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         press(&mut core, BTN_EAST);
         assert_eq!(axis(&mut core, ABS_X, 16_600), [Right]);
         for value in [16_000, 16_600, 15_000, 16_600] {
@@ -389,7 +390,7 @@ mod tests {
             name: "pad".into(),
             vendor: Some("045e".into()),
             product: None,
-            numbered: false,
+            family: Family::Xbox,
         };
         core.add(&pad, [(ABS_Z, (0, 1023))].into());
         assert_eq!(axis(&mut core, ABS_Z, 255), []);
@@ -398,18 +399,18 @@ mod tests {
 
     #[test]
     fn eight_bit_sticks_rest_in_the_middle() {
-        for (vendor, numbered) in [("054c", false), ("1234", true)] {
-            let mut core = core(vendor, numbered);
+        for family in [Family::PlayStation, Family::Generic] {
+            let mut core = core(family);
             assert_eq!(axis(&mut core, ABS_X, 128), []);
             assert_eq!(axis(&mut core, ABS_X, 0), [Left]);
         }
         // A generic pad's right stick is on Z and RZ, resting at half.
-        assert_eq!(axis(&mut core("1234", true), ABS_Z, 128), []);
+        assert_eq!(axis(&mut core(Family::Generic), ABS_Z, 128), []);
     }
 
     #[test]
     fn lost_events_let_go_of_everything_and_skip_the_broken_frame() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         frame(&mut core, PATH, &[(EV_ABS, ABS_HAT0Y, 1)], 0);
         let lost = [(EV_SYN, SYN_DROPPED, 0), (EV_KEY, BTN_SOUTH, 1)];
         assert_eq!(frame(&mut core, PATH, &lost, 10), []);
@@ -419,8 +420,8 @@ mod tests {
 
     #[test]
     fn one_press_on_two_nodes_is_one_intent_from_both() {
-        let mut core = core("28de", false);
-        add(&mut core, "/dev/input/event4", "28de", false);
+        let mut core = core(Family::Xbox);
+        add(&mut core, "/dev/input/event4", Family::Xbox);
         for path in [PATH, "/dev/input/event4"] {
             core.event(path, (EV_ABS, ABS_HAT0X, 1), 0, &mut |_| {});
         }
@@ -429,6 +430,7 @@ mod tests {
             fired,
             [Fired {
                 intent: Right,
+                repeat: false,
                 sources: vec!["/dev/input/event4".into(), PATH.into()]
             }]
         );
@@ -441,9 +443,54 @@ mod tests {
 
     #[test]
     fn reports_unknown_codes() {
-        let mut core = core("28de", false);
+        let mut core = core(Family::Xbox);
         let mut seen = Vec::new();
         core.event(PATH, (EV_KEY, 0x2c0, 1), 0, &mut |raw| seen.push(raw));
         assert_eq!(seen, [(EV_KEY, 0x2c0, 1)]);
+    }
+
+    #[test]
+    fn a_right_stick_on_z_is_not_a_trigger() {
+        // An Xbox pad over Bluetooth: the right stick on Z and RZ, the triggers on GAS and BRAKE.
+        let stick = (0, 65535);
+        let ranges = [
+            (ABS_X, stick),
+            (ABS_Y, stick),
+            (ABS_Z, stick),
+            (ABS_RZ, stick),
+        ];
+        for triggers in [vec![], vec![(ABS_GAS, (0, 1023)), (ABS_BRAKE, (0, 1023))]] {
+            let mut core = Core::default();
+            let pad = Pad {
+                path: PATH.into(),
+                name: "pad".into(),
+                vendor: None,
+                product: None,
+                family: Family::Xbox,
+            };
+            core.add(&pad, ranges.into_iter().chain(triggers).collect());
+            assert_eq!(axis(&mut core, ABS_RZ, 40_000), []);
+            assert_eq!(axis(&mut core, ABS_RZ, 32_768), []);
+            assert_eq!(core.next_deadline(), None);
+            assert_eq!(axis(&mut core, ABS_RZ, 65_535), [ScrollDown]);
+        }
+        let mut core = core(Family::Xbox);
+        assert_eq!(axis(&mut core, ABS_GAS, 255), [PageDown]);
+        assert_eq!(axis(&mut core, ABS_BRAKE, 255), [PageUp]);
+    }
+
+    #[test]
+    fn a_touchpad_on_the_hat_axes_needs_a_real_push() {
+        let mut core = Core::default();
+        let pad = Pad {
+            path: PATH.into(),
+            name: "Steam Deck".into(),
+            vendor: None,
+            product: None,
+            family: Family::Xbox,
+        };
+        core.add(&pad, [(ABS_HAT0X, (-32767, 32767))].into());
+        assert_eq!(axis(&mut core, ABS_HAT0X, 300), []);
+        assert_eq!(axis(&mut core, ABS_HAT0X, 32_000), [Right]);
     }
 }

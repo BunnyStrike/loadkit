@@ -37,6 +37,7 @@ fn messages_match_the_shared_file() {
         }),
         serde_json::to_string(&Event::Intent {
             intent: NavIntent::AltAction,
+            repeat: false,
             sources: vec!["/dev/input/event20".into()],
             at: 123456,
         }),

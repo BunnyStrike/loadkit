@@ -17,7 +17,7 @@ const pad = z.object({ path: z.string(), name: z.string(), vendor: z.string().nu
 const message = z.union([
   z.object({ id: z.number(), result: z.record(z.unknown()) }),
   z.object({ id: z.number(), error: z.object({ code: z.string(), message: z.string() }) }),
-  z.object({ event: z.literal('v1.input.intent'), params: z.object({ intent, sources: z.array(z.string()), at: z.number() }) }),
+  z.object({ event: z.literal('v1.input.intent'), params: z.object({ intent, repeat: z.boolean(), sources: z.array(z.string()), at: z.number() }) }),
   z.object({ event: z.literal('v1.input.devices'), params: z.object({ devices: z.array(pad) }) }),
   z.object({
     event: z.literal('v1.input.state'),

@@ -1,5 +1,5 @@
 {"note":"Written by hand, not recorded on a device. LOAD-152: Steam wraps a Switch Pro. Its B is one code on the raw node and another on Steam's, and only Steam's may act."}
-{"t":0,"scan":{"pads":[{"path":"/dev/input/event14","name":"Nintendo Co., Ltd. Pro Controller","vendor":"057e","product":"2009"},{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":"[slot 0]\nname=Nintendo Switch Pro Controller\nVID=0x057e\nPID=0x2009\n"}}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event14","name":"Nintendo Co., Ltd. Pro Controller","vendor":"057e","product":"2009","family":"nintendo"},{"path":"/dev/input/event20","name":"Microsoft X-Box 360 pad 0","vendor":"28de","product":"11ff"}],"steamSlots":"[slot 0]\nname=Nintendo Switch Pro Controller\nVID=0x057e\nPID=0x2009\n"}}
 {"t":1,"open":{"path":"/dev/input/event14","ranges":[[0,-32767,32767],[1,-32767,32767]]}}
 {"t":1,"open":{"path":"/dev/input/event20","ranges":[[0,-32768,32767],[1,-32768,32767],[2,0,255],[3,-32768,32767],[4,-32768,32767],[5,0,255]]}}
 {"t":500,"ev":["/dev/input/event14",1,304,1]}

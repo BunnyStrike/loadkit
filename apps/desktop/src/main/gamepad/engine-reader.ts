@@ -27,10 +27,19 @@ export interface EngineReaderDeps {
   onDevicesChanged?: GamepadReaderDeps['onDevicesChanged'];
   /** The engine can't be used. Called once, after which this reader does nothing more. */
   onGiveUp(reason: string): void;
+  /** CLOCK_MONOTONIC milliseconds, the clock the engine stamps intents with. */
+  now?(): number;
 }
 
-/** How long the engine has to answer the handshake. */
-export const HANDSHAKE_MS = 3000;
+/** How often the watchdog looks. It counts its own ticks with nothing heard, not time: when this process stalls, the
+ *  ticks stall too, so a slow app start is never mistaken for a dead engine. */
+export const TICK_MS = 1000;
+/** Silent ticks allowed before the handshake is answered. */
+export const HANDSHAKE_TICKS = 3;
+/** And after it. A healthy engine sends its counters at least every 3 seconds. */
+export const SILENT_TICKS = 10;
+/** A repeat this old was queued while this process was busy; acting on it now would overshoot. Presses always count. */
+export const STALE_REPEAT_MS = 200;
 /** Waits before each restart. An engine that dies again after the last one is given up on. */
 export const RESTART_AFTER_MS = [100, 1000, 3000];
 /** Having run this long, a crash counts as the first again. */
@@ -40,7 +49,13 @@ const HELLO = 1;
 const START = 2;
 
 export function spawnEngine(binary: string): EngineProcess {
-  return spawn(binary, ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  const child = spawn(binary, ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] });
+  // Out of file descriptors, Node hands back a child with no pipes and reports the error later.
+  if (!child.stdin || !child.stdout) {
+    child.on('error', () => undefined);
+    throw new Error('loadkit-engine could not be started');
+  }
+  return child;
 }
 
 const emptyState = (): Omit<GamepadReaderSnapshot, 'devices'> => ({
@@ -55,8 +70,14 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
   let done = false;
   let crashes = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let watchdog: ReturnType<typeof setInterval> | null = null;
+  const now = deps.now ?? (() => Number(process.hrtime.bigint() / 1_000_000n));
 
-  const clearTimer = () => { if (timer) clearTimeout(timer); timer = null; };
+  const clearTimers = () => {
+    if (timer) clearTimeout(timer);
+    if (watchdog) clearInterval(watchdog);
+    timer = watchdog = null;
+  };
   const setDevices = (next: EnginePad[]) => {
     devices = next;
     try { deps.onDevicesChanged?.(next); } catch { /* an observer must never break input */ }
@@ -86,7 +107,7 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
     engine.on('exit', (code, signal) => {
       if (done || current !== engine) return;
       current = null;
-      clearTimer();
+      clearTimers();
       setDevices([]);
       if (Date.now() - startedAt >= HEALTHY_MS) crashes = 0;
       const wait = RESTART_AFTER_MS[crashes++];
@@ -95,13 +116,23 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
       deps.log(`[gamepad] ${how}, restarting in ${wait} ms`);
       timer = setTimeout(launch, wait);
     });
+    let greeted = false;
+    let silent = 0;
     createInterface({ input: engine.stdout }).on('line', (line) => {
       if (done || current !== engine) return;
+      silent = 0;
       const message = parseEngineLine(line);
-      if (message) receive(message, send);
+      if (!message) return;
+      if ('id' in message && message.id === HELLO) greeted = true;
+      receive(message, send);
     });
 
-    timer = setTimeout(() => giveUp('loadkit-engine did not answer'), HANDSHAKE_MS);
+    watchdog = setInterval(() => {
+      silent++;
+      if (!greeted && silent >= HANDSHAKE_TICKS) giveUp('loadkit-engine did not answer');
+      // Its exit is then handled like any other crash.
+      else if (greeted && silent === SILENT_TICKS) engine.kill('SIGKILL');
+    }, TICK_MS);
     send(HELLO, 'v1.engine.hello', {});
   }
 
@@ -109,7 +140,6 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
     if ('id' in message) {
       if ('error' in message) return giveUp(`loadkit-engine: ${message.error.message}`);
       if (message.id === HELLO) {
-        clearTimer();
         const { protocol, version } = message.result;
         if (protocol !== ENGINE_PROTOCOL) return giveUp(`loadkit-engine ${String(version)} speaks protocol ${String(protocol)}, not ${ENGINE_PROTOCOL}`);
         deps.log(`[gamepad] loadkit-engine ${String(version)} is reading the controllers`);
@@ -119,7 +149,8 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
     }
     switch (message.event) {
       case 'v1.input.intent': {
-        const { intent, sources } = message.params;
+        const { intent, repeat, sources, at } = message.params;
+        if (repeat && now() - at > STALE_REPEAT_MS) return;
         // The engine's own counters follow at most a second later; "has any press arrived" can't wait for them.
         state = { ...state, intentsEmitted: state.intentsEmitted + 1, lastIntent: { intent, at: Date.now() } };
         return deps.onIntent(intent, sources);
@@ -132,7 +163,7 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
 
   function stop(): void {
     done = true;
-    clearTimer();
+    clearTimers();
     const engine = current;
     current = null;
     devices = [];

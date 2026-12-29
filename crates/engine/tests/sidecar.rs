@@ -195,6 +195,11 @@ fn answers_every_request_once() {
         engine.request(10, "v1.input.start", Value::Null)["error"]["code"],
         "already_started"
     );
+    engine.send(r#"{"id":11,"method":3}"#);
+    assert_eq!(
+        engine.wait(|line| line["id"] == 11)["error"]["code"],
+        "bad_request"
+    );
     engine.send("not json");
     engine.wait(|line| line["event"] == "v1.engine.log");
 }
@@ -257,5 +262,28 @@ fn exits_by_itself_when_the_shell_goes_away() {
             "still running with an idle pad open"
         );
         std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_replug_too_fast_to_change_the_list_is_still_announced() {
+    let mut engine = Engine::start("fast-replug");
+    engine.start_input();
+    let pad = engine.plug("event5", STEAM);
+    engine.wait_for_pads(&["event5"]);
+    engine.unplug("event5", pad);
+    let mut pad = engine.plug("event5", STEAM);
+    engine.wait_for_pads(&["event5"]);
+    tap(&mut pad, A);
+    assert_eq!(engine.next_intent().0, "confirm");
+}
+
+#[test]
+fn the_last_reply_gets_out_before_the_engine_ends() {
+    for _ in 0..50 {
+        let mut engine = Engine::start("last-reply");
+        engine.send(r#"{"id":1,"method":"v1.engine.hello"}"#);
+        drop(engine.child.stdin.take());
+        engine.wait(|line| line["id"] == 1);
     }
 }

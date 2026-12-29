@@ -1,0 +1,20 @@
+{"note":"Written by hand, not recorded on a device. An Xbox pad over Bluetooth, unwrapped: the right stick is on Z and RZ and must not scroll by itself after a nudge."}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event7","name":"Xbox Wireless Controller","vendor":"045e","product":"0b13"}],"steamSlots":""}}
+{"t":1,"open":{"path":"/dev/input/event7","ranges":[[0,0,65535],[1,0,65535],[2,0,65535],[5,0,65535],[9,0,1023],[10,0,1023]]}}
+{"t":200,"ev":["/dev/input/event7",1,304,1]}
+{"t":200,"ev":["/dev/input/event7",0,0,0]}
+{"t":260,"ev":["/dev/input/event7",1,304,0]}
+{"t":260,"ev":["/dev/input/event7",0,0,0]}
+{"t":500,"ev":["/dev/input/event7",3,5,36000]}
+{"t":500,"ev":["/dev/input/event7",0,0,0]}
+{"t":550,"ev":["/dev/input/event7",3,5,32768]}
+{"t":550,"ev":["/dev/input/event7",0,0,0]}
+{"t":2000,"ev":["/dev/input/event7",3,5,65535]}
+{"t":2000,"ev":["/dev/input/event7",0,0,0]}
+{"t":2090,"ev":["/dev/input/event7",3,5,32768]}
+{"t":2090,"ev":["/dev/input/event7",0,0,0]}
+{"t":2500,"ev":["/dev/input/event7",3,9,900]}
+{"t":2500,"ev":["/dev/input/event7",0,0,0]}
+{"t":2580,"ev":["/dev/input/event7",3,9,0]}
+{"t":2580,"ev":["/dev/input/event7",0,0,0]}
+{"t":4000,"end":null}

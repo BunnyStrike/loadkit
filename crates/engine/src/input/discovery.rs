@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::codes::*;
+use super::mapping::Family;
 
 /// Steam Input's virtual pad.
 const STEAM_VIRTUAL: (&str, &str) = ("28de", "11ff");
@@ -19,9 +20,8 @@ pub struct Pad {
     /// Four lowercase hex digits.
     pub vendor: Option<String>,
     pub product: Option<String>,
-    /// Its buttons are numbered from BTN_TRIGGER: a pad with no known layout.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub numbered: bool,
+    #[serde(default)]
+    pub family: Family,
 }
 
 impl Pad {
@@ -75,20 +75,25 @@ fn describe(device: &Path, dev: &Path, node: &str) -> Option<Pad> {
             .filter(|id| !id.is_empty())
             .map(|id| id.to_lowercase())
     };
+    let (vendor, product) = (id("id/vendor"), id("id/product"));
+    let family = Family::of(vendor.as_deref(), product.as_deref(), |code| keys.has(code));
     Some(Pad {
         path: dev.join(node).to_string_lossy().into_owned(),
         name,
-        vendor: id("id/vendor"),
-        product: id("id/product"),
-        numbered: !keys.has(BTN_SOUTH),
+        vendor,
+        product,
+        family,
     })
 }
 
 /// Judged by what a device can do, not by its name, so an unknown brand works and a DualSense's
 /// touchpad and motion sensor nodes stay closed.
 fn is_controller(keys: &Bits, axes: &Bits) -> bool {
-    let buttons = keys.has(BTN_SOUTH) || keys.has(BTN_TRIGGER);
+    // Half a Joy-Con pair has no SOUTH button (left), or a stick on RX and RY and no d-pad (right).
+    let buttons =
+        keys.has(BTN_SOUTH) || keys.has(BTN_TRIGGER) || (keys.has(BTN_DPAD_UP) && keys.has(BTN_TL));
     let directions = (axes.has(ABS_X) && axes.has(ABS_Y))
+        || (axes.has(ABS_RX) && axes.has(ABS_RY))
         || (axes.has(ABS_HAT0X) && axes.has(ABS_HAT0Y))
         || keys.has(BTN_DPAD_UP);
     buttons && directions
@@ -171,7 +176,7 @@ mod tests {
             name: "pad".into(),
             vendor: Some(vendor.into()),
             product: Some(product.into()),
-            numbered: false,
+            family: Family::Xbox,
         }
     }
 
@@ -229,6 +234,15 @@ mod tests {
             &bits(&[ABS_HAT0X, ABS_HAT0Y])
         ));
         assert!(is_controller(&bits(&[BTN_SOUTH, BTN_DPAD_UP]), &bits(&[])));
+        // The left and right Joy-Con on their own.
+        assert!(is_controller(
+            &bits(&[BTN_DPAD_UP, BTN_TL, BTN_TL2]),
+            &bits(&[ABS_X, ABS_Y])
+        ));
+        assert!(is_controller(
+            &bits(&[BTN_SOUTH, BTN_EAST]),
+            &bits(&[ABS_RX, ABS_RY])
+        ));
         // A keyboard, a DualSense's motion sensors, its touchpad (BTN_LEFT, BTN_TOUCH).
         assert!(!is_controller(&bits(&[30, 48]), &bits(&[])));
         assert!(!is_controller(&bits(&[]), &bits(&[ABS_X, ABS_Y, ABS_Z])));
@@ -236,5 +250,23 @@ mod tests {
             &bits(&[0x110, 0x14a]),
             &bits(&[ABS_X, ABS_Y])
         ));
+    }
+
+    #[test]
+    fn picks_the_family_by_id_and_buttons() {
+        let family = |vendor, product, codes: &[u16]| {
+            Family::of(Some(vendor), Some(product), |code| codes.contains(&code))
+        };
+        let full = [BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST];
+        assert_eq!(family("1234", "5678", &[BTN_TRIGGER]), Family::Generic);
+        assert_eq!(family("054c", "0ce6", &full), Family::PlayStation);
+        assert_eq!(family("057e", "2009", &full), Family::Nintendo);
+        assert_eq!(family("057e", "2019", &full), Family::Xbox); // N64
+        assert_eq!(family("057e", "2007", &[BTN_SOUTH, BTN_EAST]), Family::Xbox); // NES
+        assert_eq!(
+            family("057e", "2006", &[BTN_DPAD_UP, BTN_TL]),
+            Family::Nintendo
+        );
+        assert_eq!(family("2dc8", "310a", &full), Family::Xbox);
     }
 }

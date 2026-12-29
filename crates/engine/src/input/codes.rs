@@ -34,5 +34,8 @@ pub const ABS_Z: u16 = 0x02;
 pub const ABS_RX: u16 = 0x03;
 pub const ABS_RY: u16 = 0x04;
 pub const ABS_RZ: u16 = 0x05;
+/// Right and left trigger on pads that put the right stick on Z and RZ.
+pub const ABS_GAS: u16 = 0x09;
+pub const ABS_BRAKE: u16 = 0x0a;
 pub const ABS_HAT0X: u16 = 0x10;
 pub const ABS_HAT0Y: u16 = 0x11;

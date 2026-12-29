@@ -2,12 +2,14 @@
 //!
 //! `loadkit-engine record` writes one on a device; `loadkit-engine replay` prints the intents it
 //! produces. The sessions in `tests/replays` run in CI. A recording holds controller names, ids and
-//! events, and nothing else from the machine.
+//! events and Steam's list of wrapped pads, and nothing else from the machine.
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::core::{Core, Fired, Raw};
-use super::discovery::{choose, Pad};
+use super::discovery::{choose, Pad, Ranges};
 use super::intent::NavIntent;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +54,7 @@ pub struct Produced {
 pub fn replay(text: &str) -> Result<Vec<Produced>, String> {
     let mut core = Core::default();
     let mut chosen: Vec<Pad> = Vec::new();
+    let mut opened: BTreeMap<String, Ranges> = BTreeMap::new();
     let mut out = Vec::new();
     let mut last = 0;
     for (index, line) in text
@@ -82,25 +85,31 @@ pub fn replay(text: &str) -> Result<Vec<Produced>, String> {
         match entry.what {
             What::Note(_) => {}
             What::Scan { pads, steam_slots } => {
-                let now = choose(pads, &steam_slots);
-                for pad in chosen.iter().filter(|pad| !now.contains(pad)) {
+                opened.retain(|path, _| pads.iter().any(|pad| pad.path == *path));
+                let before = std::mem::replace(&mut chosen, choose(pads, &steam_slots));
+                for pad in before.iter().filter(|pad| !chosen.contains(pad)) {
                     core.remove(&pad.path);
                 }
-                chosen = now;
+                // A recording opens every pad at once, so one chosen later has no `open` of its own.
+                for pad in chosen.iter().filter(|pad| !before.contains(pad)) {
+                    if let Some(ranges) = opened.get(&pad.path) {
+                        core.add(pad, ranges.clone());
+                    }
+                }
                 push(t, core.tick(t));
             }
             What::Open { path, ranges } => {
+                let ranges: Ranges = ranges
+                    .into_iter()
+                    .map(|(code, min, max)| (code, (min, max)))
+                    .collect();
                 if let Some(pad) = chosen.iter().find(|pad| pad.path == path) {
-                    core.add(
-                        pad,
-                        ranges
-                            .into_iter()
-                            .map(|(code, min, max)| (code, (min, max)))
-                            .collect(),
-                    );
+                    core.add(pad, ranges.clone());
                 }
+                opened.insert(path, ranges);
             }
             What::Gone(path) => {
+                opened.remove(&path);
                 core.remove(&path);
                 push(t, core.tick(t));
             }

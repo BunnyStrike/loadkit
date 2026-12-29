@@ -3,12 +3,17 @@
 //! These matter for pads Steam does not wrap. A wrapped pad is read through Steam's own virtual
 //! Xbox pad, which already carries the user's Steam mapping.
 
+use serde::{Deserialize, Serialize};
+
 use super::codes::*;
+use super::discovery::Ranges;
 use super::intent::NavIntent::{self, *};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Family {
     /// Xbox pads, Steam's virtual pad, and pads that copy their layout (8BitDo).
+    #[default]
     Xbox,
     PlayStation,
     Nintendo,
@@ -68,8 +73,8 @@ const NINTENDO: &[(u16, NavIntent)] = &[
     (BTN_START, Menu),
 ];
 
-/// Buttons are only numbered. Start is the 8th on the pads we know of (LOAD-161) and the 10th on
-/// pads that number their triggers first, so both open Settings.
+/// Buttons are only numbered. Start is the 8th on some pads (LOAD-161) and the 10th on others, so both
+/// open Settings. On the second kind the 8th is the right trigger, which opens Settings too.
 const GENERIC: &[(u16, NavIntent)] = &[
     (BTN_TRIGGER, Confirm),
     (BTN_TRIGGER + 1, Back),
@@ -82,13 +87,21 @@ const GENERIC: &[(u16, NavIntent)] = &[
 ];
 
 impl Family {
-    /// `numbered` is true for a pad whose buttons start at BTN_TRIGGER instead of BTN_SOUTH.
-    pub fn of(vendor: Option<&str>, numbered: bool) -> Family {
-        if numbered {
+    /// `has_button` says whether the pad has a button code.
+    pub fn of(
+        vendor: Option<&str>,
+        product: Option<&str>,
+        has_button: impl Fn(u16) -> bool,
+    ) -> Family {
+        if has_button(BTN_TRIGGER) && !has_button(BTN_SOUTH) {
             return Family::Generic;
         }
         match vendor {
             Some("054c") => Family::PlayStation,
+            // The N64 and NES pads for Switch Online report A as SOUTH, like an Xbox pad. The NES ones
+            // share an id with a Joy-Con, which has a top button.
+            Some("057e") if product == Some("2019") => Family::Xbox,
+            Some("057e") if has_button(BTN_SOUTH) && !has_button(BTN_NORTH) => Family::Xbox,
             Some("057e") => Family::Nintendo,
             _ => Family::Xbox,
         }
@@ -108,22 +121,15 @@ impl Family {
             .map(|(_, intent)| *intent)
     }
 
-    pub fn axis(self, code: u16) -> Option<Axis> {
-        Some(match (code, self) {
-            (ABS_HAT0X, _) => Axis::Hat(Left, Right),
-            (ABS_HAT0Y, _) => Axis::Hat(Up, Down),
-            (ABS_X, _) => Axis::Stick(Left, Right),
-            (ABS_Y, _) => Axis::Stick(Up, Down),
-            // Joystick-style pads put the right stick on Z and RZ. Read as triggers, a stick at rest
-            // would sit half-pressed.
-            (ABS_Z, Family::Generic) => Axis::Stick(ScrollLeft, ScrollRight),
-            (ABS_RZ, Family::Generic) => Axis::Stick(ScrollUp, ScrollDown),
-            (ABS_Z, _) => Axis::Trigger(PageUp),
-            (ABS_RZ, _) => Axis::Trigger(PageDown),
-            (ABS_RX, _) => Axis::Stick(ScrollLeft, ScrollRight),
-            (ABS_RY, _) => Axis::Stick(ScrollUp, ScrollDown),
-            _ => return None,
-        })
+    /// Whether the right stick is on Z and RZ, where most pads have their triggers. True for Xbox
+    /// pads over Bluetooth, Stadia pads and most generic ones. Read as triggers, a stick at rest
+    /// would sit half-pressed and scroll by itself.
+    pub fn right_stick_on_z(self, ranges: &Ranges) -> bool {
+        let has = |code: u16| ranges.contains_key(&code);
+        self == Family::Generic
+            || has(ABS_GAS)
+            || has(ABS_BRAKE)
+            || (has(ABS_Z) && has(ABS_RZ) && !has(ABS_RX) && !has(ABS_RY))
     }
 
     /// The range to assume when the kernel would not say.
@@ -134,4 +140,18 @@ impl Family {
             (Axis::Stick(..), _) => (-32768, 32767),
         }
     }
+}
+
+pub fn axis(code: u16, right_stick_on_z: bool) -> Option<Axis> {
+    Some(match (code, right_stick_on_z) {
+        (ABS_HAT0X, _) => Axis::Hat(Left, Right),
+        (ABS_HAT0Y, _) => Axis::Hat(Up, Down),
+        (ABS_X, _) => Axis::Stick(Left, Right),
+        (ABS_Y, _) => Axis::Stick(Up, Down),
+        (ABS_RX, false) | (ABS_Z, true) => Axis::Stick(ScrollLeft, ScrollRight),
+        (ABS_RY, false) | (ABS_RZ, true) => Axis::Stick(ScrollUp, ScrollDown),
+        (ABS_Z, false) | (ABS_BRAKE, _) => Axis::Trigger(PageUp),
+        (ABS_RZ, false) | (ABS_GAS, _) => Axis::Trigger(PageDown),
+        _ => return None,
+    })
 }

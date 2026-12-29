@@ -3,7 +3,7 @@
 //! Every node is opened non-blocking and waited on with `poll`, so no read ever hangs and a press is
 //! handled the moment the kernel has it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
@@ -27,7 +27,11 @@ const RESCAN_EVERY: u64 = 3000;
 /// Looks again after a change: Steam's slot file can be written a little after its pad appears.
 const FOLLOW_UPS: [u64; 2] = [250, 1000];
 const STATE_EVERY: u64 = 1000;
-const AXES: [u16; 6] = [ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ];
+const AXES: [u16; 10] = [
+    ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_GAS, ABS_BRAKE, ABS_HAT0X, ABS_HAT0Y,
+];
+/// udev grants access a moment after a pad appears, so only a refusal that lasts this long is news.
+const REFUSED_AFTER: u64 = 1000;
 
 pub struct Config {
     pub sysfs: PathBuf,
@@ -62,9 +66,10 @@ pub struct Reader<S> {
     sink: S,
     core: Core,
     open: BTreeMap<String, Open>,
-    /// Nodes whose failure to open was already logged. Opening is retried on every scan.
-    refused: BTreeSet<String>,
-    announced: Option<Vec<PadInfo>>,
+    /// Nodes that would not open: since when, and whether that was logged. Every scan tries again.
+    refused: BTreeMap<String, (u64, bool)>,
+    /// What is open differs from what was last announced, or may.
+    changed: bool,
     last_scan: Option<(Vec<Pad>, String)>,
     state: InputState,
     sent_state: InputState,
@@ -80,8 +85,8 @@ impl<S: Sink> Reader<S> {
             sink,
             core: Core::default(),
             open: BTreeMap::new(),
-            refused: BTreeSet::new(),
-            announced: None,
+            refused: BTreeMap::new(),
+            changed: true,
             last_scan: None,
             state: InputState::default(),
             sent_state: InputState::default(),
@@ -180,7 +185,7 @@ impl<S: Sink> Reader<S> {
                     return self.lost(path, "stopped", now);
                 }
             };
-            for event in buffer[..count].chunks(EVENT_SIZE) {
+            for event in buffer[..count].as_chunks::<EVENT_SIZE>().0 {
                 self.raw_event(path, decode(event), now)?;
             }
         }
@@ -209,7 +214,12 @@ impl<S: Sink> Reader<S> {
             self.state.stale_hold_releases = self.core.stale_releases;
             self.log("a pad went silent with something held; let go of it".to_string())?;
         }
-        for Fired { intent, sources } in fired {
+        for Fired {
+            intent,
+            repeat,
+            sources,
+        } in fired
+        {
             self.state.intents_emitted += 1;
             self.state.last_intent = Some(LastIntent {
                 intent,
@@ -217,6 +227,7 @@ impl<S: Sink> Reader<S> {
             });
             self.sink.event(Event::Intent {
                 intent,
+                repeat,
                 sources,
                 at: now,
             })?;
@@ -236,6 +247,7 @@ impl<S: Sink> Reader<S> {
 
     fn close(&mut self, path: &str, now: u64) -> Result<(), Closed> {
         self.open.remove(path);
+        self.changed = true;
         self.core.remove(path);
         let fired = self.core.tick(now);
         self.emit(fired, now)
@@ -287,7 +299,7 @@ impl<S: Sink> Reader<S> {
         };
 
         self.refused
-            .retain(|path| wanted.iter().any(|pad| pad.path == *path));
+            .retain(|path, _| wanted.iter().any(|pad| pad.path == *path));
         let unwanted: Vec<String> = self
             .open
             .values()
@@ -313,7 +325,9 @@ impl<S: Sink> Reader<S> {
         {
             Ok(file) => file,
             Err(err) => {
-                if self.refused.insert(pad.path.clone()) {
+                let (since, logged) = self.refused.entry(pad.path.clone()).or_insert((now, false));
+                if !*logged && now >= *since + REFUSED_AFTER {
+                    *logged = true;
                     self.fail(format!("cannot open {} ({}): {err}", pad.name, pad.path))?;
                 }
                 return Ok(());
@@ -338,10 +352,15 @@ impl<S: Sink> Reader<S> {
         )?;
         self.core.add(&pad, ranges);
         self.open.insert(pad.path.clone(), Open { pad, file });
+        self.changed = true;
         Ok(())
     }
 
+    /// A pad replugged so fast that the list reads the same is still announced (LOAD-153).
     fn announce(&mut self) -> Result<(), Closed> {
+        if !std::mem::take(&mut self.changed) {
+            return Ok(());
+        }
         let devices: Vec<PadInfo> = self
             .open
             .values()
@@ -352,10 +371,6 @@ impl<S: Sink> Reader<S> {
                 product: pad.product.clone(),
             })
             .collect();
-        if self.announced.as_ref() == Some(&devices) {
-            return Ok(());
-        }
-        self.announced = Some(devices.clone());
         self.sink.event(Event::Devices { devices })
     }
 

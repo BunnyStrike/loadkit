@@ -17,7 +17,6 @@ pub const PROTOCOL: u32 = 1;
 
 #[derive(Debug, Deserialize)]
 pub struct Request {
-    pub id: u64,
     pub method: String,
     #[serde(default)]
     pub params: Value,
@@ -86,11 +85,12 @@ pub struct InputState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "event", content = "params")]
 pub enum Event {
-    /// One press, or one repeat of a held direction. `sources` are the device nodes holding it, and
-    /// `at` is CLOCK_MONOTONIC milliseconds.
+    /// One press, or one repeat of a held one. `sources` are the device nodes holding it, and `at` is
+    /// CLOCK_MONOTONIC milliseconds, so a shell that fell behind can tell a repeat is out of date.
     #[serde(rename = "v1.input.intent")]
     Intent {
         intent: NavIntent,
+        repeat: bool,
         sources: Vec<String>,
         at: u64,
     },

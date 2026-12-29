@@ -60,7 +60,8 @@ struct Active {
 
 impl Repeater {
     /// The intents that fire now, given everything held now.
-    pub fn update(&mut self, held: &BTreeSet<NavIntent>, now: u64) -> Vec<NavIntent> {
+    /// The flag is true for a repeat.
+    pub fn update(&mut self, held: &BTreeSet<NavIntent>, now: u64) -> Vec<(NavIntent, bool)> {
         self.active.retain(|intent, _| held.contains(intent));
         let mut fire = Vec::new();
         for &intent in held {
@@ -73,7 +74,7 @@ impl Repeater {
                             repeating: false,
                         },
                     );
-                    fire.push(intent);
+                    fire.push((intent, false));
                 }
                 Some(active) => {
                     let due = intent
@@ -84,7 +85,7 @@ impl Repeater {
                             last: now,
                             repeating: true,
                         };
-                        fire.push(intent);
+                        fire.push((intent, true));
                     }
                 }
             }

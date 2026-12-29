@@ -1,5 +1,5 @@
 {"note":"Written by hand, not recorded on a device. LOAD-161: every button of the device suite's generic pad, then its right stick at rest and pushed."}
-{"t":0,"scan":{"pads":[{"path":"/dev/input/event9","name":"Generic USB Gamepad","vendor":"1234","product":"5678","numbered":true}],"steamSlots":""}}
+{"t":0,"scan":{"pads":[{"path":"/dev/input/event9","name":"Generic USB Gamepad","vendor":"1234","product":"5678","family":"generic"}],"steamSlots":""}}
 {"t":1,"open":{"path":"/dev/input/event9","ranges":[[0,0,255],[1,0,255],[2,0,255],[5,0,255]]}}
 {"t":300,"ev":["/dev/input/event9",1,288,1]}
 {"t":300,"ev":["/dev/input/event9",0,0,0]}

@@ -17,4 +17,5 @@ can't show which pads Steam wraps.
 it is what should have happened before you save it as the expected result. Start the file with a
 `{"note":"..."}` line that says which controller and machine it came from.
 
-A recording holds controller names, ids and button events, nothing else from the machine.
+A recording holds controller names, ids and button events, and Steam's list of the pads it wraps.
+Nothing else from the machine is in it.
