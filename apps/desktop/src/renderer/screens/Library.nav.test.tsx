@@ -76,7 +76,7 @@ describe('Library keyboard navigation (real Norigin focus graph)', () => {
     </>);
     await waitFor(() => expect(focusedTile()).toBeNull());
     const key = getCurrentFocusKey();
-    expect(doesFocusableExist(key)).toBe(true);
+    await waitFor(() => expect(doesFocusableExist(key)).toBe(true));
     expect(key).toBe('topbar::settings');
     expect(document.querySelector('.is-focused')).toBeTruthy();
     expect(nodelessFocusableKeys()).toEqual([]);

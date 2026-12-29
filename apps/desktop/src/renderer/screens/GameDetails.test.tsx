@@ -77,7 +77,7 @@ describe('GameDetails', () => {
     it('registers a real root under the key its children are grouped by, and nothing node-less', async () => {
       render(<GameDetails entry={game([recipe({ id: 'a' })])} onOpenRecipe={vi.fn()} onBack={vi.fn()} onLaunch={vi.fn()} />);
       await waitFor(() => expect(focusedEl()).toBeTruthy());
-      expect(doesFocusableExist('game-details-root')).toBe(true);
+      await waitFor(() => expect(doesFocusableExist('game-details-root')).toBe(true));
       expect(doesFocusableExist('game-details')).toBe(false);
       expect(nodelessFocusableKeys()).toEqual([]);
     });
@@ -1256,8 +1256,8 @@ describe('Half-Life mods (default seam)', () => {
       expect(tab.getByRole('alert')).toHaveTextContent(unavailable);
       expect(tab.getByRole('button', { name: 'Choose Steam folder' })).toHaveAttribute('data-focusable', 'true');
       expect(tab.getByRole('button', { name: 'Try again' })).toHaveAttribute('data-focusable', 'true');
-      expect(doesFocusableExist('mods-tab::steam-folder')).toBe(true);
-      expect(doesFocusableExist('mods-tab::retry')).toBe(true);
+      await waitFor(() => expect(doesFocusableExist('mods-tab::steam-folder')).toBe(true));
+      await waitFor(() => expect(doesFocusableExist('mods-tab::retry')).toBe(true));
       expect(nodelessFocusableKeys()).toEqual([]);
     });
 

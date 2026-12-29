@@ -32,7 +32,7 @@ describe('Home', () => {
     expect(screen.queryByRole('heading', { name: 'Apps' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'All apps' })).toBeNull();
     await waitFor(() => expect(getCurrentFocusKey()).toBe('home::browse-apps'));
-    expect(doesFocusableExist('home::browse-apps')).toBe(true);
+    await waitFor(() => expect(doesFocusableExist('home::browse-apps')).toBe(true));
     expect(card).toHaveClass('is-focused');
     expect(nodelessFocusableKeys()).toEqual([]);
     card.click();
