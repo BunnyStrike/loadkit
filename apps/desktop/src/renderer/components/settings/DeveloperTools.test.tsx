@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { DeveloperTools } from './DeveloperTools';
 import { mkApi, mkStatus, mkTools } from './developer.test-utils';
@@ -71,6 +71,28 @@ describe('DeveloperTools', () => {
     expect(screen.getByTestId('developer-recipe-r.json').textContent).toContain('Valid: Fix the stutter (2 steps)');
     expect(screen.getByText(/checked against the recipe format, not installed/)).toBeTruthy();
     expect(screen.getByTestId('developer-agent-command').textContent).toContain('--unix-socket /run/user/1000/loadkit/agent.sock');
+  });
+
+  it('games: shows the followed track, and plays, switches, stops and removes', async () => {
+    const api = mkApi();
+    const b = (build: string) => ({ build, valid: true });
+    const tools = mkTools({ on: { ...mkTools().on, push: true }, push: { inboxPath: '/in', builds: [], recipes: [], games: [
+      { id: 'mine', name: 'My Game', track: 'dev', tracks: [{ name: 'beta', builds: [b('20261229-100000')] }, { name: 'dev', builds: [b('20261230-100000-abc1234')] }] },
+      { id: 'other', name: 'Other', track: 'dev', tracks: [{ name: 'dev', builds: [b('20261230-110000')] }], running: { track: 'dev', build: '20261230-110000', startedAt: 1 } },
+    ] } });
+    render(<DeveloperTools status={mkStatus({ tools })} api={api} />);
+    const mine = within(screen.getByTestId('developer-game-mine'));
+    expect(screen.getByTestId('developer-game-mine').textContent).toContain('My Game · dev 20261230-100000-abc1234');
+    fireEvent.click(mine.getByRole('button', { name: 'Play' }));
+    fireEvent.click(mine.getByRole('button', { name: 'Switch to beta' }));
+    fireEvent.click(mine.getByRole('button', { name: 'Remove' }));
+    const other = within(screen.getByTestId('developer-game-other'));
+    fireEvent.click(other.getByRole('button', { name: 'Stop' }));
+    expect(other.queryByRole('button', { name: 'Remove' })).toBeNull();
+    await waitFor(() => expect(api.stopPushedGame).toHaveBeenCalledWith('other'));
+    expect(api.playPushedGame).toHaveBeenCalledWith('mine');
+    expect(api.followTrack).toHaveBeenCalledWith('mine', 'beta');
+    expect(api.removePushedGame).toHaveBeenCalledWith('mine');
   });
 
   it('Run is disabled with the reason in Game Mode', () => {

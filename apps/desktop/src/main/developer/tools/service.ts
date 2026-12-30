@@ -3,6 +3,7 @@ import type { DeveloperStore } from '../store';
 import type { AgentServer } from './agent-server';
 import type { KeepAwake } from './keep-awake';
 import type { PushInbox } from './push-inbox';
+import type { PushedGames } from './pushed-games';
 import { ENGINE_NOTE, type RecentLogs } from './recent-logs';
 
 /** How often the push inbox is re-read while the push tool is on. */
@@ -13,6 +14,7 @@ export interface DeveloperToolsDeps {
   keepAwake: KeepAwake;
   agent: AgentServer;
   inbox: PushInbox;
+  games: PushedGames;
   recentLogs: RecentLogs;
   exportLogs: (lines: string[]) => DeveloperExportResult;
   doctor: () => Promise<DoctorReport>;
@@ -46,13 +48,15 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
   };
   const startPoll = (): void => {
     if (poll !== undefined) return;
-    void scan();
-    poll = deps.setInterval(() => { void scan(); }, INBOX_POLL_MS);
+    const both = (): void => { deps.games.scan(); void scan(); };
+    both();
+    poll = deps.setInterval(both, INBOX_POLL_MS);
   };
   const stopPoll = (): void => {
     if (poll !== undefined) deps.clearInterval(poll);
     poll = undefined;
     deps.inbox.clear();
+    deps.games.clear();
   };
 
   /** Make the running side match one switch. */
@@ -69,7 +73,7 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
         on: on(),
         keepAwake: deps.keepAwake.state(),
         agent: deps.agent.state(),
-        push: { ...(on().push ? deps.inbox.state() : { builds: [], recipes: [] }), ...(runBlocked ? { runBlocked } : {}) },
+        push: { ...(on().push ? { ...deps.inbox.state(), games: deps.games.list() } : { builds: [], recipes: [] }), ...(runBlocked ? { runBlocked } : {}) },
       };
     },
     async setTool(tool: unknown, value: unknown): Promise<DeveloperAccessResult> {
@@ -120,6 +124,7 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
     },
     async rescanInbox(): Promise<DeveloperAccessResult> {
       if (!on().push) return NOT_ON('Push builds');
+      deps.games.scan();
       await scan();
       return { ok: true };
     },
@@ -141,6 +146,19 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
       if (!build?.valid) return { ok: false, error: build?.problem ?? 'That build is no longer in the inbox.' };
       return deps.runBuild(`${deps.inbox.buildsDir}/${build.name}`);
     },
+    // Pushed games (LOAD-181). The person's Play and the agent both come through here.
+    async playGame(id: unknown, track?: unknown) {
+      return on().push ? deps.games.play(id, track) : NOT_ON('Push builds');
+    },
+    stopGame(id: unknown): DeveloperAccessResult { return on().push ? deps.games.stop(id) : NOT_ON('Push builds'); },
+    followTrack(id: unknown, track: unknown): DeveloperAccessResult { return on().push ? deps.games.follow(id, track) : NOT_ON('Push builds'); },
+    removeGame(id: unknown): DeveloperAccessResult { return on().push ? deps.games.remove(id) : NOT_ON('Push builds'); },
+    listGames() {
+      if (!on().push) return NOT_ON('Push builds');
+      deps.games.scan();
+      return { ok: true as const, games: deps.games.list() };
+    },
+    gameLog(id: unknown) { return on().push ? deps.games.runLog(id) : NOT_ON('Push builds'); },
     async rotateAgentToken(): Promise<DeveloperAccessResult> {
       if (!on().agent) return NOT_ON('Agent control');
       return (await deps.agent.rotate()) ? { ok: true } : { ok: false, error: "Couldn't make a new token." };

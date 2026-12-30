@@ -66,6 +66,10 @@ export function registerDeveloperIpc(ipc: Pick<IpcMain, 'handle'>, deps: Develop
   ipc.handle('loadkit:developer:runDoctor', async () => (tools ? tools.runDoctor() : null));
   ipc.handle('loadkit:developer:rescanInbox', async () => (tools ? tools.rescanInbox() : off));
   ipc.handle('loadkit:developer:removePushed', async (_e, kind: unknown, name: unknown) => (tools ? tools.removePushed(kind, name) : off));
+  ipc.handle('loadkit:developer:playPushedGame', async (_e, id: unknown) => (tools ? tools.playGame(id) : off));
+  ipc.handle('loadkit:developer:stopPushedGame', async (_e, id: unknown) => (tools ? tools.stopGame(id) : off));
+  ipc.handle('loadkit:developer:followTrack', async (_e, id: unknown, track: unknown) => (tools ? tools.followTrack(id, track) : off));
+  ipc.handle('loadkit:developer:removePushedGame', async (_e, id: unknown) => (tools ? tools.removeGame(id) : off));
   ipc.handle('loadkit:developer:runBuild', async (_e, name: unknown) => (tools ? tools.runBuild(name) : off));
   ipc.handle('loadkit:developer:rotateAgentToken', async () => (tools ? tools.rotateAgentToken() : off));
 }

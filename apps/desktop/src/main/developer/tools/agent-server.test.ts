@@ -38,17 +38,21 @@ function mk(over: Partial<Parameters<typeof createAgentServer>[0]> = {}) {
     press: vi.fn(async (id: string) => (id === 'present' ? 'ok' as const : id === 'busy' ? 'held' as const : 'missing' as const)),
     screenshot: vi.fn(async () => Buffer.from([0x89, 0x50, 0x4e, 0x47])),
   };
+  const games = {
+    list: vi.fn(() => ({ ok: true as const, games: [] })), play: vi.fn(async () => ({ ok: true as const, track: 'dev' })),
+    stop: vi.fn(() => ({ ok: false as const, error: "That game isn't running." })), log: vi.fn(() => ({ ok: true as const, text: 'hi' })),
+  };
   let n = 0;
   const onChanged = vi.fn();
   let now = 1_000_000;
   const srv = createAgentServer({
     runtimeDir, uid: process.getuid!(), pid: 4242, alive: () => false,
     fs: { ...fs, readdirSync: (p: string) => fs.readdirSync(p), readlinkSync: (p: string) => fs.readlinkSync(p, 'utf8') }, join, createServer,
-    randomToken: () => `tok-${++n}`, ui, logs: () => ['a', 'b'], now: () => now, onChanged, log: () => {},
+    randomToken: () => `tok-${++n}`, ui, games, logs: () => ['a', 'b'], now: () => now, onChanged, log: () => {},
     ...over,
   });
   servers.push(srv);
-  return { srv, ui, runtimeDir, onChanged, sock: join(runtimeDir, 'loadkit', 'agent.sock'), tokenFile: join(runtimeDir, 'loadkit', 'agent.token'), tick: (ms: number) => { now += ms; } };
+  return { srv, ui, games, runtimeDir, onChanged, sock: join(runtimeDir, 'loadkit', 'agent.sock'), tokenFile: join(runtimeDir, 'loadkit', 'agent.token'), tick: (ms: number) => { now += ms; } };
 }
 
 describe.skipIf(process.platform === 'win32')('agent server', () => {
@@ -85,6 +89,20 @@ describe.skipIf(process.platform === 'win32')('agent server', () => {
     const shot = await call(sock, 'GET', '/v1/screenshot', 'tok-1');
     expect(shot.status).toBe(200);
     expect(shot.type).toBe('image/png');
+  });
+
+  it('lists, plays, stops and reads pushed games, and passes on a refusal', async () => {
+    const { srv, sock, games } = mk();
+    await srv.start();
+    expect((await call(sock, 'POST', '/v1/games/play', 'wrong', { game: 'g' })).status).toBe(401);
+    expect(games.play).not.toHaveBeenCalled();
+    expect(JSON.parse((await call(sock, 'GET', '/v1/games', 'tok-1')).body)).toEqual({ ok: true, games: [] });
+    expect((await call(sock, 'POST', '/v1/games/play', 'tok-1', { game: 'g', track: 'beta' })).status).toBe(200);
+    expect(games.play).toHaveBeenCalledWith('g', 'beta');
+    const stop = await call(sock, 'POST', '/v1/games/stop', 'tok-1', { game: 'g' });
+    expect([stop.status, JSON.parse(stop.body).error]).toEqual([409, "That game isn't running."]);
+    await call(sock, 'GET', '/v1/games/log?game=g', 'tok-1');
+    expect(games.log).toHaveBeenCalledWith('g');
   });
 
   it('accepts only known intents, routes and well-formed test ids', async () => {
@@ -149,7 +167,7 @@ describe.skipIf(process.platform === 'win32')('agent server', () => {
       runtimeDir: a.runtimeDir, uid: process.getuid!(), pid: 5151, alive: (p) => p === 4242,
       fs: { ...fs, readdirSync: (p: string) => fs.readdirSync(p), readlinkSync: (p: string) => fs.readlinkSync(p, 'utf8') }, join, createServer,
       randomToken: () => 'theirs', ui: { state: async () => null, input: async () => 'ok', navigate: () => true, press: async () => 'ok', screenshot: async () => null },
-      logs: () => [], now: () => 1, onChanged: () => {}, log: () => {},
+      games: a.games, logs: () => [], now: () => 1, onChanged: () => {}, log: () => {},
     });
     servers.push(b);
     await b.start();

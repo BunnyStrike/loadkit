@@ -94,6 +94,12 @@ the contracts it relies on live in `apps/desktop/contracts`. Package names such 
 `@novalite/loadkit-desktop` and `@rig/catalog` are kept from the project's earlier home because the
 app's data folder is derived from them.
 
+## Test your own games on a Deck or Steam Machine
+
+If you make games, Developer mode can take builds from your computer, keep separate tracks (dev,
+beta, demo) and play them from the library. A script or an AI agent can do the same. See
+[Push your own games](apps/desktop/PUSH-GAMES.md).
+
 ## Contributing
 
 Bug reports, game fixes and pull requests are welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md).
