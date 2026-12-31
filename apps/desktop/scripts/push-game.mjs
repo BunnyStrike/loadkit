@@ -4,7 +4,7 @@
 // See apps/desktop/PUSH-GAMES.md.
 import { spawnSync } from 'node:child_process';
 import { closeSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -37,7 +37,7 @@ const need = (ok, message) => { if (!ok) throw new Refusal(message); };
 const stampOf = date => date.toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
 
 /** UTC time and the commit, so builds sort by age and can be traced back. Always later than the
- *  newest build on the device, even when this computer's clock is behind: the newest one is played. */
+ *  game's newest build on the device, even when this computer's clock is behind: the newest one is played. */
 export function buildId(now, commit, newest) {
   let stamp = stampOf(now);
   const m = /^(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/.exec(newest ?? '');
@@ -109,6 +109,7 @@ function commitOf(dir) {
 function checkBuild(o) {
   const file = join(o.dir, o.exec);
   need(statSync(file, { throwIfNoEntry: false })?.isFile(), `${o.exec} isn't a file in ${o.dir}`);
+  need(realpathSync(file).startsWith(realpathSync(o.dir) + sep), `${o.exec} links to a file outside ${o.dir}`);
   const head = Buffer.alloc(4);
   const fd = openSync(file, 'r');
   try { readSync(fd, head, 0, 4, 0); } finally { closeSync(fd); }
@@ -145,7 +146,8 @@ function push(o) {
     `mkdir '${uploading}' || exit 1`,
     "prev=$(ls -1 | grep -E '^[0-9]{8}-[0-9]{6}' | sort | tail -n 1)",
     `if [ -n "$prev" ] && [ -d "$prev/files" ]; then cp -a --reflink=auto "$prev/files" '${uploading}/files' 2>/dev/null || cp -a "$prev/files" '${uploading}/files'; else mkdir '${uploading}/files'; fi || exit 1`,
-    'echo "newest=$prev"',
+    // Across every track: a device that follows none plays the track with the newest build.
+    `echo "newest=$(find .. -mindepth 2 -maxdepth 2 -type d | sed 's|.*/||' | grep -E '^[0-9]{8}-[0-9]{6}' | sort | tail -n 1)"`,
   ].join('\n'));
   need(prepared.status !== 7, 'Turn on Push builds in Loadkit on the device first (Settings > Developer).');
   need(prepared.status === 0, `Couldn't prepare the upload: ${prepared.stderr.trim()}`);

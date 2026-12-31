@@ -85,6 +85,9 @@ describe('push-game build ids and checks', () => {
     writeFileSync(join(d.game, 'Game.exe'), 'MZ..');
     expect((await d.send('--exec', 'Game.exe')).out['error']).toContain('Windows build');
     expect((await d.send('--exec', 'Game.pck')).out['error']).toContain("isn't a Linux program");
+    writeFileSync(join(d.game, '..', 'outside.sh'), '#!/bin/sh\n');
+    symlinkSync('../outside.sh', join(d.game, 'linked.sh'));
+    expect((await d.send('--exec', 'linked.sh')).out['error']).toContain('links to a file outside');
     expect((await d.send('--name', 'x'.repeat(81))).out['error']).toContain('80 characters');
     expect(existsSync(d.games)).toBe(false);
   });
@@ -139,6 +142,9 @@ describe.skipIf(!hasRsync)('push-game against a stand-in device', () => {
     const r = await d.send('--play');
     expect(r).toMatchObject({ code: 0, out: { playing: true } });
     expect((await d.push('log', '--to', 'box', '--game', 'my-game')).out['build']).toBe(r.out['build']);
+    // Another track counts too: the library shows the track pushed to last.
+    await d.send('--track', 'beta');
+    expect((await d.push('list', '--to', 'box')).out).toMatchObject({ games: [{ track: 'beta' }] });
   });
 
   it('says what to turn on, and leaves nothing behind when it fails', async () => {

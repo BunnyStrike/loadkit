@@ -178,6 +178,22 @@ describe('pushed games', () => {
     expect(restarted.list()[0]!.running).toBeUndefined();
   });
 
+  it.skipIf(process.platform !== 'linux')('a restarted Loadkit does not take a detached helper for the game', async () => {
+    const { games, put, dir } = mk();
+    put('mine', 'dev', T(1), 'setsid sh -c \'echo $$; exec sleep 60\' &\nsleep 0.3');
+    await games.play('mine');
+    let helper = 0;
+    await vi.waitFor(() => { const l = games.runLog('mine'); helper = l.ok ? Number(l.text) : 0; expect(helper).toBeGreaterThan(0); });
+    try {
+      await vi.waitFor(() => expect(games.list()[0]!.running).toBeUndefined(), 3000);
+      const restarted = realPushedGames(dir);
+      restarted.scan();
+      expect(restarted.list()[0]!.running).toBeUndefined();
+      await restarted.stopAll();
+      expect(() => process.kill(helper, 0)).not.toThrow();
+    } finally { process.kill(helper, 'SIGKILL'); }
+  });
+
   it('turning the tool off closes what is running', async () => {
     const { games, put } = mk();
     put('mine', 'dev', T(1), 'sleep 60');

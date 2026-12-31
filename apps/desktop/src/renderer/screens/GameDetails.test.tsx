@@ -796,6 +796,17 @@ it('updates an open game details page after background revocation instead of ret
   expect(screen.queryByText('Withdrawn guide · fix')).toBeNull();
 });
 
+it('shows a pushed test game under its new track while its page is open', async () => {
+  const entry = game([]);
+  entry.installed = { ...entry.installed!, store: 'manual', appId: 'pushed:mine', name: 'Mine (dev)' };
+  let notify = () => {};
+  window.loadkit.onLibraryChanged = listener => { notify = listener; return () => {}; };
+  window.loadkit.getGameLibrary = vi.fn(async () => [{ ...entry, installed: { ...entry.installed!, name: 'Mine (beta)' } }]);
+  render(<GameDetails entry={entry} onOpenRecipe={vi.fn()} onBack={vi.fn()} />);
+  await act(async () => { notify(); });
+  expect((await screen.findAllByText(/Mine \(beta\)/)).length).toBeGreaterThan(0);
+});
+
 it('withholds stale signed props on initial open after a missed withdrawal event',async()=>{
  const entry=game([]);entry.game!.readOnlyCatalog={...signedStatus(),gameId:'uuid',recipes:[readonlyRecipe({id:'old',title:'Missed withdrawal'})]};
  let done!:(rows:LibraryGame[])=>void;window.loadkit.getGameLibrary=vi.fn(()=>new Promise<LibraryGame[]>(resolve=>{done=resolve;}));

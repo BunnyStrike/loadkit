@@ -19,6 +19,8 @@ export const TRACK_RE = /^[a-z0-9][a-z0-9-]{0,23}$/;
 export const BUILD_RE = /^\d{8}-\d{6}(?:-[A-Za-z0-9]{1,40})?$/;
 export const MANIFEST_NAME = 'loadkit-game.json';
 export const RUN_LOG_NAME = 'last-run.log';
+/** Beside the log: the process group and start time of the build's last run. */
+export const RUN_NAME = '.last-run';
 export const FOLLOWED_NAME = '.followed.json';
 /** Builds kept per track. Older ones are deleted when a newer one arrives. */
 export const KEEP_BUILDS = 3;
@@ -150,6 +152,10 @@ export function createPushedGames(deps: PushedGamesDeps) {
     for (const { pid, run } of deps.findRuns()) {
       const [id, track, build, at] = run.split('/');
       if (!id || !track || !build || !GAME_ID_RE.test(id) || !TRACK_RE.test(track) || !BUILD_RE.test(build) || running.has(id)) continue;
+      // Something the game started that moved to a group of its own (a crash reporter, a browser) carries the same mark. It isn't the game.
+      let started: string;
+      try { started = fs.readFileSync(join(deps.dir, id, track, build, RUN_NAME), 'utf8'); } catch { continue; }
+      if (started !== `${pid} ${at}`) continue;
       const r = newRun({ pid, child: false, track, build, startedAt: Number(at) || deps.now() });
       running.set(id, r);
       settle(id, r);
@@ -329,6 +335,7 @@ export function createPushedGames(deps: PushedGamesDeps) {
           child.once('spawn', () => {
             running.set(g.id, newRun({ pid: child.pid!, child: true, track: from, build: b.build, startedAt }));
             lastRuns.delete(g.id);
+            try { fs.writeFileSync(join(b.dir, RUN_NAME), `${child.pid} ${startedAt}`, { mode: 0o600 }); } catch { /* only a restarted Loadkit needs it */ }
             child.unref();
             announce();
             resolve({ ok: true, track: from, build: b.build });

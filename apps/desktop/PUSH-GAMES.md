@@ -65,5 +65,6 @@ yet: Agent control's screenshot only shows LoadKit's own window.
   takes the games out of the library. The files stay until you press Remove.
 - A pushed game never starts by itself. It starts when someone presses Play, or when a request with the
   agent's token asks for it while both switches are on.
-- A running game keeps running when LoadKit restarts, and LoadKit picks it up again.
+- A running game keeps running when LoadKit restarts, and LoadKit picks it up again. A game counts as
+  running until everything it started has closed, except programs that detached themselves.
 - A pushed game runs as your normal user, with no sandbox, like any other program. Only push builds you trust.
