@@ -82,6 +82,29 @@ describe('promote', () => {
     expect(stable()).toBe(`${feed([APPIMAGE])}stagingPercentage: 0\n`);
     expect(stable('mac')).toBe(mac);
   });
+  it('pauses without the gate token, and says that the website still has a build everyone got', async () => {
+    await inBeta();
+    await go(10);
+    const env = { ...deps().env, LOADKIT_DEVICE_SUITE_TOKEN: undefined };
+    await go(0, {}, deps({ env }));
+    expect(world.logs.join('\n')).not.toContain('The website still offers');
+    await go(20);
+    await go(100);
+    await go(0);
+    expect(world.logs.join('\n')).toContain(`The website still offers ${V}`);
+  });
+  it('pauses one system when the other fails, and a feed with a broken share', async () => {
+    await inBeta();
+    await go(10);
+    world.failPut = 'releases/latest-linux.yml';
+    await expect(go(0)).rejects.toThrow(/not everything is paused\. linux: connection lost/);
+    expect(stable('mac')).toContain('stagingPercentage: 0');
+    world.failPut = undefined;
+    world.bucket.set('releases/latest-linux.yml', `${feed([APPIMAGE])}stagingPercentage: 12.5\n`);
+    await expect(go(20)).rejects.toThrow(/no valid share/);
+    await go(0);
+    expect(stable()).toBe(`${feed([APPIMAGE])}stagingPercentage: 0\n`);
+  });
   it('refuses a build whose Mac update files are gone', async () => {
     await inBeta();
     world.bucket.delete(`releases/${MAC[0]}`);

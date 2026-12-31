@@ -104,7 +104,8 @@ files beta already has. Each time it asks again whether the controller suite pas
 - Each install has a fixed place in the queue, so whoever got the build at 10% is still in at 50%. The same installs go
   first every time.
 - `--share 0` pauses, also after 100%. Nobody else gets the build, and installs that have it keep it. It checks nothing about
-  the build, so it works when the build is bad or the gate is down. Go on with a share from 1 to 99.
+  the build, so it works when the build is bad or the gate is down. Go on with a share from 1 to 99. After 100% it stops
+  updates only: the website keeps offering the build to new visitors until another version reaches 100%.
 - Stable offers one version at a time. While a new one is out for a share or paused, installs outside that share get no update
   at all, not even the previous version. Don't leave a build paused for long.
 - Finish the 100% step before you promote the next version. If it broke off, the website's downloads can be mixed.

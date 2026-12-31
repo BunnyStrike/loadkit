@@ -57,20 +57,30 @@ async function putFeeds(feeds: Map<string, string>, dryRun: boolean | undefined,
 /** The emergency brake, so it needs nothing but the feed that is out: no gate, no files, no saved feed. Without a platform it
  *  pauses wherever stable offers the version. */
 async function pause({ version, platform, dryRun }: PromoteOptions, d: ReleaseDeps): Promise<void> {
-  const feeds = new Map<string, string>();
+  let paused = 0;
+  let hadEveryone = false;
+  const errors: string[] = [];
+  // One system at a time: trouble with one feed must not keep the other from being paused.
   for (const p of plan(version, platform)) {
-    const now = await readFeed(d, p.stable);
-    if (now?.version !== version) continue;
-    d.log(`${p.os}: ${version} for ${now.share}% -> paused`);
-    feeds.set(p.stable, withShare(now.text, 0));
+    try {
+      const now = await readFeed(d, p.stable);
+      if (now?.version !== version) continue;
+      d.log(`${p.os}: ${version} for ${now.share}% -> paused`);
+      await putFeeds(new Map([[p.stable, withShare(now.text, 0)]]), dryRun, d);
+      paused += 1;
+      hadEveryone ||= now.share === 100;
+    } catch (err) {
+      errors.push(`${p.os}: ${err instanceof Error ? err.message : err}`);
+    }
   }
-  if (feeds.size === 0) throw new Error(`stable doesn't offer ${version}, so there is nothing to pause`);
-  await putFeeds(feeds, dryRun, d);
+  if (errors.length > 0) throw new Error(`not everything is paused. ${errors.join('. ')}`);
+  if (paused === 0) throw new Error(`stable doesn't offer ${version}, so there is nothing to pause`);
   d.log(dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\n${version} is paused. Installs that have it keep it.`);
+  if (hadEveryone) d.log(`The website still offers ${version} to new visitors. That only changes when another version reaches 100%.`);
 }
 
 export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> {
-  requireSettings(d.env);
+  requireSettings(d.env, { gate: o.share !== 0 });
   const { version, share } = o;
   const everyone = share === 100;
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`${version} is not a version`);
@@ -92,6 +102,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
     const saved = await savedFeed(p.saved.key, p.os);
     const now = await readFeed(d, p.stable);
     if (now && isNewer(now.version, version)) throw new Error(`stable already offers ${now.version} for ${p.os}, and ${version} is older`);
+    if (now && Number.isNaN(now.share)) throw new Error(`the published ${p.feed} has no valid share`);
     if (now?.version === version) {
       if (offered(now.text) !== offered(saved)) throw new Error(`stable offers a different build of ${version} for ${p.os}`);
       if (now.share === 100 && !everyone) throw new Error(`everyone on ${p.os} already gets ${version}. A share can't take it back`);

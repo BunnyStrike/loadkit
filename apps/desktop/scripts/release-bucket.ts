@@ -110,8 +110,9 @@ export const feedFiles = (feed: string) => parseFeed(feed).files as { url: strin
 /** The files a feed names, with their hashes: two feeds that agree on this offer the same build. */
 export const offered = (feed: string) => feedFiles(feed).map((f) => `${f.url} ${f.sha512}`).sort().join('\n');
 
-export function requireSettings(env: ReleaseDeps['env']): void {
-  const missing = NEEDED.filter((k) => !env[k]);
+/** `gate: false` is for a command that doesn't ask the gate, so doesn't need its token. */
+export function requireSettings(env: ReleaseDeps['env'], { gate = true } = {}): void {
+  const missing = NEEDED.filter((k) => !env[k] && (gate || k !== 'LOADKIT_DEVICE_SUITE_TOKEN'));
   if (missing.length > 0) throw new Error(`not set: ${missing.join(', ')}`);
 }
 
@@ -120,7 +121,7 @@ export async function readObject(d: ReleaseDeps, Key: string): Promise<Buffer | 
   return got && Buffer.from(await got.Body.transformToByteArray());
 }
 
-/** A channel's feed, or null when it was never published. From the bucket, not the public address, which can answer with an
+/** A channel's feed, or null when it was never published. `share` is NaN if the feed has one that makes no sense. From the bucket, not the public address, which can answer with an
  *  older cached copy. */
 export async function readFeed(d: ReleaseDeps, key: string): Promise<{ text: string; version: string; share: number } | null> {
   const name = key.slice(PREFIX.length + 1);
@@ -135,8 +136,7 @@ export async function readFeed(d: ReleaseDeps, key: string): Promise<{ text: str
   const { version, stagingPercentage } = parseFeed(text) as { version?: string; stagingPercentage?: string };
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`the published ${name} names no version`);
   const share = stagingPercentage === undefined ? 100 : Number(stagingPercentage);
-  if (!Number.isInteger(share) || share < 0 || share > 100) throw new Error(`the published ${name} has no valid share`);
-  return { text, version, share };
+  return { text, version, share: Number.isInteger(share) && share >= 0 && share <= 100 ? share : NaN };
 }
 
 /** Uploads one object, or says that it would. A name that is written again each release must not be served from an old
