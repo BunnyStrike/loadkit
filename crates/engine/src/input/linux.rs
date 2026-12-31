@@ -15,8 +15,8 @@ use super::codes::*;
 use super::core::{Core, Fired, Raw};
 use super::discovery::{choose, scan, Pad, Ranges};
 use super::session::{Entry, What};
-use super::sys;
 use crate::protocol::{Event, InputState, LastError, LastIntent, PadInfo};
+use crate::sys;
 
 /// `struct input_event` on 64-bit Linux: a 16-byte time, then type, code and value.
 const EVENT_SIZE: usize = 24;

@@ -54,7 +54,7 @@ describe('launch lock gates in main/index.ts', () => {
     const gate = source.indexOf('gateLaunchGame(launchBlocked', at);
     const end = source.indexOf("'loadkit:getGameRecents'", at);
     expect(source.slice(at, gate)).not.toContain('gameLaunching');
-    expect(source.slice(gate, end)).toContain('steamInputArbiter.gameLaunching()');
+    expect(source.slice(gate, end)).toContain('steamHandoff.gameLaunching()');
   });
 
   it('the mods IPC gets the gated service', () => {

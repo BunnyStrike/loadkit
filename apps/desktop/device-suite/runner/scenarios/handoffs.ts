@@ -206,6 +206,7 @@ export async function startLoadkit(ctx: RunContext, t: Timing): Promise<{ pid: n
  * way. Before a walk that follows a start with no handback, Down is pressed until Loadkit acts on one and reports where it went.
  */
 export async function untilLoadkitTakesPresses(ctx: RunContext, t: Timing): Promise<void> {
+  const since = await deviceNow(ctx);
   for (let i = 0; i < TAKES_PRESS_TRIES; i++) {
     const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'down' });
     const took = await waitUntil(async () => {
@@ -214,7 +215,10 @@ export async function untilLoadkitTakesPresses(ctx: RunContext, t: Timing): Prom
     }, t.takesPressMs, t.pollMs);
     if (took) return;
   }
-  throw new Error(`Loadkit took none of ${TAKES_PRESS_TRIES} presses after it started`);
+  // Builds with LOAD-155 report the presses that reached no input hook; older ones report nothing, so this reads 0.
+  const dropped = ctx.h.channelLog().filter((e) => e.t === 'press' && e.fate === 'dropped' && e.at >= since);
+  const why = [...new Set(dropped.map((e) => (e.t === 'press' && e.why) || 'unknown'))].join(', ');
+  throw new Error(`Loadkit took none of ${TAKES_PRESS_TRIES} presses after it started (${dropped.length} reported dropped${why ? `: ${why}` : ''})`);
 }
 const TAKES_PRESS_TRIES = 10;
 

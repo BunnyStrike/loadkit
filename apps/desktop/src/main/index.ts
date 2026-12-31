@@ -116,7 +116,7 @@ import {
   steamForceInputPlan, forceSteamInput, writeSteamPipe, createSteamInputArbiter, scanOtherSteamGame, releaseSteamInputBeforeExit,
   STEAM_FORCE_INPUT_RELEASE_URL,
   STEAM_KEYBOARD_CLOSE_URL,
-  type SteamForceInputPlan,
+  type ForceSteamInputResult, type SteamForceInputPlan,
 } from './steam/force-input';
 import { scheduleSteamRelaunch } from './steam/relaunch';
 import { armSteamInputReleaseWatcher } from './steam/input-release-watcher';
@@ -207,7 +207,8 @@ import {
 } from './test-channel/gates';
 import { TEST_CHANNEL_FLAG, TEST_CHANNEL_NO_LAUNCH_FLAG, testChannelRuntimeDir, testChannelSocketPath, type RendererTestChannelEvent, type TestChannelEmit } from '../shared/test-channel';
 import { watchFocusedApp } from './steam/focused-app-watch';
-import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront } from './gamepad/game-gate';
+import { createSteamHandoff, engineHandoffWanted } from './steam/handoff';
+import { createGameGate, descendsFrom, parentFromStat, readGamescopeFront, type GateReason } from './gamepad/game-gate';
 import { routeEvdevIntents } from './gamepad/evdev-route';
 import { walk } from './art/walk';
 import { enrichLibraryArt } from './art/enrich-library-art';
@@ -238,7 +239,7 @@ import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
 import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
-import type { InstallProgress, LibraryData, Presentation } from '../shared/types';
+import type { InstallProgress, LibraryData, NavIntent, Presentation } from '../shared/types';
 import { libraryGameKey, libraryIdentity } from '../shared/types';
 import type { ManagedGameInstall } from '../shared/game-install';
 import { createGameStatusService, type GameStatusService } from './game-status';
@@ -1128,8 +1129,6 @@ async function buildMinecraft() {
 let activeWebContents: Electron.WebContents | null = null;
 /** The evdev reader, once it exists: the developer doctor counts its controllers. */
 let evdevGamepadReaderRef: { getState(): { devices: unknown[] } } | null = null;
-/** The game gate, once the controller reader has made it: the agent honours it too. */
-let gameGateRef: { suspended(): Promise<boolean> } | null = null;
 
 /** Applies the native desktop menu, including standard editing commands. macOS retains it in
  *  fullscreen; Linux/Windows use `null` for fullscreen Game Mode/big-picture — see
@@ -1187,6 +1186,31 @@ const steamInputArbiter = createSteamInputArbiter({
   otherGameRunning: () => steamForceInputPlanValue ? scanOtherSteamGame(steamForceInputPlanValue.appId) : Promise.resolve(false),
 });
 
+// Uses the arbiter above, or loadkit-engine when that is turned on (steam/handoff.ts). Everything else goes through this.
+const steamHandoff = createSteamHandoff({
+  arbiter: steamInputArbiter,
+  appId: steamForceInputPlanValue?.appId ?? null,
+  pid: process.pid,
+  displays: [...new Set([':0', process.env['DISPLAY'] || ':0'])],
+  windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
+  onSteamInput: ({ appId, url, via, error }) => {
+    const target = appId === null ? { url } : { url, appId: String(appId) };
+    if (error === null) return recordSteamInput(target, { ok: true, via });
+    // The engine tried the pipe and the command. What is left is the system's own steam:// handler.
+    void shell.openExternal(url).then(
+      () => recordSteamInput(target, { ok: true, via: 'open-external' }),
+      (openErr) => recordSteamInput(target, { ok: false, via: 'none', error: `${error}; ${String(openErr)}` }),
+    );
+  },
+  onGate: (suspended, via, why) => reportGate(suspended, via, why),
+});
+/** Whose the pad is just changed. Set with the diagnostics log it writes to. */
+let reportGate: (suspended: boolean, via: 'gamescope' | 'focus' | 'failed', why: GateReason) => void = () => undefined;
+if (process.platform === 'linux') {
+  app.on('browser-window-focus', () => steamHandoff.windowFocusChanged());
+  app.on('browser-window-blur', () => steamHandoff.windowFocusChanged());
+}
+
 // Report-only on-device test channel (src/main/test-channel): a no-op until whenReady creates it, and
 // forever when `<userData>/test-channel` is absent.
 let testChannelEmit: TestChannelEmit = () => undefined;
@@ -1198,21 +1222,24 @@ let launchBlocked: (what: string) => boolean = () => false;
 /** Fire-and-forget: never awaited by any caller, and forceSteamInput() itself never throws (see
  *  its own doc comment) — this only records the result for the diagnostics snapshot. */
 function fireSteamForceInput(target: { url: string; appId?: string }): Promise<void> {
-  return forceSteamInput(target, { writePipe: (url) => writeSteamPipe(url), openExternal: (url) => shell.openExternal(url) }).then((result) => {
-    steamForceInputState = {
-      lastFiredAt: Date.now(),
-      via: result.via,
-      ok: result.ok,
-      count: steamForceInputState.count + 1,
-    };
-    testChannelEmit({
-      t: 'steamInput',
-      action: target.url === STEAM_FORCE_INPUT_RELEASE_URL ? 'release' : 'pin',
-      appId: target.appId ?? steamForceInputPlanValue?.appId ?? '',
-      ok: result.ok,
-    });
-    if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
+  return forceSteamInput(target, { writePipe: (url) => writeSteamPipe(url), openExternal: (url) => shell.openExternal(url) })
+    .then((result) => recordSteamInput(target, result));
+}
+
+function recordSteamInput(target: { url: string; appId?: string }, result: ForceSteamInputResult): void {
+  steamForceInputState = {
+    lastFiredAt: Date.now(),
+    via: result.via,
+    ok: result.ok,
+    count: steamForceInputState.count + 1,
+  };
+  testChannelEmit({
+    t: 'steamInput',
+    action: target.url === STEAM_FORCE_INPUT_RELEASE_URL ? 'release' : 'pin',
+    appId: target.appId ?? steamForceInputPlanValue?.appId ?? '',
+    ok: result.ok,
   });
+  if (!result.ok) console.warn('[loadkit] steam force-input failed', result.error);
 }
 
 function createWindow(): void {
@@ -1319,7 +1346,7 @@ function createWindow(): void {
     // `createWindow()` call in the same process doesn't schedule a second startup timer.
     if (steamForceInputPlanValue && !steamForceInputStartupTimer) {
       steamForceInputStartupTimer = setTimeout(() => {
-        if (steamForceInputPlanValue) void steamInputArbiter.focused();
+        steamHandoff.claim();
       }, 1500);
     }
   });
@@ -1328,7 +1355,7 @@ function createWindow(): void {
   // Steam overlay/menu and returns to Loadkit. Never while another Steam game runs: that game owns
   // the controller (a pin here left They Hunger without one, Steam Machine 2026-10-23).
   win.on('focus', () => {
-    if (steamForceInputPlanValue) void steamInputArbiter.focused();
+    steamHandoff.claim();
   });
   if (!app.isPackaged && process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(appDocument);
@@ -1523,6 +1550,7 @@ if (!gotLock) {
       // function; the process service swallows a throw from here, so an early event is lost rather than fatal.
       diagnostic: ({ event, code, exitCode, profileHash }) => diagnostics.log.info('runtime.process',
         { event, code, ...(exitCode !== undefined ? { exitCode } : {}), ...(profileHash ? { profileHash } : {}) }),
+      onLaunchedChanged: () => steamHandoff.runnerChanged(),
     });
     // Per-game status cache (main/game-status.ts). Built after the managed services, so their
     // onChanged callbacks reach it late-bound; invalidate() before then is a no-op.
@@ -1618,7 +1646,7 @@ if (!gotLock) {
         join,
         createServer: listener => createHttpServer(listener),
         randomToken: () => randomBytes(32).toString('base64url'),
-        ui: createAgentUi(() => activeWebContents, async () => (process.platform === 'linux' && gameGateRef ? gameGateRef.suspended() : false)),
+        ui: createAgentUi(() => activeWebContents, async () => (process.platform === 'linux' ? steamHandoff.suspended() : false)),
         games: {
           list: () => developerTools.listGames(),
           play: (id, track, build) => developerTools.playGame(id, track, build),
@@ -2239,9 +2267,9 @@ if (!gotLock) {
       },
       afterExit: restoreModVideo,
       launch: async (install, route, release) => {
-        if (route.kind === 'steam-proton') steamInputArbiter.gameLaunching();
+        if (route.kind === 'steam-proton') await steamHandoff.gameLaunching();
         const result = await launchQualifiedMod(install, route, { platform: process.platform, spawn, display: modLaunchMode, root: release.root, launchArgs: release.launchArgs });
-        if (route.kind === 'steam-proton' && !result.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
+        if (route.kind === 'steam-proton' && !result.ok) steamHandoff.launchFailed();
         if (result.ok) recordGamePlayed(gameRecentsPath(), 'steam:70', new Date().toISOString());
         return result;
       },
@@ -2781,7 +2809,7 @@ if (!gotLock) {
     app.prependListener('before-quit', () => {
       if (!steamForceInputPlanValue || steamInputReleasedForExit) return;
       steamInputReleasedForExit = true;
-      steamInputArbiter.exiting();
+      steamHandoff.exiting();
       // Steam's keyboard must not outlive our window (see STEAM_KEYBOARD_CLOSE_URL). The pipe can't block a quit.
       if (steamInputModule()) { try { writeSteamPipe(STEAM_KEYBOARD_CLOSE_URL); } catch { /* the watcher sends it too */ } }
       const released = releaseSteamInputBeforeExit();
@@ -2921,10 +2949,10 @@ if (!gotLock) {
       guardGameRequest(_e);
       // The test suite's launch lock (test-channel/gates.ts): refused like a launch that did not go out, before anything below runs.
       return gateLaunchGame(launchBlocked, installed, async () => {
-        // A Steam game must get the controller; Loadkit's pin would keep it (see steamInputArbiter).
-        if (installed?.store === 'steam') steamInputArbiter.gameLaunching();
+        // A Steam game must get the controller; Loadkit's pin would keep it (see createSteamInputArbiter).
+        if (installed?.store === 'steam') await steamHandoff.gameLaunching();
         const result = await launchInstalledGame(installed);
-        if (installed?.store === 'steam' && !result?.ok && steamForceInputPlanValue) void steamInputArbiter.launchFailed();
+        if (installed?.store === 'steam' && !result?.ok) steamHandoff.launchFailed();
         // Home's "Continue playing" reads this. Only a launch that actually went out counts.
         if (result?.ok && installed?.store && installed?.appId) {
           recordGamePlayed(gameRecentsPath(), `${installed.store}:${installed.appId}`, new Date().toISOString());
@@ -3006,17 +3034,7 @@ if (!gotLock) {
     // spawned. So does a press while Steam's UI has the focus (its menu). Gamescope's root on :0 says who is in front (Loadkit itself draws on :1); without it, Electron's
     // focus does. Checked when a press arrives, not polled.
     const xpropFront = promisify(execFile);
-    // The pin follows gamescope's focused app, or no pad can move Steam's menu (createSteamInputArbiter).
-    if (steamForceInputPlanValue) {
-      const stopFocusedAppWatch = watchFocusedApp({
-        display: ':0',
-        spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
-        onApp: (app) => void steamInputArbiter.focusedApp(app),
-        log: (message) => console.warn(`[loadkit] ${message}`),
-      });
-      app.on('will-quit', stopFocusedAppWatch);
-    }
-    const gameGate = gameGateRef = createGameGate({
+    const gameGate = createGameGate({
       pid: process.pid,
       gameRunning: async () => runner.processes.anyLaunched() || scanOtherSteamGame(steamForceInputPlanValue?.appId ?? ''),
       front: readGamescopeFront({
@@ -3026,10 +3044,26 @@ if (!gotLock) {
       }),
       startedByLoadkit: (pid) => descendsFrom(pid, process.pid, async (at) => parentFromStat(await readFile(`/proc/${at}/stat`, 'utf8').catch(() => ''))),
       windowFocused: () => BrowserWindow.getFocusedWindow() !== null,
-      log: (suspended, via) => {
-        diagnostics.log.info('gamepad.gate', { suspended, via });
-        testChannelEmit({ t: 'gate', suspended, via });
-      },
+      log: (suspended, via, why) => reportGate(suspended, via, why),
+    });
+    reportGate = (suspended, via, why) => {
+      diagnostics.log.info('gamepad.gate', { suspended, via, why });
+      testChannelEmit({ t: 'gate', suspended, via, why });
+    };
+    steamHandoff.ready({
+      gate: gameGate,
+      runnerRunning: () => runner.processes.anyLaunched(),
+      // The pin follows gamescope's focused app, or no pad can move Steam's menu (createSteamInputArbiter).
+      watchFocus: () => watchFocusedApp({
+        display: ':0',
+        spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
+        onApp: (app) => {
+          // A press right after the focus moves must not reuse the gate's answer from before it (LOAD-159).
+          gameGate.invalidate();
+          void steamInputArbiter.focusedApp(app);
+        },
+        log: (message) => console.warn(`[loadkit] ${message}`),
+      }),
     });
     // Main-process evdev gamepad reader: reads /dev/input/eventN directly instead of relying on
     // Chromium's Gamepad API, which measurably binds the wrong device under Steam Input (see
@@ -3047,15 +3081,29 @@ if (!gotLock) {
     // ~1k events/s doesn't turn into a disk write per event.
     // The test channel sees a press the game gate holds; the renderer reports the rest, so the source device
     // node(s) ride along with the intent, and only while the channel is on (gamepad/evdev-route.ts).
+    // A press that reaches no input hook used to vanish without a trace (LOAD-155: early presses after a cold
+    // start). Main reports one with no window; the preload reports one that arrived before the renderer's
+    // input hook subscribed. Logged for the first few only, so a pad held through a slow start can't flood the log.
+    let droppedLogged = 0;
+    const reportDroppedPress = (intent: NavIntent, why: 'noWindow' | 'rendererNotReady', node?: string) => {
+      if (droppedLogged < 20) { droppedLogged += 1; diagnostics.log.info('gamepad.dropped', { intent, why }); }
+      testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'dropped', why, ...(node ? { node } : {}) });
+    };
+    ipcMain.handle('loadkit:gamepadDropped', (_e, intent: unknown, node: unknown) => {
+      if (typeof intent !== 'string' || intent.length > 32) return;
+      reportDroppedPress(intent as NavIntent, 'rendererNotReady', typeof node === 'string' && node.length <= 512 ? node : undefined);
+    });
     const forwardEvdevIntent = createGamepadIntentForwarder({
       sendToRenderer: (intent, node) => {
         if (activeWebContents && !activeWebContents.isDestroyed()) {
           activeWebContents.send('loadkit:gamepadIntent', intent, ...(testChannel.enabled && node ? [node] : []));
+        } else {
+          reportDroppedPress(intent, 'noWindow', node);
         }
       },
       rewriteSnapshot: () => onUpdateStatusChange?.(),
     });
-    const onEvdevIntent = routeEvdevIntents({ gate: gameGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) });
+    const onEvdevIntent = routeEvdevIntents({ gate: steamHandoff.readerGate, forward: forwardEvdevIntent, emit: (e) => testChannelEmit(e) });
     // loadkit-engine reads the pads when it is turned on, else the reader in this process (gamepad/controller-input.ts).
     let engineOwnsPads = false;
     ipcMain.handle('loadkit:engineOwnsPads', () => engineOwnsPads);
@@ -3067,6 +3115,9 @@ if (!gotLock) {
         debug: process.env['LOADKIT_GAMEPAD_DEBUG'] === '1',
         log: (message) => { console.warn(message); diagnostics.log.info('gamepad.engine', { message }); },
         onIntent: onEvdevIntent,
+        session: engineHandoffWanted({ engineInput: engineWanted, env: process.env, userData: app.getPath('userData') })
+          ? steamHandoff.session((intent, sources) => testChannelEmit({ t: 'press', path: 'evdev', intent, fate: 'held', ...(sources.length ? { node: [...sources].sort().join(',') } : {}) }))
+          : null,
         onDevicesChanged,
         onGiveUp,
       }) : null,
@@ -3084,7 +3135,7 @@ if (!gotLock) {
     // produced an intent — the signature of Steam feeding a Desktop layout rather than the
     // gamepad. `devices` is deliberately just a count here, not the full array getState() returns.
     // The renderer's Chromium Gamepad API presses go through the same gate (useInput.ts).
-    ipcMain.handle('loadkit:gamepadHeld', () => process.platform === 'linux' ? gameGate.suspended() : false);
+    ipcMain.handle('loadkit:gamepadHeld', () => process.platform === 'linux' ? steamHandoff.suspended() : false);
     ipcMain.handle('loadkit:openSteamKeyboard', () => {
       if (!shouldOpenSteamKeyboard({ module: steamInputModule(), steamPadOpen: evdevGamepadReader.steamPadOpen() })) return false;
       void forceSteamInput({ url: STEAM_KEYBOARD_URL }, { writePipe: (url) => writeSteamPipe(url) });

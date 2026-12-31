@@ -47,10 +47,11 @@ export interface RunnerServiceDependencies {
   metadata?: readonly RunnerMetadata[];
   /** Receives spawn/exit/failure events: {event, code, exitCode?, profileHash?} only. Ignored when `processService` is given. */
   diagnostic?: (event: RuntimeDiagnostic) => void;
+  onLaunchedChanged?: () => void;
 }
 export function createRunnerService(d: RunnerServiceDependencies) {
   const registry = d.registry ?? builtInRunnerRegistry;
-  const processes = d.processService ?? createProcessService({ spawn: d.spawn, lifetime: createLifetimeStore(join(d.root, 'use-leases')), diagnostic: d.diagnostic });
+  const processes = d.processService ?? createProcessService({ spawn: d.spawn, lifetime: createLifetimeStore(join(d.root, 'use-leases')), diagnostic: d.diagnostic, onLaunchedChanged: d.onLaunchedChanged });
   function resolve(job: InstallJob) {
     const selection = installationSelectionSchema.parse(job.selection);
     const release = registry.resolve(selection.releaseId, selection.manifestDigest);
