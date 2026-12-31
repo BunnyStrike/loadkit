@@ -343,6 +343,6 @@ mod tests {
         let still = gate.looked(old.id, NO_GAME, 2);
         assert_eq!(still.held, None);
         assert_eq!(still.news, None);
-        assert_eq!(gate.looked(new.id, RUNNING, 3).news.unwrap().held, true);
+        assert!(gate.looked(new.id, RUNNING, 3).news.unwrap().held);
     }
 }
