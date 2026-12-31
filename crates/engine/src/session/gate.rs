@@ -15,7 +15,7 @@ use super::STEAM_UI_APP;
 const FRESH_MS: u64 = 250;
 /// With no answer for this long, presses go through: a pad that wrongly stops working in LoadKit is worse
 /// than one that leaks.
-const GIVE_UP_MS: u64 = 2000;
+pub const GIVE_UP_MS: u64 = 2000;
 
 /// What decided.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -106,6 +106,14 @@ impl Gate {
                 why: Why::Focus,
             },
         }
+    }
+
+    pub fn front(&self) -> Option<Front> {
+        self.front
+    }
+
+    pub fn window_focused(&self) -> bool {
+        self.window_focused
     }
 
     pub fn set_front(&mut self, front: Option<Front>, now: u64) -> Checked {

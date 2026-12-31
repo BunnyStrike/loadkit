@@ -48,9 +48,14 @@ impl Arbiter {
 
     /// Take over from the app, or from an engine before this one. `held`: LoadKit's pin is already set.
     /// `launched_at`: when LoadKit last started a Steam game, if it did.
-    pub fn adopt(&mut self, held: bool, launched_at: Option<u64>) {
+    pub fn adopt(&mut self, held: bool, launched_at: Option<u64>, now: u64) -> Vec<Act> {
         self.held = held;
         self.launched_at = launched_at;
+        // The focus may have moved before we knew of the pin, and then nothing else says so again.
+        match self.front {
+            Some(app) if held => self.focused_app(app, now),
+            _ => vec![],
+        }
     }
 
     /// When to call [`Arbiter::claim`] again.
@@ -226,10 +231,22 @@ mod tests {
     #[test]
     fn a_restarted_engine_lets_go_of_the_pin_the_last_one_left() {
         let mut arbiter = Arbiter::new(OWN);
-        arbiter.adopt(true, None);
+        assert_eq!(arbiter.adopt(true, None, 0), []);
         assert_eq!(arbiter.claim(0, true), [Release]);
         // Nor does it take the pad from a game that is still starting.
-        arbiter.adopt(false, Some(0));
+        assert_eq!(arbiter.adopt(false, Some(0), 0), []);
         assert_eq!(arbiter.claim(100, false), []);
+    }
+
+    #[test]
+    fn a_pin_it_takes_over_follows_what_is_already_in_front() {
+        let after = |app| {
+            let mut arbiter = Arbiter::new(OWN);
+            assert_eq!(arbiter.focused_app(app, 0), []);
+            arbiter.adopt(true, None, 1)
+        };
+        assert_eq!(after(70), [Pin(70), Release]);
+        assert_eq!(after(STEAM_UI_APP), [Pin(STEAM_UI_APP)]);
+        assert_eq!(after(OWN), []);
     }
 }

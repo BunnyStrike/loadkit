@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::arbiter::{Act, Arbiter};
 use super::focus::{Root, PROPERTIES};
-use super::gate::{Checked, Decision, Gate, Look, Processes};
+use super::gate::{Checked, Decision, Gate, Look, Processes, GIVE_UP_MS};
 use crate::input::intent::NavIntent;
 use crate::protocol::{AdoptParams, Event, SessionParams};
 use crate::sys;
@@ -127,7 +127,8 @@ impl Session {
     }
 
     pub fn window_focused(&self, focused: bool) {
-        self.shared.hold_waiting();
+        self.shared
+            .hold_waiting_if(|gate| gate.window_focused() != focused);
         self.shared
             .with_gate(|presses, now| presses.gate.set_window_focused(focused, now));
     }
@@ -220,12 +221,17 @@ impl Shared {
         checked.held
     }
 
-    /// The focus is about to change. Presses still waiting were meant for what had it, which wasn't LoadKit.
-    fn hold_waiting(&self) {
-        self.send_waiting(&mut lock(&self.gate), true);
+    /// For when the focus is about to change. Presses still waiting were meant for what had it, which wasn't
+    /// LoadKit.
+    fn hold_waiting_if(&self, moves: impl FnOnce(&Gate) -> bool) {
+        let mut presses = lock(&self.gate);
+        if moves(&presses.gate) {
+            self.send_waiting(&mut presses, true);
+        }
     }
 
     fn send_waiting(&self, presses: &mut Presses, held: bool) {
+        let now = sys::monotonic_ms();
         for Press {
             intent,
             repeat,
@@ -233,7 +239,8 @@ impl Shared {
             at,
         } in presses.waiting.drain(..)
         {
-            (self.emit)(if held {
+            // One that waited this long would act on whatever is selected by now.
+            (self.emit)(if held || now >= at + GIVE_UP_MS {
                 Event::Held {
                     intent,
                     sources,
@@ -333,7 +340,7 @@ impl Shared {
             return;
         }
         let front = roots.iter().find_map(Root::front);
-        self.hold_waiting();
+        self.hold_waiting_if(|gate| gate.front() != front);
         self.with_gate(|presses, now| presses.gate.set_front(front, now));
         if let (Some(asks), Some(app)) = (asks, app(&roots).filter(|app| Some(*app) != was)) {
             let _ = asks.send(Ask::App(app));
@@ -358,8 +365,7 @@ fn hold_pin(mut arbiter: Arbiter, own: u32, asked: &Receiver<Ask>, steam: &Steam
             Ok(Ask::Adopt(app)) => {
                 let now = sys::monotonic_ms();
                 let launched_at = app.launched_ms_ago.map(|ago| now.saturating_sub(ago));
-                arbiter.adopt(app.pinned, launched_at);
-                vec![]
+                arbiter.adopt(app.pinned, launched_at, now)
             }
             Ok(Ask::App(app)) => arbiter.focused_app(app, sys::monotonic_ms()),
             Ok(Ask::Claim) | Err(RecvTimeoutError::Timeout) => claim(&mut arbiter),
