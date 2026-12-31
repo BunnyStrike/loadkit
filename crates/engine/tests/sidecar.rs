@@ -72,10 +72,10 @@ impl Engine {
 
     fn start_input(&mut self) {
         let slots = self.root.join("slots");
-        assert!(
-            self.request(1, "v1.input.start", json!({ "steamSlotFile": slots }))["result"]
-                .is_object()
-        );
+        // Without waiting for the reply: the first list of pads can come before it.
+        let start =
+            json!({ "id": 1, "method": "v1.input.start", "params": { "steamSlotFile": slots } });
+        self.send(&start.to_string());
     }
 
     /// The next message that matches; others are passed over.
@@ -203,7 +203,7 @@ impl Handoff {
         let pad = engine.plug("event5", STEAM);
         let session = json!({
             "appId": LOADKIT, "loadkitPid": LOADKIT_PID, "displays": [":0"],
-            "windowFocused": true, "runnerRunning": false, "pinned": false,
+            "windowFocused": true, "runnerRunning": false,
         });
         assert!(engine.request(20, "v1.session.start", session)["result"].is_object());
         engine.start_input();
@@ -314,9 +314,58 @@ fn lets_go_of_the_pad_when_loadkit_dies() {
     let killed = Instant::now();
     drop(t.engine.child.stdin.take());
     assert_eq!(t.next_url(), RELEASE);
-    // The limit is 500 ms (LOAD-154). This leaves room for a busy CI machine.
-    assert!(killed.elapsed() < Duration::from_millis(250));
+    assert!(killed.elapsed() < Duration::from_millis(500)); // LOAD-154
     assert_eq!(t.next_url(), CLOSE_KEYBOARD);
+}
+
+#[test]
+fn lets_go_of_the_pad_when_the_app_stops_listening_first() {
+    let mut t = Handoff::start("deaf");
+    // Dies with replies on their way, so the engine can find out by writing to it.
+    let mut engine = Command::new(env!("CARGO_BIN_EXE_loadkit-engine"))
+        .arg("serve")
+        .env("HOME", &t.engine.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(engine.stdout.take());
+    let start = json!({ "id": 1, "method": "v1.session.start", "params": {
+        "appId": LOADKIT, "loadkitPid": LOADKIT_PID, "displays": [], "windowFocused": true, "runnerRunning": false,
+    }});
+    let stdin = engine.stdin.as_mut().unwrap();
+    writeln!(stdin, "{start}").unwrap();
+    assert_eq!(t.next_url(), RELEASE);
+    engine.wait().unwrap();
+    // The other engine is still at work.
+    t.ask("v1.session.held");
+}
+
+#[test]
+fn takes_over_a_pin_the_app_left() {
+    let mut t = Handoff::start("adopt");
+    t.ask("v1.session.launch");
+    assert_eq!(t.next_url(), RELEASE);
+    let pinned = json!({ "pinned": true, "launchedMsAgo": 0 });
+    assert!(t.engine.request(30, "v1.session.adopt", pinned)["result"].is_object());
+    t.ask("v1.session.claim");
+    assert_eq!(t.next_url(), RELEASE);
+}
+
+#[test]
+fn a_press_waits_to_hear_whose_it_is() {
+    let mut t = Handoff::start("waits");
+    // A window that is no game's, long enough ago for a game to have started since.
+    t.front(GAME_PID, HALF_LIFE);
+    t.wait_for_gate(false, "other");
+    std::thread::sleep(Duration::from_millis(300));
+    tap(&mut t.pad, A);
+    assert_eq!(t.engine.next_intent().0, "confirm");
+    std::thread::sleep(Duration::from_millis(300));
+    t.run_game();
+    tap(&mut t.pad, A);
+    let press = t.engine.wait(|line| line["params"]["intent"].is_string());
+    assert_eq!(press["event"], "v1.input.held");
 }
 
 #[test]

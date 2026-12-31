@@ -45,6 +45,12 @@ pub struct SessionParams {
     pub window_focused: bool,
     /// LoadKit's own runner has a game going.
     pub runner_running: bool,
+}
+
+/// `v1.session.adopt`: what the app did before the engine took over. Send it once the session has started.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdoptParams {
     /// LoadKit's pin is already set.
     pub pinned: bool,
     /// How long ago LoadKit started a Steam game, if it did. It may not have shown up yet.

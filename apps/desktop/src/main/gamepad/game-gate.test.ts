@@ -207,6 +207,20 @@ describe('createGameGate', () => {
     await g.suspended();
     expect(front).toHaveBeenCalledTimes(2);
   });
+  it('does not hand a press after invalidate() the check that was already running', async () => {
+    let release!: () => void;
+    let front = GAME;
+    const g = createGameGate({ pid: LOADKIT, front: async () => { const pid = front; if (pid === GAME) await new Promise<void>((r) => { release = r; }); return { pid }; },
+      gameRunning: async () => true, startedByLoadkit: async () => false, windowFocused: () => true, now: () => 0 });
+    const before = g.suspended();
+    front = LOADKIT;
+    g.invalidate();
+    const after = g.suspended();
+    expect(await after).toBe(false);
+    release();
+    expect(await before).toBe(true);
+    expect(await g.suspended()).toBe(false);
+  });
   it('says why it holds or lets go', async () => {
     const reasons = async (o: Parameters<typeof gate>[0]) => {
       const log = vi.fn();

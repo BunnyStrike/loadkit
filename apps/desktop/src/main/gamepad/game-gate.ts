@@ -104,7 +104,7 @@ export type GateReason = 'steamUi' | 'loadkit' | 'gameRunning' | 'loadkitChild' 
  * Loadkit after the game quits (LOAD-159: Half-Life's handback took 550-650 ms against a 500 ms limit). `invalidate()`
  * drops the reused result at once, for a caller that hears gamescope's focus change.
  */
-export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 2000, heldFreshMs = 50) {
+export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 2000, heldFreshMs = 150) {
   const now = deps.now ?? Date.now;
   let last: { at: number; suspended: boolean } | null = null;
   let pending: Promise<boolean> | null = null;
@@ -126,19 +126,23 @@ export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 20
     const [suspended, via, why] = await Promise.race([decide(), late])
       .catch((): [boolean, 'failed', GateReason] => [false, 'failed', 'failed'])
       .finally(() => clearTimeout(timer));
+    if (startedIn !== generation) return suspended; // The focus has moved on. Only the press that asked gets this.
     if (suspended !== (last?.suspended ?? false)) deps.log?.(suspended, via, why);
-    last = { at: startedIn === generation ? now() : Number.NEGATIVE_INFINITY, suspended };
+    last = { at: now(), suspended };
     return suspended;
   }
   return {
     suspended(): Promise<boolean> {
       if (last && now() - last.at < (last.suspended ? heldFreshMs : freshMs)) return Promise.resolve(last.suspended);
-      return (pending ??= check().finally(() => { pending = null; }));
+      if (pending) return pending;
+      const mine: Promise<boolean> = check().finally(() => { if (pending === mine) pending = null; });
+      return (pending = mine);
     },
     /** Forget the reused result, so the next press checks again: gamescope's focused app just changed. The next
      *  change of mind is still logged against the last answer. */
     invalidate(): void {
       generation++;
+      pending = null; // a check under way may have looked before the change
       if (last) last = { ...last, at: Number.NEGATIVE_INFINITY };
     },
   };

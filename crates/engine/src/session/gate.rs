@@ -3,15 +3,15 @@
 //! LoadKit hears every controller all the time, also while a game has the screen, so each press is
 //! checked. The answer comes from gamescope's focus, which is pushed to us, so the usual check costs
 //! nothing and the pad is LoadKit's again the moment gamescope says so. Only "something else is in
-//! front, is it a game?" needs a look at the running processes. That look never holds up a press: it runs
-//! on its own thread ([`super::linux`]) and its last answer is used until the next one is in.
+//! front, is it a game?" needs a look at the running processes. It runs on its own thread
+//! ([`super::linux`]), and a press that needs it waits for the answer without holding up the reader.
 
 use serde::Serialize;
 
 use super::focus::Front;
 use super::STEAM_UI_APP;
 
-/// A look at the processes is asked for again when a press finds the last one older than this.
+/// A look at the processes is not trusted for longer than this: a game can start or end at any time.
 const FRESH_MS: u64 = 250;
 /// With no answer for this long, presses go through: a pad that wrongly stops working in LoadKit is worse
 /// than one that leaks.
@@ -82,7 +82,8 @@ pub struct Gate {
 /// What a check found, and what the caller has to do about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Checked {
-    pub held: bool,
+    /// `None` while a look is under way: ask again when it is in.
+    pub held: Option<bool>,
     /// Set when the decision changed.
     pub news: Option<Decision>,
     pub look: Option<Look>,
@@ -149,10 +150,9 @@ impl Gate {
                 front_pid: self.front.and_then(|front| front.pid),
             }
         });
-        // Nothing is known yet: hold, but don't announce a guess.
         let Some(decision) = decision else {
             return Checked {
-                held: true,
+                held: None,
                 news: None,
                 look,
             };
@@ -160,7 +160,7 @@ impl Gate {
         let news = (decision != self.said).then_some(decision);
         self.said = decision;
         Checked {
-            held: decision.held,
+            held: Some(decision.held),
             news,
             look,
         }
@@ -195,7 +195,8 @@ impl Gate {
                 return (say(false, Via::Failed, Why::Failed), false);
             }
         }
-        let Some(processes) = self.processes else {
+        let fresh = self.processes.filter(|_| now < self.looked_at + FRESH_MS);
+        let Some(processes) = fresh else {
             return (None, true);
         };
         let decision = if processes.game {
@@ -207,7 +208,7 @@ impl Gate {
         } else {
             say(false, via, Why::Other)
         };
-        (decision, now >= self.looked_at + FRESH_MS)
+        (decision, false)
     }
 }
 
@@ -248,14 +249,14 @@ mod tests {
     fn holds_presses_for_a_game_and_gives_the_pad_back_the_moment_loadkit_is_in_front() {
         let mut gate = gate();
         let held = behind(&mut gate, GAME, RUNNING);
-        assert!(held.held);
+        assert_eq!(held.held, Some(true));
         assert_eq!(held.news.unwrap().why, Why::GameRunning);
         // No look at the processes: Half-Life's take a while to wind down (LOAD-159).
         let back = gate.set_front(front(LOADKIT, 5), 1);
         assert_eq!(
             back,
             Checked {
-                held: false,
+                held: Some(false),
                 news: Some(Decision {
                     held: false,
                     via: Via::Gamescope,
@@ -272,9 +273,9 @@ mod tests {
         let mut gate = gate();
         gate.set_front(front(LOADKIT, 5), 0);
         let open = gate.set_front(front(LOADKIT, STEAM_UI_APP), 1);
-        assert!(open.held);
+        assert_eq!(open.held, Some(true));
         assert_eq!(open.news.unwrap().why, Why::SteamUi);
-        assert!(!gate.set_front(front(LOADKIT, 5), 2).held);
+        assert_eq!(gate.set_front(front(LOADKIT, 5), 2).held, Some(false));
     }
 
     #[test]
@@ -288,48 +289,50 @@ mod tests {
             Why::LoadkitChild
         );
         let other = behind(&mut gate(), GAME, NO_GAME);
-        assert!(!other.held);
+        assert_eq!(other.held, Some(false));
         assert_eq!(other.news.unwrap().why, Why::Other);
         let mut runner = Gate::new(LOADKIT, true, true);
-        assert!(runner.set_front(front(GAME, 70), 0).held);
-        assert!(!runner.set_front(front(LOADKIT, 5), 0).held);
+        assert_eq!(runner.set_front(front(GAME, 70), 0).held, Some(true));
+        assert_eq!(runner.set_front(front(LOADKIT, 5), 0).held, Some(false));
     }
 
     #[test]
     fn uses_loadkits_own_focus_without_gamescope() {
         let mut gate = gate();
-        assert!(!gate.check(0).held);
+        assert_eq!(gate.check(0).held, Some(false));
         let look = gate.set_window_focused(false, 0).look.unwrap();
-        assert!(gate.looked(look.id, RUNNING, 0).held);
-        assert!(!gate.set_window_focused(true, 0).held);
+        assert_eq!(gate.looked(look.id, RUNNING, 0).held, Some(true));
+        assert_eq!(gate.set_window_focused(true, 0).held, Some(false));
         let look = gate.set_window_focused(false, 0).look.unwrap();
-        assert!(!gate.looked(look.id, NO_GAME, 0).held);
+        assert_eq!(gate.looked(look.id, NO_GAME, 0).held, Some(false));
     }
 
     #[test]
-    fn holds_quietly_until_the_first_look_is_in_and_lets_go_if_it_never_comes() {
+    fn waits_for_the_first_look_and_lets_go_if_it_never_comes() {
         let mut gate = gate();
         gate.set_front(front(GAME, 70), 0);
         let waiting = gate.check(GIVE_UP_MS - 1);
         assert_eq!(
             (waiting.held, waiting.news, waiting.look),
-            (true, None, None)
+            (None, None, None)
         );
         let late = gate.check(GIVE_UP_MS);
-        assert!(!late.held);
+        assert_eq!(late.held, Some(false));
         assert_eq!(late.news.unwrap().via, Via::Failed);
     }
 
     #[test]
-    fn a_press_asks_for_a_fresh_look_without_waiting_for_it() {
+    fn a_game_that_started_since_the_last_look_is_not_missed() {
+        // Nothing else says so when the focus does not move, as on a desktop.
         let mut gate = gate();
-        behind(&mut gate, GAME, RUNNING);
-        assert_eq!(gate.check(FRESH_MS - 1).look, None);
-        let pressed = gate.check(FRESH_MS);
-        assert!(pressed.held);
-        let look = pressed.look.unwrap();
-        assert_eq!(gate.check(FRESH_MS + 1).look, None, "one look at a time");
-        assert!(!gate.looked(look.id, NO_GAME, FRESH_MS + 2).held);
+        let look = gate.set_window_focused(false, 0).look.unwrap();
+        assert_eq!(gate.looked(look.id, NO_GAME, 0).held, Some(false));
+        assert_eq!(gate.check(FRESH_MS - 1).held, Some(false));
+        let pressed = gate.check(60_000);
+        assert_eq!(pressed.held, None);
+        assert_eq!(gate.check(60_001).look, None, "one look at a time");
+        let answer = gate.looked(pressed.look.unwrap().id, RUNNING, 60_002);
+        assert_eq!(answer.held, Some(true));
     }
 
     #[test]
@@ -338,8 +341,8 @@ mod tests {
         let old = gate.set_front(front(GAME, 70), 0).look.unwrap();
         let new = gate.set_front(front(GAME + 1, 80), 1).look.unwrap();
         let still = gate.looked(old.id, NO_GAME, 2);
-        assert!(still.held);
+        assert_eq!(still.held, None);
         assert_eq!(still.news, None);
-        assert!(gate.looked(new.id, RUNNING, 3).news.unwrap().held);
+        assert_eq!(gate.looked(new.id, RUNNING, 3).news.unwrap().held, true);
     }
 }

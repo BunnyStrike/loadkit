@@ -15,7 +15,8 @@ use std::time::{Duration, Instant};
 use super::arbiter::{Act, Arbiter};
 use super::focus::{Root, PROPERTIES};
 use super::gate::{Checked, Decision, Gate, Look, Processes};
-use crate::protocol::{Event, SessionParams};
+use crate::input::intent::NavIntent;
+use crate::protocol::{AdoptParams, Event, SessionParams};
 use crate::sys;
 
 const RELEASE_URL: &str = "steam://forceinputappid/0";
@@ -23,6 +24,8 @@ const RELEASE_URL: &str = "steam://forceinputappid/0";
 const CLOSE_KEYBOARD_URL: &str = "steam://close/keyboard";
 /// How long the `steam` command may take to hand a URL over.
 const STEAM_COMMAND_MS: u64 = 4000;
+/// How long the app may wait to hear whose a press is.
+const HELD_ANSWER_MS: u64 = 100;
 /// Waits before starting `xprop` again: a few times soon, then rarely, on a display that never answers.
 const WATCH_AGAIN: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
 const SOON_TRIES: u32 = 6;
@@ -38,6 +41,7 @@ pub struct Session {
 
 /// What the pin's thread is asked to do.
 enum Ask {
+    Adopt(AdoptParams),
     App(u32),
     Claim,
     /// Answered once the pin is gone, so the game can be started.
@@ -49,11 +53,14 @@ impl Session {
     pub fn start(params: SessionParams, proc: PathBuf, emit: Emit) -> io::Result<Session> {
         let (looks, wanted) = mpsc::channel();
         let shared = Arc::new(Shared {
-            gate: Mutex::new(Gate::new(
-                params.loadkit_pid,
-                params.window_focused,
-                params.runner_running,
-            )),
+            gate: Mutex::new(Presses {
+                gate: Gate::new(
+                    params.loadkit_pid,
+                    params.window_focused,
+                    params.runner_running,
+                ),
+                waiting: Vec::new(),
+            }),
             roots: Mutex::new(vec![Root::default(); params.displays.len()]),
             looks,
             emit: emit.clone(),
@@ -68,10 +75,7 @@ impl Session {
                     emit: emit.clone(),
                 });
                 let (asks, asked) = mpsc::channel();
-                let launched_at = params
-                    .launched_ms_ago
-                    .map(|ago| sys::monotonic_ms().saturating_sub(ago));
-                let arbiter = Arbiter::new(own, params.pinned, launched_at);
+                let arbiter = Arbiter::new(own);
                 let (link, proc) = (steam.clone(), proc.clone());
                 spawn("pin", move || hold_pin(arbiter, own, &asked, &link, &proc))?;
                 Some((asks, steam))
@@ -88,7 +92,7 @@ impl Session {
                         .front_pid
                         .is_some_and(|pid| descends_from(&proc, pid, loadkit_pid)),
                 };
-                looker.with_gate(|gate, now| gate.looked(look.id, processes, now));
+                looker.with_gate(|presses, now| presses.gate.looked(look.id, processes, now));
             }
         })?;
         for (index, display) in params.displays.into_iter().enumerate() {
@@ -99,19 +103,42 @@ impl Session {
         Ok(Session { shared, pin })
     }
 
-    /// True when a press made now belongs to something in front of LoadKit.
+    /// Sends a press on as LoadKit's, or as held back for what is in front of it.
+    pub fn press(&self, press: Press) {
+        self.shared.with_gate(|presses, now| {
+            presses.waiting.push(press);
+            presses.gate.check(now)
+        });
+    }
+
+    /// Whether a press made now belongs to something in front of LoadKit. For presses the app reads itself.
     pub fn held(&self) -> bool {
-        self.shared.with_gate(|gate, now| gate.check(now))
+        let until = sys::monotonic_ms() + HELD_ANSWER_MS;
+        loop {
+            match self
+                .shared
+                .with_gate(|presses, now| presses.gate.check(now))
+            {
+                Some(held) => return held,
+                None if sys::monotonic_ms() >= until => return true,
+                None => thread::sleep(Duration::from_millis(2)),
+            }
+        }
     }
 
     pub fn window_focused(&self, focused: bool) {
+        self.shared.hold_waiting();
         self.shared
-            .with_gate(|gate, now| gate.set_window_focused(focused, now));
+            .with_gate(|presses, now| presses.gate.set_window_focused(focused, now));
     }
 
     pub fn runner(&self, running: bool) {
         self.shared
-            .with_gate(|gate, now| gate.set_runner(running, now));
+            .with_gate(|presses, now| presses.gate.set_runner(running, now));
+    }
+
+    pub fn adopt(&self, params: AdoptParams) {
+        self.ask(Ask::Adopt(params));
     }
 
     pub fn claim(&self) {
@@ -122,11 +149,14 @@ impl Session {
         self.ask(Ask::LaunchFailed);
     }
 
-    /// Returns once Steam has been told, or after a second.
-    pub fn launch(&self) {
+    /// Returns once Steam has been told, or false after a second.
+    pub fn launch(&self) -> bool {
+        if self.pin.is_none() {
+            return true;
+        }
         let (done, told) = mpsc::channel();
         self.ask(Ask::Launch(done));
-        let _ = told.recv_timeout(Duration::from_secs(1));
+        told.recv_timeout(Duration::from_secs(1)).is_ok()
     }
 
     /// LoadKit is quitting, or gone: let go of the pin, for good. Only the first call does anything.
@@ -150,8 +180,22 @@ impl Session {
     }
 }
 
+/// The gate, and the presses that wait for it to look at the processes.
+struct Presses {
+    gate: Gate,
+    waiting: Vec<Press>,
+}
+
+/// A `v1.input.intent`.
+pub struct Press {
+    pub intent: NavIntent,
+    pub repeat: bool,
+    pub sources: Vec<String>,
+    pub at: u64,
+}
+
 struct Shared {
-    gate: Mutex<Gate>,
+    gate: Mutex<Presses>,
     /// One per display.
     roots: Mutex<Vec<Root>>,
     looks: Sender<Look>,
@@ -159,17 +203,51 @@ struct Shared {
 }
 
 impl Shared {
-    fn with_gate(&self, act: impl FnOnce(&mut Gate, u64) -> Checked) -> bool {
-        // Announced under the lock, so the announcements keep their order.
-        let mut gate = lock(&self.gate);
-        let checked = act(&mut gate, sys::monotonic_ms());
+    /// `None` while the gate is waiting for a look at the processes.
+    fn with_gate(&self, act: impl FnOnce(&mut Presses, u64) -> Checked) -> Option<bool> {
+        // Everything is sent under the lock, so it keeps its order.
+        let mut presses = lock(&self.gate);
+        let checked = act(&mut presses, sys::monotonic_ms());
         if let Some(look) = checked.look {
             let _ = self.looks.send(look);
         }
         if let Some(Decision { held, via, why }) = checked.news {
             (self.emit)(Event::Gate { held, via, why });
         }
+        if let Some(held) = checked.held {
+            self.send_waiting(&mut presses, held);
+        }
         checked.held
+    }
+
+    /// The focus is about to change. Presses still waiting were meant for what had it, which wasn't LoadKit.
+    fn hold_waiting(&self) {
+        self.send_waiting(&mut lock(&self.gate), true);
+    }
+
+    fn send_waiting(&self, presses: &mut Presses, held: bool) {
+        for Press {
+            intent,
+            repeat,
+            sources,
+            at,
+        } in presses.waiting.drain(..)
+        {
+            (self.emit)(if held {
+                Event::Held {
+                    intent,
+                    sources,
+                    at,
+                }
+            } else {
+                Event::Intent {
+                    intent,
+                    repeat,
+                    sources,
+                    at,
+                }
+            });
+        }
     }
 }
 
@@ -177,8 +255,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// An engine that lives on without one of its threads would look healthy. The shell starts it again.
+struct ExitOnPanic;
+
+impl Drop for ExitOnPanic {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            std::process::exit(1);
+        }
+    }
+}
+
 fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    thread::Builder::new().name(name.into()).spawn(run)?;
+    thread::Builder::new().name(name.into()).spawn(|| {
+        let _guard = ExitOnPanic;
+        run();
+    })?;
     Ok(())
 }
 
@@ -241,7 +333,8 @@ impl Shared {
             return;
         }
         let front = roots.iter().find_map(Root::front);
-        self.with_gate(|gate, now| gate.set_front(front, now));
+        self.hold_waiting();
+        self.with_gate(|presses, now| presses.gate.set_front(front, now));
         if let (Some(asks), Some(app)) = (asks, app(&roots).filter(|app| Some(*app) != was)) {
             let _ = asks.send(Ask::App(app));
         }
@@ -262,6 +355,12 @@ fn hold_pin(mut arbiter: Arbiter, own: u32, asked: &Receiver<Ask>, steam: &Steam
         };
         let mut done = None;
         let acts = match ask {
+            Ok(Ask::Adopt(app)) => {
+                let now = sys::monotonic_ms();
+                let launched_at = app.launched_ms_ago.map(|ago| now.saturating_sub(ago));
+                arbiter.adopt(app.pinned, launched_at);
+                vec![]
+            }
             Ok(Ask::App(app)) => arbiter.focused_app(app, sys::monotonic_ms()),
             Ok(Ask::Claim) | Err(RecvTimeoutError::Timeout) => claim(&mut arbiter),
             Ok(Ask::Launch(told)) => {

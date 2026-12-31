@@ -13,10 +13,10 @@ use serde_json::{json, Value};
 
 use crate::input::linux::{Closed, Config, Reader, Sink};
 use crate::protocol::{
-    Event, Reply, ReplyError, Request, RunnerParams, SessionParams, StartParams, WindowParams,
-    PROTOCOL,
+    AdoptParams, Event, Reply, ReplyError, Request, RunnerParams, SessionParams, StartParams,
+    WindowParams, PROTOCOL,
 };
-use crate::session::linux::Session;
+use crate::session::linux::{Press, Session};
 
 /// Where to look for controllers and processes. Only the tests change it.
 #[derive(Clone)]
@@ -41,6 +41,8 @@ impl Default for Places {
 pub fn serve(places: Places) -> io::Result<()> {
     // Input never waits for the shell to read: one thread writes, everything else queues.
     let (lines, queue) = mpsc::channel::<Output>();
+    let session = Arc::new(OnceLock::<Session>::new());
+    let ending = session.clone();
     thread::spawn(move || {
         let mut out = io::stdout().lock();
         for output in queue {
@@ -52,7 +54,11 @@ pub fn serve(places: Places) -> io::Result<()> {
                 }
             };
             if written.is_err() {
-                std::process::exit(0); // The shell is gone.
+                // The shell is gone. This can be noticed here before stdin says so.
+                if let Some(session) = ending.get() {
+                    session.close();
+                }
+                std::process::exit(0);
             }
         }
     });
@@ -61,7 +67,7 @@ pub fn serve(places: Places) -> io::Result<()> {
         places,
         lines: lines.clone(),
         input_started: false,
-        session: Arc::default(),
+        session,
     };
     for line in io::stdin().lock().lines() {
         let line = line?;
@@ -149,10 +155,18 @@ impl Engine {
                 let RunnerParams { running } = params(request.params)?;
                 self.session()?.runner(running);
             }
+            "v1.session.adopt" => {
+                let adopted: AdoptParams = params(request.params)?;
+                self.session()?.adopt(adopted);
+            }
             // LoadKit wants the controller, if no game has it.
             "v1.session.claim" => self.session()?.claim(),
             // LoadKit is about to start a Steam game. The reply comes once the controller is free.
-            "v1.session.launch" => self.session()?.launch(),
+            "v1.session.launch" => {
+                if !self.session()?.launch() {
+                    return Err(error("slow", "Steam has not taken the release yet"));
+                }
+            }
             "v1.session.launchFailed" => self.session()?.launch_failed(),
             // For presses the engine does not read itself.
             "v1.session.held" => return Ok(json!({ "held": self.session()?.held() })),
@@ -222,18 +236,25 @@ struct Lines {
 
 impl Sink for Lines {
     fn event(&mut self, event: Event) -> Result<(), Closed> {
-        let event = match event {
-            Event::Intent {
-                intent,
-                sources,
-                at,
-                ..
-            } if self.session.get().is_some_and(Session::held) => Event::Held {
-                intent,
-                sources,
-                at,
-            },
-            event => event,
+        let event = match (event, self.session.get()) {
+            (
+                Event::Intent {
+                    intent,
+                    repeat,
+                    sources,
+                    at,
+                },
+                Some(session),
+            ) => {
+                session.press(Press {
+                    intent,
+                    repeat,
+                    sources,
+                    at,
+                });
+                return Ok(());
+            }
+            (event, _) => event,
         };
         self.out
             .send(Output::Line(encode(&event)))

@@ -35,17 +35,22 @@ pub struct Arbiter {
 }
 
 impl Arbiter {
-    /// `held`: LoadKit's pin is already set, by an engine before this one or by the app itself.
-    /// `launched_at`: when LoadKit last started a Steam game, if it did.
-    pub fn new(own: u32, held: bool, launched_at: Option<u64>) -> Arbiter {
+    pub fn new(own: u32) -> Arbiter {
         Arbiter {
             own,
-            held,
-            launched_at,
+            held: false,
+            launched_at: None,
             refreshed_at: None,
             recheck_at: None,
             front: None,
         }
+    }
+
+    /// Take over from the app, or from an engine before this one. `held`: LoadKit's pin is already set.
+    /// `launched_at`: when LoadKit last started a Steam game, if it did.
+    pub fn adopt(&mut self, held: bool, launched_at: Option<u64>) {
+        self.held = held;
+        self.launched_at = launched_at;
     }
 
     /// When to call [`Arbiter::claim`] again.
@@ -139,7 +144,7 @@ mod tests {
     const OWN: u32 = 3_219_050_300;
 
     fn holding() -> Arbiter {
-        let mut arbiter = Arbiter::new(OWN, false, None);
+        let mut arbiter = Arbiter::new(OWN);
         assert_eq!(arbiter.claim(0, false), [Pin(OWN)]);
         arbiter
     }
@@ -176,7 +181,7 @@ mod tests {
 
     #[test]
     fn looks_again_sooner_with_loadkit_in_front() {
-        let mut arbiter = Arbiter::new(OWN, false, None);
+        let mut arbiter = Arbiter::new(OWN);
         arbiter.claim(0, true);
         assert_eq!(arbiter.focused_app(OWN, 500), []);
         assert_eq!(arbiter.recheck_at(), Some(500));
@@ -186,7 +191,7 @@ mod tests {
 
     #[test]
     fn a_launch_ends_the_rechecks() {
-        let mut arbiter = Arbiter::new(OWN, false, None);
+        let mut arbiter = Arbiter::new(OWN);
         arbiter.claim(0, true);
         arbiter.launching(1);
         assert_eq!(arbiter.recheck_at(), None);
@@ -220,8 +225,11 @@ mod tests {
 
     #[test]
     fn a_restarted_engine_lets_go_of_the_pin_the_last_one_left() {
-        assert_eq!(Arbiter::new(OWN, true, None).claim(0, true), [Release]);
+        let mut arbiter = Arbiter::new(OWN);
+        arbiter.adopt(true, None);
+        assert_eq!(arbiter.claim(0, true), [Release]);
         // Nor does it take the pad from a game that is still starting.
-        assert_eq!(Arbiter::new(OWN, false, Some(0)).claim(100, false), []);
+        arbiter.adopt(false, Some(0));
+        assert_eq!(arbiter.claim(100, false), []);
     }
 }

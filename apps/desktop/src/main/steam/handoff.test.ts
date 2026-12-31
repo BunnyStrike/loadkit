@@ -78,10 +78,11 @@ describe('createSteamHandoff', () => {
     const t = setup();
     t.handoff.claim();
     await settle();
-    expect(t.session.params()).toEqual({ appId: Number(OWN), loadkitPid: 42, displays: [':0'], windowFocused: true, runnerRunning: false, pinned: true, launchedMsAgo: null });
+    expect(t.session.params()).toEqual({ appId: Number(OWN), loadkitPid: 42, displays: [':0'], windowFocused: true, runnerRunning: false });
     t.session.onUp(t.call);
     expect(t.watch.running).toBe(0);
-    expect(t.asked()).toEqual(['v1.session.window', 'v1.session.runner', 'v1.session.claim']);
+    expect(t.call).toHaveBeenNthCalledWith(1, 'v1.session.adopt', { pinned: true, launchedMsAgo: null });
+    expect(t.asked().slice(1)).toEqual(['v1.session.window', 'v1.session.runner', 'v1.session.claim']);
     t.call.mockClear();
 
     await t.handoff.gameLaunching();
@@ -101,6 +102,27 @@ describe('createSteamHandoff', () => {
     expect(t.gate.suspended).not.toHaveBeenCalled();
   });
 
+  it('tells the engine what happened while it was starting', async () => {
+    const t = setup();
+    t.session.params();
+    t.handoff.claim();
+    await settle();
+    await t.handoff.gameLaunching();
+    t.session.onUp(t.call);
+    const [method, params] = t.call.mock.calls[0]!;
+    expect([method, params]).toEqual(['v1.session.adopt', { pinned: false, launchedMsAgo: expect.any(Number) }]);
+  });
+
+  it('lets go of the pin itself when the engine does not answer a launch', async () => {
+    const t = setup();
+    t.setFocused(false);
+    t.session.onUp(t.call);
+    t.session.onSteamInput({ appId: Number(OWN), url: `steam://forceinputappid/${OWN}`, via: 'steam-pipe', error: null });
+    t.answers['v1.session.launch'] = null;
+    await t.handoff.gameLaunching();
+    expect(t.steam).toEqual(['release']);
+  });
+
   it('uses its own gate when the engine does not answer', async () => {
     const t = setup();
     t.session.onUp(t.call);
@@ -116,7 +138,6 @@ describe('createSteamHandoff', () => {
     expect(t.onSteamInput).toHaveBeenCalledOnce();
     t.session.onDown();
     expect(t.watch.running).toBe(1);
-    expect(t.session.params()).toMatchObject({ pinned: true });
     await t.handoff.gameLaunching();
     expect(t.steam).toEqual(['release']);
   });
@@ -128,11 +149,9 @@ describe('createSteamHandoff', () => {
     t.session.onDown();
     await settle();
     expect(t.steam).toEqual([]);
-    expect((t.session.params() as { launchedMsAgo: number }).launchedMsAgo).toBeGreaterThanOrEqual(0);
     t.handoff.launchFailed();
     await settle();
     expect(t.steam).toEqual(['pin']);
-    expect(t.session.params()).toMatchObject({ launchedMsAgo: null });
   });
 
   it('never pins again once LoadKit is quitting', async () => {

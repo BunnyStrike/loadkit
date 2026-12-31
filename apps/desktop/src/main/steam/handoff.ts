@@ -72,8 +72,6 @@ export function createSteamHandoff(deps: SteamHandoffDeps) {
       displays: deps.displays,
       windowFocused: deps.windowFocused(),
       runnerRunning: builtIn?.runnerRunning() ?? false,
-      pinned: deps.arbiter.holding(),
-      launchedMsAgo: Number.isFinite(launchedAt) ? Math.max(0, Date.now() - launchedAt) : null,
     }),
     onUp: (call) => {
       if (exiting) return;
@@ -81,6 +79,8 @@ export function createSteamHandoff(deps: SteamHandoffDeps) {
       engine = call;
       unwatch();
       deps.arbiter.adopt(false);
+      // As it is now: this process was still in charge until here.
+      void call('v1.session.adopt', { pinned: enginePinned, launchedMsAgo: Number.isFinite(launchedAt) ? Math.max(0, Date.now() - launchedAt) : null });
       // Either may have changed since the session's start was written.
       void call('v1.session.window', { focused: deps.windowFocused() });
       void call('v1.session.runner', { running: builtIn?.runnerRunning() ?? false });
@@ -113,6 +113,8 @@ export function createSteamHandoff(deps: SteamHandoffDeps) {
     async gameLaunching(): Promise<void> {
       launchedAt = Date.now();
       if (engine && (await engine('v1.session.launch')) !== null) return;
+      // It did not answer in time, so let go from here. Doing it twice is harmless.
+      if (engine) deps.arbiter.adopt(enginePinned);
       deps.arbiter.gameLaunching();
     },
     /** The launch never went out: take the controller back. */
