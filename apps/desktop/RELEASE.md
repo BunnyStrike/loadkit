@@ -59,6 +59,9 @@ How to run the suite and read its report: [RUNBOOK.md](RUNBOOK.md#controller-sui
 Every release goes to the beta channel first. It reaches people who turned on **Settings > Beta features**. Everyone else,
 and the website's downloads, stay on the stable version.
 
+The first version with channels is an exception: 0.1.58 and older always read stable, even with that switch on. Install that
+one by hand on the test devices, or nobody will have tried it before its first share of stable.
+
 `release:publish` uploads the folder you checked. It never builds, bumps or signs. Set these in your shell, from wherever
 you keep secrets, and never in a file in this repository: `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
 `LOADKIT_RELEASE_BUCKET` and `LOADKIT_DEVICE_SUITE_TOKEN`.
@@ -75,7 +78,8 @@ The dry run makes every check and uploads nothing. Run it again without `--dry-r
 - the version is newer than what both channels offer.
 
 It uploads the versioned files first, then the beta feeds, and looks at the live address between steps. If it stops early,
-run the same command with `--force` and the same folder. Until the beta feeds are up, nobody gets the new version.
+run the same command with `--force` and the same folder. Until the beta feeds are up, nobody gets the new version, and until
+the command finishes, the build can't be promoted.
 
 `--force` skips no other check and never replaces a published file with a different one. If you had to build again,
 release a new version.
@@ -99,7 +103,11 @@ files beta already has. Each time it asks again whether the controller suite pas
 - The first share is 1 to 99, never everyone at once. How long to wait between steps is the maintainer's call.
 - Each install has a fixed place in the queue, so whoever got the build at 10% is still in at 50%. The same installs go
   first every time.
-- `--share 0` pauses. Nobody else gets the build, and installs that have it keep it. Go on with a share from 1 to 99.
+- `--share 0` pauses, also after 100%. Nobody else gets the build, and installs that have it keep it. It checks nothing about
+  the build, so it works when the build is bad or the gate is down. Go on with a share from 1 to 99.
+- Stable offers one version at a time. While a new one is out for a share or paused, installs outside that share get no update
+  at all, not even the previous version. Don't leave a build paused for long.
+- Finish the 100% step before you promote the next version. If it broke off, the website's downloads can be mixed.
 - `--share 100` also moves the website's fixed download names. Until then, new downloads are the previous version.
 - `--site <file>` writes the new version and hashes into the download page's `releases.ts`. That page isn't in this
   repository; deploy it afterwards.

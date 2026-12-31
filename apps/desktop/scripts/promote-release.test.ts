@@ -55,7 +55,8 @@ describe('promote', () => {
   });
   it('starts with a share, never with everyone', async () => {
     await inBeta();
-    for (const share of [0, 100]) await expect(go(share)).rejects.toThrow(/Start with a share/);
+    await expect(go(100)).rejects.toThrow(/Start with a share/);
+    await expect(go(0)).rejects.toThrow(/nothing to pause/);
     for (const share of [-1, 101, 5.5]) await expect(go(share)).rejects.toThrow(/whole number/);
     expect(puts()).toEqual([]);
   });
@@ -70,12 +71,31 @@ describe('promote', () => {
     await expect(go(50)).rejects.toThrow(/can't take it back/);
     expect(stable()).toBe(feed([APPIMAGE]));
   });
+  it('pauses at any share, whatever is wrong with the build, and only where it is out', async () => {
+    await inBeta();
+    await go(10, { platform: 'linux' });
+    await go(100, { platform: 'linux' });
+    const mac = stable('mac');
+    world.bucket.delete(`releases/${APPIMAGE}`);
+    world.bucket.delete(`releases/feeds/${V}-linux.yml`);
+    await go(0, {}, deps({}, { body: { allowed: false } }));
+    expect(stable()).toBe(`${feed([APPIMAGE])}stagingPercentage: 0\n`);
+    expect(stable('mac')).toBe(mac);
+  });
+  it('refuses a build whose Mac update files are gone', async () => {
+    await inBeta();
+    world.bucket.delete(`releases/${MAC[0]}`);
+    await expect(go(10)).rejects.toThrow(/x64\.zip answered 404/);
+    expect(puts()).toEqual([]);
+  });
   it('refuses a build that never reached beta', async () => {
-    await expect(go(10)).rejects.toThrow(/never published to beta/);
+    await expect(go(10)).rejects.toThrow(/never reached beta/);
     world.failPut = 'releases/beta-linux.yml'; // files up, feed not
     await expect(publish({ folder: world.dir, commit: SHA }, deps())).rejects.toThrow('connection lost');
     world.calls = [];
-    await expect(go(10)).rejects.toThrow(/did not reach beta/);
+    await expect(go(10)).rejects.toThrow(/never reached beta/);
+    for (const os of ['linux', 'mac']) world.bucket.set(`releases/beta-${os}.yml`, feed(['x'], '1.2.4')); // abandoned, and beta moved on
+    await expect(go(10)).rejects.toThrow(/never reached beta/);
     expect(puts()).toEqual([]);
   });
   it('still promotes a build after beta moved on, but not one older than stable', async () => {
@@ -88,7 +108,7 @@ describe('promote', () => {
   });
   it('promotes Linux alone, and the Mac files when they follow', async () => {
     await inBeta(true);
-    await expect(go(10)).rejects.toThrow(/never published to beta for mac\. --platform/);
+    await expect(go(10)).rejects.toThrow(/never reached beta for mac.*--platform/);
     await go(10, { platform: 'linux' });
     await go(100, { platform: 'linux' });
     expect(stable('mac')).toContain('version: 1.2.2');

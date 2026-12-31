@@ -16,8 +16,8 @@ describe('publish', () => {
     await go();
     expect(world.calls[0]).toBe(`gate https://api.getloadkit.com ${hash('sha256', 'hex', APPIMAGE)}`);
     expect(puts()).toEqual([
-      APPIMAGE, `feeds/${V}-linux.yml`, `Loadkit-${V}-arm64.zip`, `Loadkit-${V}-arm64.dmg`, `Loadkit-${V}-x64.zip`, `Loadkit-${V}-x64.dmg`,
-      `feeds/${V}-mac.yml`, 'beta-linux.yml', 'beta-mac.yml',
+      APPIMAGE, `Loadkit-${V}-arm64.zip`, `Loadkit-${V}-arm64.dmg`, `Loadkit-${V}-x64.zip`, `Loadkit-${V}-x64.dmg`,
+      'beta-linux.yml', 'beta-mac.yml', `feeds/${V}-linux.yml`, `feeds/${V}-mac.yml`,
     ].map(n => `put releases/${n}`));
     expect(world.calls.indexOf(`HEAD releases/${APPIMAGE}`)).toBeLessThan(world.calls.indexOf('put releases/beta-linux.yml'));
     expect(world.bucket.get('releases/beta-linux.yml')).toBe(feed([APPIMAGE]));

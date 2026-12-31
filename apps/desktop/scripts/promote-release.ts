@@ -5,7 +5,8 @@
  *   pnpm --filter @novalite/loadkit-desktop run release:promote <version> --share <0-100> [--platform linux|mac] [--dry-run] [--site <file>]
  *
  * --share     the percentage of installs that get it. The first time 1 to 99, then higher. 100 is everyone, and also moves
- *             the website's downloads. 0 pauses: nobody else gets it, and copies that have it keep it
+ *             the website's downloads. 0 pauses, at any point: nobody else gets it, and copies that
+ *             have it keep it. Pausing asks no gate, so it works when the build turns out bad
  * --platform  one system alone, for a build whose Mac files came later
  * --dry-run   every check and no upload
  * --site      the download page's releases.ts, to write the new version and hashes into. Only with --share 100
@@ -45,6 +46,29 @@ export function withShare(feed: string, share: number): string {
   return share === 100 ? `${rest}\n` : `${rest}\nstagingPercentage: ${share}\n`;
 }
 
+async function putFeeds(feeds: Map<string, string>, dryRun: boolean | undefined, d: ReleaseDeps): Promise<void> {
+  for (const [key, text] of feeds) await put(d, dryRun, { key, type: 'text/yaml' }, text);
+  if (dryRun) return;
+  for (const [key, text] of feeds) {
+    if ((await (await live(d, key, 'GET')).text()) !== text) throw new Error(`${key} is not live yet, probably an old cached copy. Run this again`);
+  }
+}
+
+/** The emergency brake, so it needs nothing but the feed that is out: no gate, no files, no saved feed. Without a platform it
+ *  pauses wherever stable offers the version. */
+async function pause({ version, platform, dryRun }: PromoteOptions, d: ReleaseDeps): Promise<void> {
+  const feeds = new Map<string, string>();
+  for (const p of plan(version, platform)) {
+    const now = await readFeed(d, p.stable);
+    if (now?.version !== version) continue;
+    d.log(`${p.os}: ${version} for ${now.share}% -> paused`);
+    feeds.set(p.stable, withShare(now.text, 0));
+  }
+  if (feeds.size === 0) throw new Error(`stable doesn't offer ${version}, so there is nothing to pause`);
+  await putFeeds(feeds, dryRun, d);
+  d.log(dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\n${version} is paused. Installs that have it keep it.`);
+}
+
 export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> {
   requireSettings(d.env);
   const { version, share } = o;
@@ -54,28 +78,30 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   // The page has one version for all its downloads.
   if (o.site !== undefined && (!everyone || o.platform)) throw new Error('--site needs --share 100 and both platforms');
 
+  if (share === 0) return pause(o, d);
+
   // --- 1. Every check, before the first upload
   const platforms = plan(version, o.platform);
   const feeds = new Map<string, string>();
   const savedFeed = async (key: string, os: Os) => {
     const text = (await readObject(d, key))?.toString('utf8');
-    if (text === undefined) throw new Error(`${version} was never published to beta for ${os}${o.platform ? '' : '. --platform promotes one system alone'}`);
+    if (text === undefined) throw new Error(`${version} never reached beta for ${os}, or release:publish didn't finish${o.platform ? '' : '. --platform promotes one system alone'}`);
     return text;
   };
   for (const p of platforms) {
-    const saved = await savedFeed(p.saved, p.os);
-    const beta = await readFeed(d, p.beta);
-    if (!beta || isNewer(version, beta.version)) throw new Error(`${version} did not reach beta for ${p.os}. Finish release:publish first`);
+    const saved = await savedFeed(p.saved.key, p.os);
     const now = await readFeed(d, p.stable);
     if (now && isNewer(now.version, version)) throw new Error(`stable already offers ${now.version} for ${p.os}, and ${version} is older`);
     if (now?.version === version) {
       if (offered(now.text) !== offered(saved)) throw new Error(`stable offers a different build of ${version} for ${p.os}`);
       if (now.share === 100 && !everyone) throw new Error(`everyone on ${p.os} already gets ${version}. A share can't take it back`);
       if (now.share === 0 && everyone) throw new Error(`${version} is paused for ${p.os}. Give it to a share first`);
-    } else if (share === 0 || everyone) {
+    } else if (everyone) {
       throw new Error(`stable doesn't have ${version} yet for ${p.os}. Start with a share from 1 to 99`);
     }
     d.log(`${p.os}: ${now ? `${now.version} for ${now.share}%` : 'nothing'} -> ${version} for ${share}%`);
+    // All of them, the .zip files Mac installs update from included.
+    for (const u of p.versioned) await live(d, u.key, 'HEAD');
     feeds.set(p.stable, withShare(saved, share));
   }
 
@@ -87,7 +113,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   };
   const linux = plan(version, 'linux')[0]!;
   const appImage = linux.versioned[0]!.name;
-  const bytes = new Map([[appImage, await read(appImage, await savedFeed(linux.saved, 'linux'))]]);
+  const bytes = new Map([[appImage, await read(appImage, await savedFeed(linux.saved.key, 'linux'))]]);
   // A pass can be withdrawn after the build went to beta. The suite only knows builds by their AppImage.
   d.log(`controller suite: ${await requireSuitePass(sha256(bytes.get(appImage)!), d.env.LOADKIT_DEVICE_SUITE_TOKEN!, d.fetch)}`);
   const downloads = everyone ? platforms.flatMap((p) => p.downloads.map((u) => ({ ...u, feed: feeds.get(p.stable)! }))) : [];
@@ -96,12 +122,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   const site = o.site === undefined ? null : rewriteSite(readFileSync(o.site, 'utf8'), version, shas);
 
   // --- 2. The feeds, then the website's downloads once the feeds are seen live
-  for (const [key, text] of feeds) await put(d, o.dryRun, { key, type: 'text/yaml' }, text);
-  if (!o.dryRun) {
-    for (const [key, text] of feeds) {
-      if ((await (await live(d, key, 'GET')).text()) !== text) throw new Error(`${key} is not live yet, probably an old cached copy. Run this again`);
-    }
-  }
+  await putFeeds(feeds, o.dryRun, d);
   for (const u of downloads) {
     const name = u.key.slice(PREFIX.length + 1);
     await put(d, o.dryRun, u, bytes.get(u.name)!);

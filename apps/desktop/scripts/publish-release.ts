@@ -46,7 +46,7 @@ export async function publish(o: PublishOptions, d: ReleaseDeps): Promise<void> 
   const appImage = platforms[0]!.versioned[0]!;
   // What was checked is what goes up: from here on nothing is read from the folder again, except by Apple's tools.
   const bytes = new Map<string, Buffer>();
-  for (const p of platforms) for (const u of p.versioned) bytes.set(u.name, readFileSync(join(o.folder, u.name)));
+  for (const p of platforms) for (const u of [...p.versioned, p.saved]) bytes.set(u.name, readFileSync(join(o.folder, u.name)));
   const feedText = (feed: string) => bytes.get(feed)!.toString('utf8');
   for (const p of platforms) {
     for (const f of feedFiles(feedText(p.feed))) {
@@ -70,7 +70,7 @@ export async function publish(o: PublishOptions, d: ReleaseDeps): Promise<void> 
         throw new Error(`${name} already offers a different build of ${version}. Copies that have it would never update, so release a new version`);
       }
     }
-    for (const u of p.versioned) {
+    for (const u of [...p.versioned, p.saved]) {
       const there = await orMissing(d.s3.send(new HeadObjectCommand({ Bucket: d.env.LOADKIT_RELEASE_BUCKET!, Key: u.key })));
       if (!there) continue;
       if (!o.force) throw new Error(`${u.key} is already published. --force finishes a broken upload`);
@@ -92,6 +92,8 @@ export async function publish(o: PublishOptions, d: ReleaseDeps): Promise<void> 
       }
     }
   }
+  // Only now: release:promote takes a saved feed as proof that the build reached beta.
+  for (const p of platforms) if (!alreadyUp.has(p.saved.key)) await put(d, o.dryRun, p.saved, bytes.get(p.feed)!, true);
   d.log(o.dryRun ? `\n${version} is ready for beta. Nothing was uploaded.`
     : `\nPublished ${version} to beta. When it has held up there: release:promote ${version} --share 10`);
 }

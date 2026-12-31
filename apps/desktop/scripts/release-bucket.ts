@@ -4,7 +4,8 @@
  *
  * In the bucket, under releases/:
  *   Loadkit-<version>...        the files, uploaded once and never replaced
- *   feeds/<version>-<os>.yml    that version's update feed as it was built, never replaced. Promoting copies it
+ *   feeds/<version>-<os>.yml    that version's update feed as it was built, never replaced. Written last, once the build is live in
+ *                               beta, so it also proves that the build got there. Promoting copies it
  *   beta-<os>.yml               the beta channel: always the newest build
  *   latest-<os>.yml             the stable channel. `stagingPercentage` in it is the share of installs that get the build.
  *                               Versions without channels read this one too, and follow the share as well
@@ -40,8 +41,9 @@ export interface Platform {
   /** The feed's name in the release folder. */
   feed: string;
   /** Keys in the bucket. */
-  saved: string; beta: string; stable: string;
-  /** Written once. The saved feed is last, so it never names a file that isn't there. */
+  beta: string; stable: string;
+  /** Written once, like the versioned files. */
+  saved: Upload;
   versioned: Upload[];
   /** The names the website links to. */
   downloads: Upload[];
@@ -57,8 +59,7 @@ export function plan(version: string, only?: Os): Platform[] {
   const appImage = `Loadkit-${version}.AppImage`;
   const platform = (os: Os, files: Upload[], downloads: Upload[]): Platform => {
     const feed = `latest-${os}.yml`;
-    const saved = up(feed, 'text/yaml', `feeds/${version}-${os}.yml`);
-    return { os, feed, saved: saved.key, beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, versioned: [...files, saved], downloads };
+    return { os, feed, saved: up(feed, 'text/yaml', `feeds/${version}-${os}.yml`), beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, versioned: files, downloads };
   };
   return [
     platform('linux', [up(appImage, BINARY)], [up(appImage, BINARY, 'Loadkit-x86_64.AppImage')]),
