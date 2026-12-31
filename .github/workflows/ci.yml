@@ -94,7 +94,7 @@ jobs:
     needs: test
     runs-on: macos-15
     env:
-      # Signing and notarizing happen in the closed release pipeline, not here.
+      # Signing and notarizing happen in mac-release.yml, behind the maintainer's approval, not here.
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
     steps:
       - uses: actions/checkout@v4
