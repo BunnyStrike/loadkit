@@ -134,9 +134,8 @@ async function killGame(ctx: RunContext, t: Timing, lk: Lk): Promise<CheckResult
 async function replug(ctx: RunContext, t: Timing, cfg: CrashConfig, lk: Lk, model: string): Promise<CheckResult> {
   const id = 'crash.replug';
   await freshLoadkit(ctx, t, lk);
-  // Presses into a Loadkit that has only just started, as a player would make (LOAD-153). Without them the
-  // check passed, with them the replugged pad was never listed: Loadkit reported only a changed list, and the
-  // pad came back under the same node paths. It now reports a node it reopened.
+  // Presses into a Loadkit that has only just started, as a player would make. They made this check fail
+  // while Loadkit did not report a pad that came back under the same path (LOAD-153).
   await untilLoadkitTakesPresses(ctx, t);
   await warmUp(ctx, t); // a window that has only just taken focus ignores its first presses
   const { at } = await ctx.h.request<PadPressResult>('pad.press', { tag: ctx.tag, button: 'down', holdMs: cfg.holdMs });
