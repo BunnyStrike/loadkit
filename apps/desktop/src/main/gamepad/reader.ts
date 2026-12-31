@@ -43,8 +43,10 @@ export interface GamepadReaderDeps {
   /** How often to re-enumerate for hotplug. Defaults to 3000ms. Exposed for tests that want to
    *  assert the wiring without waiting on a real timer. */
   rescanIntervalMs?: number;
-  /** Called after a rescan when the set of open devices differs from the last report (and after the
-   *  first rescan, whatever it found). Only the test channel listens. A throw is swallowed. */
+  /** Called after a rescan when the set of open devices differs from the last report, when a node was
+   *  closed and opened again since then even under the same path (an unplug and replug between two
+   *  rescans), and after the first rescan, whatever it found. Only the test channel listens. A throw is
+   *  swallowed. */
   onDevicesChanged?(devices: { path: string; name: string; vendor: string | null; product: string | null }[]): void;
 }
 
@@ -80,6 +82,10 @@ export class GamepadReader {
   private subscribers = new Set<IntentListener>();
   private rescanTimer: ReturnType<typeof setInterval> | null = null;
   private reportedDevices: string | null = null;
+  // A node was opened or dropped since the last report. A pad unplugged and plugged back between two rescans
+  // comes back under the same path, so the list alone looks unchanged and nobody would hear it was reopened
+  // (LOAD-153: the device suite's crash.replug waited 30 s for a devices event that never came).
+  private devicesTouched = false;
 
   // Observability counters — see GamepadReaderSnapshot in shared/types.ts for what each one
   // discriminates. Deliberately plain numbers/nullable scalars updated in place: no allocation
@@ -191,6 +197,7 @@ export class GamepadReader {
       if (seen.has(eventName)) continue;
       this.closeQuietly(dev);
       this.devices.delete(eventName);
+      this.devicesTouched = true;
       this.loggedFailures.delete(eventName); // gone; a future reappearance can log again
     }
     for (const dev of found) {
@@ -213,8 +220,9 @@ export class GamepadReader {
     if (!onChanged) return;
     const devices = Array.from(this.devices.values(), (d) => ({ path: d.path, name: d.name, vendor: d.vendor, product: d.product }));
     const key = JSON.stringify(devices);
-    if (key === this.reportedDevices) return;
+    if (key === this.reportedDevices && !this.devicesTouched) return;
     this.reportedDevices = key;
+    this.devicesTouched = false;
     try {
       onChanged(devices);
     } catch {
@@ -267,6 +275,7 @@ export class GamepadReader {
       this.logOpenFailureOnce(dev, err);
       this.closeQuietly(entry);
       this.devices.delete(dev.eventName);
+      this.devicesTouched = true;
       // Matches rescan()'s vanish branch: gone means a future reappearance under the same
       // eventName is a NEW occurrence and must be able to log again, not stay permanently
       // silenced by a failure logged for a device that no longer exists.
@@ -283,11 +292,13 @@ export class GamepadReader {
       this.deps.log(`[gamepad] ${dev.name} (${dev.eventName}) stream ended — will retry next rescan`);
       this.closeQuietly(entry);
       this.devices.delete(dev.eventName);
+      this.devicesTouched = true;
       this.loggedFailures.delete(dev.eventName);
     };
     handle.onEnd(onStreamTerminated);
     handle.onClose(onStreamTerminated);
     this.devices.set(dev.eventName, entry);
+    this.devicesTouched = true;
   }
 
   private logOpenFailureOnce(dev: DiscoveredDevice, err?: unknown): void {

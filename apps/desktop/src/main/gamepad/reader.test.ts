@@ -631,6 +631,34 @@ describe('GamepadReader — device change reports', () => {
     expect(onDevicesChanged).toHaveBeenLastCalledWith([]);
   });
 
+  it('reports a pad that was unplugged and plugged back under the same path between two rescans (LOAD-153)', () => {
+    const names: Record<string, string> = { event14: 'Microsoft X-Box 360 pad 0' };
+    const handles: ReturnType<typeof fakeHandle>[] = [];
+    const onDevicesChanged = vi.fn();
+    const reader = new GamepadReader(baseDeps({
+      sysfs: {
+        listEventDirs: () => Object.keys(names),
+        readDeviceName: (d) => names[d] ?? null,
+        readDeviceId: (_d, which) => (which === 'vendor' ? '045e' : '028e'),
+      },
+      openDevice: () => { const h = fakeHandle(); handles.push(h); return h.handle; },
+      onDevicesChanged,
+    }));
+    reader.rescan();
+    expect(onDevicesChanged).toHaveBeenCalledTimes(1);
+    // Unplugged: the read fails (ENODEV) and the reader drops the node. Plugged back before the next rescan.
+    handles[0]!.emitError(new Error('ENODEV'));
+    reader.rescan();
+    expect(handles).toHaveLength(2);
+    expect(onDevicesChanged).toHaveBeenCalledTimes(2);
+    expect(onDevicesChanged).toHaveBeenLastCalledWith([
+      { path: '/dev/input/event14', name: 'Microsoft X-Box 360 pad 0', vendor: '045e', product: '028e' },
+    ]);
+    // Nothing touched since: no report.
+    reader.rescan();
+    expect(onDevicesChanged).toHaveBeenCalledTimes(2);
+  });
+
   it('survives an observer that throws', () => {
     const reader = new GamepadReader(baseDeps({ onDevicesChanged: () => { throw new Error('boom'); } }));
     expect(() => reader.rescan()).not.toThrow();
