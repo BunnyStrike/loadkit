@@ -206,6 +206,8 @@ export interface LoadkitApi {
   onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
+  /** Games were added to or taken out of the library from outside the screen (a pushed test game). */
+  onLibraryChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by
    *  libraryGameKey (`store:appId`). Local only (main/game-recents.ts). */
   getGameRecents(): Promise<{ key: string; at: string }[]>;

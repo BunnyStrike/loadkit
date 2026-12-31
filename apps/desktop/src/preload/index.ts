@@ -161,6 +161,11 @@ const baseApi: LoadkitApi = {
     ipcRenderer.on('loadkit:gameCatalogChanged', handler);
     return () => ipcRenderer.removeListener('loadkit:gameCatalogChanged', handler);
   },
+  onLibraryChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on('loadkit:libraryChanged', handler);
+    return () => ipcRenderer.removeListener('loadkit:libraryChanged', handler);
+  },
   getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
   readDiagnostics: () => ipcRenderer.invoke('loadkit:readDiagnostics'),

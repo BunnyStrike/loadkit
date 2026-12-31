@@ -132,6 +132,7 @@ import { scanEpicGames } from './epic/library-scan';
 import { launchGame, launchManualGame } from './launch/game-launch';
 import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
+import { findPushedRuns, groupAlive, RUN_ENV } from './developer/tools/process-group';
 import { createPushedGames, PUSHED_APP_ID_PREFIX } from './developer/tools/pushed-games';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { resolveCatalogConfigPath } from './catalog-config';
@@ -1587,13 +1588,14 @@ if (!gotLock) {
         },
       },
       join, dirname, sep,
-      spawn: (file, args, o) => spawn(file, args, { cwd: o.cwd, detached: true, stdio: ['ignore', o.logFd, o.logFd], env: childProcessEnv() }),
+      spawn: (file, args, o) => spawn(file, args, { cwd: o.cwd, detached: true, stdio: ['ignore', o.logFd, o.logFd], env: { ...childProcessEnv(), [RUN_ENV]: o.run } }),
+      groupAlive, findRuns: findPushedRuns,
       killGroup: (pid, signal) => { process.kill(-pid, signal); },
       setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
       now: () => Date.now(),
       onChanged: () => developerTools.notify(),
-      // The library re-reads itself on this event, so a push shows up without leaving the screen.
-      onLibraryChanged: () => sendToLoadkitWindows('loadkit:gameCatalogChanged', undefined),
+      // Home and Games re-read the library on this event, so a push shows up without leaving the screen.
+      onLibraryChanged: () => { try { sendToLoadkitWindows('loadkit:libraryChanged', undefined); } catch { /* a closing window must not break the action */ } },
       log: m => console.warn(m),
     });
     // The developer tools (LOAD-171). Each has its own switch and starts off; see tools/service.ts.
@@ -1619,7 +1621,7 @@ if (!gotLock) {
         ui: createAgentUi(() => activeWebContents, async () => (process.platform === 'linux' && gameGateRef ? gameGateRef.suspended() : false)),
         games: {
           list: () => developerTools.listGames(),
-          play: (id, track) => developerTools.playGame(id, track),
+          play: (id, track, build) => developerTools.playGame(id, track, build),
           stop: id => developerTools.stopGame(id),
           log: id => developerTools.gameLog(id),
         },

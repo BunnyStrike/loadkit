@@ -40,7 +40,7 @@ function mk(over: Partial<Parameters<typeof createAgentServer>[0]> = {}) {
   };
   const games = {
     list: vi.fn(() => ({ ok: true as const, games: [] })), play: vi.fn(async () => ({ ok: true as const, track: 'dev' })),
-    stop: vi.fn(() => ({ ok: false as const, error: "That game isn't running." })), log: vi.fn(() => ({ ok: true as const, text: 'hi' })),
+    stop: vi.fn(async () => ({ ok: false as const, error: "That game isn't running." })), log: vi.fn(() => ({ ok: true as const, text: 'hi' })),
   };
   let n = 0;
   const onChanged = vi.fn();
@@ -98,7 +98,9 @@ describe.skipIf(process.platform === 'win32')('agent server', () => {
     expect(games.play).not.toHaveBeenCalled();
     expect(JSON.parse((await call(sock, 'GET', '/v1/games', 'tok-1')).body)).toEqual({ ok: true, games: [] });
     expect((await call(sock, 'POST', '/v1/games/play', 'tok-1', { game: 'g', track: 'beta' })).status).toBe(200);
-    expect(games.play).toHaveBeenCalledWith('g', 'beta');
+    expect(games.play).toHaveBeenCalledWith('g', 'beta', undefined);
+    await call(sock, 'POST', '/v1/games/play', 'tok-1', { game: 'g', track: 'beta', build: 'b1' });
+    expect(games.play).toHaveBeenLastCalledWith('g', 'beta', 'b1');
     const stop = await call(sock, 'POST', '/v1/games/stop', 'tok-1', { game: 'g' });
     expect([stop.status, JSON.parse(stop.body).error]).toEqual([409, "That game isn't running."]);
     await call(sock, 'GET', '/v1/games/log?game=g', 'tok-1');

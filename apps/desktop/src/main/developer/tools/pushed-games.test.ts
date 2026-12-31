@@ -122,24 +122,70 @@ describe('pushed games', () => {
     expect(games.remove('mine')).toEqual({ ok: false, error: 'Close the game first.' });
     let child = 0;
     await vi.waitFor(() => { const l = games.runLog('mine'); child = l.ok ? Number(l.text) : 0; expect(child).toBeGreaterThan(0); });
-    expect(games.stop('mine')).toEqual({ ok: true });
-    await vi.waitFor(() => expect(games.list()[0]!.running).toBeUndefined());
+    expect(await games.stop('mine')).toEqual({ ok: true });
+    expect(games.list()[0]!.running).toBeUndefined();
     // Gone, or a zombie where nothing reaps orphans (a container without an init).
     await vi.waitFor(() => expect(spawnSync('ps', ['-o', 'stat=', '-p', String(child)], { encoding: 'utf8' }).stdout.trim()).toMatch(/^(Z.*)?$/));
-    expect(games.stop('mine').ok).toBe(false);
+    expect((await games.stop('mine')).ok).toBe(false);
     expect(games.remove('mine')).toEqual({ ok: true });
     expect(existsSync(join(dir, 'mine'))).toBe(false);
   });
 
   it('ends a game that ignores the request to close', async () => {
-    const timers: Array<() => void> = [];
-    const { games, put } = mk({ setTimeout: (fn) => { timers.push(fn); return 0; } });
+    const { games, put } = mk({ killAfterMs: 200 });
     put('mine', 'dev', T(1), "trap '' TERM; echo ready; while :; do sleep 0.1; done");
     await games.play('mine');
     await vi.waitFor(() => expect(games.runLog('mine')).toMatchObject({ text: 'ready\n' }));
-    games.stop('mine');
-    timers[0]!();
-    await vi.waitFor(() => expect(games.list()[0]!.lastRun?.signal).toBe('SIGKILL'));
+    expect(await games.stop('mine')).toEqual({ ok: true });
+    expect(games.list()[0]!.lastRun?.signal).toBe('SIGKILL');
+  });
+
+  it('ends a game that ignores the request when a wrapper script started it and has already gone', async () => {
+    const { games, put } = mk({ killAfterMs: 600 });
+    put('mine', 'dev', T(1), `sh -c 'trap "" TERM; echo $$; while :; do sleep 0.1; done' &\nwait`);
+    await games.play('mine');
+    let child = 0;
+    await vi.waitFor(() => { const l = games.runLog('mine'); child = l.ok ? Number(l.text) : 0; expect(child).toBeGreaterThan(0); });
+    const stopping = games.stop('mine');
+    await new Promise(r => setTimeout(r, 300));
+    // The script is gone, the game is not: still running, so not removable and not started twice.
+    expect(games.list()[0]!.running).toBeDefined();
+    expect((await games.play('mine')).ok).toBe(false);
+    expect(await stopping).toEqual({ ok: true });
+    expect(spawnSync('ps', ['-o', 'stat=', '-p', String(child)], { encoding: 'utf8' }).stdout.trim()).toMatch(/^(Z.*)?$/);
+  });
+
+  it('plays exactly the build asked for, or says why not', async () => {
+    const { games, put } = mk();
+    put('mine', 'dev', T(1));
+    put('mine', 'dev', T(2), '', { exec: 'missing' });
+    expect(await games.play('mine', 'dev', T(2))).toEqual({ ok: false, error: "Couldn't find missing in the build." });
+    expect(await games.play('mine', 'dev', T(3))).toEqual({ ok: false, error: 'That build is not on this device.' });
+    expect(await games.play('mine', 'dev', T(1))).toMatchObject({ ok: true, build: T(1) });
+  });
+
+  it.skipIf(process.platform !== 'linux')('a restarted Loadkit picks up a game that is still running, before it prunes', async () => {
+    const { games, put, dir } = mk();
+    put('mine', 'dev', T(1), 'sleep 60 & wait');
+    await games.play('mine');
+    for (const n of [2, 3, 4]) put('mine', 'dev', T(n));
+    const restarted = realPushedGames(dir);
+    restarted.scan();
+    expect(existsSync(join(dir, 'mine', 'dev', T(1)))).toBe(true);
+    expect(restarted.list()[0]!.running).toEqual({ track: 'dev', build: T(1), startedAt: 1000 });
+    expect((await restarted.play('mine')).ok).toBe(false);
+    expect(await restarted.stop('mine')).toEqual({ ok: true });
+    expect(restarted.list()[0]!.running).toBeUndefined();
+  });
+
+  it('turning the tool off closes what is running', async () => {
+    const { games, put } = mk();
+    put('mine', 'dev', T(1), 'sleep 60');
+    await games.play('mine');
+    games.clear();
+    await games.stopAll();
+    games.scan();
+    expect(games.list()[0]!.running).toBeUndefined();
   });
 
   it('leaves the library when the tool goes off, and only announces real changes', () => {

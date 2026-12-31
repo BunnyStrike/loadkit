@@ -25,6 +25,8 @@ export const KEEP_BUILDS = 3;
 const MANIFEST_LIMIT = 16 * 1024;
 const LOG_TAIL_BYTES = 64 * 1024;
 const KILL_AFTER_MS = 5_000;
+/** How often a game is checked once its own process has gone but others it started may not have. */
+const GROUP_POLL_MS = 500;
 /** The library id of a pushed game (store 'manual'). It can't clash with a manual game's UUID. */
 export const PUSHED_APP_ID_PREFIX = 'pushed:';
 
@@ -61,10 +63,16 @@ export interface PushedGamesDeps {
   dirname: (p: string) => string;
   sep: string;
   /** Starts the game in its own process group, with stdout and stderr going to `logFd`. */
-  spawn: (file: string, args: string[], o: { cwd: string; logFd: number }) => GameChild;
+  spawn: (file: string, args: string[], o: { cwd: string; logFd: number; run: string }) => GameChild;
   /** Signals a whole process group. */
   killGroup: (pid: number, signal: 'SIGTERM' | 'SIGKILL') => void;
+  /** Whether anything in the group still runs: a game started by a wrapper script outlives the script. */
+  groupAlive: (pid: number) => boolean;
+  /** Games an earlier Loadkit started that still run, with the `run` it gave to `spawn`. */
+  findRuns: () => Array<{ pid: number; run: string }>;
   setTimeout: (fn: () => void, ms: number) => unknown;
+  /** How long a game gets to close by itself. */
+  killAfterMs?: number;
   now: () => number;
   /** The set of games, their builds or what is running changed. */
   onChanged: () => void;
@@ -99,7 +107,19 @@ export function execProblem(head: Buffer): string | null {
 
 type FoundBuild = DeveloperPushedGameBuild & { dir: string; manifest?: Manifest; execPath?: string };
 type FoundGame = { id: string; tracks: Map<string, FoundBuild[]> };
-type Running = { pid: number; track: string; build: string; startedAt: number };
+type Running = {
+  pid: number; track: string; build: string; startedAt: number;
+  /** Started by this Loadkit, so an exit event is coming. False for a game taken back after a restart. */
+  child: boolean;
+  /** How the process Loadkit started ended, while others in its group still run. */
+  exit?: { code: number | null; signal: string | null };
+  ended: Promise<void>; end: () => void;
+};
+const newRun = (r: Pick<Running, 'pid' | 'child' | 'track' | 'build' | 'startedAt'>): Running => {
+  let end!: () => void;
+  const ended = new Promise<void>((r2) => { end = r2; });
+  return { ...r, ended, end };
+};
 
 export function createPushedGames(deps: PushedGamesDeps) {
   const { fs, join } = deps;
@@ -109,6 +129,32 @@ export function createPushedGames(deps: PushedGamesDeps) {
   const running = new Map<string, Running>();
   const starting = new Set<string>();
   const lastRuns = new Map<string, NonNullable<DeveloperPushedGame['lastRun']>>();
+
+  let adopted = false;
+
+  /** The game is over once nothing in its group runs. Until then, keep checking. */
+  const settle = (id: string, run: Running): void => {
+    if (running.get(id) !== run) return;
+    // The process can be gone a moment before its exit event says how it ended. The event comes back here.
+    if (run.child && !run.exit) return;
+    if (deps.groupAlive(run.pid)) { deps.setTimeout(() => settle(id, run), GROUP_POLL_MS); return; }
+    running.delete(id);
+    lastRuns.set(id, { track: run.track, build: run.build, endedAt: deps.now(), code: run.exit?.code ?? null, signal: run.exit?.signal ?? null });
+    run.end();
+    announce();
+  };
+  /** Once, before the first scan can prune anything: take back games that outlived the last Loadkit. */
+  const adopt = (): void => {
+    if (adopted) return;
+    adopted = true;
+    for (const { pid, run } of deps.findRuns()) {
+      const [id, track, build, at] = run.split('/');
+      if (!id || !track || !build || !GAME_ID_RE.test(id) || !TRACK_RE.test(track) || !BUILD_RE.test(build) || running.has(id)) continue;
+      const r = newRun({ pid, child: false, track, build, startedAt: Number(at) || deps.now() });
+      running.set(id, r);
+      settle(id, r);
+    }
+  };
 
   const isDir = (p: string): boolean => { try { return fs.lstatSync(p).isDirectory(); } catch { return false; } };
   const names = (p: string, re: RegExp): string[] => {
@@ -192,6 +238,7 @@ export function createPushedGames(deps: PushedGamesDeps) {
   };
 
   const scan = (): void => {
+    adopt();
     try {
       fs.mkdirSync(deps.dir, { recursive: true, mode: 0o700 });
       fs.chmodSync(deps.dir, 0o700);
@@ -219,6 +266,23 @@ export function createPushedGames(deps: PushedGamesDeps) {
 
   const no = (error: string): { ok: false; error: string } => ({ ok: false, error });
 
+  /** Asks the game to close and ends it after a few seconds if it doesn't. Answers once it is over. */
+  const stop = async (id: unknown): Promise<DeveloperAccessResult> => {
+    const run = typeof id === 'string' ? running.get(id) : undefined;
+    if (!run) return no("That game isn't running.");
+    try { deps.killGroup(run.pid, 'SIGTERM'); } catch { /* settled below: it may have just ended */ }
+    const killAfter = deps.killAfterMs ?? KILL_AFTER_MS;
+    const gaveUp = new Promise<'gave-up'>((resolve) => {
+      deps.setTimeout(() => {
+        if (running.get(id as string) !== run) return;
+        try { deps.killGroup(run.pid, 'SIGKILL'); } catch { /* it just ended */ }
+        settle(id as string, run);
+        deps.setTimeout(() => resolve('gave-up'), 2_000);
+      }, killAfter);
+    });
+    return (await Promise.race([run.ended, gaveUp])) === 'gave-up' ? no("The game didn't close.") : { ok: true };
+  };
+
   return {
     dir: deps.dir,
     scan,
@@ -232,15 +296,18 @@ export function createPushedGames(deps: PushedGamesDeps) {
       announce();
       return { ok: true };
     },
-    /** Starts the newest working build of the followed track, or of `track` without changing what is followed. */
-    async play(id: unknown, track?: unknown): Promise<{ ok: true; track: string; build: string } | { ok: false; error: string }> {
+    /** Starts the newest working build of the followed track, or of `track` without changing what is followed.
+     *  With `build`, exactly that build or nothing: a test must never quietly run an older one. */
+    async play(id: unknown, track?: unknown, build?: unknown): Promise<{ ok: true; track: string; build: string } | { ok: false; error: string }> {
       scan();
       const g = typeof id === 'string' ? games.get(id) : undefined;
       if (!g) return no('That game is not on this device.');
       if (running.has(g.id) || starting.has(g.id)) return no('That game is already running.');
       if (track !== undefined && (typeof track !== 'string' || !g.tracks.has(track))) return no('That track has no builds.');
       const from = (track as string | undefined) ?? followedTrack(g, readFollowed());
-      const b = newest(g, from);
+      const b = build === undefined ? newest(g, from) : g.tracks.get(from)?.find(x => x.build === build);
+      if (build !== undefined && !b) return no('That build is not on this device.');
+      if (b?.problem) return no(b.problem);
       if (!b?.manifest || !b.execPath) return no(g.tracks.get(from)?.[0]?.problem ?? 'That track has no builds.');
       const { execPath, manifest } = b;
       starting.add(g.id);
@@ -250,8 +317,9 @@ export function createPushedGames(deps: PushedGamesDeps) {
         let logFd: number;
         try { logFd = fs.openSync(join(b.dir, RUN_LOG_NAME), 'w', 0o600); } catch { return no("Couldn't make the game's log file."); }
         let child: GameChild;
+        const startedAt = deps.now();
         try {
-          child = deps.spawn(execPath, manifest.args, { cwd: deps.dirname(execPath), logFd });
+          child = deps.spawn(execPath, manifest.args, { cwd: deps.dirname(execPath), logFd, run: [g.id, from, b.build, startedAt].join('/') });
         } catch { return no("Couldn't start the game."); } finally { try { fs.closeSync(logFd); } catch { /* the child has its own copy */ } }
         return await new Promise((resolve) => {
           child.once('error', (e) => {
@@ -259,7 +327,7 @@ export function createPushedGames(deps: PushedGamesDeps) {
             resolve(no("Couldn't start the game."));
           });
           child.once('spawn', () => {
-            running.set(g.id, { pid: child.pid!, track: from, build: b.build, startedAt: deps.now() });
+            running.set(g.id, newRun({ pid: child.pid!, child: true, track: from, build: b.build, startedAt }));
             lastRuns.delete(g.id);
             child.unref();
             announce();
@@ -268,25 +336,15 @@ export function createPushedGames(deps: PushedGamesDeps) {
           child.once('exit', (code, signal) => {
             const run = running.get(g.id);
             if (!run || run.pid !== child.pid) return;
-            running.delete(g.id);
-            lastRuns.set(g.id, { track: run.track, build: run.build, endedAt: deps.now(), code, signal });
-            announce();
+            run.exit = { code, signal };
+            settle(g.id, run);
           });
         });
       } finally { starting.delete(g.id); }
     },
-    /** Asks the game to close, and ends it after a few seconds if it doesn't. */
-    stop(id: unknown): DeveloperAccessResult {
-      const run = typeof id === 'string' ? running.get(id) : undefined;
-      if (!run) return no("That game isn't running.");
-      try { deps.killGroup(run.pid, 'SIGTERM'); } catch { return no("Couldn't stop the game."); }
-      deps.setTimeout(() => {
-        // Only the run that was asked to stop: the game may have been started again since.
-        if (running.get(id as string)?.pid !== run.pid) return;
-        try { deps.killGroup(run.pid, 'SIGKILL'); } catch { /* it just ended */ }
-      }, KILL_AFTER_MS);
-      return { ok: true };
-    },
+    stop,
+    /** The tool was turned off: nothing pushed keeps running. */
+    async stopAll(): Promise<void> { await Promise.all([...running.keys()].map(id => stop(id))); },
     /** The end of what the game printed on its current or last run. */
     runLog(id: unknown): { ok: true; track: string; build: string; text: string } | { ok: false; error: string } {
       const run = typeof id === 'string' ? running.get(id) ?? lastRuns.get(id) : undefined;
@@ -302,7 +360,7 @@ export function createPushedGames(deps: PushedGamesDeps) {
       scan();
       return { ok: true };
     },
-    /** The tool was turned off: the games leave the library. The files stay, and a running game keeps running. */
+    /** The tool was turned off: the games leave the library. The files stay. */
     clear(): void { games = new Map(); announce(); },
   };
 }

@@ -30,8 +30,8 @@ type AgentAnswer = { ok: true } | { ok: false; error: string };
 /** Pushed games (LOAD-181). Each call also needs the Push builds switch, checked behind this. */
 export interface AgentGames {
   list(): AgentAnswer;
-  play(id: unknown, track?: unknown): Promise<AgentAnswer>;
-  stop(id: unknown): AgentAnswer;
+  play(id: unknown, track?: unknown, build?: unknown): Promise<AgentAnswer>;
+  stop(id: unknown): Promise<AgentAnswer>;
   log(id: unknown): AgentAnswer;
 }
 
@@ -253,7 +253,7 @@ export function createAgentServer(deps: AgentServerDeps) {
           case 'POST /v1/games/stop': {
             const b = await body(req, res);
             if (b === undefined) return;
-            answer(res, url.pathname.endsWith('/play') ? await deps.games.play(b?.['game'], b?.['track']) : deps.games.stop(b?.['game']));
+            answer(res, url.pathname.endsWith('/play') ? await deps.games.play(b?.['game'], b?.['track'], b?.['build']) : await deps.games.stop(b?.['game']));
             return;
           }
           default: send(res, 404, { error: 'Unknown endpoint' });

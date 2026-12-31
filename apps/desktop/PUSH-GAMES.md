@@ -30,7 +30,8 @@ node push-game.mjs push --to deck@steamdeck --game my-game --name "My Game" \
 `--notes "..."` to say what to look at, and `--arg=--some-flag` (as often as you need) for start options.
 The build is named after the time and your game's git commit.
 
-After the first push, only the changed parts of files are sent.
+After the first push, only the changed parts of files are sent. `--play` starts exactly the build you just
+pushed, or fails and says why. It never falls back to an older one.
 
 ## Tracks
 
@@ -51,7 +52,7 @@ Every command prints JSON and exits with 0 when it worked. A failure prints `{"o
 | `list --to <host>` | Games, tracks and builds, what is running, and how the last run ended |
 | `play --to <host> --game <id> [--track <track>]` | Starts the newest build, without changing the chosen track |
 | `log --to <host> --game <id>` | The last 64 KB the game printed on its current or last run |
-| `stop --to <host> --game <id>` | Closes the game, and ends it after 5 seconds if it doesn't close |
+| `stop --to <host> --game <id>` | Closes the game, ends it after 5 seconds if it doesn't close, and answers once it is over |
 
 A test loop for an agent: export, `push --play`, wait, `log`, `stop`, then `list` to read the exit code.
 
@@ -60,7 +61,9 @@ yet: Agent control's screenshot only shows LoadKit's own window.
 
 ## What it can and can't do
 
-- It is off until you turn it on, and turning off Push builds takes the games out of the library.
+- It is off until you turn it on, and turning off Push builds closes any pushed game that is running and
+  takes the games out of the library. The files stay until you press Remove.
 - A pushed game never starts by itself. It starts when someone presses Play, or when a request with the
   agent's token asks for it while both switches are on.
+- A running game keeps running when LoadKit restarts, and LoadKit picks it up again.
 - A pushed game runs as your normal user, with no sandbox, like any other program. Only push builds you trust.

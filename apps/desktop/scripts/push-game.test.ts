@@ -2,11 +2,13 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { execFile, spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { delimiter, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createAgentServer } from '../src/main/developer/tools/agent-server';
+// @ts-expect-error plain .mjs helper without types
+import { buildId } from './push-game.mjs';
 import { realPushedGames } from '../src/main/developer/tools/pushed-games.test-utils';
 
 const SCRIPT = resolve(__dirname, 'push-game.mjs');
@@ -50,7 +52,7 @@ async function withAgent(d: ReturnType<typeof device>) {
     randomToken: () => 'secret-token', ui: {} as never, logs: () => [], now: () => 1, onChanged: () => {}, log: () => {},
     games: {
       list: () => { games.scan(); return { ok: true, games: games.list() }; },
-      play: (id, track) => games.play(id, track), stop: id => games.stop(id), log: id => games.runLog(id),
+      play: (id, track, build) => games.play(id, track, build), stop: id => games.stop(id), log: id => games.runLog(id),
     },
   });
   await agent.start();
@@ -66,6 +68,33 @@ describe('push-game arguments', () => {
       ['play', '--to', 'box', '--game', "x'; rm -rf ~"], ['play', '--to', 'box', '--game', 'x', '--track', '../y'],
       ['list', '--to', 'box', '--inbox', "a'b"], ['list', '--to', 'box', '--port', '22 -oX'], ['format', '--to', 'box'], ['list', '--nope'],
     ]) expect(await d.push(...args)).toMatchObject({ code: 1, out: { ok: false } });
+  });
+});
+
+describe('push-game build ids and checks', () => {
+  it('names a build later than the newest on the device, even with a slow clock', () => {
+    const now = new Date('2026-12-30T10:00:00Z');
+    expect(buildId(now, 'abc1234', undefined)).toBe('20261230-100000-abc1234');
+    expect(buildId(now, undefined, '20261230-095959-fff')).toBe('20261230-100000');
+    expect(buildId(now, 'abc', '20261230-100000-fff')).toBe('20261230-100001-abc');
+    expect(buildId(now, 'abc', '20261231-235959')).toBe('20270101-000000-abc');
+  });
+
+  it('refuses a build the device could not play before sending anything', async () => {
+    const d = device();
+    writeFileSync(join(d.game, 'Game.exe'), 'MZ..');
+    expect((await d.send('--exec', 'Game.exe')).out['error']).toContain('Windows build');
+    expect((await d.send('--exec', 'Game.pck')).out['error']).toContain("isn't a Linux program");
+    expect((await d.send('--name', 'x'.repeat(81))).out['error']).toContain('80 characters');
+    expect(existsSync(d.games)).toBe(false);
+  });
+
+  it('runs the same through a linked path', () => {
+    const root = mkdtempSync(join(tmpdir(), 'lk-link-'));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    symlinkSync(SCRIPT, join(root, 'push-game.mjs'));
+    const r = spawnSync(process.execPath, [join(root, 'push-game.mjs'), 'list', '--to', 'bad host'], { encoding: 'utf8' });
+    expect([r.status, JSON.parse(r.stdout).ok]).toEqual([1, false]);
   });
 });
 
@@ -101,13 +130,24 @@ describe.skipIf(!hasRsync)('push-game against a stand-in device', () => {
     expect(await d.push('stop', '--to', 'box', '--game', 'my-game')).toMatchObject({ code: 1, out: { error: "That game isn't running." } });
   });
 
+  it('--play starts the build just pushed even when the device has one from a faster clock', async () => {
+    const d = device();
+    await withAgent(d);
+    const ahead = new Date(Date.now() + 3_600_000).toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+    fs.cpSync(d.game, join(d.games, 'my-game', 'dev', ahead, 'files'), { recursive: true });
+    writeFileSync(join(d.games, 'my-game', 'dev', ahead, 'loadkit-game.json'), JSON.stringify({ format: 1, name: 'G', exec: 'Game.x86_64' }));
+    const r = await d.send('--play');
+    expect(r).toMatchObject({ code: 0, out: { playing: true } });
+    expect((await d.push('log', '--to', 'box', '--game', 'my-game')).out['build']).toBe(r.out['build']);
+  });
+
   it('says what to turn on, and leaves nothing behind when it fails', async () => {
     const off = device({ inbox: false });
     expect((await off.send()).out['error']).toContain('Turn on Push builds');
     const d = device();
     expect((await d.push('list', '--to', 'box')).out['error']).toContain('Turn on Agent control');
     expect((await d.push('list', '--to', 'down')).out['error']).toContain("Couldn't connect");
-    expect((await d.send('--exec', 'Missing')).out['error']).toContain("isn't in");
+    expect((await d.send('--exec', 'Missing')).out['error']).toContain("isn't a file in");
     expect(existsSync(d.games)).toBe(false);
     // The build is there even when it can't be started, and the message says so.
     const r = await d.send('--play');

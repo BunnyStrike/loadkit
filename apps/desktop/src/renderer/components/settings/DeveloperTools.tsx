@@ -54,6 +54,8 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [checking, setChecking] = useState(false);
   const [logs, setLogs] = useState<{ lines: string[]; engineNote: string } | null>(null);
+  /** The pushed game whose Remove was pressed once: the second press deletes its builds. */
+  const [removing, setRemoving] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const on = tools?.on;
   const wantsReport = !!on && (on.doctor || on.shell || on.keepAwake);
@@ -216,10 +218,15 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
                     {g.running
                       ? <FocusButton scrollOnFocus onPress={() => run(api.stopPushedGame(g.id))}>Stop</FocusButton>
                       : <FocusButton scrollOnFocus onPress={() => run(api.playPushedGame(g.id))}>Play</FocusButton>}
-                    {g.tracks.filter((t) => t.name !== g.track).map((t) => (
-                      <FocusButton key={t.name} scrollOnFocus variant="ghost" onPress={() => run(api.followTrack(g.id, t.name))}>Switch to {t.name}</FocusButton>
+                    {g.tracks.filter((t) => t.name !== g.track).map((t, i) => (
+                      // Keyed by place, so the button keeps the focus when its track changes.
+                      <FocusButton key={i} scrollOnFocus variant="ghost" onPress={() => run(api.followTrack(g.id, t.name))}>Switch to {t.name}</FocusButton>
                     ))}
-                    {!g.running && <FocusButton scrollOnFocus variant="ghost" onPress={() => run(api.removePushedGame(g.id))}>Remove</FocusButton>}
+                    {!g.running && <FocusButton scrollOnFocus variant="ghost" onPress={() => {
+                      if (removing !== g.id) { setRemoving(g.id); return; }
+                      setRemoving(null);
+                      run(api.removePushedGame(g.id));
+                    }}>{removing === g.id ? 'Press again to delete every build' : 'Remove'}</FocusButton>}
                   </span>
                 </li>
               );

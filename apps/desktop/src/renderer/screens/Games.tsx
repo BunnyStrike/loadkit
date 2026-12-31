@@ -403,6 +403,7 @@ export function Games({
   }, [loadLibrary]);
 
   useEffect(() => window.loadkit.onGameCatalogChanged?.(loadLibrary), [loadLibrary]);
+  useEffect(() => window.loadkit.onLibraryChanged?.(loadLibrary), [loadLibrary]);
 
   // Continue bounded public-metadata batches while this screen is open. Keep the
   // current cards usable and discard stale results after navigation or manual refresh.

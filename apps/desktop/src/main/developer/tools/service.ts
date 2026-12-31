@@ -63,7 +63,7 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
   const apply = async (tool: DeveloperToolId, value: boolean): Promise<void> => {
     if (tool === 'keepAwake') { if (value) deps.keepAwake.start(); else deps.keepAwake.stop(); }
     if (tool === 'agent') { if (value) await deps.agent.start(); else await deps.agent.stop(); }
-    if (tool === 'push') { if (value) startPoll(); else stopPoll(); }
+    if (tool === 'push') { if (value) startPoll(); else { stopPoll(); void deps.games.stopAll(); } }
   };
 
   return {
@@ -147,10 +147,10 @@ export function createDeveloperTools(deps: DeveloperToolsDeps) {
       return deps.runBuild(`${deps.inbox.buildsDir}/${build.name}`);
     },
     // Pushed games (LOAD-181). The person's Play and the agent both come through here.
-    async playGame(id: unknown, track?: unknown) {
-      return on().push ? deps.games.play(id, track) : NOT_ON('Push builds');
+    async playGame(id: unknown, track?: unknown, build?: unknown) {
+      return on().push ? deps.games.play(id, track, build) : NOT_ON('Push builds');
     },
-    stopGame(id: unknown): DeveloperAccessResult { return on().push ? deps.games.stop(id) : NOT_ON('Push builds'); },
+    async stopGame(id: unknown): Promise<DeveloperAccessResult> { return on().push ? deps.games.stop(id) : NOT_ON('Push builds'); },
     followTrack(id: unknown, track: unknown): DeveloperAccessResult { return on().push ? deps.games.follow(id, track) : NOT_ON('Push builds'); },
     removeGame(id: unknown): DeveloperAccessResult { return on().push ? deps.games.remove(id) : NOT_ON('Push builds'); },
     listGames() {

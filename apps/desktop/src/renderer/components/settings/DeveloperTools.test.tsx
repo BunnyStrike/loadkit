@@ -86,6 +86,8 @@ describe('DeveloperTools', () => {
     fireEvent.click(mine.getByRole('button', { name: 'Play' }));
     fireEvent.click(mine.getByRole('button', { name: 'Switch to beta' }));
     fireEvent.click(mine.getByRole('button', { name: 'Remove' }));
+    expect(api.removePushedGame).not.toHaveBeenCalled();
+    fireEvent.click(mine.getByRole('button', { name: 'Press again to delete every build' }));
     const other = within(screen.getByTestId('developer-game-other'));
     fireEvent.click(other.getByRole('button', { name: 'Stop' }));
     expect(other.queryByRole('button', { name: 'Remove' })).toBeNull();
