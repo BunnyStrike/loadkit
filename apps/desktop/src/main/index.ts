@@ -90,6 +90,7 @@ import {
   chmodSync,
   renameSync,
   statSync,
+  fstatSync,
   realpathSync,
   symlinkSync,
   readlinkSync,
@@ -131,6 +132,8 @@ import { scanEpicGames } from './epic/library-scan';
 import { launchGame, launchManualGame } from './launch/game-launch';
 import { readManualGames, addManualGame as persistManualGame, removeManualGame as removeManualGameRecord } from './manual-games-store';
 import { buildManualGame, manualGamesToInstalled } from './manual-add';
+import { findPushedRuns, groupAlive, RUN_ENV } from './developer/tools/process-group';
+import { createPushedGames, PUSHED_APP_ID_PREFIX } from './developer/tools/pushed-games';
 import { loadGames as loadLegacyGames, readBundledGameMetadata } from './games';
 import { resolveCatalogConfigPath } from './catalog-config';
 import { configuredCatalog, attachCatalogStatus, applyBlockedReason, readCatalogConfig } from './signed-catalog';
@@ -1572,6 +1575,29 @@ if (!gotLock) {
       logs: developerLogSink,
       onOff: () => developerStore.write({ devtools: false, relaunchKeepUntil: undefined }),
     });
+    // Games pushed here for testing (LOAD-181). Empty unless the Push builds tool is on.
+    const pushedGames = createPushedGames({
+      dir: join(app.getPath('userData'), 'developer', 'inbox', 'games'),
+      fs: {
+        mkdirSync, chmodSync, readdirSync: p => readdirSync(p), lstatSync, realpathSync: p => realpathSync(p),
+        readFileSync: (p, enc) => readFileSync(p, enc), writeFileSync, openSync, closeSync, rmSync,
+        readHead: (p, bytes) => { const fd = openSync(p, 'r'); try { const b = Buffer.alloc(bytes); return b.subarray(0, readSync(fd, b, 0, bytes, 0)); } finally { closeSync(fd); } },
+        readTail: (p, bytes) => {
+          const fd = openSync(p, 'r');
+          try { const size = fstatSync(fd).size; const b = Buffer.alloc(Math.min(size, bytes)); return b.subarray(0, readSync(fd, b, 0, b.length, size - b.length)).toString('utf8'); } finally { closeSync(fd); }
+        },
+      },
+      join, dirname, sep,
+      spawn: (file, args, o) => spawn(file, args, { cwd: o.cwd, detached: true, stdio: ['ignore', o.logFd, o.logFd], env: { ...childProcessEnv(), [RUN_ENV]: o.run } }),
+      groupAlive, findRuns: findPushedRuns,
+      killGroup: (pid, signal) => { process.kill(-pid, signal); },
+      setTimeout: (fn, ms) => { const t = setTimeout(fn, ms); t.unref?.(); return t; },
+      now: () => Date.now(),
+      onChanged: () => developerTools.notify(),
+      // Home and Games re-read the library on this event, so a push shows up without leaving the screen.
+      onLibraryChanged: () => { try { sendToLoadkitWindows('loadkit:libraryChanged', undefined); } catch { /* a closing window must not break the action */ } },
+      log: m => console.warn(m),
+    });
     // The developer tools (LOAD-171). Each has its own switch and starts off; see tools/service.ts.
     const developerTools = createDeveloperTools({
       store: developerStore,
@@ -1593,11 +1619,18 @@ if (!gotLock) {
         createServer: listener => createHttpServer(listener),
         randomToken: () => randomBytes(32).toString('base64url'),
         ui: createAgentUi(() => activeWebContents, async () => (process.platform === 'linux' && gameGateRef ? gameGateRef.suspended() : false)),
+        games: {
+          list: () => developerTools.listGames(),
+          play: (id, track, build) => developerTools.playGame(id, track, build),
+          stop: id => developerTools.stopGame(id),
+          log: id => developerTools.gameLog(id),
+        },
         logs: () => developerRecentLogs.snapshot(),
         now: () => Date.now(),
         onChanged: () => developerTools.notify(),
         log: m => console.warn(m),
       }),
+      games: pushedGames,
       inbox: createPushInbox({
         dir: join(app.getPath('userData'), 'developer', 'inbox'),
         fs: {
@@ -1894,7 +1927,7 @@ if (!gotLock) {
       const manual = manualGamesToInstalled(readManualGames(manualGamesDeps()));
       // A managed Epic game hides its Heroic-scanned twin (and is marked `alsoIn: 'heroic'`).
       const managedEpicInstalled = managedEpic.installed(epicOwnerId).map(game => ({ ...game, managed: true }));
-      return { root, installed: preferManagedEpic([...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...managedEpicInstalled, ...manual]) };
+      return { root, installed: preferManagedEpic([...steamInstalled, ...epicInstalled, ...scanBattleNet(battleNetDeps()), ...managedGog.installed(managedUserId), ...managedEpicInstalled, ...manual, ...pushedGames.installed()]) };
     };
     const recipeInstalls = async () => {
       const userId = (await auth.getSession())?.userId;
@@ -2943,6 +2976,11 @@ if (!gotLock) {
       }
       // A mod is not a game: it starts through the mods service (its page, or a Steam tile's play request), never from here.
       if (installed?.store === 'mod') return { ok: false, reason: 'unsupported-store' as const };
+      if (installed.store === 'manual' && typeof installed.appId === 'string' && installed.appId.startsWith(PUSHED_APP_ID_PREFIX)) {
+        const r = await developerTools.playGame(installed.appId.slice(PUSHED_APP_ID_PREFIX.length));
+        // `notice` is what the tile shows, so the person reads the actual reason.
+        return r.ok ? { ok: true } : { ok: false, reason: 'pushed-game', notice: r.error };
+      }
       if (installed.store === 'manual') {
         return launchManualGame(installed.appId, {
           readManualGames: () => readManualGames({

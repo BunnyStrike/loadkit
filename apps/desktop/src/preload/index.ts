@@ -161,6 +161,11 @@ const baseApi: LoadkitApi = {
     ipcRenderer.on('loadkit:gameCatalogChanged', handler);
     return () => ipcRenderer.removeListener('loadkit:gameCatalogChanged', handler);
   },
+  onLibraryChanged: (listener) => {
+    const handler = () => listener();
+    ipcRenderer.on('loadkit:libraryChanged', handler);
+    return () => ipcRenderer.removeListener('loadkit:libraryChanged', handler);
+  },
   getGameRecents: () => ipcRenderer.invoke('loadkit:getGameRecents'),
   getAppInfo: () => ipcRenderer.invoke('loadkit:getAppInfo'),
   readDiagnostics: () => ipcRenderer.invoke('loadkit:readDiagnostics'),
@@ -287,6 +292,10 @@ const baseApi: LoadkitApi = {
     runDoctor: () => ipcRenderer.invoke('loadkit:developer:runDoctor'),
     rescanInbox: () => ipcRenderer.invoke('loadkit:developer:rescanInbox'),
     removePushed: (kind, name) => ipcRenderer.invoke('loadkit:developer:removePushed', kind, name),
+    playPushedGame: (id) => ipcRenderer.invoke('loadkit:developer:playPushedGame', id),
+    stopPushedGame: (id) => ipcRenderer.invoke('loadkit:developer:stopPushedGame', id),
+    followTrack: (id, track) => ipcRenderer.invoke('loadkit:developer:followTrack', id, track),
+    removePushedGame: (id) => ipcRenderer.invoke('loadkit:developer:removePushedGame', id),
     runBuild: (name) => ipcRenderer.invoke('loadkit:developer:runBuild', name),
     rotateAgentToken: () => ipcRenderer.invoke('loadkit:developer:rotateAgentToken'),
     onAgentNavigate: (cb) => {

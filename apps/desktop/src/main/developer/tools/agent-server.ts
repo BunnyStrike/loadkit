@@ -26,6 +26,15 @@ export interface AgentUi {
   screenshot(): Promise<Buffer | null>;
 }
 
+type AgentAnswer = { ok: true } | { ok: false; error: string };
+/** Pushed games (LOAD-181). Each call also needs the Push builds switch, checked behind this. */
+export interface AgentGames {
+  list(): AgentAnswer;
+  play(id: unknown, track?: unknown, build?: unknown): Promise<AgentAnswer>;
+  stop(id: unknown): Promise<AgentAnswer>;
+  log(id: unknown): AgentAnswer;
+}
+
 export interface AgentFs {
   mkdirSync(p: string, o: { recursive: true; mode: number }): unknown;
   chmodSync(p: string, mode: number): void;
@@ -51,6 +60,7 @@ export interface AgentServerDeps {
   createServer: (listener: RequestListener) => Server;
   randomToken: () => string;
   ui: AgentUi;
+  games: AgentGames;
   logs: () => string[];
   now: () => number;
   /** Called whenever listening, the token or the last use changes. */
@@ -70,6 +80,9 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
   res.end(text);
 }
+
+/** A refusal is a 409 with the reason a person would see. */
+const answer = (res: ServerResponse, r: AgentAnswer): void => send(res, r.ok ? 200 : 409, r);
 
 const TOO_LARGE = Symbol('too large');
 function readJson(req: IncomingMessage): Promise<Record<string, unknown> | null | typeof TOO_LARGE> {
@@ -232,6 +245,15 @@ export function createAgentServer(deps: AgentServerDeps) {
             else if (pressed === 'held') send(res, 409, HELD);
             else if (pressed === 'no-window') send(res, 503, NO_WINDOW);
             else send(res, 404, { error: 'Nothing with that testId can be pressed on screen' });
+            return;
+          }
+          case 'GET /v1/games': answer(res, deps.games.list()); return;
+          case 'GET /v1/games/log': answer(res, deps.games.log(url.searchParams.get('game'))); return;
+          case 'POST /v1/games/play':
+          case 'POST /v1/games/stop': {
+            const b = await body(req, res);
+            if (b === undefined) return;
+            answer(res, url.pathname.endsWith('/play') ? await deps.games.play(b?.['game'], b?.['track'], b?.['build']) : await deps.games.stop(b?.['game']));
             return;
           }
           default: send(res, 404, { error: 'Unknown endpoint' });

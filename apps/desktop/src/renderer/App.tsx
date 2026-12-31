@@ -14,6 +14,7 @@ import {
   pointerIsDriving,
 } from './input/inputMode';
 import { expectsController, selectHintMessageKind } from './input/noControllerHint';
+import { markHomeGamesStale } from './lib/useHomeGames';
 import { backFromRecipe, originRoute, type GameOrigin } from './lib/gameOrigin';
 import { sessionAtom } from './lib/session';
 import { telemetryAtom } from './lib/telemetry';
@@ -199,6 +200,9 @@ export function App() {
   // other hook and branched on only in the returned JSX below (never before the hooks), or a
   // build with the screen showing would call fewer hooks than one without it.
   const [telemetry, setTelemetry] = useAtom(telemetryAtom);
+
+  // Home may not be on screen when a pushed test game arrives or goes: its next visit rescans.
+  useEffect(() => window.loadkit?.onLibraryChanged?.(markHomeGamesStale), []);
 
   /** Actually start the game. The only place launchGame is called from the library path, so the
    *  tile keeps rendering its own inline failure hint from what this resolves. */

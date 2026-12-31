@@ -15,7 +15,7 @@ const TOOLS: Array<{ id: DeveloperToolId; label: string; description: string }> 
   { id: 'doctor', label: 'Device check', description: 'Checks SSH, Tailscale, sleep and controllers. Reads only, changes nothing.' },
   { id: 'keepAwake', label: 'Keep awake', description: 'Stops this device sleeping while Loadkit is open, and shows its Wake-on-LAN details.' },
   { id: 'shell', label: 'Remote shell', description: 'Steps to reach this device over Tailscale SSH.' },
-  { id: 'push', label: 'Push builds', description: 'Lists test builds and recipes copied here over SSH.' },
+  { id: 'push', label: 'Push builds', description: 'Test your own games, builds and recipes, copied here over SSH.' },
   { id: 'agent', label: 'Agent control', description: 'Lets a script or AI agent read the screen and press buttons, over SSH with a token.' },
 ];
 
@@ -54,6 +54,8 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [checking, setChecking] = useState(false);
   const [logs, setLogs] = useState<{ lines: string[]; engineNote: string } | null>(null);
+  /** The pushed game whose Remove was pressed once: the second press deletes its builds. */
+  const [removing, setRemoving] = useState<string | null>(null);
   const [exported, setExported] = useState<string | null>(null);
   const on = tools?.on;
   const wantsReport = !!on && (on.doctor || on.shell || on.keepAwake);
@@ -195,7 +197,42 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
             </div>
           )}
           {tools.push.error && <p role="alert" className="mt-2 text-[0.82em] text-danger">{tools.push.error}</p>}
-          <h3 className="mt-4 font-display text-[0.82em] font-semibold uppercase tracking-wider text-muted">Builds</h3>
+          <h3 className="mt-4 font-display text-[0.82em] font-semibold uppercase tracking-wider text-muted">Games</h3>
+          <p className="mt-1 text-[0.8em] text-muted">Your own games, sent with push-game from another computer. They show in the library, and each one plays the newest build of its track. The last 3 builds of a track are kept.</p>
+          <code data-testid="developer-push-game-command" className={code}>node push-game.mjs push --to {user}@{host} --game my-game --track dev --dir build/linux --exec MyGame.x86_64</code>
+          {!tools.push.games?.length && <p className="mt-1 text-[0.85em] text-muted">No games yet.</p>}
+          <ul className="mt-1 list-none space-y-3 p-0 text-[0.85em]">
+            {tools.push.games?.map((g) => {
+              const newest = g.tracks.find((t) => t.name === g.track)?.builds[0];
+              return (
+                <li key={g.id} data-testid={`developer-game-${g.id}`} className="flex flex-wrap items-center justify-between gap-3">
+                  <span className="min-w-0 break-words">
+                    <span className="text-fg">{g.name}</span>
+                    <span className={newest && !newest.valid ? 'text-danger' : 'text-muted'}>
+                      {' · '}{g.running ? `Running ${g.running.track} ${g.running.build}` : `${g.track}${newest ? ` ${newest.build}` : ''}`}
+                      {newest?.problem && `: ${newest.problem}`}
+                    </span>
+                    {newest?.notes && <span className="block text-muted">{newest.notes}</span>}
+                  </span>
+                  <span className="flex flex-wrap gap-2">
+                    {g.running
+                      ? <FocusButton scrollOnFocus onPress={() => run(api.stopPushedGame(g.id))}>Stop</FocusButton>
+                      : <FocusButton scrollOnFocus onPress={() => run(api.playPushedGame(g.id))}>Play</FocusButton>}
+                    {g.tracks.filter((t) => t.name !== g.track).map((t, i) => (
+                      // Keyed by place, so the button keeps the focus when its track changes.
+                      <FocusButton key={i} scrollOnFocus variant="ghost" onPress={() => run(api.followTrack(g.id, t.name))}>Switch to {t.name}</FocusButton>
+                    ))}
+                    {!g.running && <FocusButton scrollOnFocus variant="ghost" onPress={() => {
+                      if (removing !== g.id) { setRemoving(g.id); return; }
+                      setRemoving(null);
+                      run(api.removePushedGame(g.id));
+                    }}>{removing === g.id ? 'Press again to delete every build' : 'Remove'}</FocusButton>}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+          <h3 className="mt-4 font-display text-[0.82em] font-semibold uppercase tracking-wider text-muted">Loadkit builds</h3>
           {tools.push.builds.length === 0 && <p className="mt-1 text-[0.85em] text-muted">No builds yet.</p>}
           <ul className="mt-1 list-none space-y-2 p-0 text-[0.85em]">
             {tools.push.builds.map((b) => (
@@ -239,6 +276,7 @@ export function DeveloperTools({ status, api }: { status: DeveloperStatus; api: 
               <p className="text-muted">Listening on a local socket. From another computer, over SSH:</p>
               <code data-testid="developer-agent-command" className={code}>{`ssh ${user}@${host} 'curl -s --unix-socket ${tools.agent.socketPath} -H "Authorization: Bearer $(cat ${tools.agent.tokenPath})" http://agent/v1/state'`}</code>
               <p className="mt-2 text-muted">It can read the screen (GET /v1/state, /v1/screenshot, /v1/logs), press controller buttons (POST /v1/input), open a screen (POST /v1/navigate) and press a button by its test id (POST /v1/press). It can press any button on screen that a person could reach, but not the Developer settings, and its controller presses wait while a game has the controller. Only use it with a script or agent you trust.</p>
+              <p className="mt-1 text-muted">While Push builds is on, it can also list, play and stop the games you pushed, and read what they print (/v1/games).</p>
               {tools.agent.lastUsedAt && <p className="mt-1 text-muted">Last used {new Date(tools.agent.lastUsedAt).toLocaleTimeString()}.</p>}
             </div>
           )}

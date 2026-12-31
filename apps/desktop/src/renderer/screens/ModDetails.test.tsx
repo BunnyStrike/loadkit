@@ -267,7 +267,8 @@ describe('where the mod cannot be played', () => {
     expect(screen.queryByRole('button', { name: /^Play/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Install|Add to Steam/ })).toBeNull();
     expect(hero.getByRole('button', { name: 'In library ✓' })).toBeInTheDocument();
-    expect(screen.getByText('Not available on this device yet')).toBeInTheDocument();
+    // The Devices card says it too until the mods are read.
+    expect(await screen.findByText('Not available on this device yet')).toBeInTheDocument();
   });
 
   it('a mod that left the catalog says so and offers no Install, but an installed copy still plays', async () => {

@@ -15,10 +15,11 @@ function mk(file: Partial<DeveloperFile> = {}) {
   const agent = { start: vi.fn(async () => {}), stop: vi.fn(async () => {}), rotate: vi.fn(async () => true), state: vi.fn(() => agentState) };
   const builds = [{ name: 'a.AppImage', size: 1, at: 1, sha256: 'x', valid: true }, { name: 'bad.AppImage', size: 1, at: 1, sha256: '', valid: false, problem: "Isn't an AppImage." }];
   const inbox = { scan: vi.fn(async () => {}), remove: vi.fn(() => true), clear: vi.fn(), state: vi.fn(() => ({ inboxPath: '/in', builds, recipes: [] })), buildsDir: '/in/builds', recipesDir: '/in/recipes' };
+  const games = { dir: '/in/games', scan: vi.fn(), list: vi.fn(() => []), installed: vi.fn(() => []), follow: vi.fn(() => ({ ok: true })), play: vi.fn(async () => ({ ok: true, track: 'dev', build: 'b' })), stop: vi.fn(() => ({ ok: true })), runLog: vi.fn(() => ({ ok: true })), remove: vi.fn(() => ({ ok: true })), clear: vi.fn(), stopAll: vi.fn(async () => {}) };
   const recentLogs = { push: vi.fn(), snapshot: vi.fn(() => ['line']), clear: vi.fn() };
   let blocked: string | null = null;
   const deps = {
-    store: store as never, keepAwake: keepAwake as never, agent: agent as never, inbox: inbox as never, recentLogs: recentLogs as never,
+    store: store as never, keepAwake: keepAwake as never, agent: agent as never, inbox: inbox as never, games: games as never, recentLogs: recentLogs as never,
     exportLogs: vi.fn(() => ({ ok: true as const, path: '/x.log' })),
     doctor: vi.fn(async () => ({ at: 1, checks: [], tailscale: { installed: false, running: false }, wakeOnLan: {} })),
     runBuild: vi.fn(async () => ({ ok: true as const })),
@@ -26,7 +27,7 @@ function mk(file: Partial<DeveloperFile> = {}) {
     setInterval: vi.fn(() => 99), clearInterval: vi.fn(), now: () => 5,
   };
   const tools = createDeveloperTools(deps);
-  return { tools, deps, store, keepAwake, agent, agentState, inbox, file: () => f, block: (b: string | null) => { blocked = b; } };
+  return { tools, deps, store, keepAwake, agent, agentState, inbox, games, file: () => f, block: (b: string | null) => { blocked = b; } };
 }
 
 describe('developer tools', () => {
@@ -104,6 +105,28 @@ describe('developer tools', () => {
     expect(tools.getLogs().lines).toEqual(['line']);
     await tools.setTool('shell', true);
     expect(await tools.runDoctor()).not.toBeNull();
+  });
+
+  it('pushed games need the Push builds switch, and leave the library when it goes off', async () => {
+    const { tools, games } = mk();
+    const off = { ok: false, error: 'Turn on Push builds first.' };
+    expect(await tools.playGame('g')).toEqual(off);
+    expect(await tools.stopGame('g')).toEqual(off);
+    expect(tools.followTrack('g', 'dev')).toEqual(off);
+    expect(tools.removeGame('g')).toEqual(off);
+    expect(tools.listGames()).toEqual(off);
+    expect(tools.gameLog('g')).toEqual(off);
+    expect(games.play).not.toHaveBeenCalled();
+    await tools.setTool('push', true);
+    expect(games.scan).toHaveBeenCalled();
+    expect(await tools.playGame('g', 'dev')).toMatchObject({ ok: true });
+    expect(games.play).toHaveBeenCalledWith('g', 'dev', undefined);
+    // Quitting leaves a running game alone; turning the tool off closes it.
+    await tools.shutdown();
+    expect(games.stopAll).not.toHaveBeenCalled();
+    await tools.setTool('push', false);
+    expect(games.clear).toHaveBeenCalled();
+    expect(games.stopAll).toHaveBeenCalled();
   });
 
   it('runs only a valid build that is still in the inbox, and never in Game Mode', async () => {
