@@ -38,6 +38,7 @@ const eslintConfig = defineConfig([
       "src/preload/**/*.{ts,tsx}",
       "scripts/**/*.ts",
       "device-suite/**/*.ts",
+      "recipe-checks/**/*.ts",
       "electron.vite.config.ts",
       "vitest.config.ts",
     ],
