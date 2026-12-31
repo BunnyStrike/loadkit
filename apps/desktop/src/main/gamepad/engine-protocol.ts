@@ -14,6 +14,8 @@ const INTENTS = [
 const intent = z.enum(INTENTS);
 const pad = z.object({ path: z.string(), name: z.string(), vendor: z.string().nullable(), product: z.string().nullable() });
 
+const steamInput = z.object({ appId: z.number().nullable(), url: z.string(), via: z.enum(['steam-pipe', 'steam-cli']), error: z.string().nullable() });
+
 const message = z.union([
   z.object({ id: z.number(), result: z.record(z.unknown()) }),
   z.object({ id: z.number(), error: z.object({ code: z.string(), message: z.string() }) }),
@@ -34,11 +36,22 @@ const message = z.union([
       streamEnds: z.number(),
     }),
   }),
+  z.object({ event: z.literal('v1.input.held'), params: z.object({ intent, sources: z.array(z.string()), at: z.number() }) }),
+  z.object({
+    event: z.literal('v1.session.gate'),
+    params: z.object({
+      held: z.boolean(),
+      via: z.enum(['gamescope', 'focus', 'failed']),
+      why: z.enum(['steamUi', 'loadkit', 'gameRunning', 'loadkitChild', 'other', 'focus', 'failed']),
+    }),
+  }),
+  z.object({ event: z.literal('v1.session.steamInput'), params: steamInput }),
   z.object({ event: z.literal('v1.engine.log'), params: z.object({ message: z.string() }) }),
 ]);
 
 export type EngineMessage = z.infer<typeof message>;
 export type EnginePad = z.infer<typeof pad>;
+export type EngineSteamInput = z.infer<typeof steamInput>;
 
 /** Null for anything this app does not know, such as an event a newer engine added. */
 export function parseEngineLine(line: string): EngineMessage | null {

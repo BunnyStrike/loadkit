@@ -392,7 +392,15 @@ export function createSteamInputArbiter(deps: SteamInputArbiterDeps, refreshMs =
       generation++;
       held = false;
     },
-    /** For diagnostics/tests. */
+    /** Take over from another holder of the pin, which is set (`isHeld`) or not. `launched` is when Loadkit last
+     *  started a Steam game, which may not have shown up yet. Drops any check in flight. */
+    adopt(isHeld: boolean, launched = -Infinity) {
+      generation++;
+      held = isHeld;
+      steamUiUp = false;
+      launchedAt = launched;
+    },
+    /** Whether Loadkit holds the pin. */
     holding: () => held,
   };
 }

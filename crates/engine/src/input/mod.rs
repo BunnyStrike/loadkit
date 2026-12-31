@@ -12,5 +12,3 @@ pub mod intent;
 pub mod linux;
 pub mod mapping;
 pub mod session;
-#[cfg(target_os = "linux")]
-mod sys;

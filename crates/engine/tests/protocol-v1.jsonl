@@ -4,3 +4,7 @@
 {"event":"v1.input.intent","params":{"intent":"altAction","repeat":false,"sources":["/dev/input/event20"],"at":123456}}
 {"event":"v1.input.state","params":{"eventsRead":42,"intentsEmitted":3,"lastIntent":{"intent":"altAction","at":1798500000000},"lastEventAt":1798500000001,"errors":1,"lastError":{"message":"cannot open pad","at":1798500000002},"rescans":2,"lastRescanAt":1798500000003,"staleHoldReleases":0,"streamEnds":0}}
 {"event":"v1.engine.log","params":{"message":"[input] hello"}}
+{"event":"v1.input.held","params":{"intent":"down","sources":["/dev/input/event20"],"at":123457}}
+{"event":"v1.session.gate","params":{"held":true,"via":"gamescope","why":"steamUi"}}
+{"event":"v1.session.steamInput","params":{"appId":3219050300,"url":"steam://forceinputappid/3219050300","via":"steam-pipe","error":null}}
+{"event":"v1.session.steamInput","params":{"appId":null,"url":"steam://forceinputappid/0","via":"steam-cli","error":"no steam"}}

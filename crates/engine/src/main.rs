@@ -60,10 +60,11 @@ mod linux {
     pub fn serve(args: &[&str]) -> Result<(), String> {
         let places = match args {
             [] => Places::default(),
-            // For the tests, which stand in pipes for devices.
-            ["--sysfs", sysfs, "--dev", dev] => Places {
+            // For the tests, which stand in pipes for devices and folders for processes.
+            ["--sysfs", sysfs, "--dev", dev, "--proc", proc] => Places {
                 sysfs: sysfs.into(),
                 dev: dev.into(),
+                proc: proc.into(),
             },
             _ => return Err(USAGE.to_string()),
         };
@@ -76,7 +77,7 @@ mod linux {
             ["--steam-slots", file] => Some(file.into()),
             _ => return Err(USAGE.to_string()),
         };
-        let Places { sysfs, dev } = Places::default();
+        let Places { sysfs, dev, .. } = Places::default();
         let config = Config {
             sysfs,
             dev,

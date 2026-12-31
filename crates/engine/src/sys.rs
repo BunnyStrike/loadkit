@@ -5,7 +5,9 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
+use std::process::Command;
 
 /// Milliseconds on CLOCK_MONOTONIC, the clock the desktop app's test channel stamps events with.
 pub fn monotonic_ms() -> u64 {
@@ -64,6 +66,20 @@ pub fn watch_dir(dir: &Path) -> io::Result<File> {
         return Err(io::Error::last_os_error());
     }
     Ok(watch)
+}
+
+/// Has the kernel end this child when we end, however we end. Call it from a thread that lives as long as the
+/// child should: the kernel goes by the thread that started it.
+pub fn end_with_parent(command: &mut Command) {
+    // SAFETY: prctl is async-signal-safe, and this one only sets a flag on the new process.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
 }
 
 /// `struct input_absinfo`.

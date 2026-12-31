@@ -68,8 +68,10 @@ make -C bench/rigbench test-go                     # benchmark runner
 
 On Linux, controllers can be read by the engine instead of by the app itself. It is off until it has
 been tested on a Steam Machine. Turn it on with `LOADKIT_ENGINE_INPUT=1`, or with an empty file called
-`engine-input` in LoadKit's data folder. A dev run needs `cargo build` first. To help with a controller
-bug, [record a session](crates/engine/tests/replays/README.md).
+`engine-input` in LoadKit's data folder. The engine can then also decide when a game or Steam's menu has
+the controller: add `LOADKIT_ENGINE_HANDOFF=1`, or an empty file called `engine-handoff`. A dev run needs
+`cargo build` first. To help with a controller bug,
+[record a session](crates/engine/tests/replays/README.md).
 
 Electron is pinned to one exact version in `apps/desktop/package.json`, and every package gets its
 own `node_modules` (no hoisting), so a dev run uses the same Electron a release ships. Builds from
@@ -80,7 +82,7 @@ source are unsigned; official releases are signed by the project.
 | Path | What it is |
 | --- | --- |
 | `apps/desktop` | The desktop app (Electron + React). Builds the AppImage and the macOS app. |
-| `crates/engine` | The Rust engine. Reads controllers on Linux, off by default for now. |
+| `crates/engine` | The Rust engine. Reads controllers and hands them to games and back on Linux, off by default for now. |
 | `packages/catalog` | The catalog and recipe format: codecs, signature checks, the local cache. |
 | `packages/log` | Logging and scrubbing shared by the app. |
 | `packages/ui` | Shared React UI pieces. |

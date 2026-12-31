@@ -3,6 +3,7 @@
 
 use loadkit_engine::input::intent::NavIntent;
 use loadkit_engine::protocol::*;
+use loadkit_engine::session::gate::{Via, Why};
 use serde_json::json;
 
 #[test]
@@ -61,6 +62,28 @@ fn messages_match_the_shared_file() {
         })),
         serde_json::to_string(&Event::Log {
             message: "[input] hello".into(),
+        }),
+        serde_json::to_string(&Event::Held {
+            intent: NavIntent::Down,
+            sources: vec!["/dev/input/event20".into()],
+            at: 123457,
+        }),
+        serde_json::to_string(&Event::Gate {
+            held: true,
+            via: Via::Gamescope,
+            why: Why::SteamUi,
+        }),
+        serde_json::to_string(&Event::SteamInput {
+            app_id: Some(3_219_050_300),
+            url: "steam://forceinputappid/3219050300".into(),
+            via: "steam-pipe",
+            error: None,
+        }),
+        serde_json::to_string(&Event::SteamInput {
+            app_id: None,
+            url: "steam://forceinputappid/0".into(),
+            via: "steam-cli",
+            error: Some("no steam".into()),
         }),
     ]
     .map(Result::unwrap);

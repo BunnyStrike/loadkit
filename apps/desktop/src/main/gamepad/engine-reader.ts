@@ -5,9 +5,10 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import type { GamepadReaderSnapshot } from '../../shared/types';
+import type { GateReason } from './game-gate';
 import type { EvdevGamepadReaderHandle } from './index';
 import type { GamepadReaderDeps, IntentListener } from './reader';
-import { ENGINE_PROTOCOL, parseEngineLine, type EngineMessage, type EnginePad } from './engine-protocol';
+import { ENGINE_PROTOCOL, parseEngineLine, type EngineMessage, type EnginePad, type EngineSteamInput } from './engine-protocol';
 
 /** The parts of a ChildProcess used here, so a test can stand in for one. */
 export interface EngineProcess {
@@ -18,6 +19,22 @@ export interface EngineProcess {
   kill(signal?: NodeJS.Signals): unknown;
 }
 
+/** Sends the engine a request. Null when it refused, went away or took too long; never rejects. */
+export type EngineCall = (method: string, params?: object) => Promise<Record<string, unknown> | null>;
+
+/** The Steam handoff, when the engine does it (steam/handoff.ts). */
+export interface EngineSession {
+  /** For `v1.session.start`, asked for each time an engine starts. */
+  params(): object;
+  onUp(call: EngineCall): void;
+  /** The engine is gone. Another may follow, with its own onUp. */
+  onDown(): void;
+  /** A press that belongs to what is in front of LoadKit. */
+  onHeld: IntentListener;
+  onGate(held: boolean, via: 'gamescope' | 'focus' | 'failed', why: GateReason): void;
+  onSteamInput(told: EngineSteamInput): void;
+}
+
 export interface EngineReaderDeps {
   start(): EngineProcess;
   steamSlotFile: string | null;
@@ -25,6 +42,8 @@ export interface EngineReaderDeps {
   log(msg: string): void;
   onIntent: IntentListener;
   onDevicesChanged?: GamepadReaderDeps['onDevicesChanged'];
+  /** Null leaves the Steam handoff to this process. */
+  session?: EngineSession | null;
   /** The engine can't be used. Called once, after which this reader does nothing more. */
   onGiveUp(reason: string): void;
   /** CLOCK_MONOTONIC milliseconds, the clock the engine stamps intents with. */
@@ -47,6 +66,9 @@ export const HEALTHY_MS = 60_000;
 
 const HELLO = 1;
 const START = 2;
+const SESSION = 3;
+const FIRST_CALL = 10;
+export const CALL_TIMEOUT_MS = 1500;
 
 export function spawnEngine(binary: string): EngineProcess {
   const child = spawn(binary, ['serve'], { stdio: ['pipe', 'pipe', 'inherit'] });
@@ -71,6 +93,9 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
   let crashes = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let watchdog: ReturnType<typeof setInterval> | null = null;
+  let sessionUp = false;
+  let nextCall = FIRST_CALL;
+  const waiting = new Map<number, (result: Record<string, unknown> | null) => void>();
   const now = deps.now ?? (() => Number(process.hrtime.bigint() / 1_000_000n));
 
   const clearTimers = () => {
@@ -83,9 +108,19 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
     try { deps.onDevicesChanged?.(next); } catch { /* an observer must never break input */ }
   };
 
+  function sessionDown(): void {
+    for (const answer of [...waiting.values()]) answer(null);
+    if (!sessionUp) return;
+    sessionUp = false;
+    deps.session?.onDown();
+  }
+
   function giveUp(reason: string): void {
     if (done) return;
+    // This process takes the handoff over, so the engine must not let go of Steam's pin as it ends.
+    if (sessionUp) current?.stdin.write(`${JSON.stringify({ id: nextCall++, method: 'v1.session.stop', params: {} })}\n`);
     stop();
+    sessionDown();
     deps.onGiveUp(reason);
   }
 
@@ -109,6 +144,7 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
       current = null;
       clearTimers();
       setDevices([]);
+      sessionDown();
       if (Date.now() - startedAt >= HEALTHY_MS) crashes = 0;
       const wait = RESTART_AFTER_MS[crashes++];
       const how = `loadkit-engine exited (${signal ?? code})`;
@@ -138,12 +174,34 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
 
   function receive(message: EngineMessage, send: (id: number, method: string, params: object) => void): void {
     if ('id' in message) {
+      const answer = waiting.get(message.id);
+      if (answer) {
+        if ('error' in message) deps.log(`[gamepad] loadkit-engine: ${message.error.message}`);
+        return answer('result' in message ? message.result : null);
+      }
+      if (message.id >= FIRST_CALL) return; // Answered too late.
       if ('error' in message) return giveUp(`loadkit-engine: ${message.error.message}`);
       if (message.id === HELLO) {
         const { protocol, version } = message.result;
         if (protocol !== ENGINE_PROTOCOL) return giveUp(`loadkit-engine ${String(version)} speaks protocol ${String(protocol)}, not ${ENGINE_PROTOCOL}`);
         deps.log(`[gamepad] loadkit-engine ${String(version)} is reading the controllers`);
+        // First, so no press gets past the gate.
+        if (deps.session) send(SESSION, 'v1.session.start', deps.session.params());
         send(START, 'v1.input.start', { debug: deps.debug, ...(deps.steamSlotFile ? { steamSlotFile: deps.steamSlotFile } : {}) });
+      }
+      if (message.id === SESSION) {
+        sessionUp = true;
+        deps.session?.onUp((method, params = {}) => new Promise((resolve) => {
+          const id = nextCall++;
+          const timeout = setTimeout(() => answer(null), CALL_TIMEOUT_MS);
+          const answer = (result: Record<string, unknown> | null) => {
+            clearTimeout(timeout);
+            waiting.delete(id);
+            resolve(result);
+          };
+          waiting.set(id, answer);
+          send(id, method, params);
+        }));
       }
       return;
     }
@@ -157,6 +215,9 @@ export function createEngineReader(deps: EngineReaderDeps): EvdevGamepadReaderHa
       }
       case 'v1.input.devices': return setDevices(message.params.devices);
       case 'v1.input.state': state = message.params; return;
+      case 'v1.input.held': return deps.session?.onHeld(message.params.intent, message.params.sources);
+      case 'v1.session.gate': return deps.session?.onGate(message.params.held, message.params.via, message.params.why);
+      case 'v1.session.steamInput': return deps.session?.onSteamInput(message.params);
       case 'v1.engine.log': return deps.log(message.params.message);
     }
   }

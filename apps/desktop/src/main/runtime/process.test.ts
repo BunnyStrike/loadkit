@@ -5,9 +5,10 @@ import { createProcessService } from './process';
 function fixture() {
   const child = Object.assign(new EventEmitter(), { kill: vi.fn(() => true), unref: vi.fn() });
   const spawn = vi.fn(() => child), events: unknown[] = [];
-  const service = createProcessService({ spawn, diagnostic: event => events.push(event) });
+  const launched: boolean[] = [];
+  const service = createProcessService({ spawn, diagnostic: event => events.push(event), onLaunchedChanged: () => launched.push(service.anyLaunched()) });
   const plan = { command: '/game', args: ['secret'], cwd: '/games', env: { TOKEN: 'secret' } };
-  return { child, spawn, events, service, plan };
+  return { child, spawn, events, launched, service, plan };
 }
 it('holds use lease before planning and until exit, not just spawn', async () => {
   const f = fixture();
@@ -23,6 +24,7 @@ it('holds use lease before planning and until exit, not just spawn', async () =>
   f.child.emit('exit', 0); await running.exited;
   expect(f.service.isLaunched('id')).toBe(false);
   expect(f.service.anyLaunched()).toBe(false);
+  expect(f.launched).toEqual([true, false]);
   await expect(f.service.withMutation('id', async () => { expect(f.service.isLaunched('id')).toBe(false); return 42; })).resolves.toBe(42);
   expect(JSON.stringify(f.events)).not.toContain('secret');
 });

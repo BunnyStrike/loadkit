@@ -447,3 +447,23 @@ describe('createSteamInputArbiter and the focused app', () => {
     expect(t.calls).toEqual(['force']);
   });
 });
+
+describe('createSteamInputArbiter taking over from the engine', () => {
+  it('lets go of a pin it did not set itself, and stops checking once it hands over', async () => {
+    const calls: string[] = [];
+    const timers: (() => void)[] = [];
+    let running = true;
+    const arbiter = createSteamInputArbiter({
+      force: () => calls.push('force'), release: () => calls.push('release'),
+      otherGameRunning: async () => running, later: (fn) => timers.push(fn),
+    });
+    arbiter.adopt(true);
+    await arbiter.focused();
+    expect(calls).toEqual(['release']);
+    arbiter.adopt(false);
+    running = false;
+    timers.shift()!();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(calls).toEqual(['release']);
+  });
+});

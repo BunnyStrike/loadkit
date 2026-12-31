@@ -14,14 +14,16 @@ export type RuntimeSpawn = (command: string, args: string[], options: {
 export type RuntimeDiagnostic = { event: 'spawn' | 'exit' | 'failure'; code: 'started' | 'finished' | 'canceled' | 'spawn-failed' | 'process-error'; exitCode?: number; profileHash?: string };
 
 /** One shared service per application. Leases cover validation, execution and all mutations. */
-export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: LifetimeStore; diagnostic?(event: RuntimeDiagnostic): void }) {
+export function createProcessService(d: { spawn: RuntimeSpawn; lifetime?: LifetimeStore; diagnostic?(event: RuntimeDiagnostic): void;
+  /** `anyLaunched` may have changed. */ onLaunchedChanged?(): void }) {
   const active = new Set<string>();
   /** Installations whose game Loadkit itself is launching or running (a subset of `active`). */
   const launched = new Set<string>();
+  const changed = () => { try { d.onLaunchedChanged?.(); } catch { /* an observer cannot own lifetime */ } };
   const acquire = async (id: string, launching = false) => {
     if (active.has(id)) throw new Error('This installation is in use.');
-    active.add(id); if (launching) launched.add(id);
-    const forget = () => { active.delete(id); launched.delete(id); };
+    active.add(id); if (launching) { launched.add(id); changed(); }
+    const forget = () => { active.delete(id); if (launched.delete(id)) changed(); };
     try {
       const durable = await d.lifetime?.acquire(id); let releasePromise: Promise<void> | undefined;
       return { started: (pid: number | undefined) => durable?.started(pid) ?? Promise.resolve(),
