@@ -285,6 +285,9 @@ type importOptions struct {
 	AmbientC *float64
 }
 
+// importNow is the clock doImport stamps a new bundle with; tests replace it.
+var importNow = time.Now
+
 // doImport parses the log, resolves device/platform identity, seals a
 // bundle, verifies it, indexes it, and returns the sealed manifest (read back
 // from disk, never the in-memory copy - see plan.sealPass for why that
@@ -544,12 +547,18 @@ func doImport(root fs.FS, o importOptions) (bundle.Manifest, metrics.Metrics, er
 		CaptureSource:    captureSource,
 		StorageSource:    o.StorageSource,
 		SteamBuildID:     steamBuildID,
-		StartedAt:        time.Now().UTC().Format(time.RFC3339),
+		StartedAt:        importNow().UTC().Format(time.RFC3339),
 		Notes:            o.Notes,
 		AmbientC:         o.AmbientC,
 	}
 
 	dir := filepath.Join(o.BundleRoot, runID)
+	// Re-importing the same evidence keeps the first import's timestamp.
+	// started_at is part of bundle_hash, so a fresh one would give identical
+	// content a different hash whenever the clock had moved on a second.
+	if prev, err := bundle.Open(dir); err == nil && prev.RunID == runID && prev.StartedAt != "" {
+		m.StartedAt = prev.StartedAt
+	}
 	w, err := bundle.New(dir)
 	if err != nil {
 		return bundle.Manifest{}, metrics.Metrics{}, err
