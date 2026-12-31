@@ -476,9 +476,10 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
               <section aria-label="Beta features" className={`${panel} p-5`}>
                 <h2 className="font-display text-[0.95em] font-semibold uppercase tracking-wider text-fg">Beta features</h2>
                 <p className="mb-4 mt-1.5 text-[0.82em] text-muted">
-                  Try features before they&rsquo;re finished. They may be rough, and they can change or disappear.
+                  Get new versions of Loadkit before everyone else, and try features before they&rsquo;re finished. They may be rough,
+                  and features can change or disappear. If you turn this off, you keep your version until the next stable one.
                 </p>
-                <ToggleRow label="Beta features" description="Opt in to unfinished features on this device."
+                <ToggleRow label="Beta features" description="Opt in to early versions and unfinished features on this device."
                   on={beta} onPress={() => { void onToggleBeta(); }} />
                 {restartNeeded && (
                   <p className="mt-3 text-[0.8em] text-accent">Restart Loadkit to apply.</p>
@@ -493,7 +494,7 @@ export function Settings({ onBack, onInstallStart, initialSection }: { onBack?: 
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-4 text-[0.8em] text-muted-2">Nothing is in beta right now.</p>
+                  <p className="mt-4 text-[0.8em] text-muted-2">No unfinished features to try right now.</p>
                 )}
               </section>
             )}

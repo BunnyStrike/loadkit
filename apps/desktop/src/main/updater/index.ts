@@ -1,6 +1,6 @@
 import type { InstallUpdateResult, UpdateStatus } from '../../shared/types';
 import type { UpdaterLoggerLike } from '../diagnostics/logger';
-import { nextStatus, justUpdatedVersion, type UpdaterEvent } from './state';
+import { isNewer, nextStatus, justUpdatedVersion, type UpdaterEvent } from './state';
 
 export const FEED_URL = 'https://dl.getloadkit.com/releases';
 
@@ -17,7 +17,10 @@ export interface AutoUpdaterLike {
    *  make the real object unassignable. `initUpdater` only ever WRITES a full
    *  `UpdaterLoggerLike` here; it never reads it back. */
   logger: Partial<UpdaterLoggerLike> | null;
-  setFeedURL(options: { provider: 'generic'; url: string }): void;
+  setFeedURL(options: { provider: 'generic'; url: string; channel?: string }): void;
+  allowDowngrade: boolean;
+  /** electron-updater asks this about the feed it just read, right before it compares versions. */
+  isUpdateSupported: (info: any) => boolean | Promise<boolean>;
   on(event: string, listener: (...args: any[]) => void): void;
   checkForUpdates(): Promise<unknown>;
   /** electron-updater: install the downloaded update and quit. `isSilent` skips the platform's
@@ -39,6 +42,8 @@ export interface UpdaterDeps {
    *  update can be tested against a local feed. Squirrel.Mac still refuses anything not signed
    *  by the same team, so a different feed cannot install foreign code on macOS. */
   feedUrl?: string;
+  /** Read the beta feed, which gets every build, instead of the stable one. */
+  beta?: boolean;
   currentVersion: string;
   readLastSeen(): string | null;
   writeLastSeen(version: string): void;
@@ -99,6 +104,12 @@ export function isLoadkitSignedMacApp(codesignOutput: string): boolean {
     && /^Authority=Developer ID Application: /m.test(codesignOutput);
 }
 
+/** Whether the feed withdrew the running version. `rollbackFrom` names the newest version it takes back; anything newer, such
+ *  as a test build or a later beta, stays. Without this rule every copy ahead of its feed would be downgraded. */
+export function isRolledBack(info: { version: string; rollbackFrom?: unknown }, current: string): boolean {
+  return typeof info.rollbackFrom === 'string' && isNewer(current, info.version) && !isNewer(current, info.rollbackFrom);
+}
+
 function describeError(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
   const one = raw.split('\n')[0].trim();
@@ -143,7 +154,14 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   const { autoUpdater } = deps;
   autoUpdater.autoDownload = canApply;
   autoUpdater.autoInstallOnAppQuit = canApply;
-  autoUpdater.setFeedURL({ provider: 'generic', url: deps.feedUrl || FEED_URL });
+  // In the feed options, not through `autoUpdater.channel`: that setter also turns allowDowngrade on.
+  autoUpdater.setFeedURL({ provider: 'generic', url: deps.feedUrl || FEED_URL, ...(deps.beta ? { channel: 'beta' } : {}) });
+  autoUpdater.allowDowngrade = false;
+  const isSupported = autoUpdater.isUpdateSupported;
+  autoUpdater.isUpdateSupported = (info) => {
+    autoUpdater.allowDowngrade = isRolledBack(info, deps.currentVersion);
+    return isSupported(info);
+  };
 
   autoUpdater.on('update-available', (info: { version: string }) => {
     lastAvailable = info.version;

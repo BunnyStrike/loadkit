@@ -15,6 +15,11 @@ it. Otherwise the new version gets a new name, the old file is deleted, and the 
 LoadKit checks `https://dl.getloadkit.com/releases` at startup, downloads in the background and installs when it quits.
 "Restart to update" does the same at once.
 
+It reads `latest-linux.yml` or `latest-mac.yml` there, or the `beta-` file when **Settings > Beta features** is on. The switch
+takes effect at the next start. Turning it off doesn't go back a version: the install waits until stable is newer.
+A new stable version can be out for only a share of installs, so "Up to date" on one device and an update on another is
+normal. `Staging percentage` in the app's own log shows where a device falls.
+
 - Started from Steam, LoadKit asks Steam to start it again. If that doesn't happen, open it from the library.
 - An update is installed and restarted by the version you quit **from**. To test a change to quitting or updating that
   ships in version N, the device must already run N and update to N+1.
