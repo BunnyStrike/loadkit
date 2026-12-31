@@ -58,6 +58,7 @@ describe('developer ipc', () => {
       'loadkit:developer:stopPairing', 'loadkit:developer:unlock',
       // The developer tools (LOAD-171).
       'loadkit:developer:exportLogs', 'loadkit:developer:getLogs', 'loadkit:developer:removePushed', 'loadkit:developer:rescanInbox',
+      'loadkit:developer:playPushedGame', 'loadkit:developer:stopPushedGame', 'loadkit:developer:followTrack', 'loadkit:developer:removePushedGame',
       'loadkit:developer:rotateAgentToken', 'loadkit:developer:runBuild', 'loadkit:developer:runDoctor', 'loadkit:developer:setTool'].sort());
   });
 

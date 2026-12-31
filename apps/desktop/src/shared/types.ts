@@ -121,11 +121,20 @@ export const DEVELOPER_TOOL_IDS = ['logs', 'doctor', 'keepAwake', 'shell', 'push
 export type DeveloperToolId = typeof DEVELOPER_TOOL_IDS[number];
 export type DeveloperPushedBuild = { name: string; size: number; sha256: string; at: number; valid: boolean; problem?: string };
 export type DeveloperPushedRecipe = { name: string; size: number; at: number; valid: boolean; problem?: string; recipeId?: string; title?: string; steps?: number };
+/** One uploaded build of a pushed game. `build` is its UTC time and commit, newest sorts last as text. */
+export type DeveloperPushedGameBuild = { build: string; valid: boolean; problem?: string; notes?: string };
+/** A game pushed here for testing (LOAD-181). `track` is the one this device plays. Builds are newest first. */
+export type DeveloperPushedGame = {
+  id: string; name: string; track: string;
+  tracks: Array<{ name: string; builds: DeveloperPushedGameBuild[] }>;
+  running?: { track: string; build: string; startedAt: number };
+  lastRun?: { track: string; build: string; endedAt: number; code: number | null; signal: string | null };
+};
 export type DeveloperToolsStatus = {
   on: Record<DeveloperToolId, boolean>;
   keepAwake: { active: boolean; error?: string };
   agent: { listening: boolean; socketPath?: string; tokenPath?: string; error?: string; lastUsedAt?: number };
-  push: { inboxPath?: string; builds: DeveloperPushedBuild[]; recipes: DeveloperPushedRecipe[]; error?: string; runBlocked?: string };
+  push: { inboxPath?: string; builds: DeveloperPushedBuild[]; recipes: DeveloperPushedRecipe[]; games?: DeveloperPushedGame[]; error?: string; runBlocked?: string };
 };
 /** One read-only check in the device doctor. `fix` is a command shown to the person, never run. */
 export type DoctorCheck = { id: string; label: string; state: 'ok' | 'warn' | 'fail' | 'unknown'; detail: string; fix?: string };
@@ -197,6 +206,8 @@ export interface LoadkitApi {
   onGameStatusesChanged(cb: (statuses: Record<string, GameStatus>) => void): () => void;
   getGameCatalogStatus(): Promise<GameCatalogStatus | null>;
   onGameCatalogChanged(listener: () => void): () => void;
+  /** Games were added to or taken out of the library from outside the screen (a pushed test game). */
+  onLibraryChanged(listener: () => void): () => void;
   /** When each installed game was last launched from LoadKit, newest first, keyed by
    *  libraryGameKey (`store:appId`). Local only (main/game-recents.ts). */
   getGameRecents(): Promise<{ key: string; at: string }[]>;
@@ -302,6 +313,11 @@ export interface LoadkitApi {
     rescanInbox(): Promise<DeveloperAccessResult>;
     /** Removes one pushed build or recipe file from the inbox. */
     removePushed(kind: 'build' | 'recipe', name: string): Promise<DeveloperAccessResult>;
+    /** Pushed games: start or stop one, choose the track this device plays, or delete all its builds. */
+    playPushedGame(id: string): Promise<DeveloperAccessResult>;
+    stopPushedGame(id: string): Promise<DeveloperAccessResult>;
+    followTrack(id: string, track: string): Promise<DeveloperAccessResult>;
+    removePushedGame(id: string): Promise<DeveloperAccessResult>;
     /** Quits this Loadkit and starts a pushed build in its place (Desktop Mode only for now). */
     runBuild(name: string): Promise<DeveloperAccessResult>;
     /** Makes a new agent token; the old one stops working. */

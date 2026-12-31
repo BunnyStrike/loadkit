@@ -37,6 +37,17 @@ describe('useHomeGames', () => {
     expect(second.result.current.recent[0].entry.installed?.name).toBe('Hades II');
   });
 
+  it('rescans at once when a pushed test game arrives or goes', async () => {
+    let changed = () => {};
+    const getGameLibrary = vi.fn(async () => LIB);
+    win.loadkit = { getGameLibrary, getGameRecents: vi.fn(async () => []), onLibraryChanged: (l: () => void) => { changed = l; return () => {}; } };
+    const { result } = renderHook(() => useHomeGames());
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    getGameLibrary.mockResolvedValue([...LIB, game('3', 'My Game (dev)')]);
+    act(() => changed());
+    await waitFor(() => expect(result.current.summary.total).toBe(3));
+  });
+
   // A mod added to the library, installed or removed changes Home's Mods shelf; the cache must not hide that for five minutes.
   it('rescans the library on the next visit after something marked it stale', async () => {
     const getGameLibrary = vi.fn(async () => LIB);

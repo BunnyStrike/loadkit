@@ -76,7 +76,8 @@ const GameTile = memo(function GameTile({ entry, status, onOpenRecipe, onOpenGam
   const count = fixCount(entry);
   const id = compositeId(entry);
   const identity = libraryIdentity(entry);
-  const isManual = entry.installed?.store === 'manual';
+  // A pushed test game (LOAD-181) is removed from Settings > Developer, where its builds are listed.
+  const isManual = entry.installed?.store === 'manual' && !entry.installed.appId.startsWith('pushed:');
   // The apply engine (RecipeView) needs to know WHERE to apply a fix (installDir) and WHICH
   // game's journal entry it belongs to (gameKey) — neither is on RecipeEntry itself, so both
   // travel alongside it from here, the one place that actually has the InstalledGame. `gameKey`
@@ -402,6 +403,7 @@ export function Games({
   }, [loadLibrary]);
 
   useEffect(() => window.loadkit.onGameCatalogChanged?.(loadLibrary), [loadLibrary]);
+  useEffect(() => window.loadkit.onLibraryChanged?.(loadLibrary), [loadLibrary]);
 
   // Continue bounded public-metadata batches while this screen is open. Keep the
   // current cards usable and discard stale results after navigation or manual refresh.

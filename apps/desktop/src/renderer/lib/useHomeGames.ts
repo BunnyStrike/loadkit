@@ -174,7 +174,8 @@ export function useHomeGames(): HomeGames {
     else { loadRecents(); if (cache.catalog !== undefined) onCatalog(); }
     window.addEventListener('focus', loadRecents);
     const offCatalog = window.loadkit.onGameCatalogChanged?.(onCatalog);
-    return () => { live = false; window.removeEventListener('focus', loadRecents); offCatalog?.(); };
+    const offLibrary = window.loadkit.onLibraryChanged?.(loadAll);
+    return () => { live = false; window.removeEventListener('focus', loadRecents); offCatalog?.(); offLibrary?.(); };
   }, [hasApi]);
 
   return hasApi ? state : NONE;

@@ -663,7 +663,9 @@ export function GameDetails(props: {
     };
     const stop = window.loadkit.onGameCatalogChanged?.(read);
     if (isSignedCatalogRow(props.entry)) read();
-    return () => { active = false; revision++; stop?.(); };
+    // A pushed test game (LOAD-181) can get a new build or track while its page is open.
+    const stopLibrary = identity.appId.startsWith('pushed:') ? window.loadkit.onLibraryChanged?.(read) : undefined;
+    return () => { active = false; revision++; stop?.(); stopLibrary?.(); };
   }, [props.entry]);
   // Showing the game's details is showing its fixes: they stop counting as new on the Games tile.
   const shownFixIds = useMemo(() => entry.applicableRecipes.map((r) => r.id), [entry.applicableRecipes]);
