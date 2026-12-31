@@ -2,8 +2,9 @@
 
 A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built from the same commit on `main`.
 
-> **Not finished (LOAD-172, LOAD-173).** Signed Mac files need the "Sign Mac release" workflow from LOAD-173. The publish
-> command below has only run against a test bucket in memory, so its first real use starts with `--dry-run`.
+> **Not used for a release yet (LOAD-172, LOAD-173).** "Sign Mac release" needs the maintainer's
+> [one-time setup](MAC-SIGNING.md#maintainer-setup-once), and its first approved run is its first test with real keys. The
+> publish command below has only run against a test bucket in memory, so its first real use starts with `--dry-run`.
 
 ## Build
 
@@ -14,9 +15,10 @@ A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built f
    started, or they will come from different commits.
 3. **Actions > Build Linux release > Run workflow**. It runs the tests, builds the AppImage and keeps
    `loadkit-linux-release` on the run for 14 days: the AppImage, `latest-linux.yml` and `linux-build-record.json`.
-4. **Actions > Sign Mac release > Run workflow**, once LOAD-173 has landed. Its files stay for 3 days.
+4. **Actions > Sign Mac release > Run workflow**, then approve the run when it waits. It keeps `loadkit-mac-signed` for 3
+   days: the `.dmg` and `.zip` files, `latest-mac.yml` and `mac-build-record.json`. More: [MAC-SIGNING.md](MAC-SIGNING.md).
 
-Neither workflow publishes anything, and the Linux one uses no secret.
+Neither workflow publishes anything. The Linux one uses no secret, and the Mac one gets its keys only after that approval.
 
 Download both results as soon as they are ready and keep them until the release is out. The device check below can take
 longer than the 3 days, and a new Mac build would come from a newer commit.

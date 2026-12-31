@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error plain .mjs helper without types
-import { parseFeed, recordLinux, verifyRelease } from './release-files.mjs';
+import { parseFeed, recordLinux, verifyMacRehearsal, verifyRelease } from './release-files.mjs';
 
 const V = '1.2.3';
 const SHA = 'a'.repeat(40);
@@ -50,6 +50,15 @@ describe('release-files', () => {
   it('refuses an unsigned Mac build', () => {
     macRecord({ signed: false });
     expect(() => verifyRelease(dir)).toThrow(/not signed/);
+  });
+  it('checks a rehearsal on its own, and never takes one for a release or the other way round', () => {
+    expect(() => verifyMacRehearsal(dir)).toThrow(/not a rehearsal/);
+    macRecord({ signed: false });
+    for (const n of [APPIMAGE, 'latest-linux.yml', 'linux-build-record.json']) rmSync(join(dir, n));
+    expect(verifyMacRehearsal(dir)).toEqual({ version: V, gitSha: SHA });
+    expect(() => verifyMacRehearsal(dir, { commit: 'b'.repeat(40) })).toThrow(/built from a{40}, not b{40}/);
+    put('latest-mac.yml', feed(MAC.slice(1)));
+    expect(() => verifyMacRehearsal(dir)).toThrow(/latest-mac\.yml lists/);
   });
   it('refuses a file that changed after it was recorded', () => {
     put(APPIMAGE, 'other');

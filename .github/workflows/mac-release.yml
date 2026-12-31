@@ -1,0 +1,86 @@
+name: Sign Mac release
+
+# Builds the Mac app from main and signs and notarizes it with the project's Developer ID. It doesn't publish a release:
+# the signed files stay on the run for 3 days, where anyone signed in to GitHub can download them. How it works and how
+# it is set up: apps/desktop/MAC-SIGNING.md.
+#
+# This repository is public, so:
+#   - it starts by hand only, never from a push or a pull request, and only on main;
+#   - the signing secrets belong to the `mac-release` environment, which hands them to the sign job only after the
+#     maintainer approves that run. A pull request can't reach them, from a fork or not;
+#   - the sign job runs no npm package, only sign-mac-ci.sh and Apple's tools, on a machine that is thrown away.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build (no keys)
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      # No package cache, so nothing an earlier run left behind can end up in a release.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version-file: .nvmrc }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm --filter @novalite/loadkit-desktop run pack:mac:ci
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: unsigned-mac
+          path: apps/desktop/release/ci/
+          if-no-files-found: error
+          retention-days: 1
+
+  sign:
+    name: Sign and notarize
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 150
+    environment: mac-release
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: unsigned-mac, path: unsigned }
+      - name: Sign and notarize
+        env:
+          MAC_TEAM_ID: V6FYX6K2TV
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: apps/desktop/scripts/sign-mac-ci.sh unsigned signed
+      - run: |
+          {
+            echo "## Signed and notarized, not published"
+            echo
+            echo "Download **loadkit-mac-signed** below within 3 days and try the app from its .dmg. Next steps: apps/desktop/RELEASE.md."
+            echo
+            echo '```json'
+            cat signed/mac-build-record.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: loadkit-mac-signed
+          path: |
+            signed/*.dmg
+            signed/*.zip
+            signed/latest-mac.yml
+            signed/mac-build-record.json
+          if-no-files-found: error
+          retention-days: 3

@@ -6,10 +6,11 @@
 //     sign-mac-ci.sh gives mac-build-record.json. Runs on GitHub only, straight after `pack` in the same job: it can't
 //     tell an older AppImage in <dir> from a fresh one, and a fresh machine has no older one.
 //
-//   node scripts/release-files.mjs verify <dir> [--commit <sha>] [--linux-only]
+//   node scripts/release-files.mjs verify <dir> [--commit <sha>] [--linux-only | --mac-rehearsal]
 //     Fails unless the Linux and Mac files in <dir> come from one commit and one version, every file is the one its
 //     record names, both update feeds describe those exact files, the Mac build is signed, and no other release file is
-//     in <dir>. With --commit, that must also be the commit they come from.
+//     in <dir>. With --commit, that must also be the commit they come from. --mac-rehearsal is for
+//     mac-release-check.yml: it makes the same checks on the Mac files alone, and wants them unsigned.
 //
 // verify finds mix-ups and damaged downloads. It can't prove who made a file: the records aren't signed.
 import { spawnSync } from 'node:child_process';
@@ -85,12 +86,13 @@ export function recordLinux(dir, { version, gitSha, now = new Date() }) {
   return record;
 }
 
-function checkPlatform(dir, platform) {
+function checkPlatform(dir, platform, { rehearsal = false } = {}) {
   const { record: recordName, files } = PLATFORMS[platform];
   const record = JSON.parse(readText(dir, recordName));
   if (!/^\d+\.\d+\.\d+$/.test(record.version ?? '')) throw new Error(`${recordName} has no valid version`);
   if (!/^[0-9a-f]{40}$/.test(record.gitSha ?? '')) throw new Error(`${recordName} has no valid commit`);
-  if (platform === 'mac' && record.signed !== true) throw new Error('the Mac build is not signed: it is a rehearsal');
+  if (platform === 'mac' && rehearsal && record.signed !== false) throw new Error('the Mac build is not a rehearsal');
+  if (platform === 'mac' && !rehearsal && record.signed !== true) throw new Error('the Mac build is not signed: it is a rehearsal');
   for (const name of files(record.version)) {
     if (record.files?.[name] !== hashes(dir, name).sha256) throw new Error(`${name} is not the file ${recordName} names`);
   }
@@ -117,24 +119,37 @@ export function verifyRelease(dir, { linuxOnly = false, commit } = {}) {
   return { version: linux.version, gitSha: linux.gitSha };
 }
 
+/** The files a pull request's rehearsal made, so a change to their names, feed or record shows before a release. */
+export function verifyMacRehearsal(dir, { commit } = {}) {
+  const { version, gitSha } = checkPlatform(dir, 'mac', { rehearsal: true });
+  if (commit !== undefined && gitSha !== commit) throw new Error(`built from ${gitSha}, not ${commit}`);
+  refuseExtras(dir, version);
+  return { version, gitSha };
+}
+
 function git(...args) {
   const r = spawnSync('git', args, { cwd: fileURLToPath(new URL('.', import.meta.url)), encoding: 'utf8' });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed`);
   return r.stdout.trim();
 }
 
-const USAGE = 'usage: release-files.mjs record <dir> | verify <dir> [--commit <sha>] [--linux-only]';
+const USAGE = 'usage: release-files.mjs record <dir> | verify <dir> [--commit <sha>] [--linux-only | --mac-rehearsal]';
 
 function main(argv) {
   const { values, positionals } = parseArgs({
     args: argv,
     allowPositionals: true,
-    options: { commit: { type: 'string' }, 'linux-only': { type: 'boolean', default: false } },
+    options: {
+      commit: { type: 'string' },
+      'linux-only': { type: 'boolean', default: false },
+      'mac-rehearsal': { type: 'boolean', default: false },
+    },
   });
   const [command, dir, ...rest] = positionals;
   if (!dir || rest.length > 0 || !['record', 'verify'].includes(command)) throw new Error(USAGE);
+  if (values['linux-only'] && values['mac-rehearsal']) throw new Error(USAGE);
   if (command === 'record') {
-    if (values.commit !== undefined || values['linux-only']) throw new Error(USAGE);
+    if (values.commit !== undefined || values['linux-only'] || values['mac-rehearsal']) throw new Error(USAGE);
     const head = git('rev-parse', 'HEAD');
     if (process.env.GITHUB_SHA !== head) throw new Error('record only runs on GitHub, on the commit the run is for');
     if (git('status', '--porcelain')) throw new Error('the checkout has changes, so no commit describes this build');
@@ -142,6 +157,11 @@ function main(argv) {
     console.log(JSON.stringify(recordLinux(resolve(dir), { version, gitSha: head }), null, 2));
   } else {
     if (values.commit !== undefined && !/^[0-9a-f]{40}$/.test(values.commit)) throw new Error('--commit needs the full 40-character commit');
+    if (values['mac-rehearsal']) {
+      const { version, gitSha } = verifyMacRehearsal(resolve(dir), { commit: values.commit });
+      console.log(`Mac rehearsal files OK: Loadkit ${version} from ${gitSha}. Unsigned, not for a release`);
+      return;
+    }
     const linuxOnly = values['linux-only'];
     const { version, gitSha } = verifyRelease(resolve(dir), { linuxOnly, commit: values.commit });
     console.log(`${linuxOnly ? 'Linux files' : 'Linux and Mac files'} OK: Loadkit ${version} from ${gitSha}`);
