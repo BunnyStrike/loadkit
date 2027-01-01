@@ -47,14 +47,21 @@ export function watchFocusedApp(deps: FocusedAppWatchDeps): () => void {
   const start = () => {
     if (stopped) return;
     let pending = '';
+    const values: Record<string, string> = {};
     const running = deps.spawn('xprop', ['-display', deps.display, '-spy', '-root', 'GAMESCOPE_FOCUSED_APP', 'GAMESCOPE_FOCUSED_WINDOW']);
     child = running;
     running.stdout?.on('data', (chunk: Buffer | string) => {
+      if (stopped) return;
       pending += chunk.toString();
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
       for (const line of lines) {
-        if (/^GAMESCOPE_FOCUSED_(APP|WINDOW)\(CARDINAL\) = /.test(line)) deps.onMove?.();
+        // gamescope may write a value again without changing it, and X reports that too.
+        const [, name, value] = /^(GAMESCOPE_FOCUSED_(?:APP|WINDOW))\(CARDINAL\) = (.*)$/.exec(line) ?? [];
+        if (name && values[name] !== value) {
+          values[name] = value!;
+          deps.onMove?.();
+        }
         // Live only when the window is there to follow: the app alone misses a game Loadkit started.
         if (/^GAMESCOPE_FOCUSED_WINDOW/.test(line)) setLive(line.includes(' = '));
         const app = focusedAppFromLine(line);

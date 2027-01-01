@@ -45,9 +45,24 @@ describe('watchFocusedApp', () => {
     child.stdout.write('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
     await new Promise((r) => setImmediate(r));
     expect(onMove).toHaveBeenCalledTimes(1);
+    child.stdout.write('GAMESCOPE_FOCUSED_APP(CARDINAL) = 3219050300\nGAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
+    await new Promise((r) => setImmediate(r));
+    expect(onMove).toHaveBeenCalledTimes(1);
     expect(onApp).toHaveBeenCalledTimes(1);
     child.emit('close');
     expect(onLive.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('ignores what was still on its way when it was stopped', async () => {
+    const child = fakeChild();
+    const onMove = vi.fn();
+    const onLive = vi.fn();
+    const stop = watchFocusedApp({ display: ':0', spawn: () => child, onApp: () => undefined, onMove, onLive, later: () => undefined });
+    stop();
+    child.stdout.write('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
+    await new Promise((r) => setImmediate(r));
+    expect(onMove).not.toHaveBeenCalled();
+    expect(onLive).not.toHaveBeenCalled();
   });
 
   it('is not live without a focused window to follow', async () => {

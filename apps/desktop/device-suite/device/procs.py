@@ -168,6 +168,12 @@ def is_ours(pid: int, proc_root=None) -> bool:
     return False
 
 
+def is_game(pid: int, proc_root=None) -> bool:
+    """Ours, and not Loadkit's own process: what can be a game's window."""
+    argv = _argv(pid, proc_root or PROC_ROOT)
+    return bool(argv) and not re.search(LOADKIT_PROCESS, ' '.join(argv)) and is_ours(pid, proc_root)
+
+
 def describe(pid: int, proc_root=None) -> str:
     argv = _argv(pid, proc_root or PROC_ROOT)
     return ' '.join(argv)[:200] if argv else 'unreadable'

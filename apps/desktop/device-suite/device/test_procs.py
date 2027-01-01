@@ -174,6 +174,12 @@ class ProtonGameTest(unittest.TestCase):
     def test_loadkits_own_launch_through_the_runtime_launcher_is_not_a_running_game(self):
         self.assertEqual(self.find(RUNNING_GAME_PROCESS, {204: LAUNCH_CLIENT_FOR_LOADKIT}), [])
 
+    def test_loadkit_and_steam_are_not_a_game(self):
+        main = '/tmp/.mount_LoadkiAbCd/Loadkit --no-sandbox'
+        root = fake_proc({240: 'reaper SteamLaunch AppId=70 -- hl.sh', 241: 'hl2_linux -game hl', 250: LOADKIT_REAPER, 251: main, 260: 'steamwebhelper'},
+                         ancestors_of={241: 240, 251: 250})
+        self.assertEqual([pid for pid in (241, 251, 260) if procs.is_game(pid, root)], [241])
+
     def test_it_can_be_signalled(self):
         root = fake_proc({205: PROTON_LAUNCH_CLIENT})
         self.assertTrue(procs.is_ours(205, root))
