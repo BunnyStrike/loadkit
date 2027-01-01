@@ -180,3 +180,18 @@ it('resolves the owner from the live session, else from the stored record bound 
   s.setToken(null);
   expect(await s.service.resolveOwner()).toBeNull();
 });
+
+it('recovers a crash-left login without network, but never over a newer saved one or another account', async () => {
+  const s = setup(); await connect(s);
+  s.getSession.mockClear(); s.provider.refresh.mockClear();
+  await s.service.recoverLogins(async (accountId, save) => {
+    expect(accountId).toBe('7');
+    await save({ ...credentials, refreshToken: 'crash-rotation', expiresAt: credentials.expiresAt + 5000 });
+    await save({ ...credentials, refreshToken: 'used-long-ago' });
+    await expect(save({ ...credentials, userId: 'other', expiresAt: 900000 })).rejects.toMatchObject({ code: 'session' });
+  });
+  expect(s.store.read()?.credentials.refreshToken).toBe('crash-rotation');
+  expect(s.getSession).not.toHaveBeenCalled(); expect(s.provider.refresh).not.toHaveBeenCalled();
+  s.setToken(null);
+  await s.service.recoverLogins(async accountId => { expect(accountId).toBeNull(); });
+});

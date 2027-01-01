@@ -1,5 +1,6 @@
 // @vitest-environment node
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -32,6 +33,7 @@ async function fixture() {
       games: [{ appId: '123', name: 'Fixture Game' }], source: 'cache' as const })),
     acquireInstallLease: vi.fn(async () => ({ credentials: { accessToken: 'a', refreshToken: 'r', userId: '42', expiresAt: Date.now() + 60_000 },
       assertCurrent: () => {}, saveCredentials: async () => {}, release })),
+    recoverLogins: vi.fn(async (recover: (accountId: string | null, save: () => Promise<void>) => Promise<void>) => { await recover('42', async () => {}); }),
   };
   const changed = vi.fn();
   const realRunner = createRunnerService({ root: join(dir, 'runtimes'), host: { os: 'macos', arch: 'arm64' }, clientVersion: '0.1.43', env: {}, fetch: vi.fn(), spawn: vi.fn() });
@@ -386,4 +388,24 @@ it('refuses to re-plan into a folder whose marker belongs to another installatio
   await expect(f.service.start('123')).rejects.toThrow('another installation');
   expect(f.journal.list()).toEqual([failed]);
   expect(await markerOf(failed.identity.installDir)).toEqual(foreign);
+});
+
+it('names the owner with every update, and cleans up lookup folders no job owns', async () => {
+  const f = await fixture();
+  await f.service.start('123');
+  expect(new Set(f.changed.mock.calls.map(call => call[1]))).toEqual(new Set(['owner']));
+  const state = join(f.dir, 'state'), jobId = f.journal.list()[0].id, orphan = randomUUID();
+  for (const id of [jobId, orphan]) await mkdir(join(state, id, 'auth-x'), { recursive: true });
+  await f.service.recoverLogins();
+  expect(await readdir(state)).toEqual([jobId]);
+});
+it('looks for leftover logins before a new build lookup', async () => {
+  const f = await fixture(), orphan = randomUUID();
+  await mkdir(join(f.dir, 'state', orphan, 'auth-x'), { recursive: true });
+  f.local.acquireInstallLease.mockImplementationOnce((async (...args: unknown[]) => {
+    await (args[4] as (save: () => Promise<void>) => Promise<void>)(async () => {});
+    expect(await readdir(join(f.dir, 'state'))).toEqual([]);
+    throw new Error('stop here');
+  }) as never);
+  await expect(f.service.start('123')).rejects.toThrow('stop here');
 });

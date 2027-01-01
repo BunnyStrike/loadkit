@@ -20,6 +20,9 @@ export interface GogInstallCredentialLease {
 export function createGogAccountService(deps: Dependencies): GogLocalApi & {
   clear(): void; getEpoch(): number;
   acquireInstallLease(owner: string, accountId: string, gameId: string, signal: AbortSignal, recover?: (save: (credentials: GogCredentials) => Promise<void>) => Promise<void>): Promise<GogInstallCredentialLease>;
+  /** Put logins a crash left on disk back in the store. Local only, no network, so it can run at startup.
+   *  `accountId` is null when no GOG account is connected for this session. */
+  recoverLogins(recover: (accountId: string | null, save: (credentials: GogCredentials) => Promise<void>) => Promise<void>): Promise<void>;
   /** Offline-launch credentials: the stored record as-is. No network, no token refresh, no busy slot,
    *  no ownership refresh, and saveCredentials always rejects (nothing may be rotated while offline). */
   readOfflineLease(owner: string, accountId: string): Promise<GogInstallCredentialLease>;
@@ -80,8 +83,27 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
     }
     return view(next);
   }
+  /** A login file left by a crash may predate a later refresh. Saving it then would replace a working token with a used one. */
+  const older = (left: GogCredentials, saved: GogCredentials) => left.expiresAt < saved.expiresAt - 1000;
   return {
     clear, getEpoch: () => epoch,
+    async recoverLogins(recover) {
+      if (operation) throw new GogError('busy');
+      const controller = new AbortController(); operation = controller;
+      try {
+        const token = deps.getToken(), revision = epoch;
+        const current = () => {
+          const record = deps.store.read();
+          return token && epoch === revision && deps.getToken() === token && record?.sessionHash === hash(token) ? record : null;
+        };
+        const accountId = current()?.credentials.userId ?? null;
+        await recover(accountId, async credentials => {
+          const record = current();
+          if (!record || record.credentials.userId !== credentials.userId) throw new GogError('session');
+          if (!older(credentials, record.credentials)) deps.store.write({ ...record, credentials });
+        });
+      } finally { if (operation === controller) operation = null; }
+    },
     async acquireInstallLease(owner, accountId, gameId, signal, recover) {
       if (operation) throw new GogError('busy');
       const controller = new AbortController(); operation = controller;
@@ -104,7 +126,7 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
           if (credentials.userId !== accountId || controller.signal.aborted) throw new GogError('cancelled');
           const record = deps.store.read();
           if (!record || record.owner !== owner || record.sessionHash !== c.sessionHash || record.credentials.userId !== accountId) throw new GogError('session');
-          deps.store.write({ ...record, credentials });
+          if (!older(credentials, record.credentials)) deps.store.write({ ...record, credentials });
           c.record = deps.store.read();
         });
         check(c);

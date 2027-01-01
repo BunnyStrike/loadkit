@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { afterEach, expect, it } from 'vitest';
-import { createGogDownloader, gogProgress, runGogCommand } from './downloader';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createGogDownloader, gogProgress, recoverOrphanedGogLogins, runGogCommand } from './downloader';
 import { GOGDL_REVISION, gogDiscoveryArgs } from './preflight';
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
@@ -101,3 +102,50 @@ it('escalates cancellation for a subprocess that ignores TERM', async () => {
   });
   await expect(running).rejects.toMatchObject({ code: 'cancelled' });
 }, 15000);
+
+describe('logins left by a crash during a build lookup', () => {
+  const login = (user: string, refresh = 'ROTATED') => JSON.stringify({ '46899977096215655': { access_token: 'A', refresh_token: refresh, user_id: user, loginTime: Date.now() / 1000, expires_in: 3600 } });
+  async function leftover(dir: string, options: { lock?: unknown; content?: string; lockAgeMs?: number }) {
+    const id = randomUUID(), root = join(dir, id);
+    await mkdir(join(root, 'auth-Ab1'), { recursive: true });
+    if (options.lock !== undefined) {
+      await writeFile(join(root, 'backend.lock'), JSON.stringify(options.lock));
+      if (options.lockAgeMs) { const then = new Date(Date.now() - options.lockAgeMs); await utimes(join(root, 'backend.lock'), then, then); }
+    }
+    await writeFile(join(root, 'auth-Ab1', 'credentials.json'), options.content ?? login('42'));
+    return id;
+  }
+  const exited = () => ({ pid: spawnSync(process.execPath, ['-e', '']).pid });
+
+  it('gives the connected account its rotated login back and deletes every orphaned login file', async () => {
+    const dir = await fixture();
+    await leftover(dir, { lock: exited() });
+    await leftover(dir, { lock: exited(), content: login('other', 'FOREIGN') });
+    await leftover(dir, { lock: exited(), content: 'cut of' });
+    await leftover(dir, { lock: { pid: null }, lockAgeMs: 2 * 60 * 60_000 });
+    const saved: { refreshToken: string }[] = [];
+    await recoverOrphanedGogLogins(dir, new Set(), '42', async value => { saved.push(value); });
+    expect(saved.map(value => value.refreshToken)).toEqual(['ROTATED', 'ROTATED']);
+    expect(await readdir(dir)).toEqual([]);
+  });
+  it('leaves folders of saved jobs, folders without a login, other files and a backend that may still run', async () => {
+    const dir = await fixture();
+    const owned = await leftover(dir, { lock: exited() }), starting = await leftover(dir, { lock: { pid: null } });
+    const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], { detached: true, stdio: 'ignore' });
+    try {
+      const running = await leftover(dir, { lock: { pid: child.pid } }), plain = randomUUID();
+      await mkdir(join(dir, plain, 'heroic_gogdl'), { recursive: true });
+      await writeFile(join(dir, 'jobs.json'), '{}');
+      const save = vi.fn(async () => {});
+      await recoverOrphanedGogLogins(dir, new Set([owned]), '42', save);
+      expect(save).not.toHaveBeenCalled();
+      expect((await readdir(dir)).sort()).toEqual([owned, starting, running, plain, 'jobs.json'].sort());
+      expect(await readdir(join(dir, running))).toContain('auth-Ab1');
+    } finally { process.kill(-child.pid!, 'SIGKILL'); }
+  });
+  it('keeps the file when the login could not be saved', async () => {
+    const dir = await fixture(), id = await leftover(dir, { lock: exited() });
+    await recoverOrphanedGogLogins(dir, new Set(), '42', async () => { throw new Error('disk full'); });
+    expect(await readdir(dir)).toEqual([id]);
+  });
+});

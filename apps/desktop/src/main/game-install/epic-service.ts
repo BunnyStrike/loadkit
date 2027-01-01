@@ -99,7 +99,8 @@ export interface ManagedEpicInstallDependencies {
   /** Absolute; holds cloud-holds.json. */
   stateRoot: string;
   now?(): number;
-  onChanged?(job: ManagedGameInstall): void;
+  /** `owner` is the Loadkit user the job belongs to, who may not be the one signed in. */
+  onChanged?(job: ManagedGameInstall, owner: string): void;
 }
 
 interface EpicLease extends StoreLease {
@@ -296,7 +297,7 @@ export function createManagedEpicInstallService(d: ManagedEpicInstallDependencie
     };
   };
   // Renderer lifetime and event delivery must never decide whether a disk mutation succeeds.
-  const emit = (job: InstallJob) => { try { d.onChanged?.(view(job)); } catch { /* observer only */ } };
+  const emit = (job: InstallJob) => { try { d.onChanged?.(view(job), job.identity.loadkitUserId); } catch { /* observer only */ } };
   const fresh = (id: string) => d.journal.list().find(job => job.id === id);
 
   // ---- account context ---------------------------------------------------------------------
