@@ -30,12 +30,12 @@ it('passes the effective profile to the runner and records the run', async () =>
   expect(launch).toHaveBeenCalledWith(job, undefined, undefined, undefined, profile);
   expect(recordRun).toHaveBeenCalledWith(job, { runner: 'unknown-release', order: 0 });
 });
-it('launches without a profile when the lookup fails, and a recordRun failure never fails the launch', async () => {
+it('launches with no settings and community fixes off when the lookup fails, and a recordRun failure never fails the launch', async () => {
   const launch = vi.fn(async () => ({ exited: Promise.resolve() }));
   const job = { state: 'ready', launch: { kind: 'native' }, selection: { releaseId: 'r' } } as unknown as InstallJob;
   await expect(launchManagedGogGame(job, { runnerService: { launch },
     profile: async () => { throw new Error('boom'); }, recordRun: async () => { throw new Error('boom'); } })).resolves.toEqual({ ok: true });
-  expect(launch).toHaveBeenCalledWith(job, undefined, undefined);
+  expect(launch).toHaveBeenCalledWith(job, undefined, undefined, undefined, expect.objectContaining({ runner: null, env: {}, addArgs: [], removeArgs: [], toggles: { 'community-fixes': expect.objectContaining({ value: false }) } }));
 });
 it('reports only codes when the profile lookup or recordRun fails', async () => {
   const launch = vi.fn(async () => ({ exited: Promise.resolve() }));

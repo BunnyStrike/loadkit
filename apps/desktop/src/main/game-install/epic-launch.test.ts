@@ -71,7 +71,7 @@ describe('launchManagedEpicGame', () => {
       recordRun: async () => { throw new Error('RECORD-SECRET'); } } as never);
     t.finish();
     await expect(result).resolves.toEqual({ ok: true });
-    expect(t.runner.launch.mock.calls[0]![4]).toBeUndefined();
+    expect(t.runner.launch.mock.calls[0]![4]).toEqual(expect.objectContaining({ runner: null, env: {}, addArgs: [], removeArgs: [], toggles: { 'community-fixes': expect.objectContaining({ value: false }) } }));
     expect(JSON.stringify(t.diagnostics)).not.toContain('SECRET');
   });
   it('launches and records the journal copy of the job after the profile may have switched the runner', async () => {

@@ -139,6 +139,15 @@ describe('LaunchSettings', () => {
     expect(await screen.findByText(/Off for this game/)).toBeTruthy();
   });
 
+  it('does not claim a fix it cannot know about', async () => {
+    const toggles = [{ id: 'community-fixes', label: 'Community Proton fixes', supported: true, on: true, source: 'Default' }];
+    const first = await mount(view({ communityFix: {}, toggles }));
+    expect(screen.getByText(/If the new Proton build has a community fix/)).toBeTruthy();
+    first.unmount();
+    await mount(view({ communityFix: { hasFix: false }, toggles }));
+    expect(screen.getByText(/has no community fix for it/)).toBeTruthy();
+  });
+
   it('downgrade: confirm copy, Use it anyway re-calls with allowDowngrade, Cancel drops it', async () => {
     await mount();
     fireEvent.click(screen.getByRole('radio', { name: 'Proton 9' }));

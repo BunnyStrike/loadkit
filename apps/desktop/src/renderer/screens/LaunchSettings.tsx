@@ -19,10 +19,11 @@ const NOTICES: Record<NonNullable<LaunchProfileView['notice']>, (v: LaunchProfil
   'profile-unavailable': () => "Launch settings couldn't be applied last time.",
 };
 
-const communityFixText = (hasFix: boolean, on: boolean): string => {
+const communityFixText = (hasFix: boolean | undefined, on: boolean): string => {
   if (!on) return 'Off for this game. Anything a fix already installed stays in place.';
+  if (hasFix === undefined) return 'If the new Proton build has a community fix for this game, it applies when you play.';
   return hasFix ? 'Proton has a community fix for this game and applies it when you play. The first start can take longer while it downloads what the game needs.'
-    : 'Proton has its own settings for this game and applies them when you play.';
+    : 'Proton knows this game but has no community fix for it. Any built-in settings it has for the game still apply.';
 };
 
 const sourceText = (source: LayerSource | { kind: 'default' } | undefined): string | null => {

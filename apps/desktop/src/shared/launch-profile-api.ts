@@ -18,9 +18,9 @@ export interface LaunchProfileView {
   /** Fixed wording when the runner picker must be disabled. */
   runnerPickerDisabled?: string;
   toggles: { id: string; label: string; supported: boolean; on: boolean; source: string }[];
-  /** Set when the installed Proton build knows this game: `hasFix` is false when it only has built-in settings for it.
-   *  The matching toggle is listed only then. */
-  communityFix?: { hasFix: boolean };
+  /** Set when the Proton build the next Play uses knows this game, or may know it because a switch is pending (`hasFix` absent).
+   *  `hasFix` is false when the build lists the game without a fix script. The matching toggle is listed only when this is set. */
+  communityFix?: { hasFix?: boolean };
   notice?: 'corrupt-reset' | 'runner-unavailable' | 'runner-busy' | 'runner-switch-cancelled' | 'runner-downgrade-blocked' | 'profile-unavailable';
   /** False while the game runs or an install/repair is active. */
   editable: boolean;
