@@ -3079,10 +3079,10 @@ if (!gotLock) {
         spawn: (file, args) => spawn(file, args, { stdio: ['ignore', 'pipe', 'ignore'] }),
         onApp: (app) => void steamInputArbiter.focusedApp(app),
         // A press right after the focus moves must not reuse the gate's answer from before it (LOAD-159). Checked
-        // again right away, so that press doesn't wait for the check either.
-        onMove: () => {
+        // again right away when it did move, so that press doesn't wait for the check either.
+        onMove: (changed) => {
           gameGate.invalidate();
-          void gameGate.suspended();
+          if (changed) void gameGate.suspended();
         },
         onLive: (live) => gameGate.following(live),
         log: (message) => console.warn(`[loadkit] ${message}`),

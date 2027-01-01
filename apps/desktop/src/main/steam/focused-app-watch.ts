@@ -22,8 +22,8 @@ export interface FocusedAppWatchDeps {
   display: string;
   spawn(file: string, args: string[]): WatchedProcess;
   onApp(app: string): void;
-  /** The focused app or window changed. */
-  onMove?(): void;
+  /** The focused app or window changed, or may have: `changed` is false when xprop printed the same value again. */
+  onMove?(changed: boolean): void;
   /** Whether changes are being heard: true once xprop has answered, false when it exits. */
   onLive?(live: boolean): void;
   later?: (fn: () => void, ms: number) => void;
@@ -56,11 +56,12 @@ export function watchFocusedApp(deps: FocusedAppWatchDeps): () => void {
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
       for (const line of lines) {
-        // gamescope may write a value again without changing it, and X reports that too.
+        // The same value twice is gamescope writing it again, or a change there and back before xprop could read it.
         const [, name, value] = /^(GAMESCOPE_FOCUSED_(?:APP|WINDOW))\(CARDINAL\) = (.*)$/.exec(line) ?? [];
-        if (name && values[name] !== value) {
+        if (name) {
+          const changed = values[name] !== value;
           values[name] = value!;
-          deps.onMove?.();
+          deps.onMove?.(changed);
         }
         // Live only when the window is there to follow: the app alone misses a game Loadkit started.
         if (/^GAMESCOPE_FOCUSED_WINDOW/.test(line)) setLive(line.includes(' = '));

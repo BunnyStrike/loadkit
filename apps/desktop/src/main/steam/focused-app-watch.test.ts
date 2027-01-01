@@ -44,10 +44,11 @@ describe('watchFocusedApp', () => {
     onMove.mockClear();
     child.stdout.write('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
     await new Promise((r) => setImmediate(r));
-    expect(onMove).toHaveBeenCalledTimes(1);
-    child.stdout.write('GAMESCOPE_FOCUSED_APP(CARDINAL) = 3219050300\nGAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
+    expect(onMove.mock.calls).toEqual([[true]]);
+    // The same window again can be a move there and back that xprop was too late to read, so it is still reported.
+    child.stdout.write('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
     await new Promise((r) => setImmediate(r));
-    expect(onMove).toHaveBeenCalledTimes(1);
+    expect(onMove.mock.calls).toEqual([[true], [false]]);
     expect(onApp).toHaveBeenCalledTimes(1);
     child.emit('close');
     expect(onLive.mock.calls).toEqual([[true], [false]]);
