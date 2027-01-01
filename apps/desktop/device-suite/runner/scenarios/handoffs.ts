@@ -319,7 +319,7 @@ async function launchWatched(ctx: RunContext, t: Timing, spec: GameSpec): Promis
     after = await padPress(ctx, t, 'a');
     before = step;
   }
-  if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, timeoutMs: t.focusMs, since }, t.focusMs + 5000), spec.name);
+  if ('app' in spec.front) return withPid(await ctx.h.request<FocusWaitResult>('focus.wait', { app: spec.front.app, game: true, timeoutMs: t.focusMs, since }, t.focusMs + 5000), spec.name);
   const front = spec.front;
   const pids = await waitUntil(async () => {
     const found = await find(ctx, front.process);

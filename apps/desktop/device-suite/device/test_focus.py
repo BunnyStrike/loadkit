@@ -73,6 +73,14 @@ class WaitTest(unittest.TestCase):
         f, _, _ = self.make([focused(6291460), focused(31457333)])
         self.assertEqual(f.wait(app=769, timeoutMs=500)['pid'], 25849)
 
+    def test_wait_for_a_game_passes_over_a_window_that_is_not_the_games(self):
+        f, _, _ = self.make([focused(31457333), focused(6291460)])
+        mine = lambda pid: pid == 41080  # noqa: E731
+        with self.assertRaises(focus.FocusTimeout):
+            f.wait(app=769, timeoutMs=100, accept=mine)
+        f, _, _ = self.make([focused(31457333), focused(6291460)])
+        self.assertEqual(f.wait(app=3219050300, timeoutMs=500, since=0, accept=mine)['pid'], 41080)
+
     def test_wait_times_out_with_an_error(self):
         f, _, _ = self.make([focused(31457333)])
         with self.assertRaises(focus.FocusTimeout) as ctx:

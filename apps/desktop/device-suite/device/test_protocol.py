@@ -260,7 +260,7 @@ class OpsTableTest(unittest.TestCase):
         svc.focus.unwatch = lambda: calls.append(('unwatch',)) or {'watching': False}
         svc.focus.at = lambda t: calls.append(('at', t)) or {'pid': 2, 'live': False}
         self.assertEqual(ops['focus.wait']({'pid': 7, 'timeoutMs': 100, 'since': 42.5}), {'pid': 1, 'at': 5.0})
-        self.assertEqual(calls[0], ('wait', {'pid': 7, 'app': None, 'timeoutMs': 100, 'since': 42.5}))
+        self.assertEqual(calls[0], ('wait', {'pid': 7, 'app': None, 'timeoutMs': 100, 'since': 42.5, 'accept': None}))
         self.assertEqual(ops['focus.watch']({}), {'watching': True})
         self.assertEqual(ops['focus.unwatch']({}), {'watching': False})
         self.assertEqual(ops['focus.at']({'at': 99}), {'pid': 2, 'live': False})
@@ -300,7 +300,7 @@ class OpsTableTest(unittest.TestCase):
         from helper import build_ops
 
         ops = build_ops(emit=lambda e: None, start_services=False)
-        self.assertEqual(ops['models.info']({}), {'steamModels': ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo']})
+        self.assertEqual(ops['models.info']({}), {'steamModels': ['xbox360', 'xboxone', 'ds4', 'dualsense', 'switchpro', '8bitdo']})
 
 
 class EntryPointTest(unittest.TestCase):
@@ -320,7 +320,7 @@ class EntryPointTest(unittest.TestCase):
         replies = [json.loads(l) for l in r.stdout.splitlines()]
         self.assertEqual(len(replies), 3)
         by_id = {x.get('id'): x for x in replies}
-        self.assertEqual(by_id[1]['result'], {'steamModels': ['xbox360', 'xboxone', 'ds4', 'switchpro', '8bitdo']})
+        self.assertEqual(by_id[1]['result'], {'steamModels': ['xbox360', 'xboxone', 'ds4', 'dualsense', 'switchpro', '8bitdo']})
         self.assertFalse(by_id[2]['ok'])
         self.assertFalse(by_id[None]['ok'])
 

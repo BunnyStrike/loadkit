@@ -120,15 +120,17 @@ class Focus:
             self._sleep(self._poll_s)
 
     # ---- waiting
-    def wait(self, pid=None, app=None, timeoutMs=5000, since=None) -> dict:
+    def wait(self, pid=None, app=None, timeoutMs=5000, since=None, accept=None) -> dict:
         """Returns once the pid or app has focus. With `since` (a CLOCK_MONOTONIC ms), only focus from then on counts, and
         `at` is when it was first seen: from the history when a watch (or an earlier wait) already saw the change, else
-        by looking here. A focus that was already in force at `since` answers `since` itself."""
+        by looking here. A focus that was already in force at `since` answers `since` itself. `accept` also has to agree
+        with the pid: while a game opens, gamescope can name its app with Steam's own window still in front."""
         if pid is None and app is None:
             raise ValueError('focus.wait needs a pid or an app')
 
         def matches(e):
-            return (pid is not None and e['pid'] == pid) or (app is not None and e['app'] == app)
+            named = (pid is not None and e['pid'] == pid) or (app is not None and e['app'] == app)
+            return named and (accept is None or (e['pid'] is not None and accept(e['pid'])))
 
         deadline = self._clock() + timeoutMs
         while True:

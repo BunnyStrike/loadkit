@@ -102,11 +102,14 @@ export type GateReason = 'steamUi' | 'loadkit' | 'gameRunning' | 'loadkitChild' 
  * `freshMs`, so a held direction's repeats do not each pay for a check. A result that holds them is reused only for
  * `heldFreshMs`: while a game has the pad nobody waits on the check, but a stale hold is what keeps the pad from
  * Loadkit after the game quits (LOAD-159: Half-Life's handback took 550-650 ms against a 500 ms limit). `invalidate()`
- * drops the reused result at once, for a caller that hears gamescope's focus change.
+ * drops the reused result at once, for a caller that hears gamescope's focus change. While that caller says it hears
+ * every change (`following`), "Loadkit is in front" is reused until the next one, so presses in Loadkit pay for no check
+ * at all (LOAD-158: each xprop showed up in the press-to-screen time).
  */
 export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 2000, heldFreshMs = 150) {
   const now = deps.now ?? Date.now;
-  let last: { at: number; suspended: boolean } | null = null;
+  let last: { at: number; suspended: boolean; why: GateReason } | null = null;
+  let following = false;
   let pending: Promise<boolean> | null = null;
   // Bumped by invalidate(): a check that started before the focus changed answers its own presses but is not reused.
   let generation = 0;
@@ -128,11 +131,13 @@ export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 20
       .finally(() => clearTimeout(timer));
     if (startedIn !== generation) return suspended; // The focus has moved on. Only the press that asked gets this.
     if (suspended !== (last?.suspended ?? false)) deps.log?.(suspended, via, why);
-    last = { at: now(), suspended };
+    // "Nothing of ours" can be a window gamescope has only just put in front and not listed yet, so it is never reused.
+    last = { at: why === 'other' ? Number.NEGATIVE_INFINITY : now(), suspended, why };
     return suspended;
   }
   return {
     suspended(): Promise<boolean> {
+      if (last && following && last.why === 'loadkit' && last.at !== Number.NEGATIVE_INFINITY) return Promise.resolve(false);
       if (last && now() - last.at < (last.suspended ? heldFreshMs : freshMs)) return Promise.resolve(last.suspended);
       if (pending) return pending;
       const mine: Promise<boolean> = check().finally(() => { if (pending === mine) pending = null; });
@@ -144,6 +149,10 @@ export function createGameGate(deps: GameGateDeps, freshMs = 250, timeoutMs = 20
       generation++;
       pending = null; // a check under way may have looked before the change
       if (last) last = { ...last, at: Number.NEGATIVE_INFINITY };
+    },
+    /** Whether invalidate() is called for every focus change from now on. */
+    following(on: boolean): void {
+      following = on;
     },
   };
 }

@@ -53,6 +53,7 @@ SDL_INIT_JOYSTICK = 0x200
 SDL_INIT_GAMECONTROLLER = 0x2000
 SDL_WINDOWPOS_UNDEFINED = 0x1FFF0000
 SDL_WINDOW_FULLSCREEN_DESKTOP = 0x1001
+SDL_WINDOW_HIDDEN = 0x8
 SDL_EVENT_SIZE = 56
 
 # Controller device/button events start type u32, timestamp u32, which i32 (offset 8), button u8 (12), state u8 (13).
@@ -175,6 +176,7 @@ class Sdl:
             ('SDL_JoystickInstanceID', ctypes.c_int32, [p]),
             ('SDL_GameControllerGetStringForButton', s, [i]),
             ('SDL_CreateWindow', p, [s, i, i, i, i, ctypes.c_uint32]),
+            ('SDL_ShowWindow', None, [p]),
             ('SDL_CreateRenderer', p, [p, i, ctypes.c_uint32]),
             ('SDL_GetRendererOutputSize', i, [p, ctypes.POINTER(i), ctypes.POINTER(i)]),
             ('SDL_SetRenderDrawColor', i, [p, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8, ctypes.c_uint8]),
@@ -202,8 +204,11 @@ class Sdl:
             self.lib.SDL_SetHint(b'SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS', b'1')
         if self.lib.SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK | SDL_INIT_GAMECONTROLLER) != 0:
             raise RuntimeError('SDL_Init failed: ' + self.error())
+        # Hidden until the renderer exists: SDL replaces the window to fit the renderer, and a window already on screen
+        # would take the focus, give it back to Loadkit for about 70 ms and take it again (Steam Machine, 2027-01-01).
         self._window = self.lib.SDL_CreateWindow(
-            TITLE.encode(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 960, 540, SDL_WINDOW_FULLSCREEN_DESKTOP)
+            TITLE.encode(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, 960, 540,
+            SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_HIDDEN)
         if not self._window:
             raise RuntimeError('SDL_CreateWindow failed: ' + self.error())
         # No vsync: a present that waits for the display would stretch the poll interval.
@@ -211,6 +216,7 @@ class Sdl:
         if not self._renderer:
             raise RuntimeError('SDL_CreateRenderer failed: ' + self.error())
         self.lib.SDL_ShowCursor(0)
+        self.lib.SDL_ShowWindow(self._window)
 
     def joystick_count(self):
         return self.lib.SDL_NumJoysticks()
