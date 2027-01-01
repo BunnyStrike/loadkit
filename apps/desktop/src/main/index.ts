@@ -1899,6 +1899,7 @@ if (!gotLock) {
       },
       refresh: currentJob,
       isLaunched: id => runner.processes.isLaunched(id),
+      communityFix: job => runner.communityFix(job),
       // The only way to switch a Proton build: it holds the installation lease and heals an interrupted earlier switch.
       switchRunner: (job, releaseId, options, signal) => {
         const journal = journalOf(job);

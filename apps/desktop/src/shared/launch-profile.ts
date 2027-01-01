@@ -27,9 +27,14 @@ export interface LaunchProfile {
   lastSwitchBy?: 'user' | 'recipe';
 }
 
-export interface ToggleDef { id: string; label: string; env: Record<string, string>; requires?: string }
+export interface ToggleDef { id: string; label: string; env: Record<string, string>; requires?: string;
+  /** On unless a layer turns it off. */ defaultOn?: true }
+
+/** Proton's community fixes for a known Epic or GOG game. The runner service acts on it: it sets no variable of its own. */
+export const COMMUNITY_FIXES = 'community-fixes';
 
 export const TOGGLES: readonly ToggleDef[] = [
+  { id: COMMUNITY_FIXES, label: 'Community Proton fixes', env: {}, defaultOn: true },
   { id: 'mangohud', label: 'MangoHud overlay', env: { MANGOHUD: '1' } },
   { id: 'fsr4-upgrade', label: 'FSR 4 upgrade', env: { PROTON_FSR4_UPGRADE: '1' }, requires: 'fsr4-upgrade' },
   { id: 'dxvk-hud-fps', label: 'DXVK FPS counter', env: { DXVK_HUD: 'fps' } },
@@ -46,6 +51,8 @@ export interface EffectiveProfile {
   toggles: Record<string, Attributed<boolean> & { supported: boolean }>;
   ignored: { where: string; reason: string }[];
 }
+
+export const communityFixesOn = (profile: EffectiveProfile | undefined): boolean => profile?.toggles[COMMUNITY_FIXES]?.value !== false;
 
 export type LayerError = { field: string; message: string };
 

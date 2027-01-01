@@ -1,4 +1,5 @@
 import { credentialVariable } from './environment';
+import { GENERIC_UMU_ID, umuStore } from './community-fixes';
 import { makeDirectory } from './filesystem';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn as spawnChild } from 'node:child_process';
@@ -251,6 +252,7 @@ export const REQUIRED_UMU_ENV: readonly string[] = Object.freeze([
 ]);
 export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   dataRoot: string; cacheRoot: string; protonPath: string; prefixPath: string; storageRoot: string; gameId: string; store?: 'gog' | 'epic';
+  /** The game's id in the umu database. Left out, Proton applies no per-game fixes. */ umuId?: string;
 }, policy: { variables: readonly string[]; prefixes: readonly string[] } = { variables: PASSTHROUGH, prefixes: PREFIXES }): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const key of policy.variables) if (!credentialVariable(key) && base[key] !== undefined) env[key] = base[key];
@@ -258,7 +260,7 @@ export function managedUmuEnvironment(base: NodeJS.ProcessEnv, input: {
   return { ...env,
     XDG_DATA_HOME: input.dataRoot, XDG_CACHE_HOME: input.cacheRoot,
     WINEPREFIX: input.prefixPath, PROTONPATH: input.protonPath,
-    GAMEID: `umu-default`, STORE: input.store === 'epic' ? 'egs' : 'gog', UMU_RUNTIME_UPDATE: '0',
+    GAMEID: input.umuId ?? GENERIC_UMU_ID, STORE: umuStore(input.store), UMU_RUNTIME_UPDATE: '0',
     STEAM_COMPAT_LIBRARY_PATHS: input.storageRoot,
     ...(input.store === 'epic' ? { LOADKIT_EPIC_APP_NAME: input.gameId } : { LOADKIT_GOG_GAME_ID: input.gameId }),
   };
@@ -333,6 +335,7 @@ async function provisionManagedUmuRuntime(d: UmuDependencies, signal: AbortSigna
           installDir: input.installDir, profile: d.profile ?? UMU_RUNTIME_PROFILE }), { flag: 'wx', mode: 0o600 });
       }
       if (existing && (!existing.isDirectory() || existing.isSymbolicLink())) throw new Error('The managed prefix location is invalid.');
+      // Generic id on purpose: a game's community fix first runs when the player presses Play, so it can be turned off before that.
       const env = managedUmuEnvironment(d.env, { dataRoot, cacheRoot, protonPath,
         prefixPath: input.prefixPath, storageRoot: input.storageRoot, gameId: input.gameId, store: input.store }, d.environmentPolicy);
       input.signal.throwIfAborted();

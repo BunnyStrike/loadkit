@@ -1,3 +1,4 @@
+import { findCommunityFix, type CommunityFix } from './community-fixes';
 import { nativeEnvironment } from './environment';
 import { makeDirectory } from './filesystem';
 import { createLifetimeStore } from './lifetime';
@@ -11,7 +12,7 @@ import { dependencyIdentity, installationSelectionSchema, runtimeInstanceSchema,
 import { builtInRunnerRegistry, type LegacyRunnerMapping, type RunnerRegistry } from './registry';
 import { applyProfileToPlan } from '../launch-profile/apply-to-plan';
 import { profileHash } from '../launch-profile/profile-hash';
-import type { EffectiveProfile } from '../../shared/launch-profile';
+import { communityFixesOn, type EffectiveProfile } from '../../shared/launch-profile';
 import { REQUIRED_UMU_ENV, ensureManagedUmuRuntime, managedUmuEnvironment, type ManagedUmuRuntime, type RuntimeProgress, type UmuDependencies } from './umu';
 import { createProcessService, type BeforeSpawn, type LaunchPlan, type ProcessService, type RuntimeDiagnostic, type RuntimeSpawn } from './process';
 import { digest, directory, regular, runtimePaths, trustedEntrypoint, verifyContent, type VerifiedContent } from './paths';
@@ -229,7 +230,14 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       throw new RunnerSwitchError(SWITCH_FAILED);
     }
   }
-  async function planLaunch(job: InstallJob): Promise<LaunchPlan> {
+  /** What the job's selected Proton build knows about its game. Undefined for native games and games it does not know; never throws. */
+  async function communityFix(job: InstallJob): Promise<CommunityFix | undefined> {
+    try {
+      if (resolve(job).release.adapterId !== 'umu') return undefined;
+      return await findCommunityFix(paths(job).protonRoot, job.identity.store, job.identity.gameId);
+    } catch { return undefined; }
+  }
+  async function planLaunch(job: InstallJob, umuId?: string): Promise<LaunchPlan> {
     const { release, selection } = resolve(job); await inspectHost(selection); await verifyContent(job, release);
     const route = job.launch!;
     if (release.adapterId === 'native') return { command: route.executable, args: [...route.args], cwd: route.workingDir, env: nativeEnvironment(d.env) };
@@ -242,7 +250,7 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       || route.protonSha256 !== release.components.find(c => c.id === 'proton')!.entrypoint.sha256) throw new Error('The saved runtime route is invalid.');
     return { command: p.componentPaths.launcher, args: [route.executable, ...route.args], cwd: route.workingDir,
       env: managedUmuEnvironment(d.env, { dataRoot: p.dataRoot, cacheRoot: p.cacheRoot, protonPath,
-        prefixPath: p.prefixPath, storageRoot: job.identity.storage.path, gameId: job.identity.gameId, store: job.identity.store }, release.configuration.inheritedEnvironment) };
+        prefixPath: p.prefixPath, storageRoot: job.identity.storage.path, gameId: job.identity.gameId, store: job.identity.store, umuId }, release.configuration.inheritedEnvironment) };
   }
   async function inspectInstallation(job: InstallJob) {
     try {
@@ -268,13 +276,14 @@ export function createRunnerService(d: RunnerServiceDependencies) {
       return { status: 'verified', dependencyObservations: (await observation(candidate)).dependencyObservations };
     } catch { return { status: 'recovery', message: 'The existing game or legacy runner could not be verified. Restore its original files and configuration before retrying.' }; }
   }
-  return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, switchRunner, isSwitchTarget, reconcilePrefixProfile, planLaunch, inspectInstallation, verifyLegacy,
+  return { selectionFor, paths, inspectHost, ensureInstance, prepareInstallation, switchRunner, isSwitchTarget, reconcilePrefixProfile, communityFix, planLaunch, inspectInstallation, verifyLegacy,
     processes, launch: (job: InstallJob, signal?: AbortSignal, beforeSpawn?: BeforeSpawn, extraArgs: readonly string[] = [], profile?: EffectiveProfile) => {
       if (job.state !== 'ready') return Promise.reject(new Error('The installation is not ready.'));
       // Transient args (e.g. a one-time Epic exchange code) live only in this closure: never stored or logged.
       const transient = [...extraArgs];
       return processes.launch(job.id, async () => {
-        const plan = applyProfileToPlan(await planLaunch(job), transient, profile, REQUIRED_UMU_ENV);
+        const umuId = communityFixesOn(profile) ? (await communityFix(job))?.umuId : undefined;
+        const plan = applyProfileToPlan(await planLaunch(job, umuId), transient, profile, REQUIRED_UMU_ENV);
         return profile ? { ...plan, profileHash: profileHash(profile) } : plan;
       }, signal, beforeSpawn);
     } };

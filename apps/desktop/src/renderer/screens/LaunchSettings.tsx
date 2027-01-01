@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusable, setFocus, getCurrentFocusKey } from '@noriginmedia/norigin-spatial-navigation';
 import type { LaunchProfileStore, LaunchProfileView, UserLayerInput } from '@shared/launch-profile-api';
-import { validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
+import { COMMUNITY_FIXES, validateLayer, type LayerError, type LayerSource } from '@shared/launch-profile';
 import { FocusButton } from '../components/FocusButton';
 import { useFocusScroll } from '../lib/useFocusScroll';
 
@@ -17,6 +17,12 @@ const NOTICES: Record<NonNullable<LaunchProfileView['notice']>, (v: LaunchProfil
   'runner-switch-cancelled': () => 'Switching Proton builds was cancelled.',
   'runner-downgrade-blocked': () => 'A recipe asked for an older Proton build, so the current one was kept.',
   'profile-unavailable': () => "Launch settings couldn't be applied last time.",
+};
+
+const communityFixText = (hasFix: boolean, on: boolean): string => {
+  if (!on) return 'Off for this game. Anything a fix already installed stays in place.';
+  return hasFix ? 'Proton has a community fix for this game and applies it when you play. The first start can take longer while it downloads what the game needs.'
+    : 'Proton has its own settings for this game and applies them when you play.';
 };
 
 const sourceText = (source: LayerSource | { kind: 'default' } | undefined): string | null => {
@@ -275,6 +281,7 @@ export function LaunchSettings({ store, gameId, installDir, focusFirstControlFro
                 {layer.toggles && t.id in layer.toggles ? (
                   <FocusButton scrollOnFocus focusKey={FK(`reset::toggle::${t.id}`)} ariaLabel={`Reset ${t.label}`} disabled={disabled} onPress={() => void change(l => { delete l.toggles?.[t.id]; }, false, FK(`toggle::${t.id}`))}>Reset</FocusButton>
                 ) : null}
+                {t.id === COMMUNITY_FIXES && view.communityFix ? <p className="w-full text-[0.78em] text-muted">{communityFixText(view.communityFix.hasFix, t.on)}</p> : null}
               </li>
             );
           })}

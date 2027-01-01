@@ -5,6 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { effectiveProfile, type EffectiveProfile } from '../../shared/launch-profile';
 import { createRunnerService, RunnerDowngradeError } from './service';
 import { manifestDigest, configurationDigest } from './manifest';
 import { GE_PROTON_RUNNER_RELEASE } from './registry';
@@ -320,4 +321,31 @@ it('switches the real UMU-Proton release to the real GE-Proton release with real
   expect(done.preparedOrder).toBe(1109); expect(done.job.selection).toMatchObject({ releaseId: GE_PROTON_RUNNER_RELEASE.releaseId, generation: 2 });
   const back = await switchInstallationRunner({ runner: f.service, journal: f.journal, jobId: f.job.id, releaseId: UMU_RUNNER_RELEASE.releaseId, options: ALLOW }).catch(e => e);
   expect(back).toBeInstanceOf(RunnerDowngradeError); expect(back.message).toContain('GE-Proton 11-9');
+});
+
+it.each([['gog', '123', 'gog'], ['epic', 'Catnip', 'egs']] as const)('launches a known %s game with its umu id, and with the generic one when unknown or turned off', async (store, gameId, umuStore) => {
+  const f = await fixture();
+  const job = { ...f.job, identity: { ...f.job.identity, store, gameId } } as InstallJob;
+  await writeFile(join(f.installDir, '.loadkit-install.json'), JSON.stringify({ id: job.id, identity: job.identity }));
+  await writeFile(f.markerPath, JSON.stringify({ ...await f.owner(), gameId }));
+  const env = async (profile?: EffectiveProfile) => {
+    f.spawn.mockClear();
+    f.spawn.mockImplementationOnce(() => {
+      const child = Object.assign(new EventEmitter(), { pid: undefined, kill: vi.fn(() => true) });
+      queueMicrotask(() => { child.emit('spawn'); setTimeout(() => child.emit('exit', 0), 5); });
+      return child;
+    });
+    await (await f.service.launch(job, undefined, undefined, [], profile)).exited;
+    return f.spawn.mock.calls[0]![2].env!;
+  };
+  // Preparing the prefix never runs a game's fix.
+  expect(f.spawn.mock.calls[0]![2].env!.GAMEID).toBe('umu-default');
+  expect(await env()).toMatchObject({ GAMEID: 'umu-default', STORE: umuStore });
+  const fixes = join(f.service.paths(job).protonRoot, 'protonfixes');
+  await mkdir(fixes); await writeFile(join(fixes, 'umu-database.csv'), `T,S,C,U\nGame,${umuStore},${gameId},umu-42,,,\n`);
+  expect(await env()).toMatchObject({ GAMEID: 'umu-42', STORE: umuStore });
+  expect(await f.service.communityFix(job)).toEqual({ umuId: 'umu-42', hasFix: false });
+  const layer = (on: boolean) => effectiveProfile({ installationId: job.id, layers: [{ source: { kind: 'user' }, toggles: { 'community-fixes': on } }] }, () => []);
+  expect(await env(layer(false))).toMatchObject({ GAMEID: 'umu-default' });
+  expect(await env(layer(true))).toMatchObject({ GAMEID: 'umu-42' });
 });
