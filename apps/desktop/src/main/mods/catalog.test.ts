@@ -228,6 +228,20 @@ it('keeps the last accepted mods when the catalog carries none, a later version,
   expect((await catalog.current()).map((r) => r.modId)).toEqual(['fake-mod']);
   expect(catalog.suppliedByCatalog()).toBe(false); // so the separate mods catalog is asked again
 });
+it('a refresh asked for while a refused extra is being checked still fetches the separate mods catalog', async () => {
+  const { catalog } = await catalogWith(await signed([fakeMod], 2));
+  const refused = extra(await signed([], 3));
+  (refused[1].manifest as { approval: { version: number } }).approval.version = 4;
+  await Promise.all([catalog.acceptExtras(refused), catalog.refresh()]);
+  expect((await catalog.current()).map((r) => r.modId)).toEqual(['fake-mod']);
+});
+it('a reset forgets that the game catalog supplied the mods', async () => {
+  const routes = await signed([fakeMod]);
+  const { catalog } = await catalogWith(routes);
+  await catalog.acceptExtras(extra(routes));
+  await catalog.reset();
+  expect(catalog.suppliedByCatalog()).toBe(false);
+});
 it('skips the separate mods catalog while the game catalog supplies mods, and returns to it after', async () => {
   vi.useFakeTimers();
   try {

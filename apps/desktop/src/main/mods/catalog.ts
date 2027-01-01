@@ -127,7 +127,10 @@ export function createModsCatalog(deps: ModsCatalogDeps): ModsCatalog {
       if (!result.ok) warn(`Mods in the game catalog were refused: ${result.reason ?? 'unknown reason'}. Keeping the last accepted mods.`);
     },
     suppliedByCatalog: () => suppliedAt !== null && Math.abs(Date.now() - suppliedAt) < SIX_HOURS,
-    reset: () => deps.store.reset(),
+    reset: () => {
+      suppliedAt = null;
+      return deps.store.reset();
+    },
     status,
   };
 }

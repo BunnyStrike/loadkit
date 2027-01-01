@@ -65,7 +65,9 @@ const reasonOf = (error: unknown) => (error instanceof Error ? error.message : "
 /** Independent of the v2/v3 cache: it shares trust anchors and nothing else, and never throws into callers. */
 export class ModsCatalogCache {
   private readonly trust: ModsTrust;
-  private inflight: Promise<ModsRefreshResult> | null = null;
+  /** The refresh callers may share, and the end of the queue every run waits for. Runs never reject. */
+  private refreshing: Promise<ModsRefreshResult> | null = null;
+  private tail: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly deps: ModsCacheDeps) {
     this.trust = validateJsonV3(modsTrustSchema, deps.trust);
@@ -94,22 +96,23 @@ export class ModsCatalogCache {
     } catch { return null; }
   }
 
-  /** One refresh at a time per instance; overlapping callers share the in-flight result. */
+  /** One run at a time per instance; overlapping refreshes share a result, but never that of an offered manifest. */
   refresh(): Promise<ModsRefreshResult> {
-    return this.inflight ?? this.track(this.run());
+    return (this.refreshing ??= this.enqueue().finally(() => { this.refreshing = null; }));
   }
 
   /**
    * The same refresh for a signed mods manifest that arrived another way (the `mods@1` extra of a protocol 4
-   * catalog). It is as untrusted as a fetched one and passes the same checks. Waits for a running refresh.
+   * catalog). It is as untrusted as a fetched one and passes the same checks. Waits its turn.
    */
   accept(manifest: unknown): Promise<ModsRefreshResult> {
-    return this.track((this.inflight ?? Promise.resolve()).then(() => this.run(manifest)));
+    return this.enqueue(manifest);
   }
 
-  private track(work: Promise<ModsRefreshResult>): Promise<ModsRefreshResult> {
-    const tracked = work.finally(() => { if (this.inflight === tracked) this.inflight = null; });
-    return (this.inflight = tracked);
+  private enqueue(offered?: unknown): Promise<ModsRefreshResult> {
+    const work = this.tail.then(() => this.run(offered));
+    this.tail = work;
+    return work;
   }
 
   /** Returns a rejection reason if `incoming` may not be admitted over the floor, else null. */

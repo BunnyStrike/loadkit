@@ -23,7 +23,7 @@ async function setup() {
     return answer(url, condition === etag ? new Response(null, { status: 304, headers: { etag } }) : new Response(fixtureCanonical(value), { headers: { etag } }));
   }) as typeof fetch;
   const onExtras = vi.fn();
-  const cache = new CatalogCacheV3({ rootDirectory: f.root, trust: f.trust, fetch: fetcher, now: f.now, manifestSource: manifestSourceV4({ onExtras }) });
+  const cache = new CatalogCacheV3({ rootDirectory: f.root, trust: f.trust, fetch: fetcher, now: f.now, requestTimeoutMs: 1000, manifestSource: manifestSourceV4({ onExtras }) });
   return { ...f, cache, calls, onExtras, setExtras: (next: unknown[]) => { extras = next; }, setV4: (next: (() => Response) | null) => { v4 = next; } };
 }
 const recipes = (read: { catalog: { games: readonly { recipes: readonly unknown[] }[] } }) => read.catalog.games[0].recipes.length;
@@ -57,15 +57,17 @@ it.each([
   ['failing', () => new Response('no', { status: 503 })],
   ['malformed', () => new Response('{"protocolVersion":4}')],
   ['not JSON', () => new Response('<html>')],
+  ['cut off', () => { throw new Error('connection reset'); }],
+  ['stalled', () => new Response(new ReadableStream())],
 ] as const)('falls back to protocol 3 when protocol 4 is %s', async (_name, response) => {
   const f = await setup();
   f.setV4(response);
   expect(recipes(await f.cache.refresh())).toBe(1);
   expect(f.calls).toEqual(['/v4/catalog/manifest', '/v3/catalog/manifest', '/v3/catalog/snapshots/sha.sqlite']);
-  expect(f.onExtras).not.toHaveBeenCalled();
+  expect(f.onExtras.mock.calls).toEqual([[[]]]); // nothing supplied, so mods are fetched on their own
   f.setV4(null);
   await f.cache.refresh();
-  expect(f.onExtras).toHaveBeenCalledOnce();
+  expect(f.onExtras.mock.lastCall![0]).toHaveLength(1);
 });
 
 it('refuses a core whose signature does not match, and keeps the saved catalog', async () => {
@@ -80,9 +82,9 @@ it('refuses a core whose signature does not match, and keeps the saved catalog',
   expect((await f.cache.current())!.etag).toBe(saved.etag);
 });
 
-it('does not retry on protocol 3 when the device is offline', async () => {
-  const f = await setup();
-  f.setV4(() => { throw new Error('offline'); });
-  await expect(f.cache.refresh()).rejects.toThrow();
+it('does not go on to protocol 3 when the app is quitting', async () => {
+  const f = await setup(), quit = new AbortController();
+  f.setV4(() => { quit.abort(new Error('quit')); return new Response('no', { status: 503 }); });
+  await expect(f.cache.refresh(quit.signal)).rejects.toThrow('quit');
   expect(f.calls).toEqual(['/v4/catalog/manifest']);
 });
