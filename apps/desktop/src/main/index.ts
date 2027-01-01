@@ -1523,10 +1523,22 @@ if (!gotLock) {
     // is selected there is NO path back to the unsigned feed: failures degrade to the last verified
     // cache, then to "temporarily unavailable" (see signed-catalog.ts).
     const catalogConfigPath = resolveCatalogConfigPath({ env: process.env.LOADKIT_CATALOG_CONFIG, isPackaged: app.isPackaged, resourcesPath: process.resourcesPath, warn: message => console.warn(`[loadkit] ${message}`) });
+    // The signed mods catalog shares the game catalog's keys, origin and environment but is its own cache, so a
+    // problem with one never touches the other. Nothing signed yet (a 404), or no trust configured, means no mods.
+    let modsCatalogTrust: ReturnType<typeof modsTrust> | null = null;
+    let modsTrustProblem: string | undefined;
+    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch (error) { modsTrustProblem = error instanceof Error ? error.message : 'unreadable'; }
+    // Its releases arrive as the game catalog's `mods` extra; the separate mods catalog is asked only while they do not.
+    const modsCatalog = createModsCatalog({
+      fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')),
+      trust: modsCatalogTrust, trustProblem: modsTrustProblem, warn: message => console.warn(`[loadkit] ${message}`),
+    });
+    const modsRefresh = scheduleModsCatalogRefresh(modsCatalog);
+    app.on('before-quit', () => modsRefresh.dispose());
     const signedCatalog = catalogConfigPath === null ? null
       : configuredCatalog(app.getPath('userData'), catalogConfigPath, readBundledGameMetadata, () => {
         for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
-      });
+      }, extras => { void modsCatalog.acceptExtras(extras); });
     const signedCatalogOrigin = signedCatalog?.catalogOrigin ?? null;
     const loadGames = async () => signedCatalog ? (await signedCatalog.read()).games : loadLegacyGames();
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
@@ -2148,17 +2160,6 @@ if (!gotLock) {
     const modVideoRecord = (install: ModInstallation) => join(app.getPath('userData'), 'loadkit', 'mods', install.id, 'video-restore.json');
     const restoreModVideo = async (install: ModInstallation) => { await restoreVideoMode(modVideoRecord(install)); };
     const modLifetime = createModLifetime(join(app.getPath('userData'), 'loadkit', 'mods'), inspectGameActivity, undefined, restoreModVideo);
-    // The signed mods catalog shares the game catalog's keys, origin and environment but is its own cache, so a
-    // problem with one never touches the other. Nothing signed yet (a 404), or no trust configured, means no mods.
-    let modsCatalogTrust: ReturnType<typeof modsTrust> | null = null;
-    let modsTrustProblem: string | undefined;
-    try { if (catalogConfigPath) modsCatalogTrust = modsTrust(readCatalogConfig(catalogConfigPath)); } catch (error) { modsTrustProblem = error instanceof Error ? error.message : 'unreadable'; }
-    const modsCatalog = createModsCatalog({
-      fetch: (input, init) => fetch(input, init), store: createModsCacheStore(app.getPath('userData')),
-      trust: modsCatalogTrust, trustProblem: modsTrustProblem, warn: message => console.warn(`[loadkit] ${message}`),
-    });
-    const modsRefresh = scheduleModsCatalogRefresh(modsCatalog);
-    app.on('before-quit', () => modsRefresh.dispose());
     // Read once at startup: what the helper left after the last Steam restart, until it has been shown.
     let startupSteamChangeResult = readSteamChangeResult(closedChangeContext()).catch(() => null);
     const steamChangeSetup = (steamRoot: string, allowRestart: boolean) => ({

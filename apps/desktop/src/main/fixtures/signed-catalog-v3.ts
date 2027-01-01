@@ -91,5 +91,5 @@ export async function desktopFixture(catalog = makeCatalog()) {
  Object.defineProperty(response,'url',{value:url});return response;
  }) as typeof fetch;
  const cache=()=>new CatalogCacheV3({rootDirectory:root,trust:f.trust,fetch:fetcher,now:()=>clock});
- return {...f, root, cache, now:()=>clock, setClock:(n:number)=>{clock=n;}, offline:()=>{offline=true;}, revoke:()=>{manifest=f.manifest(approval,{generation:2, permanentRevokedRecipeIds:[recipeId(1)]});}};
+ return {...f, root, fetcher, cache, now:()=>clock, setClock:(n:number)=>{clock=n;}, offline:()=>{offline=true;}, revoke:()=>{manifest=f.manifest(approval,{generation:2, permanentRevokedRecipeIds:[recipeId(1)]});}};
 }

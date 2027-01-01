@@ -204,6 +204,47 @@ it('refreshes soon after startup and then about every six hours, until disposed'
   }
 });
 
+const extra = (routes: Record<string, string>, over = {}) => [{ name: 'later-kind', version: 3, manifest: {} }, { name: 'mods', version: 1, manifest: JSON.parse(routes[MODS_MANIFEST_PATH]), ...over }];
+it('takes the mods out of the game catalog, without asking for the separate mods manifest', async () => {
+  const routes = await signed([fakeMod]);
+  const { catalog } = await catalogWith({ ...routes, [MODS_MANIFEST_PATH]: 500 });
+  expect(catalog.suppliedByCatalog()).toBe(false);
+  await catalog.acceptExtras(extra(routes));
+  expect((await catalog.current()).map((r) => r.modId)).toEqual(['fake-mod']);
+  expect(catalog.suppliedByCatalog()).toBe(true);
+});
+it('keeps the last accepted mods when the catalog carries none, a later version, an older release or a changed one', async () => {
+  const { catalog, warn } = await catalogWith(await signed([fakeMod], 5));
+  await catalog.refresh();
+  await catalog.acceptExtras([]);
+  await catalog.acceptExtras(extra(await signed([], 6), { version: 2 }));
+  expect(warn).not.toHaveBeenCalled();
+  await catalog.acceptExtras(extra(await signed([], 4)));
+  expect(warn.mock.calls[0][0]).toMatch(/refused: rollback rejected/);
+  const changed = extra(await signed([], 6));
+  (changed[1].manifest as { approval: { version: number } }).approval.version = 7;
+  await catalog.acceptExtras(changed);
+  expect(warn.mock.calls[1][0]).toMatch(/refused: No valid trusted/);
+  expect((await catalog.current()).map((r) => r.modId)).toEqual(['fake-mod']);
+  expect(catalog.suppliedByCatalog()).toBe(false); // so the separate mods catalog is asked again
+});
+it('skips the separate mods catalog while the game catalog supplies mods, and returns to it after', async () => {
+  vi.useFakeTimers();
+  try {
+    let supplied = true;
+    const refresh = vi.fn(async () => {});
+    const schedule = scheduleModsCatalogRefresh({ refresh, suppliedByCatalog: () => supplied }, { random: () => 0, intervalMs: 1000 });
+    await vi.advanceTimersByTimeAsync(3500);
+    expect(refresh).not.toHaveBeenCalled();
+    supplied = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    schedule.dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('logs a refused refresh once, with the reason, and keeps the previous catalog', async () => {
   const first = await catalogWith(await signed([fakeMod], 5));
   await first.catalog.refresh();

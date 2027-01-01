@@ -3,6 +3,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from '
 import { isAbsolute } from 'node:path';
 import { CatalogCacheV3, CacheFailureV3, CacheStorageFailureV3, CacheTransportFailureV3, parseCacheTrustV3, type CacheTrustV3 } from '@rig/catalog/cache-v3';
 import type { CatalogReadV3 } from '@rig/catalog/cache-v3';
+import { manifestSourceV4 } from '@rig/catalog/cache-v4';
+import type { ExtraV4 } from '@rig/catalog/protocol-v4';
 import type { CatalogV2 } from '@rig/catalog/catalog-format-v2';
 import type { CatalogView, GameCatalogStatus, GameEntry, GameLibraryEntry } from '../shared/types';
 import { adaptCatalog } from './catalog-adapter';
@@ -184,12 +186,14 @@ export function applyBlockedReason(status: Pick<GameCatalogStatus, 'source' | 'p
     return "This computer's date or time looks wrong (it is earlier than the game catalog), so the catalog cannot be verified as current and nothing was applied. Correct the system clock and try again.";
   return 'The game catalog could not be verified as current, so nothing was applied. Connect to the internet and try again.';
 }
-export function configuredCatalog(userData: string, configPath: string, readSeed: SignedCatalogDeps['readSeed'], onChanged: () => void) {
+/** `onExtras` is given the catalog's extras (mods and later kinds) each time the server confirms them, still unverified. */
+export function configuredCatalog(userData: string, configPath: string, readSeed: SignedCatalogDeps['readSeed'], onChanged: () => void,
+  onExtras: (extras: readonly ExtraV4[]) => void = () => {}) {
   // `catalogOrigin` comes from the very trust object the cache was built with (null when the
   // configuration is unusable), so nothing re-reads the file.
   try {
     const trust = readCatalogConfig(configPath);
-    return Object.assign(createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust }), readSeed, onChanged }), { catalogOrigin: trust.catalogOrigin as string | null });
+    return Object.assign(createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust, manifestSource: manifestSourceV4({ onExtras }) }), readSeed, onChanged }), { catalogOrigin: trust.catalogOrigin as string | null });
   } catch {
     return Object.assign(createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' }), { catalogOrigin: null as string | null });
   }

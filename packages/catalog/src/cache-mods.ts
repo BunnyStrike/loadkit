@@ -96,8 +96,20 @@ export class ModsCatalogCache {
 
   /** One refresh at a time per instance; overlapping callers share the in-flight result. */
   refresh(): Promise<ModsRefreshResult> {
-    if (!this.inflight) this.inflight = this.run().finally(() => { this.inflight = null; });
-    return this.inflight;
+    return this.inflight ?? this.track(this.run());
+  }
+
+  /**
+   * The same refresh for a signed mods manifest that arrived another way (the `mods@1` extra of a protocol 4
+   * catalog). It is as untrusted as a fetched one and passes the same checks. Waits for a running refresh.
+   */
+  accept(manifest: unknown): Promise<ModsRefreshResult> {
+    return this.track((this.inflight ?? Promise.resolve()).then(() => this.run(manifest)));
+  }
+
+  private track(work: Promise<ModsRefreshResult>): Promise<ModsRefreshResult> {
+    const tracked = work.finally(() => { if (this.inflight === tracked) this.inflight = null; });
+    return (this.inflight = tracked);
   }
 
   /** Returns a rejection reason if `incoming` may not be admitted over the floor, else null. */
@@ -109,14 +121,18 @@ export class ModsCatalogCache {
     return null;
   }
 
-  private async run(): Promise<ModsRefreshResult> {
+  private async run(offered?: unknown): Promise<ModsRefreshResult> {
     try {
       const { store, fetch: request, timeoutMs = 15_000 } = this.deps;
       const base = this.trust.catalogOrigin;
-      const fetched = await fetchCatalogV3({ url: base + MODS_MANIFEST_PATH, limit: MODS_MANIFEST_MAX_BYTES, request, timeoutMs });
-      if (!fetched.bytes) return { ok: false, reason: "unexpected response" };
-      const manifest = parseModsManifest(fetched.bytes);
-      const verified = await verifyModsManifest(manifest, this.trust);
+      let input = offered;
+      if (input === undefined) {
+        const fetched = await fetchCatalogV3({ url: base + MODS_MANIFEST_PATH, limit: MODS_MANIFEST_MAX_BYTES, request, timeoutMs });
+        if (!fetched.bytes) return { ok: false, reason: "unexpected response" };
+        input = parseModsManifest(fetched.bytes);
+      }
+      const verified = await verifyModsManifest(input, this.trust);
+      const manifest = verified.manifest;
       const incoming = verified.manifest.approval;
       let held: Awaited<ReturnType<ModsCatalogCache["load"]>> = null;
       try { held = await this.load(); } catch { held = null; }
