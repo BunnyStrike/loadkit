@@ -25,11 +25,38 @@ describe('watchFocusedApp', () => {
     const seen: string[] = [];
     const spawn = vi.fn(() => child);
     watchFocusedApp({ display: ':0', spawn, onApp: (a) => seen.push(a), later: () => undefined });
-    expect(spawn).toHaveBeenCalledWith('xprop', ['-display', ':0', '-spy', '-root', 'GAMESCOPE_FOCUSED_APP']);
+    expect(spawn).toHaveBeenCalledWith('xprop', ['-display', ':0', '-spy', '-root', 'GAMESCOPE_FOCUSED_APP', 'GAMESCOPE_FOCUSED_WINDOW']);
     child.stdout.write('GAMESCOPE_FOCUSED_APP(CARDINAL) = 32');
     child.stdout.write('19050300\nGAMESCOPE_FOCUSED_APP(CARDINAL) = 3219050300\nGAMESCOPE_FOCUSED_APP(CARDINAL) = 769\n');
     await new Promise((r) => setImmediate(r));
     expect(seen).toEqual(['3219050300', '769']);
+  });
+
+  it('reports a move when only the window changes, as with a game Loadkit started itself', async () => {
+    const child = fakeChild();
+    const onMove = vi.fn();
+    const onLive = vi.fn();
+    const onApp = vi.fn();
+    watchFocusedApp({ display: ':0', spawn: () => child, onApp, onMove, onLive, later: () => undefined });
+    child.stdout.write('GAMESCOPE_FOCUSED_APP(CARDINAL) = 3219050300\nGAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 10\n');
+    await new Promise((r) => setImmediate(r));
+    expect(onLive.mock.calls).toEqual([[true]]);
+    onMove.mockClear();
+    child.stdout.write('GAMESCOPE_FOCUSED_WINDOW(CARDINAL) = 20\n');
+    await new Promise((r) => setImmediate(r));
+    expect(onMove).toHaveBeenCalledTimes(1);
+    expect(onApp).toHaveBeenCalledTimes(1);
+    child.emit('close');
+    expect(onLive.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it('is not live without a focused window to follow', async () => {
+    const child = fakeChild();
+    const onLive = vi.fn();
+    watchFocusedApp({ display: ':0', spawn: () => child, onApp: () => undefined, onLive, later: () => undefined });
+    child.stdout.write('GAMESCOPE_FOCUSED_APP(CARDINAL) = 769\nGAMESCOPE_FOCUSED_WINDOW:  not found.\n');
+    await new Promise((r) => setImmediate(r));
+    expect(onLive).not.toHaveBeenCalled();
   });
 
   it('starts again after xprop exits, and stops for good when told', () => {

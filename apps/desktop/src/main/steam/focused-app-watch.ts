@@ -1,5 +1,7 @@
-// Tells Loadkit when gamescope's focused app changes, for the Steam Input pin (createSteamInputArbiter). One
-// long-running `xprop -spy`: X pushes each change, so nothing is polled and nothing runs between changes.
+// Tells Loadkit when gamescope's focus changes: the focused app for the Steam Input pin (createSteamInputArbiter), and
+// any move for the game gate. One long-running `xprop -spy`: X pushes each change, so nothing is polled and nothing runs
+// between changes. The window is watched as well as the app, because a game Loadkit starts itself runs under Loadkit's
+// own Steam app: only the window changes when it opens.
 const RESTART_MS = 5000;
 
 /** The app from an `xprop -spy` line, or null for no app (0), a missing property or anything else. */
@@ -20,6 +22,10 @@ export interface FocusedAppWatchDeps {
   display: string;
   spawn(file: string, args: string[]): WatchedProcess;
   onApp(app: string): void;
+  /** The focused app or window changed. */
+  onMove?(): void;
+  /** Whether changes are being heard: true once xprop has answered, false when it exits. */
+  onLive?(live: boolean): void;
   later?: (fn: () => void, ms: number) => void;
   log?: (message: string) => void;
 }
@@ -32,16 +38,25 @@ export function watchFocusedApp(deps: FocusedAppWatchDeps): () => void {
   let failed = false;
   let child: WatchedProcess | null = null;
   let last: string | null = null;
+  let live = false;
+  const setLive = (next: boolean) => {
+    if (next === live) return;
+    live = next;
+    deps.onLive?.(next);
+  };
   const start = () => {
     if (stopped) return;
     let pending = '';
-    const running = deps.spawn('xprop', ['-display', deps.display, '-spy', '-root', 'GAMESCOPE_FOCUSED_APP']);
+    const running = deps.spawn('xprop', ['-display', deps.display, '-spy', '-root', 'GAMESCOPE_FOCUSED_APP', 'GAMESCOPE_FOCUSED_WINDOW']);
     child = running;
     running.stdout?.on('data', (chunk: Buffer | string) => {
       pending += chunk.toString();
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
       for (const line of lines) {
+        if (/^GAMESCOPE_FOCUSED_(APP|WINDOW)\(CARDINAL\) = /.test(line)) deps.onMove?.();
+        // Live only when the window is there to follow: the app alone misses a game Loadkit started.
+        if (/^GAMESCOPE_FOCUSED_WINDOW/.test(line)) setLive(line.includes(' = '));
         const app = focusedAppFromLine(line);
         if (app === null || app === last) continue;
         last = app;
@@ -50,9 +65,11 @@ export function watchFocusedApp(deps: FocusedAppWatchDeps): () => void {
     });
     running.on('error', (err: Error) => {
       failed = true;
+      setLive(false);
       deps.log?.(`focused-app watch could not start xprop: ${String(err)}`);
     });
     running.on('close', () => {
+      setLive(false);
       if (stopped || failed) return;
       later(start, RESTART_MS);
     });
@@ -60,6 +77,7 @@ export function watchFocusedApp(deps: FocusedAppWatchDeps): () => void {
   start();
   return () => {
     stopped = true;
+    setLive(false);
     child?.kill();
   };
 }

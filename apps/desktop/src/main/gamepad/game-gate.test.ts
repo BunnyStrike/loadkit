@@ -191,6 +191,36 @@ describe('createGameGate', () => {
     expect(await g.suspended()).toBe(false);
     expect(log.mock.calls).toEqual([[true, 'gamescope', 'gameRunning'], [false, 'gamescope', 'loadkit']]);
   });
+  it('reuses "Loadkit is in front" until the focus moves, while every move is heard (LOAD-158)', async () => {
+    let at = 0;
+    let pid = LOADKIT;
+    const front = vi.fn(async () => ({ pid }));
+    const g = createGameGate({ pid: LOADKIT, front, gameRunning: async () => false, startedByLoadkit: async (p) => p === GAME, windowFocused: () => true, now: () => at }, 250);
+    g.following(true);
+    expect(await g.suspended()).toBe(false);
+    at = 60_000;
+    expect(await g.suspended()).toBe(false);
+    expect(front).toHaveBeenCalledTimes(1);
+    pid = GAME;
+    g.invalidate();
+    expect(await g.suspended()).toBe(true);
+    // Moves are no longer heard: back to checking by age.
+    pid = LOADKIT;
+    at += 1000;
+    expect(await g.suspended()).toBe(false);
+    g.following(false);
+    pid = GAME;
+    at += 250;
+    expect(await g.suspended()).toBe(true);
+  });
+  it('looks again at a window gamescope has not listed yet, rather than reusing that answer', async () => {
+    let pid: number | null = null;
+    const g = createGameGate({ pid: LOADKIT, front: async () => ({ pid }), gameRunning: async () => false, startedByLoadkit: async (p) => p === GAME, windowFocused: () => false, now: () => 0 });
+    g.following(true);
+    expect(await g.suspended()).toBe(false);
+    pid = GAME;
+    expect(await g.suspended()).toBe(true);
+  });
   it('does not reuse an answer from a check that started before invalidate()', async () => {
     let at = 0;
     let release!: () => void;
