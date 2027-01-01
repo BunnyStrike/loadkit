@@ -188,3 +188,40 @@ it('never applies a recipe to a mod, even one that shares a game key and install
  expect(await service.plan({ ...request, gameKey: 'mod:123' })).toMatchObject({ planned: [] });
  expect(apply).not.toHaveBeenCalled();
 });
+
+it('applies by itself with a signed level, and never an unverified recipe, whatever the renderer says', async () => {
+ const steps = [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }];
+ for (const [trust, ok] of [['official', true], ['verified', true], ['unverified', false]] as const) {
+  const { deps, service, apply } = setup(), auto: RecipeEntry = { ...recipe, steps, trust };
+  deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+  deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+  expect((await service.apply({ ...request, recipe: { ...auto, trust: 'official' }, automatic: true })).ok).toBe(ok);
+  expect(apply).toHaveBeenCalledTimes(ok ? 1 : 0);
+  // A person pressing Apply can still use all three.
+  expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+ }
+});
+
+it('a recipe Loadkit started by itself does not finish by itself once its level is gone', async () => {
+ const { deps, apply, service } = setup();
+ const auto: RecipeEntry = { ...recipe, automaticApply: false, steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+ deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+ const finishing = { applied: false, canRevert: true, installState: 'finishing', removedSinceApplied: false, updatedUpstream: false, automatable: true, resumable: true };
+ deps.status.mockResolvedValue({ ...finishing, startedAutomatically: true } as never);
+ expect((await service.apply({ ...request, recipe: auto, automatic: true })).ok).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+ expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+});
+
+it('never writes a signed recipe over the draft of it that a tester applied, unless asked', async () => {
+ const { deps, apply } = setup();
+ const auto: RecipeEntry = { ...recipe, trust: 'official', steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+ deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+ const service = createQualifiedRecipeService({ ...deps, hasJournalRecord: id => id === 'draft:fix' });
+ expect((await service.status({ ...request, recipe: auto })).automatable).toBe(false);
+ expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false, reason: expect.stringContaining('draft') });
+ expect(apply).not.toHaveBeenCalled();
+ expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+});

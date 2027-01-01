@@ -49,6 +49,7 @@ const gamepadIntents = createIntentRelay((intent, node) => {
 });
 
 const baseApi: LoadkitApi = {
+  sendRecipeDraft: recipeId => ipcRenderer.invoke('loadkit:recipeDrafts:send', recipeId),
   mods: {
     list: key => ipcRenderer.invoke('loadkit:mods:list', key),
     prepare: (id, mod, operation, source) => ipcRenderer.invoke('loadkit:mods:prepare', id, mod, operation, ...(source ? [source] : [])),

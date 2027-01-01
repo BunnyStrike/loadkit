@@ -173,6 +173,8 @@ import { registerTelemetryIpc } from './telemetry/ipc';
 import { buildTipContext } from './submission/context';
 import { createTipReporter, SUBMISSION_ENDPOINT } from './submission/reporter';
 import { registerSubmissionIpc } from './submission/ipc';
+import { createRecipeDrafts } from './recipe-drafts';
+import { DRAFT_PREFIX } from '../shared/recipe-trust';
 import type { TipContext } from '../shared/submission';
 import { createMinecraftService } from './minecraft/index';
 import { tileShortcutSpec } from './minecraft/tiles';
@@ -239,7 +241,7 @@ import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasJournalRecord, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, NavIntent, Presentation } from '../shared/types';
 import { libraryGameKey, libraryIdentity } from '../shared/types';
 import type { ManagedGameInstall } from '../shared/game-install';
@@ -1541,7 +1543,18 @@ if (!gotLock) {
         for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('loadkit:gameCatalogChanged');
       }, extras => { void modsCatalog.acceptExtras(extras); });
     const signedCatalogOrigin = signedCatalog?.catalogOrigin ?? null;
-    const loadGames = async () => signedCatalog ? (await signedCatalog.read()).games : loadLegacyGames();
+    // Developer mode only: a tester's own unverified recipe files, shown beside the catalog's. Without a verified
+    // catalog nothing can be applied, so they are not shown either.
+    const recipeDrafts = createRecipeDrafts({
+      directory: join(app.getPath('userData'), 'loadkit', 'recipe-drafts'), catalogOrigin: signedCatalogOrigin ?? 'https://invalid.invalid',
+      enabled: () => process.platform === 'linux' && readDeveloperFileSync(app.getPath('userData')).unlocked,
+      fetch: (input, init) => fetch(input, init),
+    });
+    const loadCatalogView = async () => {
+      const view = signedCatalog ? await signedCatalog.read() : { games: await loadLegacyGames(), status: undefined };
+      return view.status && view.status.mode !== 'verified' ? view : { ...view, games: recipeDrafts.merge(view.games) };
+    };
+    const loadGames = async () => (await loadCatalogView()).games;
     if (signedCatalog) void signedCatalog.start().catch(() => { /* Quit may cancel the initial observation. */ });
     app.on('before-quit', () => signedCatalog?.dispose());
     ipcMain.handle('loadkit:getGameCatalogStatus', () => signedCatalog?.status() ?? null);
@@ -2002,7 +2015,7 @@ if (!gotLock) {
         return [];
       });
       const [catalogView, session, owned, gogOwned, epicOwned] = await Promise.all([
-        signedCatalog ? signedCatalog.read() : loadLegacyGames().then(games => ({ games, status: undefined })), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
+        loadCatalogView(), auth.getSession(), steamAccount.getLibrary(), gogAccount.getLibrary(), epicAccount.getLibrary(),
       ]);
       const games = catalogView.games;
       const epicOwnerId = await managedEpicOwner({ getSession: async () => session, resolveOwner: () => epicLocal.resolveOwner() });
@@ -2024,9 +2037,9 @@ if (!gotLock) {
       const finalRows = accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
       const attached = attachCatalogStatus(finalRows, catalogView.status);
-      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
+      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf). Nor do a tester's drafts.
       statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry), name: libraryIdentity(entry).name,
-        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
+        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.filter(recipe => recipe.trust !== 'unverified').map(recipe => recipe.id) }));
       statusLibraryByKey = new Map(statusLibrary.map(row => [row.key, row]));
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();
@@ -2332,6 +2345,7 @@ if (!gotLock) {
       plan: (recipe, install) => planRecipe(recipe, installFacts(install), { ...applyPlanDeps(), ...('profileSupport' in managedProfileDeps(install) ? { profileSupport } : {}) }),
       status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install)),
       hasRevertRecord: (recipeId, gameKey) => hasRevertRecord(applyJournalDeps(), recipeId, gameKey),
+      hasJournalRecord: (recipeId, gameKey) => hasJournalRecord(applyJournalDeps(), recipeId, gameKey),
       apply: async (recipe, install, gameKey, context, { automatic }) => {
         const deps = applyEngineDeps(gameKey);
         const result = await applyRecipe(recipe, installFacts(install), { ...deps, ...managedProfileDeps(install, gameKey), authority: context, automatic,
@@ -2353,7 +2367,8 @@ if (!gotLock) {
     // apply/revert went. Never throws and never delays the result; see telemetry/outcomes.ts.
     const recordRecipeOutcome = async (check: 'apply' | 'revert', recipeId: unknown, gameKey: unknown, result: { ok: boolean; reason?: string }) => {
       try {
-        if (!signedCatalog || !telemetry.isReporting() || typeof recipeId !== 'string' || typeof gameKey !== 'string') return;
+        // A draft is not a catalog recipe: its name and results stay on this device.
+        if (!signedCatalog || !telemetry.isReporting() || typeof recipeId !== 'string' || recipeId.startsWith(DRAFT_PREFIX) || typeof gameKey !== 'string') return;
         const releaseVersion = (await signedCatalog.status())?.version;
         if (typeof releaseVersion !== 'number') return;
         let runtime: { runner?: string; runnerVersion?: string } | null = null;
@@ -2373,6 +2388,7 @@ if (!gotLock) {
         return result;
       });
     });
+    ipcMain.handle('loadkit:recipeDrafts:send', (event, recipeId: unknown) => { guardGameRequest(event); return recipeDrafts.send(recipeId); });
     ipcMain.handle('loadkit:listRecipeRecovery', (event, gameKey: string) => {
       guardGameRequest(event);
       return listRecipeRecovery(gameKey, {

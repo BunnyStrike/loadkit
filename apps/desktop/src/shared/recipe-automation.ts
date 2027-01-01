@@ -61,8 +61,11 @@ export function stepIsAutomatable(step: StepEntry): boolean {
 
 /** A recipe that may apply itself before launch with nobody watching: standard risk, and every
  *  step one the engine executes. Never drm-adjacent, never a manual or prefix-exec step, never a content
- *  mod, never a recipe from the signed catalog (its policy forbids unattended apply). */
+ *  mod, never an unverified recipe, and from the signed catalog only one whose signed trust level is
+ *  official or verified (without a level its policy, `automaticApply: false`, stands). */
 export function isAutomaticRecipe(recipe: RecipeEntry, options: { finishingApplied?: boolean } = {}): boolean {
+  // Not even to finish: an unverified recipe only ever does something when a person presses Apply.
+  if (recipe.trust === 'unverified') return false;
   // The signed catalog's policy is `automaticApply: false`; honour it before anything else. The one
   // exception is finishing a recipe the user already applied (see main's status `finishing`): its
   // steps are unchanged since that approval, so no step runs that the user did not already accept.

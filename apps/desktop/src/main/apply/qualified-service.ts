@@ -2,6 +2,7 @@ import { resolve } from 'node:path';
 import type { GameEntry, InstalledGame, RecipeEntry } from '../../shared/types';
 import { hashSteps } from './journal';
 import { qualifyRecipe } from './qualification';
+import { DRAFT_PREFIX } from '../../shared/recipe-trust';
 import { isAutomaticRecipe } from '../../shared/recipe-automation';
 import type { ApplyResult, PlanRecipeResult, RecipeApplyStatus } from './index';
 export interface QualifiedRequest { recipe: RecipeEntry; gameKey: string; installDir: string; automatic?: boolean }
@@ -29,6 +30,8 @@ export interface QualifiedServiceDeps {
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
   /** A completed journal entry with backups exists for this recipe under this journal key. */
   hasRevertRecord?(recipeId: string, journalKey: string): boolean;
+  /** Any journal entry, one that still needs recovery included. */
+  hasJournalRecord?(recipeId: string, journalKey: string): boolean;
   apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context: RecipeMutationContext | undefined,
     options: { automatic: boolean }): Promise<ApplyResult>;
 }
@@ -84,6 +87,8 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       for (const file of fingerprints.keys()) fingerprints.set(file, await deps.fingerprint(install, file));
     } };
   }
+  /** A tester's draft of this same recipe wrote here, even if it stopped halfway. The signed one must not write over it unless a person says so. */
+  const draftApplied = (recipe: RecipeEntry, journalKey: string) => deps.hasJournalRecord?.(DRAFT_PREFIX + recipe.id, journalKey) === true;
   function reason(error: unknown) { return error instanceof Error ? error.message : 'The recipe could not be checked. Try refreshing Games.'; }
   return {
     async plan(input: QualifiedRequest): Promise<PlanRecipeResult> {
@@ -112,9 +117,10 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
             const plan = deps.plan(recipe, install);
             // A recipe with automaticApply:false still finishes the steps that were waiting on the
             // game's first launch, but only when main itself reports `finishing`: applied before
-            // and unchanged since (the status compares the steps hash against the journal).
-            const finishing = recipe.automaticApply === false
-              && (await deps.status(recipe, install, journalKey)).installState === 'finishing';
+            // by a person and unchanged since (the status compares the steps hash against the journal).
+            const before = recipe.automaticApply === false ? await deps.status(recipe, install, journalKey) : null;
+            const finishing = before?.installState === 'finishing' && !before.startedAutomatically;
+            if (draftApplied(recipe, journalKey)) return { ok: false as const, reason: 'Your own draft of this fix changed this game. Restore it first.' };
             if (!isAutomaticRecipe(recipe, { finishingApplied: finishing }) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
               return { ok: false as const, reason: 'This fix needs a person to apply it, so it was not applied automatically.' };
           }
@@ -142,7 +148,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
         const { recipe, install, journalKey, refreshQualification } = await prepare(input);
         const status = await deps.status(recipe, install, journalKey);
         await refreshQualification();
-        return status;
+        return draftApplied(recipe, journalKey) ? { ...status, automatable: false } : status;
       } catch {
         return { applied: false, canRevert: await revertible(input), installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
       }

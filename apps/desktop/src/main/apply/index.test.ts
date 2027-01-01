@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { deflateRawSync } from 'node:zlib';
 import { createHash } from 'node:crypto';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, pruneEmptyDirs } from './index';
-import { hashSteps, readJournal } from './journal';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasJournalRecord, hasRevertRecord, archiveFootprints, type ApplyDeps, pruneEmptyDirs } from './index';
+import { hashSteps, readJournal, upsertJournal } from './journal';
 import type { RecipeEntry, StepEntry } from '../../shared/types';
 import type { AppliedOutput, MachineFacts, JournalRecord } from './types';
 
@@ -338,6 +338,13 @@ describe('revertRecipe', () => {
     await applyRecipe(recipe(), facts, deps);
     expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(true);
     expect(hasRevertRecord(deps.journal, 'r1', 'other-game')).toBe(false);
+    expect(hasJournalRecord(deps.journal, 'r1', 'other-game')).toBe(false);
+    // Stopped halfway: nothing to revert, but its files are there.
+    const [done] = readJournal(deps.journal);
+    upsertJournal(deps.journal, { ...done, recovery: { temporaryPaths: [], directoryPaths: [], attemptBackups: [] } });
+    expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
+    expect(hasJournalRecord(deps.journal, 'r1', 'g1')).toBe(true);
+    upsertJournal(deps.journal, done);
     await revertRecipe('r1', deps);
     expect(hasRevertRecord(deps.journal, 'r1', 'g1')).toBe(false);
   });

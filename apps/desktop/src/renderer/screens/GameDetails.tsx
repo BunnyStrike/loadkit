@@ -1,5 +1,6 @@
 import { isSignedCatalogRow, withoutCatalogGuidance } from '../lib/unavailable-catalog';
 import { RecipeRecovery } from '../components/RecipeRecovery';
+import { TrustBadge } from '../components/RecipeTrust';
 import { RecoveryNote } from '../components/game-details/RecoveryNote';
 import { managedModsSeam } from '../components/game-details/ManagedModsSeam';
 import { ModDetails } from './ModDetails';
@@ -616,7 +617,7 @@ function OwnedGameDetails({ entry, onBack, onLaunch }: { entry: OwnedLibraryGame
             {!entry.game && catalogSettled(entry.catalogStatus) && <p className="mt-3 text-muted">No curated content for this game yet.</p>}
             {entry.game && !entry.game.readOnlyCatalog && catalogSettled(entry.catalogStatus) && entry.applicableRecipes.length === 0 && <p className="mt-3 text-muted">Loadkit has no fixes, patches or mods for {entry.owned.name} yet.</p>}
             <ul className="mt-3 space-y-2">{entry.applicableRecipes.map((recipe) => <li key={recipe.id} className="rounded-sm2 border border-line p-3">
-              <div className="font-semibold text-fg">{recipe.title} <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
+              <div className="font-semibold text-fg">{recipe.title} <TrustBadge recipe={recipe} /> <Badge>{recipe.category}</Badge>{recipe.riskClass === 'drm-adjacent' && <Badge tone="warn">DRM</Badge>}</div>
               {recipe.problem && <p className="mt-1 text-muted">{recipe.problem}</p>}
             </li>)}</ul>
           </section>
