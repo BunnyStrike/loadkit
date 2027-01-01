@@ -36,35 +36,38 @@ async function rollbackOne(p: Platform, bad: string, o: RollbackOptions, d: Rele
   // Also a version no channel offers any more: installs can still have it, and it must not go out again.
   if (stable?.version !== bad && beta?.version !== bad && !(await readObject(d, p.saved.key))) return false;
 
+  // First, so that it can't go out again even if nothing below can be done.
+  await put(d, o.dryRun, { key: p.withdrawn, type: 'text/plain' }, `${bad}\n`);
+
   const listed = await readGood(d, p);
   const older = listed.filter((v) => v !== bad).sort((a, b) => (isNewer(a, b) ? -1 : 1))[0];
   const lastGood = async (): Promise<{ version: string; text: string }> => {
     const text = older && (await readObject(d, plan(older, p.os)[0]!.saved.key))?.toString('utf8');
-    if (!text) throw new Error(`no good build is kept to go back to. Release a new version, and pause ${bad} if stable offers it`);
+    if (!text) throw new Error(`no good build is kept to go back to. ${bad} can't be promoted any more, but installs that have it keep it. Release a new version, and pause ${bad} if stable offers it`);
     return { version: older, text };
   };
 
   // --- The feeds. Both name the bad version, also where they never offered it: that is what moves installs off it.
   const feeds = new Map<string, string>();
-  const name = (feed: string, already: string[] = []) => withWithdrawn(feed, [...new Set([...already, bad])]);
+  // Both lists go in both feeds: publishing to beta writes a feed without one.
+  const withdrawn = [...new Set([...(stable?.withdrawn ?? []), ...(beta?.withdrawn ?? []), bad])];
   const moves: string[] = [];
   if (stable) {
     const to = stable.version === bad ? await lastGood() : stable;
     if (to !== stable) moves.push(to.version);
-    feeds.set(p.stable, name(to.text, stable.withdrawn));
+    feeds.set(p.stable, withWithdrawn(to.text, withdrawn));
   }
   // A newer beta stays. Installs of the bad version move up to it.
   if (beta && !isNewer(beta.version, bad)) {
     // What stable offers, for a share or for everyone, was in beta before. Not if it is paused.
     const to = beta.version !== bad ? beta : stable && stable.version !== bad && stable.share > 0 ? stable : await lastGood();
     if (to !== beta) moves.push(to.version);
-    feeds.set(p.beta, name(to === beta ? to.text : withShare(to.text, 100), beta.withdrawn));
+    feeds.set(p.beta, withWithdrawn(to === beta ? to.text : withShare(to.text, 100), withdrawn));
   }
   for (const v of new Set(moves)) for (const u of plan(v, p.os)[0]!.versioned) await live(d, u.key, 'HEAD');
   d.log(`${p.os}: ${bad} -> ${moves.length > 0 ? [...new Set(moves)].join(' and ') : 'withdrawn, no channel offered it'}`);
   await putFeeds(feeds, o.dryRun, d);
   if (listed.includes(bad)) await putGood(d, o.dryRun, p, listed.filter((v) => v !== bad));
-  await put(d, o.dryRun, { key: p.withdrawn, type: 'text/plain' }, `${bad}\n`);
 
   // --- The website. It has the bad build if that ever got to everyone, in part if an upload broke off.
   let hasBad = false;
@@ -74,7 +77,8 @@ async function rollbackOne(p: Platform, bad: string, o: RollbackOptions, d: Rele
     hasBad ||= sha === undefined || sha === shown || sha === (await storedSha(d, u.key));
   }
   if (!hasBad && o.site === undefined) return null;
-  const to = stable && stable.version !== bad && stable.share === 100 ? stable : await lastGood();
+  const to = stable && stable.version !== bad && stable.share === 100 ? stable : await lastGood().catch((err: unknown) => { if (hasBad) throw err; return null; });
+  if (!to) return null;
   const files = [];
   for (const upload of plan(to.version, p.os)[0]!.downloads) files.push({ upload, bytes: await readRelease(d, upload.name, to.text) });
   if (hasBad) return { version: to.version, shas: await putDownloads(files, o.dryRun, d) };
@@ -92,6 +96,9 @@ export async function rollback(o: RollbackOptions, d: ReleaseDeps): Promise<void
   // The page has one version for all its downloads.
   if (o.site !== undefined && o.platform) throw new Error('--site needs both platforms');
   const site = o.site === undefined ? null : readFileSync(o.site, 'utf8');
+
+  // Before the first upload, whether the file can take the result.
+  if (site !== null) rewriteSite(site, bad, Object.fromEntries(plan(bad).flatMap((p) => p.downloads.map((u) => [u.key.slice(PREFIX.length + 1), '']))));
 
   const results: (Website | null)[] = [];
   const errors: string[] = [];
