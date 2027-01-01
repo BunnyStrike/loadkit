@@ -1,5 +1,9 @@
 // @vitest-environment node
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import initSqlJs from 'sql.js';
@@ -7,7 +11,7 @@ import { catalogV2Schema, type CatalogV2 } from '@rig/catalog/catalog-format-v2'
 import { signingProblems, type RecipeCheckReport } from '@rig/catalog/recipe-check-report';
 import { buildSqliteV2 } from '@rig/catalog/sqlite-format-v2';
 import { linkState } from './links';
-import { passed, renderReport } from './main';
+import { passed, renderReport } from './report';
 import { checkCatalog, type CheckDeps } from './run';
 import { clamScanner, type Run } from './scanner';
 
@@ -42,7 +46,7 @@ function catalog(...recipes: Fields[]): CatalogV2 {
     steps: [archive], downloads: [file(PATCH)], appliesTo: ['steam-machine'], provenance: [{ url: 'https://wiki.example.com/patch', supports: 'The patch.' }],
     verifiedOn: [{ deviceClass: 'steam-machine', date: '2026-12-01', observed: 'Reached the menu.' }], qualification: null, automaticApply: false, ...over })) }] });
 }
-const deps = (over: CheckDeps = {}): CheckDeps => ({ now: NOW, links: async (urls) => new Map([...urls].map((u) => [u, 'ok'])), download: async () => PATCH, scanner: async () => async () => null, ...over });
+const deps = (over: CheckDeps = {}): CheckDeps => ({ now: NOW, links: async (urls) => new Map([...urls].map((u) => [u, 'ok'])), download: async () => PATCH, scanner: async () => async () => new Map(), ...over });
 const json = (c: unknown) => Buffer.from(JSON.stringify(c));
 async function check(recipe: Fields, over: CheckDeps = {}): Promise<RecipeCheckReport['recipes'][number]['checks']> {
   return (await checkCatalog(json(catalog(recipe)), deps(over))).recipes[0].checks;
@@ -111,6 +115,7 @@ describe('3 permissions', () => {
     ['a download that does not say what it changes', { downloads: [file(PATCH, { mutates: undefined })] }, /does not say which game files it changes/],
     ['a program run with no way back', { steps: [{ kind: 'prefix-exec', prefixExecArtifact: pin, prefixExecArgs: null, prefixExecWorkingDir: null }], downloads: [file(PATCH, { undo: null })] }, /does not say how to undo it/],
     ['a replaced game program', { steps: [{ kind: 'artifact', artifact: pin, artifactDest: 'Game.exe' }], qualification: { version: 1, profiles: [{ store: 'steam', appId: '1', os: 'linux', arch: 'x64', launcher: 'steam', runner: 'native', executable: 'game.exe', sha256: 'a'.repeat(64), checkedOn: '2026-12-01', evidence: 'https://wiki.example.com/patch', observed: 'x' }] } }, /replaces the game's program Game.exe/],
+    ['a replaced game program behind a backslash', { steps: [{ kind: 'artifact', artifact: pin, artifactDest: 'bin\\Game.exe' }], qualification: { version: 1, profiles: [{ store: 'steam', appId: '1', os: 'linux', arch: 'x64', launcher: 'steam', runner: 'native', executable: 'bin/Game.exe', sha256: 'a'.repeat(64), checkedOn: '2026-12-01', evidence: 'https://wiki.example.com/patch', observed: 'x' }] } }, /replaces the game's program bin\/Game.exe/],
   ])('catches %s', async (_name, recipe, message) => {
     const { permissions } = await check(recipe);
     expect(permissions.status).toBe('fail');
@@ -118,10 +123,18 @@ describe('3 permissions', () => {
   });
 });
 
+describe('3 permissions, program names', () => {
+  it.each(['d.dll', 'd.dll.', 'driver.sys', 'shortcut.lnk'])('catches %s when only a longer name is mentioned', async (name) => {
+    const bytes = zip({ [name]: 'x' });
+    const { permissions } = await check({ downloads: [file(bytes, { undo: 'Delete patched.dll., olddriver.sys and my-shortcut.lnk.' })] }, { download: async () => bytes });
+    expect(permissions.problems.join()).toContain(`adds the program ${name} without naming it`);
+  });
+});
+
 describe('4 files', () => {
   it('fails on malware, a failed download or no scanner, and then never unpacks the file', async () => {
     for (const [over, message] of [
-      [{ scanner: async () => async () => 'Win.Test.EICAR' }, /found Win.Test.EICAR/],
+      [{ scanner: async () => async (paths) => new Map([[paths[0], 'Win.Test.EICAR']]) }, /found Win.Test.EICAR/],
       [{ download: async () => { throw new Error('The download did not match the signed catalog'); } }, /did not match/],
       [{ scanner: async () => { throw new Error('no malware scanner found'); } }, /no malware scanner/],
     ] satisfies [CheckDeps, RegExp][]) {
@@ -137,20 +150,34 @@ describe('4 files', () => {
     await expect(clamScanner({ ...at, run: clam('ClamAV 1.5.5\n') })).rejects.toThrow('how old');
     await expect(clamScanner({ ...at, exists: (p) => p === '/var/lib/clamav/daily.cvd', run: clam(fresh) })).rejects.toThrow('no complete set');
     await expect(clamScanner({ ...at, run: clam('ClamAV 1.5.5/27400/Tue Dec 1 09:26:11 2026') })).rejects.toThrow('days old');
-    expect(await (await clamScanner({ ...at, run: clam(fresh) }))('/f')).toBeNull();
-    expect(await (await clamScanner({ ...at, run: clam(fresh, 1, '/f: Eicar-Signature FOUND\n') }))('/f')).toBe('Eicar-Signature');
-    await expect((await clamScanner({ ...at, run: clam(fresh, 2) }))('/f')).rejects.toThrow('did not finish');
+    const scan = async (code: number, stdout: string) => (await clamScanner({ ...at, run: clam(fresh, code, stdout) }))(['/f', '/g']);
+    expect((await scan(0, '/f: OK\n/g: OK\n')).size).toBe(0);
+    expect([...await scan(1, '/f: OK\n/g: Eicar-Signature FOUND\n')]).toEqual([['/g', 'Eicar-Signature']]);
+    await expect(scan(2, '/f: OK\n/g: OK\n')).rejects.toThrow('did not finish');
+    await expect(scan(0, '/f: OK\n')).rejects.toThrow('skipped a file');
+    await expect(scan(1, '/f: OK\n/g: OK\n')).rejects.toThrow('unclear');
+  });
+  it('scans what the app unpacks, not only the zip', async () => {
+    // The app ignores a zip's local headers and a scanner may not, so it can see an empty archive here.
+    const odd = Buffer.from(PATCH);
+    odd.writeUInt16LE(99, 8);
+    const scanner = async () => async (paths: string[]) => new Map(paths.filter((p) => readFileSync(p, 'utf8') === 'library').map((p) => [p, 'Test.Marker']));
+    const { files } = await check({ downloads: [file(odd)] }, { download: async () => odd, scanner });
+    expect(files).toMatchObject({ status: 'fail', problems: [expect.stringMatching(/patch.dll: the malware scan found Test.Marker/)] });
+  });
+  it.each<[string, Buffer, RegExp]>([
+    ['tries to leave the game folder', zip({ '../outside.txt': 'x' }), /escapes the extraction directory/],
+    ['is not a zip', Buffer.from('this is not a zip file at all'), /not a zip archive/],
+    ['has no files in it', zip({ 'art/': '' }), /has no files in it/],
+  ])('fails an archive that %s', async (_name, bytes, message) => {
+    expect((await check({ downloads: [file(bytes)] }, { download: async () => bytes })).files.problems.join()).toMatch(message);
   });
 });
 
 describe('5 apply and revert', () => {
-  it('catches an archive that tries to leave the game folder', async () => {
-    const evil = zip({ '../outside.txt': 'x' });
-    expect((await check({ downloads: [file(evil)] }, { download: async () => evil }))['apply-revert'].problems.join()).toMatch(/escapes the extraction directory/);
-  });
-  it('catches a file that is not the zip an archive step needs', async () => {
-    const text = Buffer.from('this is not a zip file at all');
-    expect((await check({ downloads: [file(text)] }, { download: async () => text }))['apply-revert'].problems.join()).toMatch(/not a zip archive/);
+  it('accepts a setting in a folder the game already has, and notes a step the app would not do', async () => {
+    const result = (await check({ steps: [archive, config({ configFile: 'Engine/Config/settings.ini' }), config({ configFile: 'settings.xml', configFormat: 'xml' })] }))['apply-revert'];
+    expect(result).toMatchObject({ status: 'pass', problems: [], warnings: [expect.stringMatching(/^step 3 was not tried/)] });
   });
   it('catches a folder the undo leaves behind', async () => {
     // Today's engine cleans up folders made by archives, not ones made for a single file.
@@ -160,4 +187,19 @@ describe('5 apply and revert', () => {
     const script = zip({ 'start.sh': 'echo' });
     expect((await check({ downloads: [file(script, { undo: 'Restores start.sh.' })] }, { download: async () => script }))['apply-revert'].problems.join()).toMatch(/did not restore game\/start.sh \(its permissions changed\)/);
   });
+});
+
+describe('the command', () => {
+  it('never exits 0 without checking, also when started through a link or without .ts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'loadkit-check-command-'));
+    try {
+      const bad = join(dir, 'bad.json'), link = join(dir, 'link');
+      writeFileSync(bad, '{"games":[]}');
+      symlinkSync(import.meta.dirname, link);
+      for (const main of [join(link, 'main.ts'), join(link, 'main')]) {
+        const { status, stdout } = spawnSync(process.execPath, ['--import', 'tsx', main, bad], { cwd: join(import.meta.dirname, '..'), encoding: 'utf8' });
+        expect([status, stdout]).toEqual([1, expect.stringContaining('Not ready to sign.')]);
+      }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 30_000);
 });

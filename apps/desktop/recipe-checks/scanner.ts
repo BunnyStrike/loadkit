@@ -2,8 +2,8 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 
-/** Resolves to the name of what was found, or null when clean. Throws when the file could not be scanned. */
-export type Scan = (path: string) => Promise<string | null>;
+/** Resolves to what was found, by path; empty when clean. Throws unless every one of the files was scanned. */
+export type Scan = (paths: string[]) => Promise<Map<string, string>>;
 export type Run = (command: string, args: string[]) => Promise<{ code: number; stdout: string }>;
 
 /** A background service has a bare PATH, so Homebrew's folders are looked at too. */
@@ -11,10 +11,13 @@ const LOCATIONS = ['clamscan', '/opt/homebrew/bin/clamscan', '/usr/local/bin/cla
 /** Where freshclam keeps signatures: Linux, Homebrew on Apple silicon, Homebrew on Intel. */
 const SIGNATURES = ['/var/lib/clamav', '/opt/homebrew/var/lib/clamav', '/usr/local/var/lib/clamav'];
 const MAX_SIGNATURE_AGE_DAYS = 14;
+/** ClamAV calls anything past its limits clean, so they sit above the most the app will unpack (zip.ts) and
+ *  there is no time limit inside it: running into ours is an error instead. */
+const LIMITS = ['--max-filesize=300M', '--max-scansize=1200M', '--max-scantime=0', '--alert-exceeds-max=yes', '--alert-encrypted=yes'];
 const INSTALL = 'Install ClamAV (Mac: brew install clamav, Linux: the clamav package), then run freshclam';
 
 const run: Run = (command, args) => new Promise((resolve, reject) => {
-  execFile(command, args, { timeout: 300_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+  execFile(command, args, { timeout: 600_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
     if (error && typeof error.code !== 'number') reject(error);
     else resolve({ code: error ? Number(error.code) : 0, stdout });
   });
@@ -39,12 +42,21 @@ export async function clamScanner(options: { run?: Run; now?: Date; exists?: (pa
   if ((options.now ?? new Date()).getTime() - built > MAX_SIGNATURE_AGE_DAYS * 86_400_000)
     throw new Error(`the malware signatures are more than ${MAX_SIGNATURE_AGE_DAYS} days old. Run freshclam`);
   const scanner = command;
-  return async (path) => {
-    // Content too big or locked to look inside is reported as a finding, not skipped.
-    const { code, stdout } = await exec(scanner, [`--database=${signatures}`, '--no-summary', '--alert-exceeds-max=yes', '--alert-encrypted=yes', '--', path]);
-    if (code === 0) return null;
-    const found = /: (.+) FOUND\s*$/m.exec(stdout)?.[1];
-    if (code === 1 && found) return found;
-    throw new Error(`the malware scan did not finish (exit code ${code})`);
+  return async (paths) => {
+    const { code, stdout } = await exec(scanner, [`--database=${signatures}`, '--no-summary', ...LIMITS, '--', ...paths]);
+    if (code !== 0 && code !== 1) throw new Error(`the malware scan did not finish (exit code ${code})`);
+    // One line for each file. A file without one was not scanned, whatever the exit code says.
+    const answers = new Map(stdout.split('\n').flatMap((line) => {
+      const at = line.lastIndexOf(': ');
+      return at < 0 ? [] : [[line.slice(0, at), line.slice(at + 2).trim()] as const];
+    }));
+    const found = new Map<string, string>();
+    for (const path of paths) {
+      const answer = answers.get(path);
+      if (answer?.endsWith(' FOUND')) found.set(path, answer.slice(0, -' FOUND'.length));
+      else if (answer !== 'OK') throw new Error('the malware scan skipped a file');
+    }
+    if ((code === 1) !== found.size > 0) throw new Error('the malware scan gave an unclear answer');
+    return found;
   };
 }

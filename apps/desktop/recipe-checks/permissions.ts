@@ -8,8 +8,12 @@ import { posix } from 'node:path';
 import type { Placed } from './sandbox';
 import type { CatalogRecipe, Findings } from './lint';
 
-/** Files that run as, or are loaded into, a program. */
-const PROGRAM = /\.(?:exe|dll|asi|com|scr|msi|bat|cmd|ps1|vbs|jar|so(?:\.\d+)*|dylib|sh|run|appimage|x86|x86_64)$/i;
+/** Files that run as, or are loaded into, a program, or that change Windows when opened. Windows ignores dots
+ *  and spaces at the end of a name. */
+const PROGRAM = /\.(?:exe|dll|sys|ocx|cpl|drv|lnk|reg|inf|hta|js|jse|vbe|wsf|pif|asi|com|scr|msi|bat|cmd|ps1|vbs|jar|so(?:\.\d+)*|dylib|sh|run|appimage|x86|x86_64)[. ]*$/i;
+
+/** Whether `text` has this file name on its own, not as the end of a longer one. */
+const mentions = (text: string, name: string) => text.split(name).slice(0, -1).some((before) => !/[\w-]$/.test(before));
 
 export function checkPermissions(recipe: CatalogRecipe, placed: Placed[]): Findings {
   const problems: string[] = [];
@@ -29,9 +33,9 @@ export function checkPermissions(recipe: CatalogRecipe, placed: Placed[]): Findi
     // An archive says only which folder it opens into, so any program inside has to be named to the user.
     const named = [step.note, d?.undo, ...changes].join('\n').toLowerCase();
     for (const file of placed.filter((p) => p.step === i + 1 && p.path.startsWith('game/'))) {
-      const path = file.path.slice('game/'.length), lower = path.toLowerCase();
+      const path = file.path.slice('game/'.length).replace(/\\/g, '/'), lower = path.toLowerCase();
       if (executables.has(lower) && !changes.includes(lower)) problems.push(`step ${i + 1} replaces the game's program ${path} without listing it as changed`);
-      else if (step.kind === 'archive' && PROGRAM.test(path) && !named.includes(posix.basename(lower))) problems.push(`step ${i + 1} adds the program ${path} without naming it in the step note, changed files or undo text`);
+      else if (step.kind === 'archive' && PROGRAM.test(path) && !mentions(named, posix.basename(lower))) problems.push(`step ${i + 1} adds the program ${path} without naming it in the step note, changed files or undo text`);
     }
   });
   return { problems, warnings: [] };

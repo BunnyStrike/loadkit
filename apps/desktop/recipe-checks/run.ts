@@ -1,6 +1,6 @@
 // Runs checks 1 to 5 on every recipe in a catalog file and returns the report the signer needs.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { parseCatalogV2, type CatalogV2 } from '@rig/catalog/catalog-format-v2';
 import { recipeCheckReportSchema, type RecipeCheckReport, type RecipeCheckResult } from '@rig/catalog/recipe-check-report';
 import { validateSqliteV2 } from '@rig/catalog/sqlite-format-v2';
 import { createSignedArtifactDownloader } from '../src/main/apply/signed-download';
+import { readZip } from '../src/main/apply/zip';
 import { adaptCatalog, artifactRefFor } from '../src/main/catalog-adapter';
 import type { ArtifactRef } from '../src/shared/types';
 import { linkStates } from './links';
@@ -52,19 +53,31 @@ export async function readCatalog(bytes: Uint8Array): Promise<CatalogV2> {
   return validateSqliteV2(SQL, bytes, version);
 }
 
-/** Check 4. Resolves the verified bytes of each download, or records why it can't be trusted. */
+/** Check 4: the hash and size limit (enforced by the app's own downloader), then the malware scan. */
 async function checkFiles(recipe: CatalogRecipe, download: (a: ArtifactRef) => Promise<Buffer>, scan: () => Promise<Scan>, staging: string): Promise<Findings> {
   const problems: string[] = [], warnings: string[] = [];
+  const unpacked = new Set(recipe.steps.flatMap((s) => (s.kind === 'archive' ? [`${s.artifact.id}:${s.artifact.revision}`] : [])));
   for (const d of recipe.downloads) {
-    const ref = artifactRefFor(d, CATALOG_ORIGIN), file = join(staging, `${randomUUID()}.scan`);
-    // Pinned hash and the 64 MiB limit are enforced by the app's own downloader.
+    const ref = artifactRefFor(d, CATALOG_ORIGIN), dir = mkdtempSync(join(staging, 'scan-'));
     if (d.byteLength === undefined) warnings.push(`${ref.name} has no pinned size`);
     try {
-      writeFileSync(file, await download(ref), { mode: 0o600 });
-      const found = await (await scan())(file);
-      if (found) problems.push(`${ref.name}: the malware scan found ${found}`);
+      const bytes = await download(ref), names = new Map<string, string>();
+      const add = (name: string, data: Buffer) => {
+        const path = join(realpathSync(dir), randomUUID());
+        writeFileSync(path, data, { mode: 0o600 });
+        names.set(path, name);
+      };
+      add(ref.name, bytes);
+      // A scanner can read a zip differently from the app and miss a file the app would install. So what the
+      // app's own reader gets out of it is scanned too, under made-up names. An empty file has nothing to scan.
+      if (unpacked.has(`${d.artifact.id}:${d.artifact.revision}`)) {
+        const files = readZip(bytes).filter((entry) => !entry.isDirectory);
+        if (!files.length) problems.push(`${ref.name}: the archive has no files in it`);
+        for (const entry of files) if (entry.data.length) add(`${ref.name}, ${entry.name}`, entry.data);
+      }
+      for (const [path, found] of await (await scan())([...names.keys()])) problems.push(`${names.get(path)}: the malware scan found ${found}`);
     } catch (error) { problems.push(`${ref.name}: ${reasonOf(error)}`); }
-    finally { rmSync(file, { force: true }); }
+    finally { rmSync(dir, { recursive: true, force: true }); }
   }
   return { problems, warnings };
 }
@@ -95,7 +108,7 @@ export async function checkCatalog(bytes: Uint8Array, deps: CheckDeps = {}): Pro
     for (const game of catalog.games) for (const recipe of game.recipes) {
       const files = settle(await checkFiles(recipe, download, scan, staging));
       let permissions = NOT_RUN, applyRevert = NOT_RUN;
-      // Files that failed are never unpacked, not even into a test folder.
+      // Files that failed are never put into a test folder.
       if (files.status === 'pass') {
         const entry = entries.get(recipe.id);
         const run = entry ? await applyAndRevert(entry, download) : { problems: ['the app cannot show this recipe'], warnings: [], placed: [] };

@@ -82,9 +82,16 @@ async function runScenario(recipe: RecipeEntry, download: Download, scenario: (t
     if (scenario.managed) for (const step of recipe.steps)
       if (step.kind === 'config-edit' && step.configPathRoot === 'prefix-userprofile' && step.configFile) seed(join(facts.prefixUserDir!, step.configFile), originalContent(step.configFormat));
 
+    // A setting in a file further down sits in a folder the game already has, with files of its own in it.
+    for (const step of recipe.steps) if (step.kind === 'config-edit' && step.configPathRoot === 'install-dir' && step.configFile?.match(/[\\/]/))
+      seed(join(facts.installDir, dirname(step.configFile), 'loadkit-test-neighbour.txt'), 'original');
+
     const plan = planRecipe(recipe, facts, deps);
+    // Steps meant to run by themselves that the app would leave to the person instead.
+    const warnings = [...plan.manual, ...(plan.waiting ?? [])].filter(({ stepIndex }) => ['config-edit', 'artifact', 'archive'].includes(recipe.steps[stepIndex].kind))
+      .map(({ stepIndex, reason }) => `step ${stepIndex + 1} was not tried: ${reason}`);
     if (plan.refused.length) return { problems: plan.refused.map((r) => `step ${r.stepIndex + 1}: ${r.reason}`), warnings: [], placed: [] };
-    if (!plan.planned.length) return { problems: [], warnings: [], placed: [] };
+    if (!plan.planned.length) return { problems: [], warnings, placed: [] };
 
     const placed: Placed[] = [], allowed = new Set<string>();
     const name = (path: string) => relative(world, path).split(sep).join('/');
@@ -117,19 +124,21 @@ async function runScenario(recipe: RecipeEntry, download: Download, scenario: (t
       else problems.push(`revert did not restore ${path}${was.split(' ')[1] === is.split(' ')[1] ? ' (its permissions changed)' : ''}`);
     }
     if (readJournal(journal).length) problems.push('revert left the recipe marked as applied');
-    return { problems, warnings: [], placed };
+    return { problems, warnings, placed };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
 export async function applyAndRevert(recipe: RecipeEntry, download: Download): Promise<SandboxResult> {
-  const problems = new Set<string>(), placed = new Map<string, Placed>();
+  const problems = new Set<string>(), placed = new Map<string, Placed>(), notes: string[][] = [];
   for (const scenario of SCENARIOS) {
     let result: SandboxResult;
     try { result = await runScenario(recipe, download, scenario); }
     catch (error) { result = { problems: [error instanceof Error ? error.message : String(error)], warnings: [], placed: [] }; }
     for (const problem of result.problems) problems.add(`${scenario.name}: ${problem}`);
+    notes.push(result.warnings);
     for (const p of result.placed) placed.set(`${p.step}:${p.path}`, p);
   }
   return { problems: [...problems], placed: [...placed.values()],
-    warnings: placed.size || problems.size ? [] : ['no step changes a file, so there was nothing to apply or revert'] };
+    warnings: [...notes[0].filter((note) => notes.every((list) => list.includes(note))),
+      ...(placed.size || problems.size ? [] : ['no step changes a file, so there was nothing to apply or revert'])] };
 }
