@@ -17,6 +17,7 @@
     "pack:mac:ci": "bash scripts/pack-mac-ci.sh",
     "pack:win": "electron-vite build && node scripts/electron-builder-stock.mjs --win nsis --x64 --publish never && node scripts/assert-packaged-electron.mjs release/win-unpacked",
     "release:publish": "tsx scripts/publish-release.ts",
+    "release:promote": "tsx scripts/promote-release.ts",
     "refresh-seed": "tsx scripts/refresh-seed.ts",
     "device-suite": "tsx device-suite/runner/main.ts"
   },

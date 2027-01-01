@@ -147,7 +147,7 @@ describe('Settings beta section', () => {
   it('does not list internal-stage features', () => {
     setup();
     expect(screen.queryByText(/Prism instance or world/i)).toBeNull();
-    expect(screen.getByText(/nothing is in beta/i)).toBeTruthy();
+    expect(screen.getByText(/no unfinished features/i)).toBeTruthy();
   });
 });
 

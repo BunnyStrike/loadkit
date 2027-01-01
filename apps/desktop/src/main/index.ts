@@ -2711,6 +2711,7 @@ if (!gotLock) {
           return r.status === 0 && isLoadkitSignedMacApp(`${r.stdout ?? ''}${r.stderr ?? ''}`);
         })(),
         feedUrl: process.env.LOADKIT_UPDATE_FEED_URL,
+        beta: featureFlags.betaOptIn,
         currentVersion: app.getVersion(),
         now: () => new Date().toISOString(),
         readLastSeen: () => {

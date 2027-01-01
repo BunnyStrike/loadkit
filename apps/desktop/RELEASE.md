@@ -4,7 +4,7 @@ A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built f
 
 > **Not used for a release yet (LOAD-172, LOAD-173).** "Sign Mac release" needs the maintainer's
 > [one-time setup](MAC-SIGNING.md#maintainer-setup-once), and its first approved run is its first test with real keys. The
-> publish command below has only run against a test bucket in memory, so its first real use starts with `--dry-run`.
+> publish and promote commands below have only run against a test bucket in memory, so their first real use starts with `--dry-run`.
 
 ## Build
 
@@ -54,7 +54,13 @@ that rests on downloading from your own runs.
 
 How to run the suite and read its report: [RUNBOOK.md](RUNBOOK.md#controller-suite).
 
-## Publish
+## Publish to beta
+
+Every release goes to the beta channel first. It reaches people who turned on **Settings > Beta features**. Everyone else,
+and the website's downloads, stay on the stable version.
+
+The first version with channels is an exception: 0.1.58 and older always read stable, even with that switch on. Install that
+one by hand on the test devices, or nobody will have tried it before its first share of stable.
 
 `release:publish` uploads the folder you checked. It never builds, bumps or signs. Set these in your shell, from wherever
 you keep secrets, and never in a file in this repository: `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`,
@@ -69,24 +75,48 @@ The dry run makes every check and uploads nothing. Run it again without `--dry-r
 - the folder passes the check above,
 - the controller suite passed this exact AppImage, or the run was accepted with a written reason,
 - Apple's tools report both `.dmg` files as notarized (this part needs a Mac), and
-- the version is newer than the published one.
+- the version is newer than what both channels offer.
 
-It uploads the versioned files first, then the update feeds, then the fixed download names the website links to, and
-looks at the live address between steps. If it stops early, run the same command with `--force` and the same folder:
-
-- before the feeds go up, everyone still gets the previous release;
-- after that, installed copies start to update, and the website's downloads may be old or mixed until you finish.
+It uploads the versioned files first, then the beta feeds, and looks at the live address between steps. If it stops early,
+run the same command with `--force` and the same folder. Until the beta feeds are up, nobody gets the new version, and until
+the command finishes, the build can't be promoted.
 
 `--force` skips no other check and never replaces a published file with a different one. If you had to build again,
 release a new version.
 
-- `--linux-only` publishes the AppImage alone. The Mac files can follow from the same folder, without `--linux-only` and
-  with `--force`. Keep the AppImage: a rebuilt one is refused.
-- `--site <file>` writes the new version and hashes into the download page's `releases.ts`. It needs the Mac files too. That page isn't in this
-  repository; deploy it afterwards.
+`--linux-only` publishes the AppImage alone. The Mac files can follow from the same folder, without `--linux-only` and
+with `--force`. Keep the AppImage: a rebuilt one is refused.
 
-Published versioned files stay up. An installed copy only moves to a newer version, so the way back from a bad release
-is a new version with the fix.
+## Promote to stable
+
+When the build has held up in beta and the maintainer agrees, give it to a share of installs, then to everyone:
+
+```sh
+pnpm --filter @novalite/loadkit-desktop run release:promote <version> --share 10
+pnpm --filter @novalite/loadkit-desktop run release:promote <version> --share 50
+pnpm --filter @novalite/loadkit-desktop run release:promote <version> --share 100 --site <file>
+```
+
+It uses the same environment settings, takes `--dry-run`, and doesn't need a Mac or the release folder: stable gets the
+files beta already has. Each time it asks again whether the controller suite passed this AppImage. If it stops early, run it again.
+
+- The first share is 1 to 99, never everyone at once. How long to wait between steps is the maintainer's call.
+- Each install has a fixed place in the queue, so whoever got the build at 10% is still in at 50%. The same installs go
+  first every time.
+- `--share 0` pauses, also after 100%. Nobody else gets the build, and installs that have it keep it. It checks nothing about
+  the build, so it works when the build is bad or the gate is down. Go on with a share from 1 to 99. After 100% it stops
+  updates only: the website keeps offering the build to new visitors until another version reaches 100%.
+- Stable offers one version at a time. While a new one is out for a share or paused, installs outside that share get no update
+  at all, not even the previous version. Don't leave a build paused for long.
+- Finish the 100% step before you promote the next version. If it broke off, the website's downloads can be mixed.
+- `--share 100` also moves the website's fixed download names. Until then, new downloads are the previous version.
+- `--site <file>` writes the new version and hashes into the download page's `releases.ts`. That page isn't in this
+  repository; deploy it afterwards.
+- `--platform linux` or `--platform mac` promotes one system, for a release whose Mac files came later.
+
+Published versioned files stay up. There is no rollback command yet (LOAD-175): the way back from a bad release is to pause it
+and release a new version with the fix. The app side is in place: from the first version with channels, an install goes back
+if the feed carries `rollbackFrom: <version>` and that version or an older one, but still newer than the feed's, is installed.
 
 ## What stays out of this repository
 

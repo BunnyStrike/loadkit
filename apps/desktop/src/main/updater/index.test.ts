@@ -14,6 +14,8 @@ function fakeAutoUpdater() {
     autoInstallOnAppQuit: false,
     // Starts null, exactly as the real one does until something assigns it.
     logger: null,
+    allowDowngrade: false,
+    isUpdateSupported: () => true,
     setFeedURL(o) { au.feed = o; },
     on(event, cb) { handlers.set(event, cb); },
     checkForUpdates: vi.fn().mockResolvedValue(null),
