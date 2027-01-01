@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, writeFileSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readFile, readdir, lstat, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, lstat, rm, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
 import { credentialSchema, type GogCredentials } from './provider';
@@ -48,6 +48,52 @@ export interface GogBackendArtifact {
 const galaxyClient = '46899977096215655';
 const rotatedSchema = z.object({ access_token: z.string().min(1), refresh_token: z.string().min(1),
   user_id: z.string(), loginTime: z.number().finite().nonnegative(), expires_in: z.number().finite().positive() });
+async function readRotated(path: string): Promise<GogCredentials> {
+  const raw = await readFile(path, 'utf8');
+  if (raw.length > 128 * 1024) throw new Error('Too large');
+  const rotated = rotatedSchema.parse(JSON.parse(raw)[galaxyClient]);
+  return credentialSchema.parse({ accessToken: rotated.access_token, refreshToken: rotated.refresh_token,
+    userId: rotated.user_id, expiresAt: (rotated.loginTime + rotated.expires_in) * 1000 });
+}
+const AUTH_FOLDER = /^auth-[a-zA-Z0-9]+$/;
+/** A lock without a process id means the crash came while the backend was starting. It may still be running for a moment. */
+const UNKNOWN_BACKEND_MS = 60 * 60_000;
+async function backendMayRun(lock: string): Promise<boolean> {
+  let pid: number;
+  try { pid = z.object({ pid: z.number().int().positive() }).parse(JSON.parse(await readFile(lock, 'utf8'))).pid; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    return Date.now() - (await stat(lock)).mtimeMs < UNKNOWN_BACKEND_MS;
+  }
+  try { process.kill(-pid, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+}
+/** Looking up a build uses a folder no saved job names, so a crash there leaves a readable login file that no job
+ * would ever clean up. Hand a login of the connected account back to `save`, then delete the folder. `owned` holds
+ * every id in the install history; those folders are left to `recover`. Folders without login files are left alone.
+ * Needs no backend, so it can run at startup. One bad folder never stops the others; it is tried again next time. */
+export async function recoverOrphanedGogLogins(stateRoot: string, owned: ReadonlySet<string>, accountId: string | null,
+  save: (credentials: GogCredentials) => Promise<void>): Promise<void> {
+  if (!isAbsolute(stateRoot)) return;
+  for (const id of await readdir(stateRoot).catch(() => [] as string[])) {
+    if (!z.guid().safeParse(id).success || owned.has(id)) continue;
+    const root = join(stateRoot, id);
+    try {
+      if (!(await lstat(root)).isDirectory()) continue;
+      const names = await readdir(root), logins = names.filter(name => AUTH_FOLDER.test(name));
+      if (!logins.length && !names.includes('backend.lock')) continue;
+      if (await backendMayRun(join(root, 'backend.lock'))) continue;
+      for (const name of logins) {
+        const path = join(root, name, 'credentials.json');
+        if (!(await lstat(join(root, name))).isDirectory() || (await lstat(path).catch(() => null))?.isSymbolicLink()) continue;
+        // An unreadable file, or one for an account that is no longer connected, holds nothing worth keeping.
+        const login = await readRotated(path).catch(() => null);
+        if (login && login.userId === accountId) await save(login);
+      }
+      await rm(root, { recursive: true, force: true });
+    } catch { /* kept for the next attempt */ }
+  }
+}
 async function verifyArtifact(artifact: GogBackendArtifact) {
   if (artifact.revision !== GOGDL_REVISION || !isAbsolute(artifact.executable) || !/^[a-f0-9]{64}$/.test(artifact.sha256)) throw new GogDownloadError('backend');
   const digest = createHash('sha256');
@@ -62,7 +108,7 @@ async function verifyArtifact(artifact: GogBackendArtifact) {
 export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: string) {
   async function invoke(options: { jobId: string; request: unknown; credentials: GogCredentials; signal: AbortSignal;
     saveCredentials: (credentials: GogCredentials) => Promise<void>; progress?: (value: GogProgress) => void }, command: 'discover' | 'info' | 'download' | 'repair', installDir?: string) {
-    if (!z.string().uuid().safeParse(options.jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
+    if (!z.guid().safeParse(options.jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
     await verifyArtifact(artifact);
     const credentials = credentialSchema.parse(options.credentials);
     const configRoot = join(stateRoot, options.jobId);
@@ -103,12 +149,8 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
         // gogdl can rotate credentials even when the download later fails or is canceled.
         // Never overwrite a different account. The owner also checks its session/generation.
         try {
-          const raw = await readFile(authPath, 'utf8');
-          if (raw.length > 128 * 1024) throw new Error();
-          const rotated = rotatedSchema.parse(JSON.parse(raw)[galaxyClient]);
-          if (rotated.user_id !== credentials.userId) throw new Error();
-          const next = credentialSchema.parse({ accessToken: rotated.access_token, refreshToken: rotated.refresh_token,
-            userId: rotated.user_id, expiresAt: (rotated.loginTime + rotated.expires_in) * 1000 });
+          const next = await readRotated(authPath);
+          if (next.userId !== credentials.userId) throw new Error();
           if (next.refreshToken !== credentials.refreshToken || next.accessToken !== credentials.accessToken) await options.saveCredentials(next);
         } catch { throw new GogDownloadError('credentials'); }
       }
@@ -122,7 +164,7 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
      * Never kill a stale PID: it could have been reused. A live group blocks recovery.
      */
     async recover(jobId: string, accountId: string, saveCredentials: (credentials: GogCredentials) => Promise<void>) {
-      if (!z.string().uuid().safeParse(jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
+      if (!z.guid().safeParse(jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
       const root = join(stateRoot, jobId), lock = join(root, 'backend.lock');
       let stale: { pid: number };
       try {
@@ -133,18 +175,15 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
       }
       try { process.kill(-stale.pid, 0); throw new GogDownloadError('storage'); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw new GogDownloadError('storage'); }
-      const entries = (await readdir(root)).filter(name => /^auth-[a-zA-Z0-9]+$/.test(name));
+      const entries = (await readdir(root)).filter(name => AUTH_FOLDER.test(name));
       if (entries.length > 1) throw new GogDownloadError('credentials');
       for (const name of entries) {
         const directory = join(root, name), path = join(directory, 'credentials.json');
         if (!(await lstat(directory)).isDirectory() || (await lstat(path)).isSymbolicLink()) throw new GogDownloadError('storage');
         try {
-          const raw = await readFile(path, 'utf8');
-          if (raw.length > 128 * 1024) throw new Error();
-          const rotated = rotatedSchema.parse(JSON.parse(raw)[galaxyClient]);
-          if (rotated.user_id !== accountId) throw new Error();
-          await saveCredentials(credentialSchema.parse({ accessToken: rotated.access_token, refreshToken: rotated.refresh_token,
-            userId: rotated.user_id, expiresAt: (rotated.loginTime + rotated.expires_in) * 1000 }));
+          const login = await readRotated(path);
+          if (login.userId !== accountId) throw new Error();
+          await saveCredentials(login);
         } catch { throw new GogDownloadError('credentials'); }
         await rm(directory, { recursive: true, force: true });
       }

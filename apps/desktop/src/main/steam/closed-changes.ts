@@ -36,7 +36,7 @@ export const changeSchema = z.discriminatedUnion('kind', [
   }).strict(),
   z.object({ kind: z.literal('shortcut-remove'), appName: z.string().min(1).max(256), launchOptions: z.string().max(8192).optional(), exe: z.string().min(1).max(4096).optional() }).strict(),
 ]);
-const changeFileSchema = z.object({ version: z.literal(1), id: z.string().uuid(), steamRoot: z.string().min(1), changes: z.array(changeSchema).min(1).max(32) }).strict();
+const changeFileSchema = z.object({ version: z.literal(1), id: z.guid(), steamRoot: z.string().min(1), changes: z.array(changeSchema).min(1).max(32) }).strict();
 const resultSchema = z.object({ ok: z.boolean(), reason: z.string().optional() }).strict();
 const manifestSchema = z.object({ version: z.literal(1), files: z.array(z.object({ key: z.string(), existed: z.boolean() }).strict()) }).strict();
 

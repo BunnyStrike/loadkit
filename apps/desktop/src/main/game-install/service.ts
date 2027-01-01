@@ -6,7 +6,7 @@ import type { ManagedGameInstall, ManagedGameInstallApi } from '../../shared/gam
 import type { GameStorageState } from '../../shared/game-storage';
 import type { InstalledGame } from '../../shared/types';
 import type { createGogAccountService } from '../gog/account';
-import type { GogBackendArtifact, GogProgress, createGogDownloader } from '../gog/downloader';
+import { recoverOrphanedGogLogins, type GogBackendArtifact, type GogProgress, type createGogDownloader } from '../gog/downloader';
 import { GOGDL_REVISION, preflightGogInstall } from '../gog/preflight';
 import type { GogLibraryState } from '../../shared/gog';
 import type { RunnerService, VerifiedContent } from '../runtime/service';
@@ -19,11 +19,11 @@ import { managedGogRoute, routeForRelease, runnerHost, type ManagedGogRoute } fr
 const discoverySchema = z.object({
   buildId: z.string().min(1).max(200), folder_name: z.string().min(1).max(255),
   dependencies: z.array(z.string()).max(200), languages: z.array(z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/)).min(1).max(200),
-  size: z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() })),
+  size: z.record(z.string(), z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() })),
 });
 type Journal = Awaited<ReturnType<typeof openInstallJournal>>;
 type Downloader = ReturnType<typeof createGogDownloader>;
-type Local = Pick<ReturnType<typeof createGogAccountService>, 'getLibrary' | 'acquireInstallLease'>;
+type Local = Pick<ReturnType<typeof createGogAccountService>, 'getLibrary' | 'acquireInstallLease' | 'recoverLogins'>;
 type StorageIdentity = { path: string; anchor: string; device: number };
 
 export interface ManagedGogInstallDependencies {
@@ -41,7 +41,8 @@ export interface ManagedGogInstallDependencies {
   createDownloader(artifact: GogBackendArtifact): Downloader;
   stateRoot: string;
   verifyInstall(job: InstallJob, downloader: Downloader, options: Parameters<Downloader['verify']>[0]): Promise<VerifiedContent>;
-  onChanged?(job: ManagedGameInstall): void;
+  /** `owner` is the Loadkit user the job belongs to, who may not be the one signed in. */
+  onChanged?(job: ManagedGameInstall, owner: string): void;
 }
 
 function language(languages: string[], locale: string) {
@@ -66,12 +67,14 @@ export interface ManagedGogInstallService extends ManagedGameInstallApi {
   /** Every non-canceled job of this owner as the renderer sees it, newest first. */
   views(loadkitUserId?: string): ManagedGameInstall[];
   readyJob(gameId: string, loadkitUserId?: string): InstallJob | undefined;
+  /** Clean up after a crash during a build lookup. Run once at startup, before anything refreshes the GOG login. */
+  recoverLogins(): Promise<void>;
 }
 
 export function createUnavailableManagedGogInstallService(): ManagedGogInstallService {
   const unavailable = async () => { throw new Error('Managed installation history could not be read. Your existing game files were left alone.'); };
   return {
-    installed: () => [], views: () => [], readyJob: () => undefined, get: async () => null,
+    installed: () => [], views: () => [], readyJob: () => undefined, recoverLogins: async () => {}, get: async () => null,
     start: unavailable, retry: unavailable, cancel: unavailable,
   };
 }
@@ -135,7 +138,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     };
   };
   // Renderer lifetime and event delivery must never decide whether a disk mutation succeeds.
-  const emit = (job: InstallJob) => { try { d.onChanged?.(view(job)); } catch { /* observer only */ } };
+  const emit = (job: InstallJob) => { try { d.onChanged?.(view(job), job.identity.loadkitUserId); } catch { /* observer only */ } };
   async function context() {
     const session = await d.getSession();
     if (!session) throw new Error('Sign in to your Loadkit account before installing a game.');
@@ -143,6 +146,13 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     if (!library.connection || library.connection.status !== 'ready')
       throw new Error('Connect GOG on this device before installing a game.');
     return { session, library };
+  }
+  type Save = Parameters<typeof recoverOrphanedGogLogins>[3];
+  async function recoverOrphans(accountId: string | null, save: Save) {
+    const damaged = d.journal.listRecoveries();
+    // A damaged row may own any of the folders, so without its id nothing can be called an orphan.
+    if (damaged.some(row => !row.id)) return;
+    await recoverOrphanedGogLogins(d.stateRoot, new Set([...d.journal.list(), ...damaged].map(job => job.id!)), accountId, save);
   }
   const executor = createGogInstallExecutor({
     journal: d.journal, downloader: lazyDownloader, withMutation: d.runner.processes.withMutation,
@@ -214,7 +224,8 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     const operationId = randomUUID();
     const stop = new AbortController();
     await d.runner.inspectHost(hostSelection(operationId));
-    const lease = await d.local.acquireInstallLease(session.userId, library.connection!.userId, gameId, stop.signal);
+    const lease = await d.local.acquireInstallLease(session.userId, library.connection!.userId, gameId, stop.signal,
+      save => recoverOrphans(library.connection!.userId, save));
     try {
       lease.assertCurrent();
       const currentStorage = await d.inspectStorage(inspected.identity.path, inspected.identity);
@@ -294,6 +305,7 @@ export function createManagedGogInstallService(d: ManagedGogInstallDependencies)
     return existing ? replanIfStale(existing) : planNew(gameId);
   }
   const service: ManagedGogInstallService = {
+    recoverLogins: () => d.local.recoverLogins(recoverOrphans),
     views(loadkitUserId?: string): ManagedGameInstall[] {
       if (!loadkitUserId) return [];
       return d.journal.list().filter(job => job.identity.loadkitUserId === loadkitUserId && job.state !== 'canceled')

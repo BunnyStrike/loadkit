@@ -69,7 +69,7 @@ const receipt = z
 export type ModReceipt = z.output<typeof receipt>;
 const intent = z
   .object({
-    id: z.string().uuid(),
+    id: z.guid(),
     prior: receipt.nullable(),
     next: receipt.nullable(),
     changes: z

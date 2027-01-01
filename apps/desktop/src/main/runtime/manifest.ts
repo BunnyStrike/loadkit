@@ -46,20 +46,20 @@ export const runnerReleaseSchema = z.object({
 }).strict().superRefine((release, context) => {
   for (const key of ['components', 'dependencies'] as const) {
     const ids = release[key].map(value => value.id);
-    if (new Set(ids).size !== ids.length) context.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Duplicate IDs' });
+    if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', path: [key], message: 'Duplicate IDs' });
   }
   const native = release.adapterId === 'native';
   const compatible = native
     ? release.host.os === 'macos' && release.host.arch === 'arm64' && release.content.os === 'macos' && release.content.arch === 'arm64'
     : release.host.os === 'linux' && release.host.arch === 'x64' && release.content.os === 'windows' && release.content.arch === 'x64';
-  if (!compatible) context.addIssue({ code: z.ZodIssueCode.custom, path: ['host'], message: 'Unsupported adapter host/content capability' });
+  if (!compatible) context.addIssue({ code: 'custom', path: ['host'], message: 'Unsupported adapter host/content capability' });
   if (native && (release.components.length || release.dependencies.length || release.configuration.allowedSettings.prefix !== 'none'))
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Native adapter requires no artifacts, dependencies or prefix' });
+    context.addIssue({ code: 'custom', message: 'Native adapter requires no artifacts, dependencies or prefix' });
   if (!native && (release.configuration.allowedSettings.prefix !== 'per-game' || release.components.length !== 2
     || !release.components.some(c => c.id === 'launcher' && c.archive.format === 'tar')
     || !release.components.some(c => c.id === 'proton' && c.archive.format === 'tar.gz')
     || release.dependencies.length !== 1 || release.dependencies[0]?.id !== 'steam-runtime'))
-    context.addIssue({ code: z.ZodIssueCode.custom, message: 'umu adapter requires launcher, Proton and observed Steam Runtime' });
+    context.addIssue({ code: 'custom', message: 'umu adapter requires launcher, Proton and observed Steam Runtime' });
 });
 export type RunnerRelease = z.infer<typeof runnerReleaseSchema>;
 

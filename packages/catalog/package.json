@@ -28,14 +28,14 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "zod": "^4.6.5",
+    "zod": "^4.6.7",
     "sql.js": "1.13.0"
   },
   "devDependencies": {
     "@types/node": "^24",
     "@types/sql.js": "^1.4.9",
     "typescript": "^5.9.0",
-    "vitest": "^2.1.0"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=24.0.0"

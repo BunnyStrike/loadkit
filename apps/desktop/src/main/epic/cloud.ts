@@ -16,8 +16,8 @@ const games = z
   );
 export const snapshotSchema = z
   .object({
-    revision: z.string().uuid().nullable(),
-    connection: identity.extend({ generation: z.string().uuid() }).nullable(),
+    revision: z.guid().nullable(),
+    connection: identity.extend({ generation: z.guid() }).nullable(),
     games,
     receivedAt: z.string().datetime().nullable(),
   })
@@ -29,7 +29,7 @@ export const snapshotSchema = z
 export type EpicSnapshot = z.infer<typeof snapshotSchema>;
 export const writeSchema = z
   .object({
-    expectedRevision: z.string().uuid().nullable(),
+    expectedRevision: z.guid().nullable(),
     connection: identity,
     games,
     replace: z.boolean(),
