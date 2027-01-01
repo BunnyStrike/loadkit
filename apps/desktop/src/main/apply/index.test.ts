@@ -91,7 +91,7 @@ function fakeDisk(files: Record<string, string> = {}) {
       url,
       arrayBuffer: async () => Buffer.from('verified-bytes').buffer as ArrayBuffer,
     })),
-    sha256: vi.fn(() => 'abcdef01'),
+    sha256: vi.fn((_bytes: Buffer) => 'abcdef01'),
   };
 }
 

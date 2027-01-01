@@ -1177,7 +1177,7 @@ describe('CLASS CLOSURE (fix round 4) — the invariant over EVERY persisted fie
    *  field guard has silently regressed and the backstop is quietly papering over it, which is the
    *  exact "two layers, one rotted, nobody notices" shape this whole file keeps getting bitten by. */
   function refusalFired(): boolean {
-    return error.mock.calls.some((c) => typeof c[0] === 'string' && c[0].includes('refusing to persist a run intent'));
+    return error.mock.calls.some((c: unknown[]) => typeof c[0] === 'string' && c[0].includes('refusing to persist a run intent'));
   }
 
   async function intentsWrittenBy(over: Partial<RunDeps>, pid: unknown): Promise<RunIntent[]> {
