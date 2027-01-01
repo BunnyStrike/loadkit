@@ -1,5 +1,6 @@
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -176,6 +177,25 @@ class ProtonGameTest(unittest.TestCase):
     def test_it_can_be_signalled(self):
         root = fake_proc({205: PROTON_LAUNCH_CLIENT})
         self.assertTrue(procs.is_ours(205, root))
+
+    def test_a_game_whose_reaper_died_is_still_found_through_its_supervisor(self):
+        # Seen on the Steam Machine (2027-01-01): the launch is one argument, the script of a `/bin/sh -c`.
+        root = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, root)
+        script = '/home/deck/.local/share/Steam/ubuntu12_32/steam-launch-wrapper -- reaper SteamLaunch AppId={} -- proton hl.exe'
+        for pid, parent, argv in (
+            (300, 1, [f'{STEAM_RT}/steam-runtime-supervisor', '--terminate-when-signaled', '--', '/bin/sh', '-c', script.format(70)]),
+            (301, 300, ['S:\\common\\Half-Life\\hl.exe', '-steam']),
+            (310, 1, [f'{STEAM_RT}/steam-runtime-supervisor', '--', '/bin/sh', '-c', script.format(3219050300)]),
+        ):
+            os.mkdir(os.path.join(root, str(pid)))
+            with open(os.path.join(root, str(pid), 'cmdline'), 'wb') as f:
+                f.write(b''.join(a.encode() + b'\0' for a in argv))
+            with open(os.path.join(root, str(pid), 'stat'), 'w') as f:
+                f.write(f'{pid} (x) S {parent} 0 0')
+        self.assertEqual(procs.find(RUNNING_GAME_PROCESS, proc_root=root, exclude=set()), [300])
+        self.assertTrue(procs.is_ours(301, root))
+        self.assertFalse(procs.is_ours(310, root))
 
     def test_a_shell_or_a_viewer_that_only_mentions_the_launch_is_never_ours(self):
         cmds = {

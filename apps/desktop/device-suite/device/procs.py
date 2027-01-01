@@ -124,12 +124,13 @@ def _runs_probe_game(argv) -> bool:
 
 
 def _steam_launch_app_id(argv):
-    """The id after `SteamLaunch AppId=`, as separate arguments or as one, else None."""
+    """The id after `SteamLaunch AppId=`, as separate arguments, or inside one (the supervisor gets the whole launch as
+    the script of a `/bin/sh -c`), else None."""
     for i, arg in enumerate(argv):
         if arg == 'SteamLaunch' and i + 1 < len(argv):
             m = re.fullmatch(r'AppId=(\d+)', argv[i + 1])
         else:
-            m = re.fullmatch(r'SteamLaunch AppId=(\d+)', arg)
+            m = re.search(r'(?<!\S)SteamLaunch AppId=(\d+)(?!\S)', arg)
         if m:
             return m.group(1)
     return None

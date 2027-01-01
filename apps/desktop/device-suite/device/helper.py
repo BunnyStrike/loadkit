@@ -221,7 +221,8 @@ def build(emit, start_services: bool = True):
 
     def focus_wait(args):
         need(args, 'timeoutMs')
-        return svc.focus.wait(pid=a(args, 'pid'), app=a(args, 'app'), timeoutMs=args['timeoutMs'], since=a(args, 'since'))
+        return svc.focus.wait(pid=a(args, 'pid'), app=a(args, 'app'), timeoutMs=args['timeoutMs'], since=a(args, 'since'),
+                              accept=procs.is_ours if a(args, 'game') else None)
 
     def focus_at(args):
         need(args, 'at')
