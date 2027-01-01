@@ -1,0 +1,115 @@
+{
+  "provenance": "Independent Node crypto sign(null, DER RFC8032 fixture seed); no production keys. Canonical serializer independent of protocol implementation. `core` is protocol3-golden.json's manifest.",
+  "modsMessage": "loadkit/mods-catalog-release-approval/v1\n{\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSha256\":\"1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607\",\"environment\":\"local-test\",\"predecessor\":{\"approvalSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"version\":2},\"product\":\"loadkit-mods-catalog\",\"protocolVersion\":1,\"releaseId\":\"abcdefab-0000-4000-8000-000000000004\",\"snapshot\":{\"path\":\"/v3/mods/snapshots/1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607.json\",\"sha256\":\"1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607\",\"size\":712},\"version\":3}",
+  "modsSnapshot": "{\"mods\":[{\"artwork\":{},\"authors\":[\"A. Author\"],\"baseGame\":{\"content\":{\"arch\":\"x86\",\"os\":\"windows\"},\"engine\":\"goldsrc\",\"key\":\"steam:70\"},\"download\":{\"byteLength\":4096,\"format\":\"zip\",\"kind\":\"origin\",\"originUrl\":\"https://files.example.test/mod.zip\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\"},\"launch\":{\"args\":[]},\"layout\":{\"folder\":\"syntheticmod\",\"ignore\":[],\"maxBytes\":1000000,\"maxFiles\":50},\"modId\":\"synthetic-mod\",\"mutablePaths\":[],\"releaseId\":\"synthetic-mod-1\",\"rights\":{\"mode\":\"link-only\",\"note\":\"Linked, never hosted.\"},\"sourcePage\":\"https://example.test/mod\",\"summary\":\"Exists only in tests.\",\"tested\":[],\"title\":\"Synthetic Mod\",\"unpack\":{\"kind\":\"none\"}}],\"schemaVersion\":1}",
+  "etag": "\"d1f7919f0be8b2ea69a1697e4ed4e4a08cab42a83f9e25b60d600509f7aa9292\"",
+  "manifestCanonical": "{\"core\":{\"approval\":{\"keyId\":\"release-synthetic\",\"payload\":{\"approvedAt\":1791540000000,\"automaticApply\":false,\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSchemaVersion\":2,\"catalogSha256\":\"fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463\",\"environment\":\"local-test\",\"minClientProtocol\":3,\"policyAuthority\":{\"epoch\":2,\"keyId\":\"policy-synthetic\",\"publicKey\":\"PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw\"},\"predecessor\":{\"approvalSha256\":null,\"version\":0},\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-release-approval\",\"releaseId\":\"abcdefab-0000-4000-8000-000000000001\",\"snapshot\":{\"path\":\"/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":16384},\"version\":7},\"signature\":\"KhgdGkFXoC8Li-4EqRgCs62dMosUJBFvA3OkRFirWV3s_hAysbprQSNG-5XIArNq-hLpFfAUzgJ_ayK2ThZODg\"},\"policy\":{\"keyId\":\"policy-synthetic\",\"payload\":{\"approvalSha256\":\"bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92\",\"automaticApply\":false,\"deniedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000012\"],\"environment\":\"local-test\",\"expiresAt\":1791626400000,\"generation\":9,\"issuedAt\":1791540000000,\"permanentRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000010\"],\"policyEpoch\":2,\"product\":\"loadkit-readonly-catalog\",\"protocolVersion\":3,\"purpose\":\"catalog-live-policy\",\"snapshotRevokedRecipeIds\":[\"abcdefab-0000-4000-8000-000000000011\"]},\"signature\":\"ike0Lgi8zk5mf8ajWcxqtZVXe4rx5ZVb8rPhwOMAjEFoVPqv5HWNPOXraTko4wrP8U6lbJ-YGUPp07HosTu0CQ\"},\"protocolVersion\":3},\"extras\":[{\"manifest\":{\"anything\":[\"an\",\"older\",\"app\",\"must\",\"skip\"]},\"name\":\"future-things\",\"version\":7},{\"manifest\":{\"approval\":{\"catalogOrigin\":\"https://catalog.example.test:8443\",\"catalogSha256\":\"1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607\",\"environment\":\"local-test\",\"predecessor\":{\"approvalSha256\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"version\":2},\"releaseId\":\"abcdefab-0000-4000-8000-000000000004\",\"signatures\":[{\"keyId\":\"release-synthetic\",\"signature\":\"rQO9aaBtKigdr8A2jmg76Y2FwWQe84KgiQjwfHr_aIuc28o4YdYgzqRWQjL8_3vQM1c26qtcwx_Fnhc2YShdDQ\"}],\"snapshot\":{\"path\":\"/v3/mods/snapshots/1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607.json\",\"sha256\":\"1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607\",\"size\":712},\"version\":3},\"product\":\"loadkit-mods-catalog\",\"protocolVersion\":1},\"name\":\"mods\",\"version\":1}],\"protocolVersion\":4}",
+  "manifest": {
+    "protocolVersion": 4,
+    "core": {
+      "protocolVersion": 3,
+      "approval": {
+        "keyId": "release-synthetic",
+        "payload": {
+          "purpose": "catalog-release-approval",
+          "protocolVersion": 3,
+          "product": "loadkit-readonly-catalog",
+          "environment": "local-test",
+          "catalogOrigin": "https://catalog.example.test:8443",
+          "releaseId": "abcdefab-0000-4000-8000-000000000001",
+          "version": 7,
+          "predecessor": {
+            "version": 0,
+            "approvalSha256": null
+          },
+          "approvedAt": 1791540000000,
+          "catalogSchemaVersion": 2,
+          "minClientProtocol": 3,
+          "catalogSha256": "fbb966b90b6e5f793e615902ac92bccabbb25a8de579678ba6ff179a78bf6463",
+          "snapshot": {
+            "path": "/v3/catalog/snapshots/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.sqlite",
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "size": 16384
+          },
+          "policyAuthority": {
+            "epoch": 2,
+            "keyId": "policy-synthetic",
+            "publicKey": "PUAXw-hDiVqStwqnTRt-vJyYLM8uxJaMwM1V8Sr0Zgw"
+          },
+          "automaticApply": false
+        },
+        "signature": "KhgdGkFXoC8Li-4EqRgCs62dMosUJBFvA3OkRFirWV3s_hAysbprQSNG-5XIArNq-hLpFfAUzgJ_ayK2ThZODg"
+      },
+      "policy": {
+        "keyId": "policy-synthetic",
+        "payload": {
+          "purpose": "catalog-live-policy",
+          "protocolVersion": 3,
+          "product": "loadkit-readonly-catalog",
+          "environment": "local-test",
+          "approvalSha256": "bd2cdb71c17a50e6e604771ba00668c7826ff4c2994856d066365cdab7ec8e92",
+          "policyEpoch": 2,
+          "generation": 9,
+          "issuedAt": 1791540000000,
+          "expiresAt": 1791626400000,
+          "permanentRevokedRecipeIds": [
+            "abcdefab-0000-4000-8000-000000000010"
+          ],
+          "snapshotRevokedRecipeIds": [
+            "abcdefab-0000-4000-8000-000000000011"
+          ],
+          "deniedRecipeIds": [
+            "abcdefab-0000-4000-8000-000000000012"
+          ],
+          "automaticApply": false
+        },
+        "signature": "ike0Lgi8zk5mf8ajWcxqtZVXe4rx5ZVb8rPhwOMAjEFoVPqv5HWNPOXraTko4wrP8U6lbJ-YGUPp07HosTu0CQ"
+      }
+    },
+    "extras": [
+      {
+        "name": "future-things",
+        "version": 7,
+        "manifest": {
+          "anything": [
+            "an",
+            "older",
+            "app",
+            "must",
+            "skip"
+          ]
+        }
+      },
+      {
+        "name": "mods",
+        "version": 1,
+        "manifest": {
+          "protocolVersion": 1,
+          "product": "loadkit-mods-catalog",
+          "approval": {
+            "environment": "local-test",
+            "catalogOrigin": "https://catalog.example.test:8443",
+            "releaseId": "abcdefab-0000-4000-8000-000000000004",
+            "version": 3,
+            "predecessor": {
+              "version": 2,
+              "approvalSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+            },
+            "catalogSha256": "1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607",
+            "snapshot": {
+              "path": "/v3/mods/snapshots/1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607.json",
+              "sha256": "1bba733721b63c9f596719d65c9dbfc2568c33b4ec254e5f343a036483d08607",
+              "size": 712
+            },
+            "signatures": [
+              {
+                "keyId": "release-synthetic",
+                "signature": "rQO9aaBtKigdr8A2jmg76Y2FwWQe84KgiQjwfHr_aIuc28o4YdYgzqRWQjL8_3vQM1c26qtcwx_Fnhc2YShdDQ"
+              }
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

@@ -1,5 +1,6 @@
 import { ModsCatalogCache } from '@rig/catalog/cache-mods';
 import { MODS_MANIFEST_PATH } from '@rig/catalog/protocol-mods';
+import { findExtraV4, MODS_EXTRA_V4, type ExtraV4 } from '@rig/catalog/protocol-v4';
 import type { CacheTrustV3 } from '@rig/catalog/cache-v3';
 import type { ModReleaseV1 } from '@rig/catalog/mods-format';
 import type { ModsTrust } from '@rig/catalog/protocol-mods';
@@ -61,6 +62,10 @@ export interface ModsCatalog {
   current(): Promise<ModRelease[]>;
   /** Fetch the signed catalog. Never throws; a 404, an offline device or a refused catalog leave what is saved. */
   refresh(): Promise<void>;
+  /** Take the mods release out of the game catalog's extras, when it carries one. Never throws. */
+  acceptExtras(extras: readonly ExtraV4[]): Promise<void>;
+  /** Whether the game catalog delivered the mods release lately, so fetching the separate mods catalog adds nothing. */
+  suppliedByCatalog(): boolean;
   /** Forget the saved catalog and its rollback floor. Installed mods are untouched. */
   reset(): Promise<void>;
   status(): Promise<ModsCatalogStatus>;
@@ -78,6 +83,7 @@ export function createModsCatalog(deps: ModsCatalogDeps): ModsCatalog {
   if (deps.trustProblem) warn(`Mods catalog is unavailable: ${deps.trustProblem}`);
   // A 404 on the manifest is the expected "no mods catalog signed yet", not a failure worth reporting.
   let manifestMissing = false;
+  let suppliedAt: number | null = null;
   const watched: typeof fetch = async (input, init) => {
     const response = await deps.fetch(input, init);
     if (response.status === 404 && String(input instanceof Request ? input.url : input).endsWith(MODS_MANIFEST_PATH)) manifestMissing = true;
@@ -113,15 +119,27 @@ export function createModsCatalog(deps: ModsCatalogDeps): ModsCatalog {
       const result = await cache.refresh();
       if (!result.ok && !manifestMissing) warn(`Mods catalog refresh failed: ${result.reason ?? 'unknown reason'}. Keeping the last accepted catalog.`);
     },
-    reset: () => deps.store.reset(),
+    async acceptExtras(extras) {
+      const manifest = findExtraV4(extras, MODS_EXTRA_V4);
+      if (!cache || !manifest) { suppliedAt = null; return; }
+      const result = await cache.accept(manifest);
+      suppliedAt = result.ok ? Date.now() : null;
+      if (!result.ok) warn(`Mods in the game catalog were refused: ${result.reason ?? 'unknown reason'}. Keeping the last accepted mods.`);
+    },
+    suppliedByCatalog: () => suppliedAt !== null && Math.abs(Date.now() - suppliedAt) < SIX_HOURS,
+    reset: () => {
+      suppliedAt = null;
+      return deps.store.reset();
+    },
     status,
   };
 }
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
-/** Refresh soon after startup, then about every six hours (up to 20% later, so devices do not all ask together). */
+/** Refresh soon after startup, then about every six hours (up to 20% later, so devices do not all ask together).
+ *  A turn is skipped while the game catalog itself supplies the mods. */
 export function scheduleModsCatalogRefresh(
-  catalog: Pick<ModsCatalog, 'refresh'>,
+  catalog: Pick<ModsCatalog, 'refresh'> & Partial<Pick<ModsCatalog, 'suppliedByCatalog'>>,
   options: { random?: () => number; intervalMs?: number } = {},
 ): { dispose(): void } {
   const random = options.random ?? Math.random;
@@ -131,7 +149,8 @@ export function scheduleModsCatalogRefresh(
   const schedule = (delay: number) => {
     if (disposed) return;
     timer = setTimeout(() => {
-      void catalog.refresh().finally(() => schedule(interval + Math.floor(interval * 0.2 * random())));
+      const turn = catalog.suppliedByCatalog?.() ? Promise.resolve() : catalog.refresh();
+      void turn.finally(() => schedule(interval + Math.floor(interval * 0.2 * random())));
     }, delay);
     timer.unref?.();
   };

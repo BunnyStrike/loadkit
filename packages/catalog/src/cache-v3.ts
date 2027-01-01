@@ -21,7 +21,14 @@ async function sqlite() {
 export type DeepReadonly<T> = T extends readonly (infer V)[] ? readonly DeepReadonly<V>[] : T extends object ? { readonly [K in keyof T]: DeepReadonly<T[K]> } : T;
 export interface CatalogCacheOptionsV3 {
   rootDirectory: string; trust: CacheTrustV3; fetch?: typeof globalThis.fetch; now?: () => number; requestTimeoutMs?: number;
+  /** Where candidate manifests come from; protocol 3's own address by default. Never trusted: every check below still runs. */
+  manifestSource?: ManifestSourceV3;
 }
+export interface ManifestRequestV3 { catalogOrigin: string; request: typeof fetch; etag?: string; signal: AbortSignal; timeoutMs: number; }
+/** Answers with protocol 3 manifest bytes and their ETag, or 304 when the manifest named by `etag` is still the one offered. */
+export type ManifestSourceV3 = (input: ManifestRequestV3) => Promise<{ status: 200 | 304; bytes: Uint8Array | null; etag: string | null }>;
+export const fetchManifestV3: ManifestSourceV3 = ({ catalogOrigin, ...options }) =>
+  fetchCatalogV3({ ...options, url: `${catalogOrigin}/v3/catalog/manifest`, limit: 2 * 1024 * 1024 });
 export interface CatalogReadV3 {
   manifest: DeepReadonly<ManifestV3>; catalog: DeepReadonly<CatalogV2>; etag: string;
   snapshotVerified: true; policyFresh: boolean; freshnessReason: "clock-behind" | "policy-future" | "policy-expired" | "fresh"; automaticApply: false;
@@ -49,10 +56,12 @@ export class CatalogCacheV3 {
   private readonly clock: () => number;
   private readonly request: typeof fetch;
   private readonly timeout: number;
+  private readonly manifestSource: ManifestSourceV3;
   constructor(options: CatalogCacheOptionsV3) {
     this.trust = validateCacheTrustV3(options.trust);
     this.clock = options.now ?? Date.now; this.request = options.fetch ?? globalThis.fetch; this.timeout = options.requestTimeoutMs ?? 15_000;
-    if (typeof this.clock !== "function" || typeof this.request !== "function" || !Number.isInteger(this.timeout) || this.timeout < 1 || this.timeout > 15_000)
+    this.manifestSource = options.manifestSource ?? fetchManifestV3;
+    if (typeof this.clock !== "function" || typeof this.request !== "function" || typeof this.manifestSource !== "function" || !Number.isInteger(this.timeout) || this.timeout < 1 || this.timeout > 15_000)
       throw new CacheFailureV3("configuration", "Invalid catalog cache options");
     this.store = new CatalogStateStoreV3({ rootDirectory: options.rootDirectory, trust: this.trust, now: this.clock, validateSnapshot: async (bytes, manifest) => (await fullSnapshot(bytes, manifest)).binding });
   }
@@ -107,7 +116,7 @@ export class CatalogCacheV3 {
       try { previous = await this.observe(op); op.check(); }
       catch (error) { op.check(); if (!(error instanceof CacheStorageFailureV3) || error.reason !== "snapshot") throw error; }
       const condition = previous && this.eligible(previous.evaluated) ? previous.etag : undefined;
-      const response = await fetchCatalogV3({ url: `${this.trust.catalogOrigin}/v3/catalog/manifest`, limit: 2 * 1024 * 1024, request: this.request, etag: condition, signal: op.signal, timeoutMs: this.timeout }); op.check();
+      const response = await this.manifestSource({ catalogOrigin: this.trust.catalogOrigin, request: this.request, etag: condition, signal: op.signal, timeoutMs: this.timeout }); op.check();
       if (response.status === 304) {
         const observed = await this.observe(op); op.check();
         if (!observed || observed.etag !== condition || observed.etag !== response.etag) throw new CacheTransportFailureV3("protocol", "Catalog condition changed");
