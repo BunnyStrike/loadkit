@@ -1,6 +1,7 @@
 // First on purpose: it takes Steam's input module out of the environment before Electron reads it.
 import { childProcessEnv, shouldOpenSteamKeyboard, steamInputModule, STEAM_KEYBOARD_URL } from './steam/steam-input-module';
 import { createRendererBoundary, rendererDocument, rendererPreferences } from './renderer-boundary';
+import { createFirstShow } from './first-show';
 import { createModLifetime } from './mods/lifetime';
 import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
@@ -105,7 +106,7 @@ import electronUpdater from 'electron-updater';
 import { initUpdater, isLoadkitSignedMacApp, type UpdaterHandle } from './updater/index';
 import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
-import { resolveWindowMode } from './window';
+import { hiddenStart, resolveWindowMode } from './window';
 import { readPresentationOverride, writePresentationOverride } from './presentation-store';
 import { loadGuides } from './guides';
 import { readWindowSize, writeWindowSize } from './window-size-store';
@@ -1145,6 +1146,12 @@ function applyAppMenu(windowed: boolean): void {
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
 
+/** Electron sets `ozone-platform` itself on Linux, to what it really uses, also when it picked it from the session. */
+function windowSystem(): 'x11' | 'wayland' | 'other' {
+  if (process.platform !== 'linux') return 'other';
+  return app.commandLine.getSwitchValue('ozone-platform') === 'wayland' ? 'wayland' : 'x11';
+}
+
 /** Persists the Presentation override and applies it to every live window (Loadkit only ever has
  *  the one — see `activeWebContents`'s doc comment above) — the same effect the
  *  `loadkit:setPresentation` IPC handler triggers from the renderer's own Presentation control,
@@ -1153,12 +1160,21 @@ function applyAppMenu(windowed: boolean): void {
 function applyPresentation(v: Presentation): void {
   writePresentationOverride(app.getPath('userData'), v);
   const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
-  const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
+  const mode = resolveWindowMode({ env: process.env, platform, override: v, savedSize: readWindowSize(app.getPath('userData')) });
+  const wantFullscreen = mode.fullscreen;
   for (const w of BrowserWindow.getAllWindows()) {
+    // A window that started full screen on Linux would shrink to the display's size (hiddenStart), and that would be
+    // saved as the size someone chose.
+    if (!mode.fullscreen && process.platform === 'linux' && w.isFullScreen()) {
+      // The desktop restores its own size a moment after this event, so this comes after that, and before `rememberSize`.
+      w.once('leave-full-screen', () => setTimeout(() => {
+        if (!w.isDestroyed() && !w.isFullScreen() && !w.isMaximized()) w.setSize(mode.width, mode.height);
+      }, 200));
+    }
     w.setFullScreen(wantFullscreen);
     // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
     // immediately resizable (not stuck non-resizable until the next launch re-derives it).
-    w.setResizable(!wantFullscreen);
+    w.setResizable(!wantFullscreen || windowSystem() === 'wayland');
   }
   applyAppMenu(!wantFullscreen);
 }
@@ -1274,10 +1290,12 @@ function createWindow(): void {
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
   playRequests.rendererGone(); // this window's renderer is not listening yet
+  const start = hiddenStart(mode, windowSystem(), screen.getPrimaryDisplay().size);
   const win = new BrowserWindow({
-    show: false,
-    ...mode,
-    resizable: !mode.fullscreen,
+    ...start.options,
+    // A fixed size pins the window at the size it has now. So one that goes full screen later is fixed after that, and
+    // on Wayland it never is: the page would stay small inside the full screen window.
+    resizable: !mode.fullscreen || start.fullscreenOnShow || windowSystem() === 'wayland',
     // Matches the app shell's dark background token so the frame isn't a flash of white/black
     // before the renderer paints, in either presentation.
     backgroundColor: '#0b0d11',
@@ -1304,8 +1322,9 @@ function createWindow(): void {
   // hundreds of syncronous writes for one gesture. The timer is cleared on close so a pending
   // write cannot fire against a destroyed window.
   let sizeSaveTimer: NodeJS.Timeout | undefined;
+  let shown = false; // before that, the size is one nobody chose
   const rememberSize = () => {
-    if (win.isDestroyed() || win.isFullScreen() || win.isMaximized()) return;
+    if (!shown || win.isDestroyed() || win.isFullScreen() || win.isMaximized()) return;
     const { width, height } = win.getNormalBounds();
     writeWindowSize(app.getPath('userData'), { width, height });
   };
@@ -1317,7 +1336,13 @@ function createWindow(): void {
   win.on('close', () => { clearTimeout(sizeSaveTimer); rememberSize(); });
 
   win.on('closed', () => { clearTimeout(sizeSaveTimer); if (activeWebContents === wc) activeWebContents = null; });
-  win.on('ready-to-show', () => {
+  const firstShow = createFirstShow(() => {
+    if (win.isDestroyed()) return;
+    shown = true;
+    if (start.fullscreenOnShow) {
+      win.once('enter-full-screen', () => { if (!win.isDestroyed()) win.setResizable(false); });
+      win.setFullScreen(true);
+    }
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
     // fullscreen): `navigator.getGamepads()` returned four permanent nulls (`nonNull: 0`) while
@@ -1353,6 +1378,9 @@ function createWindow(): void {
       }, 1500);
     }
   });
+  win.on('ready-to-show', () => firstShow.painted());
+  wc.ipc.on('loadkit:inputListening', () => firstShow.inputListening());
+  win.on('closed', () => firstShow.cancel());
   // Re-fire on focus, at most once per 5s while already holding (steamInputArbiter): Steam
   // re-evaluates the active controller layout on focus changes, e.g. after the user opens the
   // Steam overlay/menu and returns to Loadkit. Never while another Steam game runs: that game owns

@@ -46,7 +46,7 @@ const submissionApi: SubmissionApi = {
 // reported as dropped instead of vanishing (LOAD-155; see intent-relay.ts).
 const gamepadIntents = createIntentRelay((intent, node) => {
   void ipcRenderer.invoke('loadkit:gamepadDropped', intent, node).catch(() => undefined);
-});
+}, () => ipcRenderer.send('loadkit:inputListening'));
 
 const baseApi: LoadkitApi = {
   sendRecipeDraft: recipeId => ipcRenderer.invoke('loadkit:recipeDrafts:send', recipeId),

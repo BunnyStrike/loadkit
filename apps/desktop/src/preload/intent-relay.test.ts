@@ -22,6 +22,13 @@ describe('createIntentRelay', () => {
     expect(b).toHaveBeenCalledWith('confirm', undefined);
     expect(dropped).not.toHaveBeenCalled();
   });
+  it('announces the first listener once, after it is in place', () => {
+    const got = vi.fn();
+    const relay = createIntentRelay(vi.fn(), () => relay.receive('down'));
+    relay.subscribe(got);
+    relay.subscribe(vi.fn());
+    expect(got).toHaveBeenCalledOnce();
+  });
   it('reports again once the last listener has gone', () => {
     const dropped = vi.fn();
     const relay = createIntentRelay(dropped);
