@@ -2,6 +2,8 @@ module github.com/bunnystrike/rigbench
 
 go 1.25.0
 
+toolchain go1.27.5
+
 require (
 	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	golang.org/x/sys v0.46.0
