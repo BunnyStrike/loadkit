@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveWindowMode } from './window';
+import { hiddenStart, resolveWindowMode } from './window';
 const P = (o: Partial<import('../shared/types').PlatformInfo> = {}) => ({ os:'linux', nodePlatform:'linux', isSteamDeck:false, isGameMode:false, deviceClass:'generic-desktop', screen:{width:1920,height:1080}, ...o }) as any;
 describe('resolveWindowMode', () => {
   it('LOADKIT_WINDOWED env forces windowed', () => {
@@ -52,4 +52,11 @@ describe('resolveWindowMode', () => {
     expect(m.fullscreen).toBe(false);
     if (!m.fullscreen) { expect(m.width).toBe(1440); }
   });
+});
+
+it('starts a full screen window at display size on Linux, where full screen would put it on screen at once', () => {
+  const display = { width: 3840, height: 2160 }, desktop = { fullscreen: false as const, width: 1280, height: 800, minWidth: 960, minHeight: 640 };
+  expect(hiddenStart({ fullscreen: true }, 'linux', display)).toEqual({ options: { fullscreen: false, ...display }, fullscreenOnShow: true });
+  expect(hiddenStart({ fullscreen: true }, 'darwin', display)).toEqual({ options: { fullscreen: true }, fullscreenOnShow: false });
+  expect(hiddenStart(desktop, 'linux', display)).toEqual({ options: desktop, fullscreenOnShow: false });
 });

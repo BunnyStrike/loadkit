@@ -106,7 +106,7 @@ import electronUpdater from 'electron-updater';
 import { initUpdater, isLoadkitSignedMacApp, type UpdaterHandle } from './updater/index';
 import { initDiagnostics, updaterLogger, resolveDiagnosticsToken, type Diagnostics } from './diagnostics/index';
 import { getPlatformInfo, detectDeviceClass, detectPlatform, readDmiProductName } from './platform';
-import { resolveWindowMode } from './window';
+import { hiddenStart, resolveWindowMode } from './window';
 import { readPresentationOverride, writePresentationOverride } from './presentation-store';
 import { loadGuides } from './guides';
 import { readWindowSize, writeWindowSize } from './window-size-store';
@@ -1275,9 +1275,10 @@ function createWindow(): void {
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
   playRequests.rendererGone(); // this window's renderer is not listening yet
+  const start = hiddenStart(mode, process.platform, screen.getPrimaryDisplay().size);
   const win = new BrowserWindow({
     show: false,
-    ...mode,
+    ...start.options,
     resizable: !mode.fullscreen,
     // Matches the app shell's dark background token so the frame isn't a flash of white/black
     // before the renderer paints, in either presentation.
@@ -1305,8 +1306,9 @@ function createWindow(): void {
   // hundreds of syncronous writes for one gesture. The timer is cleared on close so a pending
   // write cannot fire against a destroyed window.
   let sizeSaveTimer: NodeJS.Timeout | undefined;
+  let shown = false; // before that, the size is one nobody chose
   const rememberSize = () => {
-    if (win.isDestroyed() || win.isFullScreen() || win.isMaximized()) return;
+    if (!shown || win.isDestroyed() || win.isFullScreen() || win.isMaximized()) return;
     const { width, height } = win.getNormalBounds();
     writeWindowSize(app.getPath('userData'), { width, height });
   };
@@ -1320,6 +1322,8 @@ function createWindow(): void {
   win.on('closed', () => { clearTimeout(sizeSaveTimer); if (activeWebContents === wc) activeWebContents = null; });
   const firstShow = createFirstShow(() => {
     if (win.isDestroyed()) return;
+    shown = true;
+    if (start.fullscreenOnShow) win.setFullScreen(true);
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
     // fullscreen): `navigator.getGamepads()` returned four permanent nulls (`nonNull: 0`) while
