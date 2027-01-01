@@ -20,6 +20,7 @@
     "./recipe-check-report": "./src/recipe-check-report.ts",
     "./mods-format": "./src/mods-format.ts",
     "./protocol-mods": "./src/protocol-mods.ts",
+    "./protocol-trust": "./src/protocol-trust.ts",
     "./cache-mods": "./src/cache-mods.ts"
   },
   "scripts": {

@@ -99,6 +99,8 @@ export async function prepareRecipesForLaunch(
   const automaticOn = readAutoApply(deps.gameKey);
 
   for (const recipe of recipes) {
+    // A tester's unverified recipe is used from its own page only: it never applies here and never asks.
+    if (recipe.trust === 'unverified') continue;
     const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
     // A catalog recipe (automaticApply:false) the user already applied is judged by main's status:
     // `finishing` means unchanged steps, so completing its waiting steps needs no new approval.

@@ -25,3 +25,19 @@ Notes do not fail a recipe. A site that refuses scripts gives "could not be conf
 
 The release signer reads the report (`--json`, shape in `packages/catalog/src/recipe-check-report.ts`) and
 refuses to sign unless every recipe in those exact bytes passed checks 1 to 5.
+
+## Try and send in your own recipe
+
+For testers, on Linux. This needs developer mode (unlock it in Settings) and a recipe file in the catalog format:
+one game with one recipe, as `.json`. List only devices you tried it on, with your own run in `verifiedOn`; the format
+refuses a recipe that claims a device nobody has run it on.
+
+1. Run `check-recipes` on the file and fix what it reports.
+2. Put the file in `recipe-drafts` inside LoadKit's data folder (`~/.config/@novalite/loadkit-desktop/loadkit/recipe-drafts/`).
+   A file LoadKit can't use is skipped, and the log says why.
+3. Open the game in LoadKit. The recipe is there, marked **Unverified**. It never applies by itself, and it is gone when
+   developer mode is off. Undo works either way.
+4. If you were invited to send recipes in, save your invite code as `invite.txt` in the same folder, open the recipe and
+   press **Send for review**. It sends that file and the invite code, nothing else.
+
+A recipe that passes the checks, a review and a run on real hardware can then be signed as **Verified**.

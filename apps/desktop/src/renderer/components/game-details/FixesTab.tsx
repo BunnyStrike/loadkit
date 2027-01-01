@@ -4,6 +4,7 @@ import { StatusChip } from '@novalite/rig-ui';
 import { useFocusScroll } from '../../lib/useFocusScroll';
 import { GameStateChip, applyStatusTone } from '../GameStateChip';
 import { ReadOnlyCatalogDetails } from '../ReadOnlyCatalog';
+import { TrustBadge } from '../RecipeTrust';
 import { RecipeRecovery } from '../RecipeRecovery';
 
 export type RecipeCtx = { installDir: string; gameKey: string };
@@ -72,6 +73,7 @@ function RecipeRow({
       >
         <div className="flex items-baseline gap-2">
           <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
+          <TrustBadge recipe={recipe} />
           <Badge>{recipe.category}</Badge>
           {/* The risk badge is not decoration: a user is about to be shown a tool that works
               around a copy-protection mechanism, and that should be legible before they open

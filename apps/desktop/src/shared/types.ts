@@ -173,6 +173,8 @@ export type DeveloperStatus = {
 };
 
 export interface LoadkitApi {
+  /** Developer mode: send one of this device's unverified recipe files to LoadKit for review. */
+  sendRecipeDraft(recipeId: string): Promise<import('./recipe-trust').RecipeDraftSendResult>;
   mods: import('./mods').ModsApi;
   gameStorage: import('./game-storage').GameStorageApi;
   gameInstall: import('./game-install').ManagedGameInstallApi & {
@@ -646,8 +648,11 @@ export interface RecipeEntry {
   /** Signed catalog only: the catalog's own recipe UUID. `id` stays the stable slug the legacy feed
    *  used, because the apply journal, revert records and per-recipe UI preferences are keyed by it. */
   catalogRecipeId?: string;
+  /** Who stands behind the recipe, decided in main only. Absent on a signed recipe whose level is not known. */
+  trust?: import('./recipe-trust').RecipeTrust;
   /** Signed catalog only: the signed policy forbids unattended apply, so the pre-launch auto-apply
-   *  never treats this recipe as automatic (see isAutomaticRecipe). */
+   *  never treats this recipe as automatic (see isAutomaticRecipe). Lifted for one recipe by a signed
+   *  trust level of `official` or `verified` (see main/recipe-trust.ts). */
   automaticApply?: false;
 }
 

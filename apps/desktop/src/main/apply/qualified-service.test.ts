@@ -188,3 +188,16 @@ it('never applies a recipe to a mod, even one that shares a game key and install
  expect(await service.plan({ ...request, gameKey: 'mod:123' })).toMatchObject({ planned: [] });
  expect(apply).not.toHaveBeenCalled();
 });
+
+it('applies by itself with a signed level, and never an unverified recipe, whatever the renderer says', async () => {
+ const steps = [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }];
+ for (const [trust, ok] of [['official', true], ['verified', true], ['unverified', false]] as const) {
+  const { deps, service, apply } = setup(), auto: RecipeEntry = { ...recipe, steps, trust };
+  deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+  deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+  expect((await service.apply({ ...request, recipe: { ...auto, trust: 'official' }, automatic: true })).ok).toBe(ok);
+  expect(apply).toHaveBeenCalledTimes(ok ? 1 : 0);
+  // A person pressing Apply can still use all three.
+  expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+ }
+});

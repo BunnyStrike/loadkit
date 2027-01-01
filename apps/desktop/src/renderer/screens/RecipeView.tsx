@@ -8,6 +8,7 @@ import { suppressAutoApply } from '../lib/prelaunch';
 import { StatusChip } from '@novalite/rig-ui';
 import { applyStatusTone } from '../components/GameStateChip';
 import { Screen } from '../components/Screen';
+import { SendDraft, TrustNote } from '../components/RecipeTrust';
 
 // Manual-step tick state used to live in a plain `useState` here, so navigating away (Back, or
 // the global Escape handler) and back reset every checkbox — annoying on a recipe with several
@@ -527,6 +528,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
       <Screen ref={ref} width="reading" className="max-w-2xl">
         <h1 className="font-display text-[2.1em] font-bold leading-none tracking-tight">{recipe.title}</h1>
         <p className="mt-2 text-[0.9em] text-muted">{recipe.problem}</p>
+        <TrustNote recipe={recipe} />
 
         {/* One-tap apply/revert (Task 6). Sits right under the header, above prerequisites — the
             same "you need this before you can even try" ordering as everything below it: know
@@ -588,7 +590,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
 
         {/* An unverified recipe must NEVER look the same as a verified one — same visual
             weight as any other warning, not grey small print. */}
-        {recipe.verifiedOn.length === 0 ? (
+        {recipe.verifiedOn.length === 0 && recipe.trust !== 'unverified' ? (
           <p className={`mt-4 rounded-sm2 border border-danger bg-surface/60 p-3 text-[0.85em] text-danger`}>
             This fix has not been verified on any device yet. Treat it as unproven.
           </p>
@@ -651,6 +653,8 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
             </ul>
           </section>
         ) : null}
+
+        {recipe.trust === 'unverified' ? <SendDraft recipeId={recipe.id} /> : null}
 
         <BackButton onPress={onBack} />
       </Screen>
