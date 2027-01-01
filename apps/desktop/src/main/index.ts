@@ -1168,7 +1168,7 @@ function applyPresentation(v: Presentation): void {
     if (!mode.fullscreen && process.platform === 'linux' && w.isFullScreen()) {
       // The desktop restores its own size a moment after this event, so this comes after that, and before `rememberSize`.
       w.once('leave-full-screen', () => setTimeout(() => {
-        if (!w.isDestroyed() && !w.isFullScreen()) w.setSize(mode.width, mode.height);
+        if (!w.isDestroyed() && !w.isFullScreen() && !w.isMaximized()) w.setSize(mode.width, mode.height);
       }, 200));
     }
     w.setFullScreen(wantFullscreen);
