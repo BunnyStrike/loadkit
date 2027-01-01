@@ -165,9 +165,9 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
     autoUpdater.allowDowngrade = isWithdrawn(info, deps.currentVersion);
     return isSupported(info);
   };
-  // A withdrawn version doesn't wait for its turn either.
+  // A withdrawn version doesn't wait for its turn either, but a paused build (share 0) is for nobody.
   const isInShare = autoUpdater.isUserWithinRollout;
-  autoUpdater.isUserWithinRollout = (info) => isWithdrawn(info, deps.currentVersion) || isInShare(info);
+  autoUpdater.isUserWithinRollout = (info) => (isWithdrawn(info, deps.currentVersion) && Number(info.stagingPercentage ?? 100) > 0) || isInShare(info);
 
   autoUpdater.on('update-available', (info: { version: string }) => {
     lastAvailable = info.version;

@@ -12,12 +12,13 @@
  *   latest-<os>.yml             the stable channel. `stagingPercentage` in it is the share of installs that get the build.
  *                               Versions without channels read this one too, and follow the share as well
  *                               `withdrawn` lists the versions an install has to leave, whatever its share, also for an older one
- *   previous-<os>.yml           the last build that was stable for everyone before the one in latest-<os>.yml. Rollback goes there
+ *   good-<os>.txt               the versions stable had for everyone before the one it offers now. Rollback goes to the newest.
+ *                               Pausing or rolling back a version takes it out
  *   Loadkit-x86_64.AppImage...  the website's downloads: the last build that is stable for everyone
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 // @ts-expect-error plain .mjs helper without types
 import { parseFeed } from './release-files.mjs';
 
@@ -45,7 +46,7 @@ export interface Platform {
   /** The feed's name in the release folder. */
   feed: string;
   /** Keys in the bucket. */
-  beta: string; stable: string; previous: string; withdrawn: string;
+  beta: string; stable: string; good: string; withdrawn: string;
   /** Written once, like the versioned files. */
   saved: Upload;
   versioned: Upload[];
@@ -63,7 +64,7 @@ export function plan(version: string, only?: Os): Platform[] {
   const appImage = `Loadkit-${version}.AppImage`;
   const platform = (os: Os, files: Upload[], downloads: Upload[]): Platform => {
     const feed = `latest-${os}.yml`;
-    return { os, feed, saved: up(feed, 'text/yaml', `feeds/${version}-${os}.yml`), beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, previous: `${PREFIX}/previous-${os}.yml`,
+    return { os, feed, saved: up(feed, 'text/yaml', `feeds/${version}-${os}.yml`), beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, good: `${PREFIX}/good-${os}.txt`,
       withdrawn: `${PREFIX}/feeds/${version}-${os}.withdrawn`, versioned: files, downloads };
   };
   return [
@@ -147,10 +148,10 @@ export async function readFeed(d: ReleaseDeps, key: string): Promise<Feed | null
 }
 
 /** Uploads one object, or says that it would. A name that is written again each release must not be served from an old
- *  cached copy; one that is written once carries its hash, so a later run can tell it is the same file. */
+ *  cached copy. All carry their hash, so a later run can tell which file is there. */
 export async function put(d: ReleaseDeps, dryRun: boolean | undefined, u: { key: string; type: string }, Body: Buffer | string, once = false): Promise<void> {
   if (dryRun) return d.log(`would upload ${u.key}`);
-  const extra = once ? { Metadata: { sha256: sha256(Body as Buffer) } } : { CacheControl: 'no-cache' };
+  const extra = { Metadata: { sha256: sha256(Buffer.from(Body)) }, ...(once ? {} : { CacheControl: 'no-cache' }) };
   await d.s3.send(new PutObjectCommand({ Bucket: d.env.LOADKIT_RELEASE_BUCKET!, Key: u.key, Body, ContentType: u.type, ...extra }));
   d.log(`uploaded ${u.key}`);
 }
@@ -172,6 +173,19 @@ function withLine(feed: string, key: string, value: string | null): string {
 export const withShare = (feed: string, share: number) => withLine(feed, 'stagingPercentage', share === 100 ? null : String(share));
 /** The app leaves these versions as soon as it sees this line (src/main/updater/index.ts). */
 export const withWithdrawn = (feed: string, versions: string[]) => withLine(feed, 'withdrawn', versions.length > 0 ? versions.join(' ') : null);
+
+export async function readGood(d: ReleaseDeps, p: Platform): Promise<string[]> {
+  return ((await readObject(d, p.good))?.toString('utf8') ?? '').split(/\s+/).filter(Boolean);
+}
+
+export async function putGood(d: ReleaseDeps, dryRun: boolean | undefined, p: Platform, versions: string[]): Promise<void> {
+  await put(d, dryRun, { key: p.good, type: 'text/plain' }, `${versions.join(' ')}\n`);
+}
+
+/** The hash a file was uploaded with, if it is there and has one. */
+export async function storedSha(d: ReleaseDeps, Key: string): Promise<string | undefined> {
+  return (await orMissing(d.s3.send(new HeadObjectCommand({ Bucket: d.env.LOADKIT_RELEASE_BUCKET!, Key }))))?.Metadata?.sha256;
+}
 
 export async function refuseWithdrawn(d: ReleaseDeps, p: Platform, version: string): Promise<void> {
   if (await readObject(d, p.withdrawn)) throw new Error(`${version} was rolled back for ${p.os}. Release a new version`);

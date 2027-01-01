@@ -30,8 +30,11 @@ describe('promote', () => {
     expect(stable('mac')).toBe(`${feed(MAC)}stagingPercentage: 10\n`);
     await go(50);
     expect(stable()).toContain('stagingPercentage: 50');
-    expect(puts()).toEqual(['previous-linux', 'previous-mac', 'latest-linux', 'latest-mac', 'latest-linux', 'latest-mac'].map(n => `put releases/${n}.yml`));
-    expect(world.bucket.get('releases/previous-linux.yml')).toBe(feed(['x'], '1.2.2'));
+    expect(puts()).toEqual([
+      'feeds/1.2.2-linux.yml', 'good-linux.txt', 'feeds/1.2.2-mac.yml', 'good-mac.txt', 'latest-linux.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-mac.yml',
+    ].map(n => `put releases/${n}`));
+    expect(world.bucket.get('releases/feeds/1.2.2-linux.yml')).toBe(feed(['x'], '1.2.2'));
+    expect(world.bucket.get('releases/good-linux.txt')).toBe('1.2.2\n');
     world.calls = [];
     await go(100);
     expect(stable()).toBe(feed([APPIMAGE]));

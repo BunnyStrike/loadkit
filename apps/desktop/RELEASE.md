@@ -125,19 +125,19 @@ pnpm --filter @novalite/loadkit-desktop run release:rollback <bad version> --dry
 pnpm --filter @novalite/loadkit-desktop run release:rollback <bad version> --site <file>
 ```
 
-- Stable goes back to the last build everyone had before the bad one. `release:promote` keeps that build's feed for this, so the
-  way back from the first version with channels is 0.1.58.
+- Stable goes back to the last build everyone had. `release:promote` keeps a list of those, so the way back from the first
+  version with channels is 0.1.58, and you can go back more than one build. A paused build is never one to go back to.
 - Beta goes back to the same build, unless it already offers a newer one. A build that only reached beta is replaced there by
   what stable offers.
-- The website's downloads go back too, if the bad build had reached 100%.
-- Installs of the bad version download the good one at their next start and have it after they quit. Nothing else is downgraded,
-  so test builds and newer betas stay.
+- The website's downloads go back too, if they had the bad build.
+- It also works for a version no channel offers any more, because installs can still have it.
+- Installs of the bad version download the good one at their next start, and have it after they quit or press "Restart to
+  update". Nothing else is downgraded, so test builds and newer betas stay.
 - The bad version can't be published or promoted again. Release the fix under a new number. While the fix is out for a share,
-  installs still on the bad version get it at once.
+  installs still on the bad version get it at once, unless you pause it.
 
 If it stops early, run it again. It doesn't ask the controller suite gate, and `LOADKIT_DEVICE_SUITE_TOKEN` can be missing.
-`--platform linux` or `--platform mac` takes back one system, without `--site`. It keeps one older build: if that one is bad
-too, pause it and release a new version.
+`--platform linux` or `--platform mac` takes back one system, without `--site`.
 
 A rollback puts back the app, not its data. Before you run it, think about whether the older version can read what the newer one
 wrote.

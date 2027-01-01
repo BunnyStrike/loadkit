@@ -18,9 +18,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  PREFIX, isNewer, live, offered, plan, put, putDownloads, putFeeds, readFeed, readObject, readRelease, realDeps, refuseWithdrawn, requireSettings,
+  PREFIX, isNewer, live, offered, plan, put, putDownloads, putFeeds, putGood, readFeed, readGood, readObject, readRelease, realDeps, refuseWithdrawn, requireSettings,
   requireSuitePass, sha256, withShare, withWithdrawn,
-  type Os, type ReleaseDeps,
+  type Feed, type Os, type Platform, type ReleaseDeps,
 } from './release-bucket';
 
 export interface PromoteOptions { version: string; share: number; platform?: Os; dryRun?: boolean; site?: string }
@@ -53,6 +53,9 @@ async function pause({ version, platform, dryRun }: PromoteOptions, d: ReleaseDe
       if (now?.version !== version) continue;
       d.log(`${p.os}: ${version} for ${now.share}% -> paused`);
       await putFeeds(new Map([[p.stable, withShare(now.text, 0)]]), dryRun, d);
+      // A paused build is not one to go back to. If it gets to everyone after all, it is listed again.
+      const good = await readGood(d, p);
+      if (good.includes(version)) await putGood(d, dryRun, p, good.filter((v) => v !== version));
       paused += 1;
       hadEveryone ||= now.share === 100;
     } catch (err) {
@@ -79,7 +82,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   // --- 1. Every check, before the first upload
   const platforms = plan(version, o.platform);
   const feeds = new Map<string, string>();
-  const outgoing = new Map<string, string>();
+  const outgoing: { p: Platform; now: Feed }[] = [];
   const savedFeed = async (key: string, os: Os) => {
     const text = (await readObject(d, key))?.toString('utf8');
     if (text === undefined) throw new Error(`${version} never reached beta for ${os}, or release:publish didn't finish${o.platform ? '' : '. --platform promotes one system alone'}`);
@@ -104,7 +107,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
     // Installs of a withdrawn version may all leave it, also while this build is out for only a share.
     feeds.set(p.stable, withWithdrawn(withShare(saved, share), now?.withdrawn ?? []));
     // Only a build everyone had is one to go back to, so not one that was replaced halfway or while it was paused.
-    if (now && now.version !== version && now.share === 100) outgoing.set(p.previous, withWithdrawn(now.text, []));
+    if (now && now.version !== version && now.share === 100) outgoing.push({ p, now });
   }
 
   const linux = plan(version, 'linux')[0]!;
@@ -118,7 +121,13 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   const site = o.site === undefined ? null : rewriteSite(readFileSync(o.site, 'utf8'), version, shas);
 
   // --- 2. The build to go back to, then the feeds, then the website's downloads once the feeds are seen live
-  for (const [key, text] of outgoing) await put(d, o.dryRun, { key, type: 'text/yaml' }, text);
+  for (const { p, now } of outgoing) {
+    // 0.1.58 and older were published before feeds were saved.
+    const { saved } = plan(now.version, p.os)[0]!;
+    if (!(await readObject(d, saved.key))) await put(d, o.dryRun, saved, withWithdrawn(now.text, []), true);
+    const good = await readGood(d, p);
+    if (!good.includes(now.version)) await putGood(d, o.dryRun, p, [...good, now.version]);
+  }
   await putFeeds(feeds, o.dryRun, d);
   await putDownloads(downloads.map((u) => ({ upload: u, bytes: bytes.get(u.name)! })), o.dryRun, d);
   if (site !== null && !o.dryRun) writeFileSync(o.site!, site);

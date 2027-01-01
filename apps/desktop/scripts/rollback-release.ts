@@ -8,7 +8,8 @@
  * --dry-run   every check and no upload
  * --site      the download page's releases.ts, to write the good version and hashes into. Not with --platform
  *
- * The good build is the last one stable had for everyone. If the bad version only got to beta, it is what stable offers now.
+ * The good build is the last one stable had for everyone and that wasn't paused. If the bad version only got to beta, beta gets
+ * what stable offers now. A version no channel offers any more can be rolled back too, for the installs that still have it.
  * Safe to run again after it stopped halfway. It asks no gate: the good build passed when it went out, and this has to work
  * when the gate is down. Same settings as release:publish, without the suite token. Doesn't need a Mac.
  */
@@ -18,39 +19,70 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { rewriteSite } from './promote-release';
 import {
-  isNewer, live, plan, put, putDownloads, putFeeds, readFeed, readRelease, realDeps, requireSettings, withShare, withWithdrawn,
+  PREFIX, isNewer, live, plan, put, putDownloads, putFeeds, putGood, readFeed, readGood, readObject, readRelease, realDeps, requireSettings, sha256,
+  storedSha, withShare, withWithdrawn,
   type Os, type Platform, type ReleaseDeps,
 } from './release-bucket';
 
 export interface RollbackOptions { version: string; platform?: Os; dryRun?: boolean; site?: string }
 
-/** Answers the good version and the website's hashes, or null when this system never offered the bad version. */
-async function rollbackOne(p: Platform, bad: string, dryRun: boolean | undefined, d: ReleaseDeps): Promise<{ good: string; shas: Record<string, string> } | null> {
+/** What the website has to offer on this system, with the hashes of its files. */
+interface Website { version: string; shas: Record<string, string> }
+
+/** Answers false when this system never had the bad version. */
+async function rollbackOne(p: Platform, bad: string, o: RollbackOptions, d: ReleaseDeps): Promise<Website | null | false> {
   const stable = await readFeed(d, p.stable);
   const beta = await readFeed(d, p.beta);
-  const again = stable?.withdrawn.includes(bad) ?? false;
-  if (!again && stable?.version !== bad && beta?.version !== bad) return null;
-  const wasStable = stable?.version === bad;
-  const good = wasStable ? await readFeed(d, p.previous) : stable;
-  if (!good || !isNewer(bad, good.version)) throw new Error(`no older build is kept to go back to. Pause ${bad} and release a new version`);
-  const files = plan(good.version, p.os)[0]!;
-  for (const u of files.versioned) await live(d, u.key, 'HEAD');
+  // Also a version no channel offers any more: installs can still have it, and it must not go out again.
+  if (stable?.version !== bad && beta?.version !== bad && !(await readObject(d, p.saved.key))) return false;
 
-  const withdrawn = [...new Set([...(stable?.withdrawn ?? []), bad])];
-  // Stable names the bad version even if it never offered it: someone may have left beta with it installed.
-  const feeds = new Map([[p.stable, withWithdrawn(good.text, withdrawn)]]);
+  const listed = await readGood(d, p);
+  const older = listed.filter((v) => v !== bad).sort((a, b) => (isNewer(a, b) ? -1 : 1))[0];
+  const lastGood = async (): Promise<{ version: string; text: string }> => {
+    const text = older && (await readObject(d, plan(older, p.os)[0]!.saved.key))?.toString('utf8');
+    if (!text) throw new Error(`no good build is kept to go back to. Release a new version, and pause ${bad} if stable offers it`);
+    return { version: older, text };
+  };
+
+  // --- The feeds. Both name the bad version, also where they never offered it: that is what moves installs off it.
+  const feeds = new Map<string, string>();
+  const name = (feed: string, already: string[] = []) => withWithdrawn(feed, [...new Set([...already, bad])]);
+  const moves: string[] = [];
+  if (stable) {
+    const to = stable.version === bad ? await lastGood() : stable;
+    if (to !== stable) moves.push(to.version);
+    feeds.set(p.stable, name(to.text, stable.withdrawn));
+  }
   // A newer beta stays. Installs of the bad version move up to it.
-  if (beta?.version === bad) feeds.set(p.beta, withWithdrawn(withShare(good.text, 100), withdrawn));
-  d.log(`${p.os}: ${bad} -> ${good.version} (${[...feeds.keys()].join(', ')})`);
-  await putFeeds(feeds, dryRun, d);
-  await put(d, dryRun, { key: p.withdrawn, type: 'text/plain' }, `${bad}\n`);
+  if (beta && !isNewer(beta.version, bad)) {
+    // What stable offers, for a share or for everyone, was in beta before. Not if it is paused.
+    const to = beta.version !== bad ? beta : stable && stable.version !== bad && stable.share > 0 ? stable : await lastGood();
+    if (to !== beta) moves.push(to.version);
+    feeds.set(p.beta, name(to === beta ? to.text : withShare(to.text, 100), beta.withdrawn));
+  }
+  for (const v of new Set(moves)) for (const u of plan(v, p.os)[0]!.versioned) await live(d, u.key, 'HEAD');
+  d.log(`${p.os}: ${bad} -> ${moves.length > 0 ? [...new Set(moves)].join(' and ') : 'withdrawn, no channel offered it'}`);
+  await putFeeds(feeds, o.dryRun, d);
+  if (listed.includes(bad)) await putGood(d, o.dryRun, p, listed.filter((v) => v !== bad));
+  await put(d, o.dryRun, { key: p.withdrawn, type: 'text/plain' }, `${bad}\n`);
 
-  // The website only ever offers a build that everyone gets, so it has the bad one only if stable did. `again` is for a run
-  // that stopped in between.
-  if (good.share !== 100 || !(wasStable || again)) return { good: good.version, shas: {} };
-  const downloads = [];
-  for (const upload of files.downloads) downloads.push({ upload, bytes: await readRelease(d, upload.name, good.text) });
-  return { good: good.version, shas: await putDownloads(downloads, dryRun, d) };
+  // --- The website. It has the bad build if that ever got to everyone, in part if an upload broke off.
+  let hasBad = false;
+  for (const u of p.downloads) {
+    const sha = await storedSha(d, `${PREFIX}/${u.name}`);
+    const shown = (await readObject(d, `${u.key}.sha256`))?.toString('utf8').slice(0, 64);
+    hasBad ||= sha === undefined || sha === shown || sha === (await storedSha(d, u.key));
+  }
+  if (!hasBad && o.site === undefined) return null;
+  const to = stable && stable.version !== bad && stable.share === 100 ? stable : await lastGood();
+  const files = [];
+  for (const upload of plan(to.version, p.os)[0]!.downloads) files.push({ upload, bytes: await readRelease(d, upload.name, to.text) });
+  if (hasBad) return { version: to.version, shas: await putDownloads(files, o.dryRun, d) };
+  const shas = Object.fromEntries(files.map((f) => [f.upload.key.slice(PREFIX.length + 1), sha256(f.bytes)]));
+  for (const [file, sha] of Object.entries(shas)) {
+    if (!(await readObject(d, `${PREFIX}/${file}.sha256`))?.toString('utf8').startsWith(sha)) return null;
+  }
+  return { version: to.version, shas };
 }
 
 export async function rollback(o: RollbackOptions, d: ReleaseDeps): Promise<void> {
@@ -61,29 +93,31 @@ export async function rollback(o: RollbackOptions, d: ReleaseDeps): Promise<void
   if (o.site !== undefined && o.platform) throw new Error('--site needs both platforms');
   const site = o.site === undefined ? null : readFileSync(o.site, 'utf8');
 
-  const done: { good: string; shas: Record<string, string> }[] = [];
+  const results: (Website | null)[] = [];
   const errors: string[] = [];
   // One system at a time: trouble with one must not keep the other on a bad build.
   for (const p of plan(bad, o.platform)) {
     try {
-      const result = await rollbackOne(p, bad, o.dryRun, d);
-      if (result) done.push(result);
-      else d.log(`${p.os}: doesn't offer ${bad}, left alone`);
+      const result = await rollbackOne(p, bad, o, d);
+      if (result === false) d.log(`${p.os}: never had ${bad}, left alone`);
+      else results.push(result);
     } catch (err) {
       errors.push(`${p.os}: ${err instanceof Error ? err.message : err}`);
     }
   }
   if (errors.length > 0) throw new Error(`not everything is rolled back. ${errors.join('. ')}`);
-  if (done.length === 0) throw new Error(`no channel offers ${bad}, so there is nothing to roll back`);
+  if (results.length === 0) throw new Error(`${bad} was never published, so there is nothing to roll back`);
 
-  const shas = Object.assign({}, ...done.map((r) => r.shas)) as Record<string, string>;
-  d.log(o.dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\n${bad} is withdrawn. Installs that have it go back at their next start.`);
+  d.log(o.dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\n${bad} is withdrawn. Installs that have it leave it at their next start.`);
+  const web = results.filter((r) => r !== null);
+  const shas = Object.assign({}, ...web.map((r) => r.shas)) as Record<string, string>;
   for (const [name, sha] of Object.entries(shas)) d.log(`${sha}  ${name}`);
   if (site === null) return;
-  const [first] = done;
-  if (Object.keys(shas).length !== 3 || done.some((r) => r.good !== first!.good)) throw new Error('the rollback is done, but the site file is unchanged: its downloads don\'t all go to one version');
-  const text = rewriteSite(site, first!.good, shas);
-  if (!o.dryRun) writeFileSync(o.site!, text);
+  const version = web[0]?.version;
+  if (version === undefined || Object.keys(shas).length !== 3 || web.some((r) => r.version !== version)) {
+    return d.log('The site file is unchanged: the website doesn\'t offer one good version for every system. Check it by hand.');
+  }
+  if (!o.dryRun) writeFileSync(o.site!, rewriteSite(site, version, shas));
 }
 
 async function main(): Promise<void> {

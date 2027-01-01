@@ -63,5 +63,6 @@ describe('the update feed, read by the real electron-updater', () => {
     const next = withWithdrawn(withShare(feed('1.0.3'), 10), ['1.0.2']);
     expect((await check(next, { current: '1.0.2', place: 90 })).offered).toBe('1.0.3');
     expect((await check(next, { current: '1.0.1', place: 90 })).offered).toBeNull();
+    expect((await check(withShare(next, 0), { current: '1.0.2', place: 90 })).offered).toBeNull(); // paused is for nobody
   });
 });

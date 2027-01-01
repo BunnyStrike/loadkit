@@ -40,7 +40,7 @@ describe('rollback', () => {
     await toStable(10);
     await go();
     expect(at('latest-linux.yml')).toBe(`${good('linux')}withdrawn: ${V}\n`);
-    expect(at('Loadkit-x86_64.AppImage')).toBe(`Loadkit-${GOOD}.AppImage`);
+    expect(at('Loadkit-x86_64.AppImage')).toBeUndefined();
   });
   it('takes back a build that only reached beta, and keeps the share of the one in stable', async () => {
     world.bucket.set('releases/latest-linux.yml', `${good('linux')}stagingPercentage: 10\n`);
@@ -71,15 +71,72 @@ describe('rollback', () => {
     world.bucket.set('releases/feeds/1.2.4-linux.yml', feed([next(APPIMAGE)], '1.2.4'));
     await promote({ version: '1.2.4', share: 10, platform: 'linux' }, deps());
     expect(at('latest-linux.yml')).toBe(`${feed([next(APPIMAGE)], '1.2.4')}stagingPercentage: 10\nwithdrawn: ${V}\n`);
-    expect(at('previous-linux.yml')).toBe(good('linux'));
+    expect(at('good-linux.txt')).toBe(`${GOOD}\n`);
     await go({ version: '1.2.4' });
     expect(at('latest-linux.yml')).toBe(`${good('linux')}withdrawn: ${V} 1.2.4\n`);
   });
+  // 1.2.4, as Linux alone: in beta, and in stable for these shares.
+  const release4 = async (...shares: number[]) => {
+    const f = 'Loadkit-1.2.4.AppImage';
+    world.bucket.set(`releases/${f}`, f);
+    world.sent.set(`releases/${f}`, { Metadata: { sha256: hash('sha256', 'hex', f) } });
+    for (const key of ['feeds/1.2.4-linux.yml', 'beta-linux.yml']) world.bucket.set(`releases/${key}`, feed([f], '1.2.4'));
+    for (const share of shares) await promote({ version: '1.2.4', share, platform: 'linux' }, deps());
+  };
+  it('never goes back to a paused build: bad only in beta, while stable is paused', async () => {
+    await toStable(10, 100, 0);
+    await release4();
+    await go({ version: '1.2.4' });
+    expect(at('beta-linux.yml')).toBe(`${good('linux')}withdrawn: 1.2.4\n`);
+    expect(at('latest-linux.yml')).toBe(`${feed([APPIMAGE])}stagingPercentage: 0\nwithdrawn: 1.2.4\n`);
+    expect(at('Loadkit-x86_64.AppImage')).toBe(APPIMAGE); // never had 1.2.4
+  });
+  it('never goes back to a build that was paused after an earlier rollback', async () => {
+    await toStable(10, 100);
+    await go();
+    await promote({ version: GOOD, share: 0 }, deps());
+    await release4(10);
+    await expect(go({ version: '1.2.4', platform: 'linux' })).rejects.toThrow(/no good build is kept/);
+    expect(at('latest-linux.yml')).toContain('version: 1.2.4');
+  });
+  it('withdraws a version no channel offers any more, and the website stops offering it', async () => {
+    await toStable(10, 100);
+    await release4(10);
+    await go();
+    expect(at('latest-linux.yml')).toBe(`${feed(['Loadkit-1.2.4.AppImage'], '1.2.4')}stagingPercentage: 10\nwithdrawn: ${V}\n`);
+    expect(at('Loadkit-x86_64.AppImage')).toBe(`Loadkit-${GOOD}.AppImage`);
+    await go({ version: '1.2.4' });
+    for (const c of ['latest', 'beta']) expect(at(`${c}-linux.yml`)).toBe(`${good('linux')}withdrawn: ${c === 'latest' ? `${V} ` : ''}1.2.4\n`);
+    await go(); // a beta install can still have it, and beta is no longer ahead of it
+    expect(at('beta-linux.yml')).toBe(`${good('linux')}withdrawn: 1.2.4 ${V}\n`);
+    await expect(promote({ version: V, share: 10 }, deps())).rejects.toThrow(/was rolled back/);
+  });
+  it('can go back two builds, and after a promote that broke off', async () => {
+    await toStable(10, 100);
+    await release4(10, 100);
+    await go({ version: '1.2.4' });
+    expect(at('latest-linux.yml')).toContain(`version: ${V}`);
+    world.failPut = 'releases/latest-linux.yml';
+    world.bucket.set('releases/feeds/1.2.5-linux.yml', feed(['Loadkit-1.2.4.AppImage'], '1.2.5').replace('1.2.4.', '1.2.5.'));
+    await expect(promote({ version: '1.2.5', share: 10, platform: 'linux' }, deps())).rejects.toThrow();
+    world.failPut = undefined;
+    await go();
+    expect(at('latest-linux.yml')).toBe(`${good('linux')}withdrawn: 1.2.4 ${V}\n`);
+    expect(at('Loadkit-x86_64.AppImage')).toBe(`Loadkit-${GOOD}.AppImage`);
+  });
+  it('finishes the website also after the next version has started', async () => {
+    await toStable(10, 100);
+    world.failPut = 'releases/Loadkit-x86_64.AppImage.sha256';
+    await expect(go()).rejects.toThrow('connection lost');
+    world.failPut = undefined;
+    await release4(10);
+    await go();
+    expect(at('Loadkit-x86_64.AppImage.sha256')).toContain(hash('sha256', 'hex', `Loadkit-${GOOD}.AppImage`));
+    expect(at('latest-linux.yml')).toContain('version: 1.2.4');
+  });
   it('goes back to the last build everyone had, not to one that was replaced halfway', async () => {
     await toStable(10);
-    world.bucket.set('releases/Loadkit-1.2.4.AppImage', 'Loadkit-1.2.4.AppImage');
-    world.bucket.set('releases/feeds/1.2.4-linux.yml', feed(['Loadkit-1.2.4.AppImage'], '1.2.4'));
-    await promote({ version: '1.2.4', share: 10, platform: 'linux' }, deps());
+    await release4(10);
     await go({ version: '1.2.4', platform: 'linux' });
     expect(at('latest-linux.yml')).toContain(`version: ${GOOD}`);
   });
@@ -96,7 +153,7 @@ describe('rollback', () => {
   });
   it('refuses when there is nothing to go back to, or nothing to take back', async () => {
     await expect(go({ version: '9.9.9' })).rejects.toThrow(/nothing to roll back/);
-    await expect(go({ version: GOOD, platform: 'linux' })).rejects.toThrow(/no older build is kept/);
+    await expect(go({ version: GOOD, platform: 'linux' })).rejects.toThrow(/no good build is kept/);
     await toStable(10);
     world.bucket.delete(`releases/Loadkit-${GOOD}.AppImage`);
     await expect(go({ platform: 'linux' })).rejects.toThrow(/answered 404/);
@@ -112,5 +169,15 @@ describe('rollback', () => {
     await go({ site });
     expect(readFileSync(site, 'utf8')).toContain(`LOADKIT_VERSION = "${GOOD}"`);
     expect(readFileSync(site, 'utf8')).toContain(hash('sha256', 'hex', `Loadkit-${GOOD}-arm64.dmg`));
+    writeFileSync(site, SITE);
+    await go({ site }); // the website is right already, the file isn't
+    expect(readFileSync(site, 'utf8')).toContain(`LOADKIT_VERSION = "${GOOD}"`);
+  });
+  it('leaves the site file alone, without an error, when the website offers something else', async () => {
+    const site = join(world.dir, 'site.ts');
+    writeFileSync(site, SITE);
+    await go({ site });
+    expect(readFileSync(site, 'utf8')).toBe(SITE);
+    expect(world.logs.join('\n')).toMatch(/site file is unchanged/);
   });
 });
