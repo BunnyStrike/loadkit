@@ -166,7 +166,7 @@ class SdlWrapperTest(unittest.TestCase):
     def test_an_sdl_without_the_usb_id_calls_gives_null(self):
         lib = mock.Mock(spec=['SDL_Init', 'SDL_GetError', 'SDL_SetHint', 'SDL_PollEvent', 'SDL_NumJoysticks', 'SDL_IsGameController', 'SDL_GameControllerOpen',
                               'SDL_GameControllerClose', 'SDL_GameControllerName', 'SDL_GameControllerGetJoystick', 'SDL_JoystickInstanceID',
-                              'SDL_GameControllerGetStringForButton', 'SDL_CreateWindow', 'SDL_CreateRenderer', 'SDL_GetRendererOutputSize',
+                              'SDL_GameControllerGetStringForButton', 'SDL_CreateWindow', 'SDL_ShowWindow', 'SDL_CreateRenderer', 'SDL_GetRendererOutputSize',
                               'SDL_SetRenderDrawColor', 'SDL_RenderClear', 'SDL_RenderFillRect', 'SDL_RenderPresent', 'SDL_ShowCursor',
                               'SDL_DestroyRenderer', 'SDL_DestroyWindow', 'SDL_Quit'])
         lib.SDL_IsGameController.return_value = 1
@@ -187,6 +187,17 @@ class SdlWrapperTest(unittest.TestCase):
         sdl.close_controller(3)
         sdl.shutdown()
         self.assertEqual(lib.SDL_GameControllerClose.call_count, 2)
+
+
+class WindowTest(unittest.TestCase):
+    def test_the_window_appears_once_after_sdl_has_settled_on_it(self):
+        lib = mock.MagicMock()
+        lib.SDL_Init.return_value = 0
+        probe_game.Sdl(lib).init()
+        flags = lib.SDL_CreateWindow.call_args.args[-1]
+        self.assertTrue(flags & probe_game.SDL_WINDOW_HIDDEN)
+        calls = [c[0] for c in lib.method_calls]
+        self.assertLess(calls.index('SDL_CreateRenderer'), calls.index('SDL_ShowWindow'))
 
 
 class PumpTest(unittest.TestCase):
