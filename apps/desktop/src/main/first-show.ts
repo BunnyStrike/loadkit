@@ -4,8 +4,7 @@
  *
  * Either signal can fail to come, and a person must still get a window then:
  *  - painted, no hook: shown after `hookWaitMs`.
- *  - hook, no paint: shown after `paintWaitMs`. On Wayland, Electron may never report the paint of a hidden window.
- *    The page is running by then, so this wait is short.
+ *  - hook, no paint: shown after `paintWaitMs`. The page is running by then, so this wait is short.
  *  - neither (the page crashed or hangs): shown `maxWaitMs` after the window was created.
  */
 export function createFirstShow(show: () => void, { hookWaitMs = 2000, paintWaitMs = 250, maxWaitMs = 10_000 } = {}) {

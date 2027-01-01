@@ -54,9 +54,16 @@ describe('resolveWindowMode', () => {
   });
 });
 
-it('starts a full screen window at display size on Linux, where full screen would put it on screen at once', () => {
+describe('hiddenStart', () => {
   const display = { width: 3840, height: 2160 }, desktop = { fullscreen: false as const, width: 1280, height: 800, minWidth: 960, minHeight: 640 };
-  expect(hiddenStart({ fullscreen: true }, 'linux', display)).toEqual({ options: { fullscreen: false, ...display }, fullscreenOnShow: true });
-  expect(hiddenStart({ fullscreen: true }, 'darwin', display)).toEqual({ options: { fullscreen: true }, fullscreenOnShow: false });
-  expect(hiddenStart(desktop, 'linux', display)).toEqual({ options: desktop, fullscreenOnShow: false });
+  it('starts a full screen window at display size on X11, where full screen would put it on screen at once', () => {
+    expect(hiddenStart({ fullscreen: true }, 'x11', display)).toEqual({ options: { show: false, fullscreen: false, ...display }, fullscreenOnShow: true });
+    expect(hiddenStart({ fullscreen: true }, 'other', display)).toEqual({ options: { show: false, fullscreen: true }, fullscreenOnShow: false });
+    expect(hiddenStart(desktop, 'x11', display)).toEqual({ options: { show: false, ...desktop }, fullscreenOnShow: false });
+  });
+  it('never hides the window on Wayland, where a hidden one can stay frozen', () => {
+    for (const mode of [{ fullscreen: true as const }, desktop]) {
+      expect(hiddenStart(mode, 'wayland', display)).toEqual({ options: { show: true, ...mode }, fullscreenOnShow: false });
+    }
+  });
 });

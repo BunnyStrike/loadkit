@@ -1146,6 +1146,12 @@ function applyAppMenu(windowed: boolean): void {
   Menu.setApplicationMenu(template ? Menu.buildFromTemplate(template) : null);
 }
 
+/** Electron sets `ozone-platform` itself on Linux, to what it really uses, also when it picked it from the session. */
+function windowSystem(): 'x11' | 'wayland' | 'other' {
+  if (process.platform !== 'linux') return 'other';
+  return app.commandLine.getSwitchValue('ozone-platform') === 'wayland' ? 'wayland' : 'x11';
+}
+
 /** Persists the Presentation override and applies it to every live window (Loadkit only ever has
  *  the one — see `activeWebContents`'s doc comment above) — the same effect the
  *  `loadkit:setPresentation` IPC handler triggers from the renderer's own Presentation control,
@@ -1168,7 +1174,7 @@ function applyPresentation(v: Presentation): void {
     w.setFullScreen(wantFullscreen);
     // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
     // immediately resizable (not stuck non-resizable until the next launch re-derives it).
-    w.setResizable(!wantFullscreen);
+    w.setResizable(!wantFullscreen || windowSystem() === 'wayland');
   }
   applyAppMenu(!wantFullscreen);
 }
@@ -1284,12 +1290,12 @@ function createWindow(): void {
   // Task 3: minimal native menu when windowed, none in fullscreen Game Mode — see applyAppMenu.
   applyAppMenu(!mode.fullscreen);
   playRequests.rendererGone(); // this window's renderer is not listening yet
-  const start = hiddenStart(mode, process.platform, screen.getPrimaryDisplay().size);
+  const start = hiddenStart(mode, windowSystem(), screen.getPrimaryDisplay().size);
   const win = new BrowserWindow({
-    show: false,
     ...start.options,
-    // A fixed size pins the window at the size it has now, so one that goes full screen later is fixed after that.
-    resizable: !mode.fullscreen || start.fullscreenOnShow,
+    // A fixed size pins the window at the size it has now. So one that goes full screen later is fixed after that, and
+    // on Wayland it never is: the page would stay small inside the full screen window.
+    resizable: !mode.fullscreen || start.fullscreenOnShow || windowSystem() === 'wayland',
     // Matches the app shell's dark background token so the frame isn't a flash of white/black
     // before the renderer paints, in either presentation.
     backgroundColor: '#0b0d11',

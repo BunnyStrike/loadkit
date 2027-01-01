@@ -71,11 +71,14 @@ export function resolveWindowMode(input: {
   return expectsControllerLike(platform) ? { fullscreen: true } : windowed(savedSize);
 }
 
-/** How to create the window so that it really stays hidden until it is shown. On Linux, Electron puts a window on
- * screen as soon as it is made full screen, `show: false` or not. So there it starts at the display's size and goes
- * full screen when it is shown. Elsewhere the mode is used as it is. */
-export function hiddenStart(mode: WindowMode, platform: NodeJS.Platform, display: WindowSize) {
-  return mode.fullscreen && platform === 'linux'
-    ? { options: { fullscreen: false, width: display.width, height: display.height }, fullscreenOnShow: true }
-    : { options: mode, fullscreenOnShow: false };
+/** How to create the window so that it really stays hidden until it is shown (first-show.ts).
+ *  - X11, Game Mode included: Electron puts a window on screen as soon as it is made full screen, `show: false` or not.
+ *    So it starts at the display's size and goes full screen when it is shown.
+ *  - Native Wayland: not hidden at all. Electron may never paint a window that starts hidden there, and showing it
+ *    later can leave it frozen at about one frame a second.
+ *  - Elsewhere the mode is used as it is. */
+export function hiddenStart(mode: WindowMode, system: 'x11' | 'wayland' | 'other', display: WindowSize) {
+  return mode.fullscreen && system === 'x11'
+    ? { options: { show: false, fullscreen: false, width: display.width, height: display.height }, fullscreenOnShow: true }
+    : { options: { show: system === 'wayland', ...mode }, fullscreenOnShow: false };
 }
