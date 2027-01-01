@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { prepareArtifact } from './artifact';
 import { verifiedArchiveFiles } from './archive';
-import { hashSteps, readJournal, removeJournal, upsertJournal } from './journal';
+import { automaticMark, hashSteps, readJournal, removeJournal, upsertJournal } from './journal';
 import type { ApplyDeps, ApplyResult, PlanRecipeResult } from './index';
 import { mergeProfilePatches, profileChanges, profileLayerKey, recipeProfileLayer, type RecipeProfileLayer } from './profile-steps';
 import type { FileBackup, JournalRecord, RecipeEntry } from './types';
@@ -83,7 +83,7 @@ export async function applyManagedRecipe(recipe: RecipeEntry, deps: ApplyDeps, p
       }
     }
     const backups = previous ? [...previous.backups, ...attemptBackups.filter(b => !previous.backups.some(old => old.path === b.path))] : attemptBackups;
-    pending = { recipeId: recipe.id, gameKey: deps.gameKey, stepsHash: hashSteps(recipe.steps), appliedAt: deps.now(),
+    pending = { recipeId: recipe.id, gameKey: deps.gameKey, stepsHash: hashSteps(recipe.steps), appliedAt: deps.now(), ...automaticMark(previous, recipe.steps, deps.automatic),
       changes: snapshot.planned, backups, ...(reconcileLayer ? { profileLayer: { journalKey: layerKey } } : {}), recovery: { temporaryPaths: [...temporaryPaths.values()], directoryPaths: [...directoryPaths], attemptBackups } };
     authority.assertCurrent();
     persist(pending); // Verify saved originals before any target/directory/temp mutation.

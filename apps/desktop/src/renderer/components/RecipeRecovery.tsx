@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { RecipeRecoveryEntry } from '@shared/types';
+import { suppressAutoApply } from '../lib/prelaunch';
 function RecoveryAction({ row, gameKey, restored }: { row: RecipeRecoveryEntry; gameKey: string; restored(): void }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -9,7 +10,7 @@ function RecoveryAction({ row, gameKey, restored }: { row: RecipeRecoveryEntry; 
     if (busy || row.recoveryNeeded) return;
     if (!confirm) { setConfirm(true); return; }
     setBusy(true); setError(false);
-    try { const result = await window.loadkit.revertRecipe(row.recipeId, gameKey); if (!result.ok) setError(true); else restored(); }
+    try { const result = await window.loadkit.revertRecipe(row.recipeId, gameKey); if (!result.ok) setError(true); else { suppressAutoApply(gameKey, row.recipeId); restored(); } }
     catch { setError(true); }
     finally { setBusy(false); setConfirm(false); }
   };

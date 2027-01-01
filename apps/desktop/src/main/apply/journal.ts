@@ -80,6 +80,13 @@ export function stepsHashMatches(recorded: string, steps: StepEntry[]): boolean 
   return identity !== undefined && identity === stepsIdentityHash(steps);
 }
 
+/** The journal's `automatic` mark for an apply happening now. Finishing or repairing steps a person already applied
+ *  stays theirs; new steps, or a first apply, belong to whoever started this one. */
+export function automaticMark(previous: JournalRecord | undefined, steps: StepEntry[], automatic?: boolean): Pick<JournalRecord, 'automatic'> {
+  const approved = !!previous && !previous.automatic && stepsHashMatches(previous.stepsHash, steps);
+  return automatic && !approved ? { automatic: true } : {};
+}
+
 /** Fail-soft over `userData/loadkit/apply-journal.json`, mirroring manual-games-store.ts /
  *  token-store's createJsonFileStore: missing or corrupt file reads as []. */
 export function readJournal(deps: JournalDeps): JournalRecord[] {

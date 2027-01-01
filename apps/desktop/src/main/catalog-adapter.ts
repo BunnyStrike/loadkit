@@ -1,4 +1,5 @@
 import type { CatalogV2, DownloadV2 } from '@rig/catalog/catalog-format-v2';
+import type { SignedRecipeLevel } from '@rig/catalog/protocol-trust';
 import type { ArtifactRef, GameEntry, RecipeEntry, StepEntry } from '../shared/types';
 
 /**
@@ -22,7 +23,8 @@ import type { ArtifactRef, GameEntry, RecipeEntry, StepEntry } from '../shared/t
  *   human artifact name (the file name from the signed URL is shown instead).
  * Newer descriptors carry name, mutates ([{path,condition}]) and undo; they map straight onto the
  * ArtifactRef fields the legacy feed filled, so the XTEAther / MarkerPatch warnings render again.
- * Every recipe is marked automaticApply:false, matching the signed policy.
+ * Every recipe is marked automaticApply:false, matching the signed policy, unless a signed trust level for this
+ * exact release says it is official or verified. `levels` is keyed by the catalog's recipe UUID.
  */
 type Json<T> = T extends readonly (infer V)[] ? Json<V>[] : T extends object ? { -readonly [K in keyof T]: Json<T[K]> } : T;
 type SignedRecipe = Json<CatalogV2['games'][number]['recipes'][number]>;
@@ -84,7 +86,7 @@ function adaptStep(step: SignedStep, refs: Map<string, ArtifactRef>): StepEntry 
   return out as unknown as StepEntry;
 }
 
-function adaptRecipe(recipe: SignedRecipe, catalogOrigin: string): RecipeEntry | null {
+function adaptRecipe(recipe: SignedRecipe, catalogOrigin: string, level: SignedRecipeLevel | undefined): RecipeEntry | null {
   const refs = new Map(recipe.downloads.map(d => [pinKey(d.artifact), artifactRefFor(d, catalogOrigin)]));
   const steps: StepEntry[] = [];
   for (const step of recipe.steps) {
@@ -101,11 +103,11 @@ function adaptRecipe(recipe: SignedRecipe, catalogOrigin: string): RecipeEntry |
     ...(recipe.intro ? { introText: recipe.intro } : {}),
     ...(recipe.caveats ? { caveatsText: recipe.caveats } : {}),
     steps, appliesTo: [...recipe.appliesTo], provenance: clone(recipe.provenance), verifiedOn: clone(recipe.verifiedOn),
-    automaticApply: false,
+    ...(level ? { trust: level } : { automaticApply: false as const }),
   };
 }
 
-export function adaptCatalog(catalog: CatalogV2, catalogOrigin: string): GameEntry[] {
+export function adaptCatalog(catalog: CatalogV2, catalogOrigin: string, levels: ReadonlyMap<string, SignedRecipeLevel> = new Map()): GameEntry[] {
   return catalog.games.map((game): GameEntry => ({
     id: game.slug, name: game.name, art: {},
     ...(game.summary ? { summary: game.summary } : {}),
@@ -113,6 +115,6 @@ export function adaptCatalog(catalog: CatalogV2, catalogOrigin: string): GameEnt
     ...(game.epicId ? { epicId: game.epicId } : {}),
     ...(game.gogId ? { gogId: game.gogId } : {}),
     ...(game.battleNetId ? { battleNetId: game.battleNetId } : {}),
-    recipes: game.recipes.map(r => adaptRecipe(clone(r), catalogOrigin)).filter((r): r is RecipeEntry => r !== null),
+    recipes: game.recipes.map(r => adaptRecipe(clone(r), catalogOrigin, levels.get(r.id))).filter((r): r is RecipeEntry => r !== null),
   }));
 }

@@ -93,6 +93,19 @@ describe('prefix-userprofile steps waiting for the first launch', () => {
     expect(await status(r)).toMatchObject({ installState: 'finishing', resumable: true, automatable: true, removedSinceApplied: false });
   });
 
+  it.each([['', {}], [' (managed install)', { authority: { journalKey: 'k', beforeWrite: async () => {}, assertCurrent: () => {} } }]])('remembers whether a person or Loadkit applied it first%s', async (_name, extra) => {
+    await mkdir(join(user, 'a'), { recursive: true });
+    const ready = (v: string) => step({ configFile: 'a/ready.ini', configKey: 'K', configValue: v });
+    const reset = () => writeFile(join(user, 'a/ready.ini'), 'K=1\n');
+    const apply = async (r: ReturnType<typeof recipe>, automatic: boolean) => { await reset(); await applyRecipe(r, facts, { ...deps(), ...extra, automatic }); return !!(await status(r)).startedAutomatically; };
+    const r = recipe([ready('2'), step()]);
+    expect(await apply(r, true)).toBe(true);
+    expect(await apply(r, true)).toBe(true);
+    expect(await apply(r, false)).toBe(false); // a person pressed Apply
+    expect(await apply(r, true)).toBe(false); // repairing what that person applied
+    expect(await apply(recipe([ready('3'), step()]), true)).toBe(true); // steps nobody approved
+  });
+
   it('an UPDATED recipe is not finishing: it keeps the normal update state', async () => {
     await mkdir(join(user, 'a'), { recursive: true });
     await writeFile(join(user, 'a/ready.ini'), 'K=1\n');

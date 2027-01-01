@@ -4,7 +4,7 @@ import { dirname, resolve, sep } from 'node:path';
 import { assertContained, configEditPresent, planConfigEdit, writeConfigEdit, type ConfigEditPlanDeps } from './config-edit';
 import { planArtifact, writeArtifact, type ArtifactFetchResponse } from './artifact';
 import { planArchive, writeArchive } from './archive';
-import { hashSteps, stepsHashMatches, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
+import { automaticMark, hashSteps, stepsHashMatches, readJournal, removeJournal, upsertJournal, type JournalDeps } from './journal';
 import { isProfileStep, layerMatchesPatch, mergeProfilePatches, planProfileStep, profileChanges, profileLayerKey, profilePatchProblem, type ProfilePlanSupport } from './profile-steps';
 import type { LaunchProfileStore } from '../launch-profile/store';
 import type { ArtifactRef } from '../../shared/types';
@@ -107,6 +107,8 @@ export interface RecipeApplyStatus {
   /** Applied before, with the SAME steps, and a step that was waiting on the game's first launch can
    *  now be planned. Always reported together with `installState: 'finishing'`. */
   resumable?: boolean;
+  /** No person ever applied these steps, Loadkit did: only a trust level may finish them. */
+  startedAutomatically?: boolean;
 }
 
 /** Pure dispatch: no write of any kind happens here (both planConfigEdit and planArtifact are
@@ -300,6 +302,7 @@ export async function applyRecipe(recipe: RecipeEntry, facts: MachineFacts, deps
     gameKey: deps.gameKey,
     stepsHash: hashSteps(recipe.steps),
     appliedAt: deps.now(),
+    ...automaticMark(previous, recipe.steps, deps.automatic),
     changes: planned,
     // Re-applying after Steam Verify must not replace the original undo point with the already
     // restored/partly-restored state. The first successful apply owns the reversible backup.
@@ -344,6 +347,11 @@ export function pruneEmptyDirs(
       dir = parent;
     }
   }
+}
+
+/** Whether Loadkit wrote this recipe's files here, finished or not: a record that needs recovery counts too. */
+export function hasJournalRecord(journal: JournalDeps, recipeId: string, gameKey: string): boolean {
+  return readJournal(journal).some((r) => r.recipeId === recipeId && r.gameKey === gameKey);
 }
 
 /** Whether `revertRecipe` has an undo point to restore: a completed record (not a managed apply
@@ -421,10 +429,11 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
   if (record?.recovery) return { applied: false, canRevert: false, installState: 'unknown', removedSinceApplied: false, updatedUpstream: false, automatable: false };
   const updatedUpstream = !!record && !stepsHashMatches(record.stepsHash, recipe.steps);
   const { planned, waiting = [], manual, refused } = planRecipe(recipe, deps.facts, deps);
+  const started = record?.automatic ? { startedAutomatically: true } : {};
   const automatable = planned.length > 0 && manual.length === 0 && refused.length === 0;
   if (planned.length === 0 && waiting.length > 0 && manual.length === 0 && refused.length === 0) {
     // Everything left is waiting on the game's first launch; nothing is wrong and nothing to do yet.
-    return { applied: false, canRevert: !!record, installState: 'waiting-first-launch', removedSinceApplied: false, updatedUpstream, automatable: false };
+    return { applied: false, canRevert: !!record, installState: 'waiting-first-launch', removedSinceApplied: false, updatedUpstream, automatable: false, ...started };
   }
   if (refused.length > 0 || planned.length === 0) {
     return { applied: false, canRevert: !!record, installState: 'unknown', removedSinceApplied: false, updatedUpstream, automatable };
@@ -494,5 +503,5 @@ export async function recipeApplyStatus(recipe: RecipeEntry, deps: StatusDeps): 
     planned.some((change) => !record.changes.some((done) => done.stepIndex === change.stepIndex));
   const installState: RecipeInstallState = resumable ? 'finishing' : baseState;
   const removedSinceApplied = !!record && !resumable && (filesState === 'not-installed' || filesState === 'partial');
-  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable, ...(resumable ? { resumable } : {}) };
+  return { applied: installState === 'installed', canRevert: !!record, installState, removedSinceApplied, updatedUpstream, automatable, ...(resumable ? { resumable } : {}), ...started };
 }

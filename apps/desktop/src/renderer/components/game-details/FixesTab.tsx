@@ -4,6 +4,8 @@ import { StatusChip } from '@novalite/rig-ui';
 import { useFocusScroll } from '../../lib/useFocusScroll';
 import { GameStateChip, applyStatusTone } from '../GameStateChip';
 import { ReadOnlyCatalogDetails } from '../ReadOnlyCatalog';
+import { TrustBadge } from '../RecipeTrust';
+import { needsPress } from '../../lib/prelaunch';
 import { RecipeRecovery } from '../RecipeRecovery';
 
 export type RecipeCtx = { installDir: string; gameKey: string };
@@ -72,6 +74,7 @@ function RecipeRow({
       >
         <div className="flex items-baseline gap-2">
           <span className="font-display text-[0.95em] font-semibold text-fg">{recipe.title}</span>
+          <TrustBadge recipe={recipe} />
           <Badge>{recipe.category}</Badge>
           {/* The risk badge is not decoration: a user is about to be shown a tool that works
               around a copy-protection mechanism, and that should be legible before they open
@@ -79,7 +82,7 @@ function RecipeRow({
           {recipe.riskClass === 'drm-adjacent' ? <Badge tone="warn">DRM</Badge> : null}
           {applied?.installState === 'installed' ? <GameStateChip state="installed">Installed</GameStateChip> : null}
           {applied?.removedSinceApplied ? <GameStateChip state="removed-since-applied">Removed since applied</GameStateChip> : null}
-          {applied?.installState === 'finishing' ? <GameStateChip state="finishing-fix">Finishing a fix you applied</GameStateChip> : null}
+          {applied?.installState === 'finishing' ? <GameStateChip state="finishing-fix">{needsPress(recipe, applied) ? 'Press Apply to finish' : 'Finishing a fix you applied'}</GameStateChip> : null}
           {!applied?.removedSinceApplied && applied?.installState === 'partial' ? <GameStateChip state="partly-installed">Partly installed</GameStateChip> : null}
           {applied?.installState === 'waiting-first-launch' ? <GameStateChip state="waiting-first-launch">Waiting for first launch</GameStateChip> : null}
           {applied?.installState === 'not-installed' && !applied.removedSinceApplied ? <StatusChip tone={applyStatusTone('not-installed')}>Not installed</StatusChip> : null}

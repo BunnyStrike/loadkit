@@ -3,8 +3,10 @@ import type { GameLibraryEntry } from '@shared/types';
 /** The number the Games grid prints as "N fixes available" — one definition, so Home's
  *  "Loadkit can help with" shelf and the grid can never disagree. */
 export function fixCount(entry: GameLibraryEntry): number {
-  return entry.applicableRecipes.length;
+  return offered(entry).length;
 }
+/** A tester's own unverified recipe is not something Loadkit offers, so it is never counted. */
+const offered = (entry: GameLibraryEntry) => entry.applicableRecipes.filter((recipe) => recipe.trust !== 'unverified');
 
 const WORD: Record<string, [string, string]> = {
   fix: ['FIX', 'FIXES'], patch: ['PATCH', 'PATCHES'], mod: ['MOD', 'MODS'],
@@ -16,7 +18,7 @@ export function helpBadge(entry: GameLibraryEntry): string | null {
   const n = fixCount(entry);
   if (n === 0) return null;
   const tally = new Map<string, number>();
-  for (const recipe of entry.applicableRecipes) {
+  for (const recipe of offered(entry)) {
     const key = Object.hasOwn(WORD, recipe.category) ? recipe.category : 'fix';
     tally.set(key, (tally.get(key) ?? 0) + 1);
   }

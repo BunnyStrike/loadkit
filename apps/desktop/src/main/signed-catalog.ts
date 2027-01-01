@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { CatalogCacheV3, CacheFailureV3, CacheStorageFailureV3, CacheTransportFailureV3, parseCacheTrustV3, type CacheTrustV3 } from '@rig/catalog/cache-v3';
 import type { CatalogReadV3 } from '@rig/catalog/cache-v3';
 import { manifestSourceV4 } from '@rig/catalog/cache-v4';
 import type { ExtraV4 } from '@rig/catalog/protocol-v4';
 import type { CatalogV2 } from '@rig/catalog/catalog-format-v2';
 import type { CatalogView, GameCatalogStatus, GameEntry, GameLibraryEntry } from '../shared/types';
+import type { SignedRecipeLevel } from '@rig/catalog/protocol-trust';
 import { adaptCatalog } from './catalog-adapter';
+import { createRecipeTrust } from './recipe-trust';
 
 /** Deliberate main-process configuration only. Never follows a final-component symlink. */
 export function readCatalogConfig(path: string): CacheTrustV3 {
@@ -28,8 +30,8 @@ function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
   return value;
 }
-function adapt(accepted: CatalogReadV3): GameEntry[] {
-  return adaptCatalog(accepted.catalog as CatalogV2, accepted.manifest.approval.payload.catalogOrigin);
+function adapt(accepted: CatalogReadV3, levels?: ReadonlyMap<string, SignedRecipeLevel>): GameEntry[] {
+  return adaptCatalog(accepted.catalog as CatalogV2, accepted.manifest.approval.payload.catalogOrigin, levels);
 }
 export function attachCatalogStatus(rows: GameLibraryEntry[], status?: GameCatalogStatus): GameLibraryEntry[] {
   return status ? rows.map(row => ({ ...row, catalogStatus: freeze(structuredClone(status)) })) : rows;
@@ -37,6 +39,8 @@ export function attachCatalogStatus(rows: GameLibraryEntry[], status?: GameCatal
 export interface SignedCatalogDeps {
   cache: Pick<CatalogCacheV3, 'current' | 'refresh'> | null;
   readSeed: () => Promise<GameEntry[]>;
+  /** The signed trust levels for the release with this approval. Empty when there are none; must not throw. */
+  levels?: (approvalSha256: string) => Promise<ReadonlyMap<string, SignedRecipeLevel>>;
   onChanged?: () => void;
   now?: () => number;
   random?: () => number;
@@ -98,13 +102,15 @@ export function createSignedCatalog(deps: SignedCatalogDeps) {
       const accepted = await deps.cache.current(signal); signal.throwIfAborted();
       if (accepted) {
         const policy = accepted.manifest.policy.payload;
+        // The cache has checked that the policy names the approval it was accepted with.
+        const levels = await deps.levels?.(policy.approvalSha256); signal.throwIfAborted();
         const clock = now();
         const reason = clock < policy.issuedAt - 300000 ? 'clock-behind' : clock >= policy.expiresAt ? 'policy-expired' : accepted.freshnessReason;
         const status: GameCatalogStatus = { ...baseStatus(), mode: 'verified', source: 'signed-cache', snapshotVerified: true,
           version: accepted.manifest.approval.payload.version, issuedAt: policy.issuedAt, expiresAt: policy.expiresAt,
           policyFresh: accepted.policyFresh && reason === 'fresh', freshnessReason: reason,
           error: networkError, errorCode: networkError ? 'network' : null };
-        return { games: adapt(accepted), status };
+        return { games: adapt(accepted, levels), status };
       }
       const seed = await deps.readSeed(); signal.throwIfAborted();
       const status: GameCatalogStatus = { ...baseStatus(), source: 'bundled-seed', freshnessReason: 'first-use', error: networkError, errorCode: networkError ? 'network' : null };
@@ -193,7 +199,9 @@ export function configuredCatalog(userData: string, configPath: string, readSeed
   // configuration is unusable), so nothing re-reads the file.
   try {
     const trust = readCatalogConfig(configPath);
-    return Object.assign(createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust, manifestSource: manifestSourceV4({ onExtras }) }), readSeed, onChanged }), { catalogOrigin: trust.catalogOrigin as string | null });
+    const recipeTrust = createRecipeTrust({ path: join(userData, 'loadkit', 'recipe-trust.json'), anchors: trust });
+    const manifestSource = manifestSourceV4({ onExtras: extras => { recipeTrust.accept(extras); onExtras(extras); } });
+    return Object.assign(createSignedCatalog({ cache: new CatalogCacheV3({ rootDirectory: userData, trust, manifestSource }), readSeed, onChanged, levels: recipeTrust.levels }), { catalogOrigin: trust.catalogOrigin as string | null });
   } catch {
     return Object.assign(createSignedCatalog({ cache: null, readSeed, onChanged, configurationError: 'Signed catalog configuration is invalid. Check the local catalog configuration file.' }), { catalogOrigin: null as string | null });
   }

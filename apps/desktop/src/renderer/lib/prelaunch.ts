@@ -78,6 +78,11 @@ export function suppressAutoApply(gameKey: string, recipeId: string): void {
  *  today, so calling it automatic would hide unfinished work. */
 export { isAutomaticRecipe };
 
+/** What is left of this recipe waits for a person: it has no trust level, and no person's earlier apply to lean on. */
+export function needsPress(recipe: RecipeEntry, status: Pick<RecipeApplyStatus, 'canRevert' | 'startedAutomatically'>): boolean {
+  return recipe.trust === 'unverified' || (recipe.automaticApply === false && (!status.canRevert || status.startedAutomatically === true));
+}
+
 export interface PrepareLaunchDeps {
   gameKey: string;
   installDir: string;
@@ -99,6 +104,8 @@ export async function prepareRecipesForLaunch(
   const automaticOn = readAutoApply(deps.gameKey);
 
   for (const recipe of recipes) {
+    // A tester's unverified recipe is used from its own page only: it never applies here and never asks.
+    if (recipe.trust === 'unverified') continue;
     const input = { recipe, gameKey: deps.gameKey, installDir: deps.installDir };
     // A catalog recipe (automaticApply:false) the user already applied is judged by main's status:
     // `finishing` means unchanged steps, so completing its waiting steps needs no new approval.
@@ -126,10 +133,13 @@ export async function prepareRecipesForLaunch(
     // only way a catalog recipe (automaticApply:false) applies without a click. A changed recipe is
     // never `finishing` (steps hash), and a non-standard risk class never has the finish shape.
     const finishing = finishShape && status.installState === 'finishing' && status.resumable === true;
-    const automatic = (automaticShape || finishing) && status.automatable === true;
+    // Without a level, only a person's own earlier apply stands in for the click.
+    const automatic = (automaticShape || (finishing && !status.startedAutomatically)) && status.automatable === true;
     if (automatic) {
       if (status.installState === 'installed') continue;
       if (!automaticOn || suppressed.has(recipe.id)) continue;
+      // Dismissed means "not this one", also when a trust level arrives later. Finishing is not a new fix.
+      if (dismissed.has(recipe.id) && !finishing) continue;
       // Partial is a prompt, except a recipe Loadkit already applied whose waiting step is now ready.
       if (status.installState !== 'not-installed' && !finishing) {
         if (!dismissed.has(recipe.id)) pending.push(recipe);
