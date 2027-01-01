@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import {
-  MAC_ARCHES, feedFiles, isNewer, live, offered, orMissing, plan, put, readFeed, realDeps, requireSettings, requireSuitePass, sha256, sha512,
+  MAC_ARCHES, feedFiles, isNewer, live, offered, orMissing, plan, put, readFeed, realDeps, refuseWithdrawn, requireSettings, requireSuitePass, sha256, sha512,
   type ReleaseDeps,
 } from './release-bucket';
 // @ts-expect-error plain .mjs helper without types
@@ -57,6 +57,7 @@ export async function publish(o: PublishOptions, d: ReleaseDeps): Promise<void> 
   d.log(`controller suite: ${await requireSuitePass(sha256(bytes.get(appImage.name)!), d.env.LOADKIT_DEVICE_SUITE_TOKEN!, d.fetch)}`);
   const alreadyUp = new Set<string>();
   for (const p of platforms) {
+    await refuseWithdrawn(d, p, version);
     // Stable too, so beta is never behind it: a beta user must not wait for a build everyone else has.
     for (const key of [p.beta, p.stable]) {
       const published = await readFeed(d, key);

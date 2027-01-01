@@ -18,7 +18,8 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  PREFIX, feedFiles, isNewer, live, offered, plan, put, readFeed, readObject, realDeps, requireSettings, requireSuitePass, sha256, sha512,
+  PREFIX, isNewer, live, offered, plan, put, putDownloads, putFeeds, readFeed, readObject, readRelease, realDeps, refuseWithdrawn, requireSettings,
+  requireSuitePass, sha256, withShare, withWithdrawn,
   type Os, type ReleaseDeps,
 } from './release-bucket';
 
@@ -37,21 +38,6 @@ export function rewriteSite(text: string, version: string, shas: Record<string, 
     out = swap(out, new RegExp(`(fileName: "${file}",(?:\\s|//[^\\n]*\\n)*sha256: ")[a-f0-9]*(")`), sha, name);
   }
   return out;
-}
-
-/** electron-updater gives each install a fixed place from 0 to 100 and updates it when that is below the percentage, so
- *  raising the share keeps everyone who was already in. No line means everyone. */
-export function withShare(feed: string, share: number): string {
-  const rest = feed.replace(/^stagingPercentage:.*\n?/m, '').trimEnd();
-  return share === 100 ? `${rest}\n` : `${rest}\nstagingPercentage: ${share}\n`;
-}
-
-async function putFeeds(feeds: Map<string, string>, dryRun: boolean | undefined, d: ReleaseDeps): Promise<void> {
-  for (const [key, text] of feeds) await put(d, dryRun, { key, type: 'text/yaml' }, text);
-  if (dryRun) return;
-  for (const [key, text] of feeds) {
-    if ((await (await live(d, key, 'GET')).text()) !== text) throw new Error(`${key} is not live yet, probably an old cached copy. Run this again`);
-  }
 }
 
 /** The emergency brake, so it needs nothing but the feed that is out: no gate, no files, no saved feed. Without a platform it
@@ -76,7 +62,7 @@ async function pause({ version, platform, dryRun }: PromoteOptions, d: ReleaseDe
   if (errors.length > 0) throw new Error(`not everything is paused. ${errors.join('. ')}`);
   if (paused === 0) throw new Error(`stable doesn't offer ${version}, so there is nothing to pause`);
   d.log(dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\n${version} is paused. Installs that have it keep it.`);
-  if (hadEveryone) d.log(`The website still offers ${version} to new visitors. That only changes when another version reaches 100%.`);
+  if (hadEveryone) d.log(`The website still offers ${version} to new visitors. That only changes when another version reaches 100%, or with release:rollback.`);
 }
 
 export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> {
@@ -93,6 +79,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   // --- 1. Every check, before the first upload
   const platforms = plan(version, o.platform);
   const feeds = new Map<string, string>();
+  const outgoing = new Map<string, string>();
   const savedFeed = async (key: string, os: Os) => {
     const text = (await readObject(d, key))?.toString('utf8');
     if (text === undefined) throw new Error(`${version} never reached beta for ${os}, or release:publish didn't finish${o.platform ? '' : '. --platform promotes one system alone'}`);
@@ -100,6 +87,7 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
   };
   for (const p of platforms) {
     const saved = await savedFeed(p.saved.key, p.os);
+    await refuseWithdrawn(d, p, version);
     const now = await readFeed(d, p.stable);
     if (now && isNewer(now.version, version)) throw new Error(`stable already offers ${now.version} for ${p.os}, and ${version} is older`);
     if (now && Number.isNaN(now.share)) throw new Error(`the published ${p.feed} has no valid share`);
@@ -113,39 +101,27 @@ export async function promote(o: PromoteOptions, d: ReleaseDeps): Promise<void> 
     d.log(`${p.os}: ${now ? `${now.version} for ${now.share}%` : 'nothing'} -> ${version} for ${share}%`);
     // All of them, the .zip files Mac installs update from included.
     for (const u of p.versioned) await live(d, u.key, 'HEAD');
-    feeds.set(p.stable, withShare(saved, share));
+    // Installs of a withdrawn version may all leave it, also while this build is out for only a share.
+    feeds.set(p.stable, withWithdrawn(withShare(saved, share), now?.withdrawn ?? []));
+    // Only a build everyone had is one to go back to, so not one that was replaced halfway or while it was paused.
+    if (now && now.version !== version && now.share === 100) outgoing.set(p.previous, withWithdrawn(now.text, []));
   }
 
-  /** The file as it is in the bucket now, if it is still the one its feed describes. */
-  const read = async (name: string, feed: string): Promise<Buffer> => {
-    const bytes = await readObject(d, `${PREFIX}/${name}`);
-    if (!bytes || sha512(bytes) !== feedFiles(feed).find((f) => f.url === name)?.sha512) throw new Error(`${name} in the bucket is not the file its feed describes`);
-    return bytes;
-  };
   const linux = plan(version, 'linux')[0]!;
   const appImage = linux.versioned[0]!.name;
-  const bytes = new Map([[appImage, await read(appImage, await savedFeed(linux.saved.key, 'linux'))]]);
+  const bytes = new Map([[appImage, await readRelease(d, appImage, await savedFeed(linux.saved.key, 'linux'))]]);
   // A pass can be withdrawn after the build went to beta. The suite only knows builds by their AppImage.
   d.log(`controller suite: ${await requireSuitePass(sha256(bytes.get(appImage)!), d.env.LOADKIT_DEVICE_SUITE_TOKEN!, d.fetch)}`);
   const downloads = everyone ? platforms.flatMap((p) => p.downloads.map((u) => ({ ...u, feed: feeds.get(p.stable)! }))) : [];
-  for (const u of downloads) if (!bytes.has(u.name)) bytes.set(u.name, await read(u.name, u.feed));
+  for (const u of downloads) if (!bytes.has(u.name)) bytes.set(u.name, await readRelease(d, u.name, u.feed));
   const shas = Object.fromEntries(downloads.map((u) => [u.key.slice(PREFIX.length + 1), sha256(bytes.get(u.name)!)]));
   const site = o.site === undefined ? null : rewriteSite(readFileSync(o.site, 'utf8'), version, shas);
 
-  // --- 2. The feeds, then the website's downloads once the feeds are seen live
+  // --- 2. The build to go back to, then the feeds, then the website's downloads once the feeds are seen live
+  for (const [key, text] of outgoing) await put(d, o.dryRun, { key, type: 'text/yaml' }, text);
   await putFeeds(feeds, o.dryRun, d);
-  for (const u of downloads) {
-    const name = u.key.slice(PREFIX.length + 1);
-    await put(d, o.dryRun, u, bytes.get(u.name)!);
-    await put(d, o.dryRun, { key: `${u.key}.sha256`, type: 'text/plain' }, `${shas[name]}  ${name}\n`);
-  }
-  if (!o.dryRun) {
-    for (const [name, sha] of Object.entries(shas)) {
-      const text = await (await live(d, `${PREFIX}/${name}.sha256`, 'GET')).text();
-      if (!text.startsWith(sha)) throw new Error(`${version} is out, but ${name} is still served from an old copy. Clear the cache, or run this again later`);
-    }
-    if (site !== null) writeFileSync(o.site!, site);
-  }
+  await putDownloads(downloads.map((u) => ({ upload: u, bytes: bytes.get(u.name)! })), o.dryRun, d);
+  if (site !== null && !o.dryRun) writeFileSync(o.site!, site);
 
   d.log(o.dryRun ? '\nEverything checks out. Nothing was uploaded.' : `\nStable now offers ${version} to ${everyone ? 'everyone' : `${share}% of installs`}.`);
   if (everyone) d.log('The download page needs these:');

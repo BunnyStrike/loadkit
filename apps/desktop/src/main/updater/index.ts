@@ -1,6 +1,6 @@
 import type { InstallUpdateResult, UpdateStatus } from '../../shared/types';
 import type { UpdaterLoggerLike } from '../diagnostics/logger';
-import { isNewer, nextStatus, justUpdatedVersion, type UpdaterEvent } from './state';
+import { nextStatus, justUpdatedVersion, type UpdaterEvent } from './state';
 
 export const FEED_URL = 'https://dl.getloadkit.com/releases';
 
@@ -21,6 +21,8 @@ export interface AutoUpdaterLike {
   allowDowngrade: boolean;
   /** electron-updater asks this about the feed it just read, right before it compares versions. */
   isUpdateSupported: (info: any) => boolean | Promise<boolean>;
+  /** And then whether this install is in the share that gets it. */
+  isUserWithinRollout: (info: any) => boolean | Promise<boolean>;
   on(event: string, listener: (...args: any[]) => void): void;
   checkForUpdates(): Promise<unknown>;
   /** electron-updater: install the downloaded update and quit. `isSilent` skips the platform's
@@ -104,10 +106,11 @@ export function isLoadkitSignedMacApp(codesignOutput: string): boolean {
     && /^Authority=Developer ID Application: /m.test(codesignOutput);
 }
 
-/** Whether the feed withdrew the running version. `rollbackFrom` names the newest version it takes back; anything newer, such
- *  as a test build or a later beta, stays. Without this rule every copy ahead of its feed would be downgraded. */
-export function isRolledBack(info: { version: string; rollbackFrom?: unknown }, current: string): boolean {
-  return typeof info.rollbackFrom === 'string' && isNewer(current, info.version) && !isNewer(current, info.rollbackFrom);
+/** Whether the feed withdrew the running version (release:rollback). `withdrawn` lists such versions with spaces between them.
+ *  They are named one by one on purpose: a rule like "go back when the feed is older" would also downgrade test builds and
+ *  betas that are ahead of their feed. */
+export function isWithdrawn(info: { withdrawn?: unknown }, current: string): boolean {
+  return typeof info.withdrawn === 'string' && info.withdrawn.split(' ').includes(current);
 }
 
 function describeError(err: unknown): string {
@@ -159,9 +162,12 @@ export function initUpdater(deps: UpdaterDeps): UpdaterHandle {
   autoUpdater.allowDowngrade = false;
   const isSupported = autoUpdater.isUpdateSupported;
   autoUpdater.isUpdateSupported = (info) => {
-    autoUpdater.allowDowngrade = isRolledBack(info, deps.currentVersion);
+    autoUpdater.allowDowngrade = isWithdrawn(info, deps.currentVersion);
     return isSupported(info);
   };
+  // A withdrawn version doesn't wait for its turn either.
+  const isInShare = autoUpdater.isUserWithinRollout;
+  autoUpdater.isUserWithinRollout = (info) => isWithdrawn(info, deps.currentVersion) || isInShare(info);
 
   autoUpdater.on('update-available', (info: { version: string }) => {
     lastAvailable = info.version;

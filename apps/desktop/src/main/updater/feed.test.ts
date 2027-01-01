@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppImageUpdater } from 'electron-updater';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { withShare } from '../../../scripts/promote-release';
+import { withShare, withWithdrawn } from '../../../scripts/release-bucket';
 import { initUpdater } from './index';
 
 const feed = (version: string, extra = '') => `version: ${version}\nfiles:\n  - url: Loadkit-${version}.AppImage\n    sha512: x\n    size: 1\npath: Loadkit-${version}.AppImage\nsha512: x\n${extra}`;
@@ -52,11 +52,16 @@ describe('the update feed, read by the real electron-updater', () => {
   it.each([false, true])('never goes back just because the feed is older (beta: %s)', async (beta) => {
     expect((await check(feed('1.0.1'), { current: '1.0.2', beta })).offered).toBeNull();
   });
-  it('goes back from a withdrawn version, but not from a newer one', async () => {
-    const back = feed('1.0.1', 'rollbackFrom: 1.0.2\n');
-    expect((await check(back, { current: '1.0.2' })).offered).toBe('1.0.1');
-    expect((await check(back, { current: '1.0.3' })).offered).toBeNull();
-    expect((await check(back, { current: '1.0.1' })).offered).toBeNull();
-    expect((await check(back, { current: '1.0.0' })).offered).toBe('1.0.1');
+  it('goes back from a withdrawn version, and from no other', async () => {
+    const back = withWithdrawn(feed('1.0.1'), ['1.0.2', '1.0.4']);
+    const to = async (current: string) => (await check(back, { current })).offered;
+    expect([await to('1.0.2'), await to('1.0.4')]).toEqual(['1.0.1', '1.0.1']);
+    expect([await to('1.0.3'), await to('1.0.5'), await to('1.0.1')]).toEqual([null, null, null]);
+    expect(await to('1.0.0')).toBe('1.0.1');
+  });
+  it('moves a withdrawn version on to the next build, whatever the share', async () => {
+    const next = withWithdrawn(withShare(feed('1.0.3'), 10), ['1.0.2']);
+    expect((await check(next, { current: '1.0.2', place: 90 })).offered).toBe('1.0.3');
+    expect((await check(next, { current: '1.0.1', place: 90 })).offered).toBeNull();
   });
 });

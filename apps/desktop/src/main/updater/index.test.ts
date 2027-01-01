@@ -16,6 +16,7 @@ function fakeAutoUpdater() {
     logger: null,
     allowDowngrade: false,
     isUpdateSupported: () => true,
+    isUserWithinRollout: () => true,
     setFeedURL(o) { au.feed = o; },
     on(event, cb) { handlers.set(event, cb); },
     checkForUpdates: vi.fn().mockResolvedValue(null),

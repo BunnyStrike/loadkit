@@ -16,7 +16,8 @@ LoadKit checks `https://dl.getloadkit.com/releases` at startup, downloads in the
 "Restart to update" does the same at once.
 
 It reads `latest-linux.yml` or `latest-mac.yml` there, or the `beta-` file when **Settings > Beta features** is on. The switch
-takes effect at the next start. Turning it off doesn't go back a version: the install waits until stable is newer.
+takes effect at the next start. Turning it off doesn't go back a version: the install waits until stable is newer. An install
+goes back only when its own version was [rolled back](RELEASE.md#roll-back).
 A new stable version can be out for only a share of installs, so "Up to date" on one device and an update on another is
 normal. `Staging percentage` in the app's own log shows where a device falls.
 

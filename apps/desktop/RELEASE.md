@@ -4,7 +4,7 @@ A release is one Linux AppImage and the Mac `.dmg` and `.zip` files, all built f
 
 > **Not used for a release yet (LOAD-172, LOAD-173).** "Sign Mac release" needs the maintainer's
 > [one-time setup](MAC-SIGNING.md#maintainer-setup-once), and its first approved run is its first test with real keys. The
-> publish and promote commands below have only run against a test bucket in memory, so their first real use starts with `--dry-run`.
+> publish, promote and rollback commands below have only run against a test bucket in memory, so their first real use starts with `--dry-run`.
 
 ## Build
 
@@ -105,7 +105,7 @@ files beta already has. Each time it asks again whether the controller suite pas
   first every time.
 - `--share 0` pauses, also after 100%. Nobody else gets the build, and installs that have it keep it. It checks nothing about
   the build, so it works when the build is bad or the gate is down. Go on with a share from 1 to 99. After 100% it stops
-  updates only: the website keeps offering the build to new visitors until another version reaches 100%.
+  updates only: the website keeps offering the build to new visitors until another version reaches 100%, or you roll back.
 - Stable offers one version at a time. While a new one is out for a share or paused, installs outside that share get no update
   at all, not even the previous version. Don't leave a build paused for long.
 - Finish the 100% step before you promote the next version. If it broke off, the website's downloads can be mixed.
@@ -114,9 +114,33 @@ files beta already has. Each time it asks again whether the controller suite pas
   repository; deploy it afterwards.
 - `--platform linux` or `--platform mac` promotes one system, for a release whose Mac files came later.
 
-Published versioned files stay up. There is no rollback command yet (LOAD-175): the way back from a bad release is to pause it
-and release a new version with the fix. The app side is in place: from the first version with channels, an install goes back
-if the feed carries `rollbackFrom: <version>` and that version or an older one, but still newer than the feed's, is installed.
+Published versioned files stay up.
+
+## Roll back
+
+Pause a build you have doubts about. When you know it is bad, and the maintainer agrees, take it back:
+
+```sh
+pnpm --filter @novalite/loadkit-desktop run release:rollback <bad version> --dry-run
+pnpm --filter @novalite/loadkit-desktop run release:rollback <bad version> --site <file>
+```
+
+- Stable goes back to the last build everyone had before the bad one. `release:promote` keeps that build's feed for this, so the
+  way back from the first version with channels is 0.1.58.
+- Beta goes back to the same build, unless it already offers a newer one. A build that only reached beta is replaced there by
+  what stable offers.
+- The website's downloads go back too, if the bad build had reached 100%.
+- Installs of the bad version download the good one at their next start and have it after they quit. Nothing else is downgraded,
+  so test builds and newer betas stay.
+- The bad version can't be published or promoted again. Release the fix under a new number. While the fix is out for a share,
+  installs still on the bad version get it at once.
+
+If it stops early, run it again. It doesn't ask the controller suite gate, and `LOADKIT_DEVICE_SUITE_TOKEN` can be missing.
+`--platform linux` or `--platform mac` takes back one system, without `--site`. It keeps one older build: if that one is bad
+too, pause it and release a new version.
+
+A rollback puts back the app, not its data. Before you run it, think about whether the older version can read what the newer one
+wrote.
 
 ## What stays out of this repository
 
