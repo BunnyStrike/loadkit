@@ -349,6 +349,11 @@ export function pruneEmptyDirs(
   }
 }
 
+/** Whether Loadkit wrote this recipe's files here, finished or not: a record that needs recovery counts too. */
+export function hasJournalRecord(journal: JournalDeps, recipeId: string, gameKey: string): boolean {
+  return readJournal(journal).some((r) => r.recipeId === recipeId && r.gameKey === gameKey);
+}
+
 /** Whether `revertRecipe` has an undo point to restore: a completed record (not a managed apply
  *  still holding recovery state, which revert refuses). Read from the journal alone, so it stays
  *  true when the game updates and the recipe no longer qualifies. */

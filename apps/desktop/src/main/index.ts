@@ -240,7 +240,7 @@ import { parseKeyValues } from './steam/keyvalues';
 import { createBenchmarkService } from './bench/service';
 import { createBenchmarkQuitGuard } from './bench/quit-guard';
 import { createRevealSlot } from './bench/reveal';
-import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
+import { planRecipe, applyRecipe, revertRecipe, recipeApplyStatus, hasJournalRecord, hasRevertRecord, archiveFootprints, type ApplyDeps, type PlanRecipeDeps, type RevertDeps, type StatusDeps } from './apply/index';
 import type { InstallProgress, LibraryData, NavIntent, Presentation } from '../shared/types';
 import { libraryGameKey, libraryIdentity } from '../shared/types';
 import type { ManagedGameInstall } from '../shared/game-install';
@@ -2344,6 +2344,7 @@ if (!gotLock) {
       plan: (recipe, install) => planRecipe(recipe, installFacts(install), { ...applyPlanDeps(), ...('profileSupport' in managedProfileDeps(install) ? { profileSupport } : {}) }),
       status: (recipe, install, gameKey) => recipeApplyStatus(recipe, applyStatusDeps(gameKey, install)),
       hasRevertRecord: (recipeId, gameKey) => hasRevertRecord(applyJournalDeps(), recipeId, gameKey),
+      hasJournalRecord: (recipeId, gameKey) => hasJournalRecord(applyJournalDeps(), recipeId, gameKey),
       apply: async (recipe, install, gameKey, context, { automatic }) => {
         const deps = applyEngineDeps(gameKey);
         const result = await applyRecipe(recipe, installFacts(install), { ...deps, ...managedProfileDeps(install, gameKey), authority: context, automatic,

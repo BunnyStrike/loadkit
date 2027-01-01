@@ -219,7 +219,7 @@ it('never writes a signed recipe over the draft of it that a tester applied, unl
  const auto: RecipeEntry = { ...recipe, trust: 'official', steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
  deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
  deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
- const service = createQualifiedRecipeService({ ...deps, hasRevertRecord: id => id === 'draft:fix' });
+ const service = createQualifiedRecipeService({ ...deps, hasJournalRecord: id => id === 'draft:fix' });
  expect((await service.status({ ...request, recipe: auto })).automatable).toBe(false);
  expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false, reason: expect.stringContaining('draft') });
  expect(apply).not.toHaveBeenCalled();

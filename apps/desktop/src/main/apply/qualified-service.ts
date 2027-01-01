@@ -30,6 +30,8 @@ export interface QualifiedServiceDeps {
   status(recipe: RecipeEntry, install: InstalledGame, gameKey: string): Promise<RecipeApplyStatus>;
   /** A completed journal entry with backups exists for this recipe under this journal key. */
   hasRevertRecord?(recipeId: string, journalKey: string): boolean;
+  /** Any journal entry, one that still needs recovery included. */
+  hasJournalRecord?(recipeId: string, journalKey: string): boolean;
   apply(recipe: RecipeEntry, install: InstalledGame, gameKey: string, context: RecipeMutationContext | undefined,
     options: { automatic: boolean }): Promise<ApplyResult>;
 }
@@ -85,8 +87,8 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
       for (const file of fingerprints.keys()) fingerprints.set(file, await deps.fingerprint(install, file));
     } };
   }
-  /** A tester's applied draft of this same recipe. The signed one must not write over it unless a person says so. */
-  const draftApplied = (recipe: RecipeEntry, journalKey: string) => deps.hasRevertRecord?.(DRAFT_PREFIX + recipe.id, journalKey) === true;
+  /** A tester's draft of this same recipe wrote here, even if it stopped halfway. The signed one must not write over it unless a person says so. */
+  const draftApplied = (recipe: RecipeEntry, journalKey: string) => deps.hasJournalRecord?.(DRAFT_PREFIX + recipe.id, journalKey) === true;
   function reason(error: unknown) { return error instanceof Error ? error.message : 'The recipe could not be checked. Try refreshing Games.'; }
   return {
     async plan(input: QualifiedRequest): Promise<PlanRecipeResult> {
@@ -118,7 +120,7 @@ export function createQualifiedRecipeService(deps: QualifiedServiceDeps) {
             // by a person and unchanged since (the status compares the steps hash against the journal).
             const before = recipe.automaticApply === false ? await deps.status(recipe, install, journalKey) : null;
             const finishing = before?.installState === 'finishing' && !before.startedAutomatically;
-            if (draftApplied(recipe, journalKey)) return { ok: false as const, reason: 'Your own draft of this fix is applied here. Revert it first.' };
+            if (draftApplied(recipe, journalKey)) return { ok: false as const, reason: 'Your own draft of this fix changed this game. Restore it first.' };
             if (!isAutomaticRecipe(recipe, { finishingApplied: finishing }) || plan.planned.length === 0 || plan.manual.length > 0 || plan.refused.length > 0)
               return { ok: false as const, reason: 'This fix needs a person to apply it, so it was not applied automatically.' };
           }
