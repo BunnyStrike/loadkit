@@ -1,6 +1,7 @@
 // First on purpose: it takes Steam's input module out of the environment before Electron reads it.
 import { childProcessEnv, shouldOpenSteamKeyboard, steamInputModule, STEAM_KEYBOARD_URL } from './steam/steam-input-module';
 import { createRendererBoundary, rendererDocument, rendererPreferences } from './renderer-boundary';
+import { createFirstShow } from './first-show';
 import { createModLifetime } from './mods/lifetime';
 import { inspectModInstallation } from './mods/installation';
 import { createModService } from './mods/service';
@@ -1317,7 +1318,8 @@ function createWindow(): void {
   win.on('close', () => { clearTimeout(sizeSaveTimer); rememberSize(); });
 
   win.on('closed', () => { clearTimeout(sizeSaveTimer); if (activeWebContents === wc) activeWebContents = null; });
-  win.on('ready-to-show', () => {
+  const firstShow = createFirstShow(() => {
+    if (win.isDestroyed()) return;
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
     // fullscreen): `navigator.getGamepads()` returned four permanent nulls (`nonNull: 0`) while
@@ -1353,6 +1355,9 @@ function createWindow(): void {
       }, 1500);
     }
   });
+  win.on('ready-to-show', () => firstShow.painted());
+  wc.ipc.on('loadkit:inputListening', () => firstShow.inputListening());
+  win.on('closed', () => firstShow.cancel());
   // Re-fire on focus, at most once per 5s while already holding (steamInputArbiter): Steam
   // re-evaluates the active controller layout on focus changes, e.g. after the user opens the
   // Steam overlay/menu and returns to Loadkit. Never while another Steam game runs: that game owns
