@@ -10,7 +10,7 @@ const marker = z
   .object({
     installationId: z.string().regex(/^[a-f0-9]{64}$/),
     phase: z.enum(['awaiting-engine', 'observed-engine']),
-    attempt: z.string().uuid(),
+    attempt: z.guid(),
     boot: modBoot.optional(),
   })
   .strict();

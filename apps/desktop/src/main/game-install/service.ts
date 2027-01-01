@@ -19,7 +19,7 @@ import { managedGogRoute, routeForRelease, runnerHost, type ManagedGogRoute } fr
 const discoverySchema = z.object({
   buildId: z.string().min(1).max(200), folder_name: z.string().min(1).max(255),
   dependencies: z.array(z.string()).max(200), languages: z.array(z.string().regex(/^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/)).min(1).max(200),
-  size: z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() })),
+  size: z.record(z.string(), z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() })),
 });
 type Journal = Awaited<ReturnType<typeof openInstallJournal>>;
 type Downloader = ReturnType<typeof createGogDownloader>;

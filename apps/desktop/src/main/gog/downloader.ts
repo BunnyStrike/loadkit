@@ -62,7 +62,7 @@ async function verifyArtifact(artifact: GogBackendArtifact) {
 export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: string) {
   async function invoke(options: { jobId: string; request: unknown; credentials: GogCredentials; signal: AbortSignal;
     saveCredentials: (credentials: GogCredentials) => Promise<void>; progress?: (value: GogProgress) => void }, command: 'discover' | 'info' | 'download' | 'repair', installDir?: string) {
-    if (!z.string().uuid().safeParse(options.jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
+    if (!z.guid().safeParse(options.jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
     await verifyArtifact(artifact);
     const credentials = credentialSchema.parse(options.credentials);
     const configRoot = join(stateRoot, options.jobId);
@@ -122,7 +122,7 @@ export function createGogDownloader(artifact: GogBackendArtifact, stateRoot: str
      * Never kill a stale PID: it could have been reused. A live group blocks recovery.
      */
     async recover(jobId: string, accountId: string, saveCredentials: (credentials: GogCredentials) => Promise<void>) {
-      if (!z.string().uuid().safeParse(jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
+      if (!z.guid().safeParse(jobId).success || !isAbsolute(stateRoot)) throw new GogDownloadError('storage');
       const root = join(stateRoot, jobId), lock = join(root, 'backend.lock');
       let stale: { pid: number };
       try {

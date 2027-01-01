@@ -33,7 +33,7 @@ const sourceSchema = z.object({
 const entrySchema = z.object({
   id: z.string(), name: z.string(), url: z.string(),
   category: z.string(), subCategory: z.string().optional(),
-  art: z.record(resolvedAssetSchema).optional().default({}),
+  art: z.record(z.string(), resolvedAssetSchema).optional().default({}),
   sources: z.array(sourceSchema).optional(),
 });
 

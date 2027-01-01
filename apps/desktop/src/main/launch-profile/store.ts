@@ -31,10 +31,10 @@ const layerSchema = z.object({
     z.object({ kind: z.literal('recipe'), recipeId: z.string(), journalKey: z.string(), title: z.string().optional() }),
   ]),
   runner: z.string().optional(),
-  env: z.record(z.string().nullable()).optional(),
+  env: z.record(z.string(), z.string().nullable()).optional(),
   addArgs: z.array(z.string()).optional(),
   removeArgs: z.array(z.string()).optional(),
-  toggles: z.record(z.boolean()).optional(),
+  toggles: z.record(z.string(), z.boolean()).optional(),
   confirmedDowngrade: z.boolean().optional(),
 });
 const profileSchema = z.object({
@@ -44,8 +44,8 @@ const profileSchema = z.object({
   prefixTouchedOrder: z.number().optional(),
   lastSwitchBy: z.enum(['user', 'recipe']).optional(),
 });
-const envelopeSchema = z.object({ version: z.literal(1), profiles: z.record(z.unknown()) });
-const installationIdSchema = z.string().uuid();
+const envelopeSchema = z.object({ version: z.literal(1), profiles: z.record(z.string(), z.unknown()) });
+const installationIdSchema = z.guid();
 type Loaded = { profiles: Map<string, LaunchProfile>; dropped: string[]; hadDropped: boolean };
 
 const fail = (message: string): never => { throw new Error(message); };

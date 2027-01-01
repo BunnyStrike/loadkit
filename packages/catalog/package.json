@@ -27,7 +27,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "zod": "^4.6.5",
+    "zod": "^4.6.7",
     "sql.js": "1.13.0"
   },
   "devDependencies": {

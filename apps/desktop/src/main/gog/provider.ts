@@ -97,7 +97,7 @@ export function createGogProvider(fetcher: typeof fetch = fetch, now = Date.now)
           let name = `GOG game ${appId}`;
           try {
             const raw = await read(new URL(`https://gamesdb.gog.com/platforms/gog/external_releases/${appId}`), signal, { Authorization: `Bearer ${credentials.accessToken}`, ...(certificate ? { 'X-GOG-Library-Cert': certificate } : {}) });
-            const metadata = z.object({ title: z.record(z.string()) }).safeParse(raw);
+            const metadata = z.object({ title: z.record(z.string(), z.string()) }).safeParse(raw);
             const title = metadata.success ? metadata.data.title['en-US'] ?? metadata.data.title['*'] : undefined;
             if (title?.trim() && title.length <= 512) name = title.trim();
           } catch (error) {

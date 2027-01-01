@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { z } from 'zod';
 
 export const modBoot = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('linux'), id: z.string().uuid() }).strict(),
+  z.object({ kind: z.literal('linux'), id: z.guid() }).strict(),
   z.object({ kind: z.literal('windows'), id: z.string().regex(/^[1-9][0-9]{16,17}$/) }).strict(),
 ]);
 export type ModBoot = z.infer<typeof modBoot>;

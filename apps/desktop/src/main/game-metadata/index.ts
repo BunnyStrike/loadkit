@@ -72,6 +72,7 @@ export function parseSteamMetadata(
 ): StoreGameMetadata {
   const result = z
     .record(
+      z.string(),
       z.object({
         success: z.boolean(),
         data: z
@@ -135,7 +136,7 @@ export function createGameMetadata(
     try {
       const raw = await readFile(file, "utf8");
       if (raw.length > 8 * 1024 * 1024) return;
-      const values = z.record(metadataSchema).parse(JSON.parse(raw));
+      const values = z.record(z.string(), metadataSchema).parse(JSON.parse(raw));
       for (const [key, value] of Object.entries(values)) {
         if (/^(gog|steam|epic):[A-Za-z0-9._-]+$/.test(key))
           cache.set(key, {
