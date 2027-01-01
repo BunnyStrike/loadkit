@@ -70,3 +70,12 @@ it('sends exactly the file with the invite code, and only when asked', async () 
   f.fetcher.mockRejectedValueOnce(new Error('offline'));
   expect(await f.drafts.send('draft:synthetic-guide')).toEqual({ ok: false, error: 'network' });
 });
+
+it('adds a draft for several stores to each of those games', () => {
+  const f = setup(), draft = structuredClone(makeCatalog()) as any;
+  f.put('mine.json', draft);
+  const id = f.drafts.merge([])[0];
+  const merged = f.drafts.merge([catalogGame, { ...catalogGame, id: 'other' }, { ...catalogGame, id: 'apart', steamAppId: '999' }]);
+  expect(id.steamAppId).toBe('123');
+  expect(merged.map((g) => g.recipes.length)).toEqual([2, 2, 1]);
+});

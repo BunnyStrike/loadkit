@@ -3,7 +3,7 @@ import { init } from '@noriginmedia/norigin-spatial-navigation';
 import { expect, it, vi } from 'vitest';
 import type { RecipeEntry } from '@shared/types';
 import { fixCount } from '../lib/gameHelp';
-import { prepareRecipesForLaunch } from '../lib/prelaunch';
+import { needsPress, prepareRecipesForLaunch } from '../lib/prelaunch';
 import { installLoadkit } from '../test-utils/loadkit';
 import { FixesTab } from './game-details/FixesTab';
 import { SendDraft, TrustNote } from './RecipeTrust';
@@ -25,6 +25,8 @@ it('warns about an unverified recipe and not about the others', () => {
   expect(screen.getByRole('alert').textContent).toMatch(/has not checked or signed/);
   rerender(<TrustNote recipe={recipes[0]} />);
   expect(screen.queryByRole('alert')).toBeNull();
+  rerender(<TrustNote recipe={recipe('e')} />);
+  expect(screen.getByText('Unsigned catalog')).toBeTruthy(); // never "signed by Loadkit"
 });
 
 it('never applies or asks about an unverified recipe when a game starts', async () => {
@@ -44,4 +46,13 @@ it('sends a draft once on a press and says what went wrong', async () => {
   expect((await screen.findByRole('button', { name: 'Sent for review' }))).toBeTruthy();
   fireEvent.click(screen.getByRole('button'));
   expect(sendRecipeDraft).toHaveBeenCalledTimes(2);
+});
+
+it('knows when the rest of a recipe waits for a person', () => {
+  const [official, , draft, unknown] = recipes, applied = { canRevert: true };
+  expect(needsPress(official, { canRevert: false })).toBe(false);
+  expect(needsPress(draft, applied)).toBe(true);
+  expect(needsPress(unknown, { canRevert: false })).toBe(true);
+  expect(needsPress(unknown, applied)).toBe(false);
+  expect(needsPress(unknown, { ...applied, startedAutomatically: true })).toBe(true);
 });

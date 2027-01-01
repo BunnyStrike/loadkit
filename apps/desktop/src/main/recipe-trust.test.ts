@@ -91,3 +91,16 @@ it('ignores levels for another release, unsigned or older levels, and a changed 
   writeFileSync(f.path, 'damaged');
   expect(first(await f.open().read())).toBeTruthy();
 });
+
+it('never goes back to older levels, even after other releases pushed the newer ones out', async () => {
+  const f = await setup();
+  let app = f.open();
+  const offer = async (over: Partial<TrustPayload>) => { f.offer(await f.sign(over)); return first(await app.refresh()).trust; };
+  expect(await offer({ revision: 5 })).toBe('official');
+  expect(await offer({ revision: 6, recipes: [] })).toBeUndefined();
+  for (const c of ['a', 'b', 'c']) await offer({ coreApprovalSha256: c.repeat(64) });
+  expect(await offer({ revision: 5 })).toBeUndefined();
+  app = f.open(); // and after a restart
+  expect(await offer({ revision: 5 })).toBeUndefined();
+  expect(await offer({ revision: 6 })).toBe('official'); // the newest itself is welcome back
+});

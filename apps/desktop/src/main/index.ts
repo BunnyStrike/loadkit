@@ -172,7 +172,8 @@ import { registerTelemetryIpc } from './telemetry/ipc';
 import { buildTipContext } from './submission/context';
 import { createTipReporter, SUBMISSION_ENDPOINT } from './submission/reporter';
 import { registerSubmissionIpc } from './submission/ipc';
-import { createRecipeDrafts, DRAFT_PREFIX } from './recipe-drafts';
+import { createRecipeDrafts } from './recipe-drafts';
+import { DRAFT_PREFIX } from '../shared/recipe-trust';
 import type { TipContext } from '../shared/submission';
 import { createMinecraftService } from './minecraft/index';
 import { tileShortcutSpec } from './minecraft/tiles';
@@ -2035,9 +2036,9 @@ if (!gotLock) {
       const finalRows = accountToken === auth.getToken() && accountRevision === steamAccount.getEpoch() && gogRevision === gogAccount.getEpoch() && epicRevision === epicAccount.getEpoch()
         ? enriched : joinLibrary(scanRecipeInstalls().installed, games, deviceClass);
       const attached = attachCatalogStatus(finalRows, catalogView.status);
-      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf).
+      // Fixes in a read-only catalog are guidance Loadkit cannot apply, so they never count (same rule as Home's shelf). Nor do a tester's drafts.
       statusLibrary = attached.map(entry => ({ key: libraryGameKey(entry), name: libraryIdentity(entry).name,
-        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.map(recipe => recipe.id) }));
+        recipeIds: entry.catalogStatus?.mode === 'read-only' ? [] : entry.applicableRecipes.filter(recipe => recipe.trust !== 'unverified').map(recipe => recipe.id) }));
       statusLibraryByKey = new Map(statusLibrary.map(row => [row.key, row]));
       statusOwners = { gog: session?.userId, epic: epicOwnerId };
       invalidateGameStatuses();

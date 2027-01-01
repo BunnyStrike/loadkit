@@ -419,6 +419,8 @@ export interface RecipeApplyStatus {
    *  first launch can now be planned: the automatic apply may finish it. Reported with
    *  `installState: 'finishing'`. */
   resumable?: boolean;
+  /** No person ever applied these steps, Loadkit did: only a trust level may finish them. */
+  startedAutomatically?: boolean;
 }
 
 export interface PlanRecipeApplyResult {

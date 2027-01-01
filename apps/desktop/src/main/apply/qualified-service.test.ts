@@ -201,3 +201,27 @@ it('applies by itself with a signed level, and never an unverified recipe, whate
   expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
  }
 });
+
+it('a recipe Loadkit started by itself does not finish by itself once its level is gone', async () => {
+ const { deps, apply, service } = setup();
+ const auto: RecipeEntry = { ...recipe, automaticApply: false, steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+ deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+ const finishing = { applied: false, canRevert: true, installState: 'finishing', removedSinceApplied: false, updatedUpstream: false, automatable: true, resumable: true };
+ deps.status.mockResolvedValue({ ...finishing, startedAutomatically: true } as never);
+ expect((await service.apply({ ...request, recipe: auto, automatic: true })).ok).toBe(false);
+ expect(apply).not.toHaveBeenCalled();
+ expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+});
+
+it('never writes a signed recipe over the draft of it that a tester applied, unless asked', async () => {
+ const { deps, apply } = setup();
+ const auto: RecipeEntry = { ...recipe, trust: 'official', steps: [{ kind: 'archive', artifact: { name: 'a', originUrl: 'https://x.example/a.zip', sha256: 'a'.repeat(64) } }] };
+ deps.games = async () => [{ id: 'game', name: 'Game', art: {}, steamAppId: '123', recipes: [auto] }];
+ deps.plan.mockReturnValue({ planned: [{}], refused: [], manual: [] } as never);
+ const service = createQualifiedRecipeService({ ...deps, hasRevertRecord: id => id === 'draft:fix' });
+ expect((await service.status({ ...request, recipe: auto })).automatable).toBe(false);
+ expect(await service.apply({ ...request, recipe: auto, automatic: true })).toMatchObject({ ok: false, reason: expect.stringContaining('draft') });
+ expect(apply).not.toHaveBeenCalled();
+ expect((await service.apply({ ...request, recipe: auto })).ok).toBe(true);
+});

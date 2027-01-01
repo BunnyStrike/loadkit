@@ -19,3 +19,16 @@ it('a keyed game switch cannot keep another games restore button during a pendin
   await act(async () => { resolve([]); });
   await waitFor(() => expect(window.loadkit.listRecipeRecovery).toHaveBeenLastCalledWith('steam:2'));
 });
+
+it('restoring saved changes keeps the recipe from applying itself again on the next Play', async () => {
+  window.localStorage.clear();
+  const revertRecipe = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
+  window.loadkit = { listRecipeRecovery: vi.fn(async () => [{ recipeId: 'old', appliedAt: 'date', recoveryNeeded: false }]), revertRecipe } as never;
+  render(<RecipeRecovery gameKey="gog:1" />);
+  const restore = async () => { fireEvent.click(await screen.findByRole('button', { name: 'Restore saved changes' })); fireEvent.click(screen.getByRole('button', { name: 'Confirm restore' })); };
+  const key = 'loadkit:auto-apply-suppressed:gog:1';
+  await restore(); await screen.findByRole('alert');
+  expect(window.localStorage.getItem(key)).toBeNull();
+  await restore();
+  await waitFor(() => expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual(['old']));
+});

@@ -79,6 +79,9 @@ export interface JournalRecord {
   gameKey: string;
   stepsHash: string;
   appliedAt: string;
+  /** These steps were first applied with nobody pressing Apply, on the strength of the recipe's trust level. Absent once
+   *  a person applied the same steps. Without that level the rest of such a recipe waits for a person. */
+  automatic?: true;
   changes: PlannedChange[];
   backups: FileBackup[];
   /** Optional for journals written before disk-state tracking shipped. */

@@ -1,12 +1,12 @@
 import { useState } from 'react';
 import { useFocusable } from '@noriginmedia/norigin-spatial-navigation';
 import type { RecipeEntry } from '@shared/types';
-import { DRAFT_SEND_ERRORS, NO_TRUST_LABEL, TRUST_LABELS, type RecipeDraftSendResult } from '@shared/recipe-trust';
+import { DRAFT_SEND_ERRORS, NO_TRUST_LABEL, TRUST_LABELS, UNSIGNED_LABEL, type RecipeDraftSendResult } from '@shared/recipe-trust';
 import { StatusChip, type StatusTone } from '@novalite/rig-ui';
 import { useFocusScroll } from '../lib/useFocusScroll';
 
-type Trusted = Pick<RecipeEntry, 'trust'>;
-const words = (recipe: Trusted) => (recipe.trust ? TRUST_LABELS[recipe.trust] : NO_TRUST_LABEL);
+type Trusted = Pick<RecipeEntry, 'trust' | 'automaticApply'>;
+const words = (recipe: Trusted) => (recipe.trust ? TRUST_LABELS[recipe.trust] : recipe.automaticApply === false ? NO_TRUST_LABEL : UNSIGNED_LABEL);
 const tone = (recipe: Trusted): StatusTone =>
   recipe.trust === 'official' ? 'accent' : recipe.trust === 'verified' ? 'info' : recipe.trust === 'unverified' ? 'danger' : 'neutral';
 

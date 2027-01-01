@@ -419,6 +419,32 @@ describe('automatic recipe policy', () => {
     expect(apply).not.toHaveBeenCalled();
   });
 
+  it('does not start a dismissed recipe by itself when it later gets a level, but does finish one', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    dismissAll('steam:1', ['a']);
+    const run = (installState: 'not-installed' | 'finishing', over = {}, entry = archiveRecipe('a', { trust: 'official' })) => prepareRecipesForLaunch([entry], {
+      gameKey: 'steam:1', installDir: '/games/a', apply,
+      status: async () => ({ applied: false, installState, removedSinceApplied: false, updatedUpstream: false, automatable: true, resumable: installState === 'finishing', ...over }),
+    });
+    expect(await run('not-installed')).toEqual({ pending: [], failures: [] });
+    expect(apply).not.toHaveBeenCalled();
+    await run('finishing');
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks instead of finishing a recipe that Loadkit started and that has no level any more', async () => {
+    const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));
+    const entry = archiveRecipe('a', { automaticApply: false });
+    const run = (startedAutomatically: boolean) => prepareRecipesForLaunch([entry], {
+      gameKey: 'steam:1', installDir: '/games/a', apply,
+      status: async () => ({ applied: false, canRevert: true, installState: 'finishing', removedSinceApplied: false, updatedUpstream: false, automatable: true, resumable: true, startedAutomatically }),
+    });
+    expect((await run(true)).pending).toEqual([entry]);
+    expect(apply).not.toHaveBeenCalled();
+    expect((await run(false)).pending).toEqual([]);
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
   it('applies once and then launches when no hand-required work remains', async () => {
     const launch = vi.fn(async () => ({ ok: true }));
     const apply = vi.fn(async () => ({ ok: true as const, appliedCount: 1, manualCount: 0 }));

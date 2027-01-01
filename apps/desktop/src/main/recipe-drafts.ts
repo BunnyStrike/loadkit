@@ -1,7 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseCatalogV2 } from '@rig/catalog/catalog-format-v2';
-import type { RecipeDraftSendResult } from '../shared/recipe-trust';
+import { DRAFT_PREFIX, type RecipeDraftSendResult } from '../shared/recipe-trust';
 import type { GameEntry } from '../shared/types';
 import { adaptCatalog } from './catalog-adapter';
 
@@ -11,7 +11,6 @@ import { adaptCatalog } from './catalog-adapter';
  * themselves, and go through the same checks and apply engine as a signed recipe, pinned downloads included.
  * `invite.txt` beside them holds the tester's invite code for sending one in.
  */
-export const DRAFT_PREFIX = 'draft:';
 export const RECIPE_SUBMISSION_ENDPOINT = 'https://api.getloadkit.com/api/v1/recipe-submissions';
 const MAX_FILES = 50, MAX_BYTES = 128 * 1024;
 const STORE_IDS = ['steamAppId', 'epicId', 'gogId', 'battleNetId'] as const;
@@ -70,9 +69,10 @@ export function createRecipeDrafts(deps: RecipeDraftDeps) {
     merge(games: readonly GameEntry[]): GameEntry[] {
       const out = [...games];
       for (const { game } of read()) {
-        const at = out.findIndex((g) => STORE_IDS.some((key) => game[key] !== undefined && g[key] === game[key]));
-        if (at < 0) out.push(game);
-        else out[at] = { ...out[at], recipes: [...out[at].recipes, ...game.recipes] };
+        // A draft can name several stores, and the catalog can hold those as separate games.
+        const same = (g: GameEntry) => STORE_IDS.some((key) => game[key] !== undefined && g[key] === game[key]);
+        if (!out.some(same)) out.push(game);
+        else out.forEach((g, at) => { if (same(g)) out[at] = { ...g, recipes: [...g.recipes, ...game.recipes] }; });
       }
       return out;
     },

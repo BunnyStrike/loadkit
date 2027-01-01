@@ -4,7 +4,7 @@ import type { ApplyRecipeResult, PlanRecipeApplyResult, RecipeApplyStatus, Recip
 import { KNOWN_STEP_KINDS } from '@shared/types';
 import { FocusProvider } from '../lib/FocusProvider';
 import { useFocusScroll } from '../lib/useFocusScroll';
-import { suppressAutoApply } from '../lib/prelaunch';
+import { needsPress, suppressAutoApply } from '../lib/prelaunch';
 import { StatusChip } from '@novalite/rig-ui';
 import { applyStatusTone } from '../components/GameStateChip';
 import { Screen } from '../components/Screen';
@@ -289,7 +289,7 @@ const REVERT_FOCUS_KEY = 'recipe-revert';
 /** Header line reflecting `recipeApplyStatus` — not-applied / applied / updated-upstream. Text,
  *  not just a color chip: this is read by a screen reader too, and the three states need to be
  *  distinguishable in a bug report screenshot without relying on hue alone. */
-function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
+function ApplyStatusLine({ status, recipe }: { status: RecipeApplyStatus | null; recipe: RecipeEntry }) {
   if (!status) {
     return <p className="mt-3 text-[0.8em] text-muted-2" data-testid="recipe-apply-status">Checking whether this is already applied…</p>;
   }
@@ -303,8 +303,12 @@ function ApplyStatusLine({ status }: { status: RecipeApplyStatus | null }) {
   if (status.applied) return line(applyStatusTone('installed'), 'Installed');
   if (status.removedSinceApplied) return line(applyStatusTone('removed-since-applied'), 'Removed since applied');
   if (status.installState === 'partial') return line(applyStatusTone('partly-installed'), 'Partly installed');
-  if (status.installState === 'finishing') return line(applyStatusTone('finishing'), 'Finishing', 'Finishing a fix you applied — the game created its settings.');
-  if (status.installState === 'waiting-first-launch') return line(applyStatusTone('waiting-first-launch'), 'Waiting for first launch', 'Launch the game once so it creates its settings, then this will finish.');
+  if (status.installState === 'finishing') return line(applyStatusTone('finishing'), 'Finishing', needsPress(recipe, status)
+    ? 'The game created its settings. Press Apply to finish.'
+    : 'Finishing a fix you applied — the game created its settings.');
+  if (status.installState === 'waiting-first-launch') return line(applyStatusTone('waiting-first-launch'), 'Waiting for first launch', needsPress(recipe, status)
+    ? 'Launch the game once so it creates its settings, then press Apply to finish.'
+    : 'Launch the game once so it creates its settings, then this will finish.');
   if (status.installState === 'unknown') return line(applyStatusTone('unknown'), 'Install state unknown');
   return line(applyStatusTone('not-installed'), 'Not installed');
 }
@@ -536,7 +540,7 @@ export function RecipeView({ recipe, installDir, gameKey, onBack }: {
             else. `plan === null` means the mount-time planRecipeApply hasn't resolved yet — the
             button waits for it rather than showing something that might have to be replaced by a
             refusal a moment later. */}
-        <ApplyStatusLine status={status} />
+        <ApplyStatusLine status={status} recipe={recipe} />
         {plan && (
           <div className="mt-2 flex flex-wrap gap-2">
             {plan.refused.length === 0 && !previewOpen && (
