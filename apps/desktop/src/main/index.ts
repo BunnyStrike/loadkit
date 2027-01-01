@@ -1154,8 +1154,17 @@ function applyAppMenu(windowed: boolean): void {
 function applyPresentation(v: Presentation): void {
   writePresentationOverride(app.getPath('userData'), v);
   const platform = detectPlatform(process.platform, process.env, os.cpus(), screen.getPrimaryDisplay(), readDmiProductName());
-  const wantFullscreen = resolveWindowMode({ env: process.env, platform, override: v }).fullscreen;
+  const mode = resolveWindowMode({ env: process.env, platform, override: v, savedSize: readWindowSize(app.getPath('userData')) });
+  const wantFullscreen = mode.fullscreen;
   for (const w of BrowserWindow.getAllWindows()) {
+    // A window that started full screen on Linux would shrink to the display's size (hiddenStart), and that would be
+    // saved as the size someone chose.
+    if (!mode.fullscreen && process.platform === 'linux' && w.isFullScreen()) {
+      // The desktop restores its own size a moment after this event, so this comes after that, and before `rememberSize`.
+      w.once('leave-full-screen', () => setTimeout(() => {
+        if (!w.isDestroyed() && !w.isFullScreen()) w.setSize(mode.width, mode.height);
+      }, 200));
+    }
     w.setFullScreen(wantFullscreen);
     // Keep resizability in sync with the mode so a fullscreen->Desktop-window toggle is
     // immediately resizable (not stuck non-resizable until the next launch re-derives it).
@@ -1279,7 +1288,8 @@ function createWindow(): void {
   const win = new BrowserWindow({
     show: false,
     ...start.options,
-    resizable: !mode.fullscreen,
+    // A fixed size pins the window at the size it has now, so one that goes full screen later is fixed after that.
+    resizable: !mode.fullscreen || start.fullscreenOnShow,
     // Matches the app shell's dark background token so the frame isn't a flash of white/black
     // before the renderer paints, in either presentation.
     backgroundColor: '#0b0d11',
@@ -1323,7 +1333,10 @@ function createWindow(): void {
   const firstShow = createFirstShow(() => {
     if (win.isDestroyed()) return;
     shown = true;
-    if (start.fullscreenOnShow) win.setFullScreen(true);
+    if (start.fullscreenOnShow) {
+      win.once('enter-full-screen', () => { if (!win.isDestroyed()) win.setResizable(false); });
+      win.setFullScreen(true);
+    }
     win.show();
     // Measured 2026-07-30 via CDP on a real Valve Steam Machine (Steam Game Mode/gamescope,
     // fullscreen): `navigator.getGamepads()` returned four permanent nulls (`nonNull: 0`) while
