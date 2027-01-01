@@ -32,6 +32,7 @@ const epicJob = (): InstallJob => ({ ...gogJob(), identity: { store: 'epic', gam
 let dir: string;
 let store: LaunchProfileStore;
 let launched = false;
+let communityFix: { hasFix: boolean } | undefined;
 let switchRunner: ReturnType<typeof vi.fn>;
 function make() {
   return createLaunchProfileService({
@@ -39,6 +40,7 @@ function make() {
     findJob: async (kind, gameId) => (current.identity.store === kind && current.identity.gameId === gameId ? current : undefined),
     refresh: () => current,
     isLaunched: () => launched,
+    communityFix: async () => communityFix,
     switchRunner: switchRunner as never,
   });
 }
@@ -47,6 +49,7 @@ beforeEach(async () => {
   store = createLaunchProfileStore(path.join(dir, 'profiles.json'));
   current = gogJob();
   launched = false;
+  communityFix = undefined;
   switchRunner = vi.fn(async (job: InstallJob, releaseId: string) => {
     current = gogJob(releaseId);
     return { job: current, preparedOrder: metadata.find(m => m.releaseId === releaseId)!.order };
@@ -64,6 +67,17 @@ describe('view', () => {
     ]);
     expect(view!.toggles.find(t => t.id === 'fsr4-upgrade')).toMatchObject({ supported: false, on: false });
     expect(view!.toggles.find(t => t.id === 'mangohud')).toMatchObject({ supported: true, on: false });
+  });
+
+  it('lists community fixes, on by default, only for a game Proton knows, and keeps the choice to turn them off', async () => {
+    const of = (v: { toggles: { id: string }[] } | null) => v!.toggles.find(t => t.id === 'community-fixes');
+    const unknown = await make().view('gog', '1207');
+    expect(of(unknown)).toBeUndefined(); expect(unknown!.communityFix).toBeUndefined();
+    communityFix = { hasFix: true };
+    const known = await make().view('gog', '1207');
+    expect(of(known)).toMatchObject({ supported: true, on: true, source: 'Default' }); expect(known!.communityFix).toEqual({ hasFix: true });
+    expect(of(await make().setUser('gog', '1207', { toggles: { 'community-fixes': false } }))).toMatchObject({ on: false, source: 'You' });
+    expect((await make().effectiveForLaunch(current))!.toggles['community-fixes']).toMatchObject({ value: false });
   });
 
   it('describes a managed Epic installation and returns null for an unknown game', async () => {

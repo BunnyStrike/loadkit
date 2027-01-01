@@ -129,6 +129,16 @@ describe('LaunchSettings', () => {
     await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { toggles: { mangohud: true } }, undefined));
   });
 
+  it('says when a community fix is in use and turns it off', async () => {
+    const withFix = (on: boolean) => view({ communityFix: { hasFix: true }, toggles: [{ id: 'community-fixes', label: 'Community Proton fixes', supported: true, on, source: 'Default' }, ...view().toggles] });
+    setUser.mockResolvedValue({ ok: true, view: withFix(false) });
+    await mount(withFix(true));
+    expect(screen.getByText(/community fix for this game/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Community Proton fixes' }));
+    await waitFor(() => expect(setUser).toHaveBeenCalledWith('gog', '123', { toggles: { 'community-fixes': false } }, undefined));
+    expect(await screen.findByText(/Off for this game/)).toBeTruthy();
+  });
+
   it('downgrade: confirm copy, Use it anyway re-calls with allowDowngrade, Cancel drops it', async () => {
     await mount();
     fireEvent.click(screen.getByRole('radio', { name: 'Proton 9' }));

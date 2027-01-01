@@ -1,4 +1,4 @@
-import { effectiveProfile, TOGGLES, validateLayer, type EffectiveProfile, type LaunchProfile, type LayerError, type ProfileLayer } from '../../shared/launch-profile';
+import { COMMUNITY_FIXES, effectiveProfile, TOGGLES, validateLayer, type EffectiveProfile, type LaunchProfile, type LayerError, type ProfileLayer } from '../../shared/launch-profile';
 import type { LaunchProfileStore as StoreKind, LaunchProfileView, UserLayerInput } from '../../shared/launch-profile-api';
 import type { InstallJob } from '../game-install/journal';
 import type { RunnerRegistry } from '../runtime/registry';
@@ -53,6 +53,8 @@ export interface LaunchProfileServiceDependencies {
   isLaunched(jobId: string): boolean;
   /** Must be backed by switchInstallationRunner. */
   switchRunner(job: InstallJob, releaseId: string, options: SwitchOptions, signal?: AbortSignal): Promise<{ job: InstallJob; preparedOrder: number }>;
+  /** What the installed Proton build knows about the game. Must be backed by the runner service's communityFix. */
+  communityFix?(job: InstallJob): Promise<{ hasFix: boolean } | undefined>;
   /** Heals an interrupted earlier runner switch under the installation lease (no-op when consistent). Must be backed by
    *  reconcileInstallationRunner. Best effort: a failure never stops a launch. */
   reconcile?(job: InstallJob): Promise<void>;
@@ -122,17 +124,18 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     const pendingRunner = chooser && wanted && wanted !== currentRelease(job) && runnerKnown(wanted)
       && d.registry.byReleaseId(wanted)?.adapterId === 'umu' ? wanted : undefined;
     const runnerId = effective.runner?.value ?? currentRelease(job);
-    const toggles = TOGGLES.map(def => {
+    const fix = await d.communityFix?.(job).catch(() => undefined);
+    const toggles = TOGGLES.filter(def => def.id !== COMMUNITY_FIXES || fix).map(def => {
       const found = effective.toggles[def.id];
       return { id: def.id, label: def.label, supported: !def.requires || capabilities(runnerId).includes(def.requires),
-        on: found?.value === true && found.supported, source: sourceLabel(found?.source) };
+        on: found ? found.value && found.supported : def.defaultOn === true, source: sourceLabel(found?.source) };
     });
     const queued = [...(pending.get(job.id) ?? []), ...(storeNotice ? [storeNotice] : [])];
     const [notice, ...rest] = queued;
     if (rest.length > 0) pending.set(job.id, rest); else pending.delete(job.id);
     return { installationId: job.id, effective, userLayer, runners, ...(pendingRunner ? { pendingRunner } : {}),
       ...(job.selection?.layout === 'legacy' ? { runnerPickerDisabled: LEGACY_RUNNER_TEXT } : {}),
-      toggles, ...(notice ? { notice } : {}), editable: !busy(job) };
+      toggles, ...(fix ? { communityFix: { hasFix: fix.hasFix } } : {}), ...(notice ? { notice } : {}), editable: !busy(job) };
   }
 
   async function view(store: StoreKind, gameId: string, installDir?: string) {

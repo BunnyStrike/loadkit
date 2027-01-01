@@ -12,4 +12,9 @@ describe('profileHash', () => {
     expect(profileHash(a)).not.toBe(profileHash(eff({ A: '1', B: '3' })));
     expect(profileHash(a)).toMatch(/^[0-9a-f]{64}$/);
   });
+  it('changes only when community fixes are turned off', () => {
+    const withFixes = (on: boolean) => effectiveProfile({ installationId: 'i', layers: [{ source: { kind: 'user' }, toggles: { 'community-fixes': on } }] }, () => []);
+    expect(profileHash(withFixes(true))).toBe(profileHash(eff({})));
+    expect(profileHash(withFixes(false))).not.toBe(profileHash(eff({})));
+  });
 });
