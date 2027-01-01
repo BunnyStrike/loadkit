@@ -3,8 +3,9 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { APPIMAGE, MAC, SHA, V, deps, feed, hash, puts, setUp, tearDown, world } from './fixtures/release-world';
-import { promote, rewriteSite, withShare, type PromoteOptions } from './promote-release';
+import { promote, rewriteSite, type PromoteOptions } from './promote-release';
 import { publish } from './publish-release';
+import { withShare } from './release-bucket';
 
 const SITE = `export const LOADKIT_VERSION = "1.2.2";
   fileName: "Loadkit-x86_64.AppImage",
@@ -29,7 +30,11 @@ describe('promote', () => {
     expect(stable('mac')).toBe(`${feed(MAC)}stagingPercentage: 10\n`);
     await go(50);
     expect(stable()).toContain('stagingPercentage: 50');
-    expect(puts()).toEqual(['linux', 'mac', 'linux', 'mac'].map(os => `put releases/latest-${os}.yml`));
+    expect(puts()).toEqual([
+      'feeds/1.2.2-linux.yml', 'good-linux.txt', 'feeds/1.2.2-mac.yml', 'good-mac.txt', 'latest-linux.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-mac.yml',
+    ].map(n => `put releases/${n}`));
+    expect(world.bucket.get('releases/feeds/1.2.2-linux.yml')).toBe(feed(['x'], '1.2.2'));
+    expect(world.bucket.get('releases/good-linux.txt')).toBe('1.2.2\n');
     world.calls = [];
     await go(100);
     expect(stable()).toBe(feed([APPIMAGE]));

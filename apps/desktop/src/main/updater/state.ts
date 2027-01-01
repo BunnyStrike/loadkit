@@ -34,7 +34,7 @@ function versionParts(v: string): number[] {
   return v.split('.').map((p) => Number.parseInt(p, 10) || 0);
 }
 
-export function isNewer(candidate: string, baseline: string): boolean {
+function isNewer(candidate: string, baseline: string): boolean {
   const a = versionParts(candidate);
   const b = versionParts(baseline);
   for (let i = 0; i < Math.max(a.length, b.length); i += 1) {

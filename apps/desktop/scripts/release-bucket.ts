@@ -1,19 +1,24 @@
 /**
- * What release:publish (to beta) and release:promote (to stable) share: the names in the bucket, the checks on what is
- * already published, and the controller suite gate.
+ * What release:publish (to beta), release:promote (to stable) and release:rollback share: the names in the bucket, the
+ * checks on what is already published, and the controller suite gate.
  *
  * In the bucket, under releases/:
  *   Loadkit-<version>...        the files, uploaded once and never replaced
  *   feeds/<version>-<os>.yml    that version's update feed as it was built, never replaced. Written last, once the build is live in
  *                               beta, so it also proves that the build got there. Promoting copies it
+ *   feeds/<version>-<os>.withdrawn
+ *                               there once that version was rolled back, so it can't be published or promoted again
  *   beta-<os>.yml               the beta channel: always the newest build
  *   latest-<os>.yml             the stable channel. `stagingPercentage` in it is the share of installs that get the build.
  *                               Versions without channels read this one too, and follow the share as well
+ *                               `withdrawn` lists the versions an install has to leave, whatever its share, also for an older one
+ *   good-<os>.txt               the versions stable had for everyone before the one it offers now. Rollback goes to the newest.
+ *                               Pausing or rolling back a version takes it out
  *   Loadkit-x86_64.AppImage...  the website's downloads: the last build that is stable for everyone
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 // @ts-expect-error plain .mjs helper without types
 import { parseFeed } from './release-files.mjs';
 
@@ -41,7 +46,7 @@ export interface Platform {
   /** The feed's name in the release folder. */
   feed: string;
   /** Keys in the bucket. */
-  beta: string; stable: string;
+  beta: string; stable: string; good: string; withdrawn: string;
   /** Written once, like the versioned files. */
   saved: Upload;
   versioned: Upload[];
@@ -59,7 +64,8 @@ export function plan(version: string, only?: Os): Platform[] {
   const appImage = `Loadkit-${version}.AppImage`;
   const platform = (os: Os, files: Upload[], downloads: Upload[]): Platform => {
     const feed = `latest-${os}.yml`;
-    return { os, feed, saved: up(feed, 'text/yaml', `feeds/${version}-${os}.yml`), beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, versioned: files, downloads };
+    return { os, feed, saved: up(feed, 'text/yaml', `feeds/${version}-${os}.yml`), beta: `${PREFIX}/beta-${os}.yml`, stable: `${PREFIX}/${feed}`, good: `${PREFIX}/good-${os}.txt`,
+      withdrawn: `${PREFIX}/feeds/${version}-${os}.withdrawn`, versioned: files, downloads };
   };
   return [
     platform('linux', [up(appImage, BINARY)], [up(appImage, BINARY, 'Loadkit-x86_64.AppImage')]),
@@ -121,9 +127,11 @@ export async function readObject(d: ReleaseDeps, Key: string): Promise<Buffer | 
   return got && Buffer.from(await got.Body.transformToByteArray());
 }
 
+export interface Feed { text: string; version: string; share: number; withdrawn: string[] }
+
 /** A channel's feed, or null when it was never published. `share` is NaN if the feed has one that makes no sense. From the bucket, not the public address, which can answer with an
  *  older cached copy. */
-export async function readFeed(d: ReleaseDeps, key: string): Promise<{ text: string; version: string; share: number } | null> {
+export async function readFeed(d: ReleaseDeps, key: string): Promise<Feed | null> {
   const name = key.slice(PREFIX.length + 1);
   const bytes = await readObject(d, key);
   if (!bytes) {
@@ -133,17 +141,17 @@ export async function readFeed(d: ReleaseDeps, key: string): Promise<{ text: str
     return null;
   }
   const text = bytes.toString('utf8');
-  const { version, stagingPercentage } = parseFeed(text) as { version?: string; stagingPercentage?: string };
+  const { version, stagingPercentage, withdrawn = '' } = parseFeed(text) as { version?: string; stagingPercentage?: string; withdrawn?: string };
   if (!version || !/^\d+\.\d+\.\d+$/.test(version)) throw new Error(`the published ${name} names no version`);
   const share = stagingPercentage === undefined ? 100 : Number(stagingPercentage);
-  return { text, version, share: Number.isInteger(share) && share >= 0 && share <= 100 ? share : NaN };
+  return { text, version, share: Number.isInteger(share) && share >= 0 && share <= 100 ? share : NaN, withdrawn: withdrawn.split(' ').filter(Boolean) };
 }
 
 /** Uploads one object, or says that it would. A name that is written again each release must not be served from an old
- *  cached copy; one that is written once carries its hash, so a later run can tell it is the same file. */
+ *  cached copy. All carry their hash, so a later run can tell which file is there. */
 export async function put(d: ReleaseDeps, dryRun: boolean | undefined, u: { key: string; type: string }, Body: Buffer | string, once = false): Promise<void> {
   if (dryRun) return d.log(`would upload ${u.key}`);
-  const extra = once ? { Metadata: { sha256: sha256(Body as Buffer) } } : { CacheControl: 'no-cache' };
+  const extra = { Metadata: { sha256: sha256(Buffer.from(Body)) }, ...(once ? {} : { CacheControl: 'no-cache' }) };
   await d.s3.send(new PutObjectCommand({ Bucket: d.env.LOADKIT_RELEASE_BUCKET!, Key: u.key, Body, ContentType: u.type, ...extra }));
   d.log(`uploaded ${u.key}`);
 }
@@ -152,6 +160,68 @@ export async function live(d: ReleaseDeps, key: string, method: 'GET' | 'HEAD'):
   const res = await d.fetch(`${DOWNLOADS}/${key}`, { method, cache: 'no-store' });
   if (!res.ok) throw new Error(`${DOWNLOADS}/${key} answered ${res.status}`);
   return res;
+}
+
+/** Sets a line of a feed, or takes it out. */
+function withLine(feed: string, key: string, value: string | null): string {
+  const rest = feed.replace(new RegExp(`^${key}:.*\\n?`, 'm'), '').trimEnd();
+  return value === null ? `${rest}\n` : `${rest}\n${key}: ${value}\n`;
+}
+
+/** electron-updater gives each install a fixed place from 0 to 100 and updates it when that is below the percentage, so
+ *  raising the share keeps everyone who was already in. No line means everyone. */
+export const withShare = (feed: string, share: number) => withLine(feed, 'stagingPercentage', share === 100 ? null : String(share));
+/** The app leaves these versions as soon as it sees this line (src/main/updater/index.ts). */
+export const withWithdrawn = (feed: string, versions: string[]) => withLine(feed, 'withdrawn', versions.length > 0 ? versions.join(' ') : null);
+
+export async function readGood(d: ReleaseDeps, p: Platform): Promise<string[]> {
+  return ((await readObject(d, p.good))?.toString('utf8') ?? '').split(/\s+/).filter(Boolean);
+}
+
+export async function putGood(d: ReleaseDeps, dryRun: boolean | undefined, p: Platform, versions: string[]): Promise<void> {
+  await put(d, dryRun, { key: p.good, type: 'text/plain' }, `${versions.join(' ')}\n`);
+}
+
+/** The hash a file was uploaded with, if it is there and has one. */
+export async function storedSha(d: ReleaseDeps, Key: string): Promise<string | undefined> {
+  return (await orMissing(d.s3.send(new HeadObjectCommand({ Bucket: d.env.LOADKIT_RELEASE_BUCKET!, Key }))))?.Metadata?.sha256;
+}
+
+export async function refuseWithdrawn(d: ReleaseDeps, p: Platform, version: string): Promise<void> {
+  if (await readObject(d, p.withdrawn)) throw new Error(`${version} was rolled back for ${p.os}. Release a new version`);
+}
+
+export async function putFeeds(feeds: Map<string, string>, dryRun: boolean | undefined, d: ReleaseDeps): Promise<void> {
+  for (const [key, text] of feeds) await put(d, dryRun, { key, type: 'text/yaml' }, text);
+  if (dryRun) return;
+  for (const [key, text] of feeds) {
+    if ((await (await live(d, key, 'GET')).text()) !== text) throw new Error(`${key} is not live yet, probably an old cached copy. Run this again`);
+  }
+}
+
+/** The file as it is in the bucket now, if it is still the one its feed describes. */
+export async function readRelease(d: ReleaseDeps, name: string, feed: string): Promise<Buffer> {
+  const bytes = await readObject(d, `${PREFIX}/${name}`);
+  if (!bytes || sha512(bytes) !== feedFiles(feed).find((f) => f.url === name)?.sha512) throw new Error(`${name} in the bucket is not the file its feed describes`);
+  return bytes;
+}
+
+/** Points the website's fixed names at these files, and answers their hashes. */
+export async function putDownloads(files: { upload: Upload; bytes: Buffer }[], dryRun: boolean | undefined, d: ReleaseDeps): Promise<Record<string, string>> {
+  const shas: Record<string, string> = {};
+  for (const { upload, bytes } of files) {
+    const name = upload.key.slice(PREFIX.length + 1);
+    shas[name] = sha256(bytes);
+    await put(d, dryRun, upload, bytes);
+    await put(d, dryRun, { key: `${upload.key}.sha256`, type: 'text/plain' }, `${shas[name]}  ${name}\n`);
+  }
+  if (!dryRun) {
+    for (const [name, sha] of Object.entries(shas)) {
+      const text = await (await live(d, `${PREFIX}/${name}.sha256`, 'GET')).text();
+      if (!text.startsWith(sha)) throw new Error(`the feeds are right, but ${name} is still served from an old copy. Clear the cache, or run this again later`);
+    }
+  }
+  return shas;
 }
 
 export function realDeps(): ReleaseDeps {
