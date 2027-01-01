@@ -14,8 +14,8 @@ const games = z
   .refine((values) => new Set(values.map((g) => g.appId)).size === values.length);
 export const snapshotSchema = z
   .object({
-    revision: z.string().uuid().nullable(),
-    connection: identity.extend({ generation: z.string().uuid() }).nullable(),
+    revision: z.guid().nullable(),
+    connection: identity.extend({ generation: z.guid() }).nullable(),
     games,
     receivedAt: z.string().datetime().nullable(),
   })
@@ -25,7 +25,7 @@ export const snapshotSchema = z
 export type GogSnapshot = z.infer<typeof snapshotSchema>;
 const writeSchema = z
   .object({
-    expectedRevision: z.string().uuid().nullable(),
+    expectedRevision: z.guid().nullable(),
     connection: identity,
     games,
     replace: z.boolean(),
@@ -102,7 +102,7 @@ export function createGogCloudClient({
     write: (token: string, data: GogWrite) => request(token, 'PUT', inputSchema.parse(data)),
     disconnect: (token: string, expectedRevision: string | null) =>
       request(token, 'DELETE', {
-        expectedRevision: z.string().uuid().nullable().parse(expectedRevision),
+        expectedRevision: z.guid().nullable().parse(expectedRevision),
       }),
   };
 }

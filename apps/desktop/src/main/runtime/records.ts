@@ -6,10 +6,10 @@ const revision = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const localPath = z.string().min(1).max(4096).refine(value => value.startsWith('/') && !/[\x00-\x1f\x7f]/.test(value), 'Expected an absolute local path');
 /** Local pointer, never artifact authority: resolve exact identity in the built-in registry. */
 export const installationSelectionSchema = z.object({
-  schemaVersion: z.literal(1), installationId: z.string().uuid(), generation: revision,
+  schemaVersion: z.literal(1), installationId: z.guid(), generation: revision,
   releaseId: releaseIdSchema, manifestDigest: sha256Schema, instanceId: sha256Schema,
   configurationRevision: revision, configurationDigest: sha256Schema,
-  prefixId: z.string().uuid().optional(), layout: z.enum(['managed', 'legacy']),
+  prefixId: z.guid().optional(), layout: z.enum(['managed', 'legacy']),
 }).strict();
 export type InstallationSelection = z.infer<typeof installationSelectionSchema>;
 const metadata = z.record(z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/), z.string().min(1).max(1024))
@@ -30,7 +30,7 @@ export const runtimeInstanceSchema = z.object({
   dependencyObservations: observationsSchema,
 }).strict().superRefine((instance, context) => {
   if (instance.verificationLevel !== 'none' && !instance.verifiedAt)
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['verifiedAt'], message: 'Checked instances require a verification timestamp' });
+    context.addIssue({ code: 'custom', path: ['verifiedAt'], message: 'Checked instances require a verification timestamp' });
 });
 export type RuntimeInstance = z.infer<typeof runtimeInstanceSchema>;
 export type DependencyIdentity = { status: 'resolved'; instanceId: string } | { status: 'unresolved'; unresolvedDependencyIds: string[]; instanceId?: never };

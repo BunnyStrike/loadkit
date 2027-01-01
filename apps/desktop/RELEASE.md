@@ -49,10 +49,31 @@ that rests on downloading from your own runs.
 - The controller suite passed on a Steam Machine with this exact AppImage:
   `pnpm --filter @novalite/loadkit-desktop run device-suite --device <alias> --appimage <path>`. If the machine can't be
   reached, the release waits. It does not count as passed.
-- The signed Mac app opens from its `.dmg`.
+- The signed Mac app passes the [Mac check](#mac-check), done by hand on an Apple Silicon Mac. The controller suite only
+  runs on SteamOS.
 - The maintainer approves the release.
 
 How to run the suite and read its report: [RUNBOOK.md](RUNBOOK.md#controller-suite).
+
+## Mac check
+
+About 10 minutes, with the signed `.dmg` from the release folder and a controller. If a step fails, the release waits.
+Write the version, the macOS version and the result on the release ticket.
+
+1. **Install:** open the `.dmg`, drag LoadKit to Applications and start it. macOS shows no "unidentified developer" or
+   "damaged" warning.
+2. **Version and login:** Settings shows the new version. You are still signed in, and your library and artwork load.
+3. **Controller:** connect it, then reach the library, a game page, Settings and back without touching the mouse or keyboard.
+   Turn the controller off and on again: it still works.
+4. **Launch:** start one Steam game and, if you have one installed through LoadKit, one GOG game. Each opens and takes
+   controller input. Quit the game: LoadKit comes back, and the controller works in it.
+5. **Quit:** quit LoadKit. It is gone from the Dock and from Activity Monitor. Start it once more.
+
+After publishing to beta, and before promoting:
+
+6. **Update:** on a Mac with the previous version and **Settings > Beta features** on, let LoadKit download the update and
+   press "Restart to update". It opens as the new version, still signed in. 0.1.58 and older can't do this step, because they
+   never read the beta channel.
 
 ## Publish to beta
 
@@ -88,6 +109,9 @@ release a new version.
 with `--force`. Keep the AppImage: a rebuilt one is refused.
 
 ## Promote to stable
+
+**For v1:** it stays in beta for at least 2 weeks with no crash and no stuck-controller report. The 2 weeks start when the
+beta build is published. If a crash or a stuck controller needs a fix, they start again with the build that has the fix.
 
 When the build has held up in beta and the maintainer agrees, give it to a share of installs, then to everyone:
 

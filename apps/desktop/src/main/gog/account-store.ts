@@ -8,7 +8,7 @@ export const gogRecordSchema = z.object({
   credentials: credentialSchema, username: z.string().min(1).max(200),
   games: z.array(ownedGogSchema).max(100000), lastSyncedAt: z.string().datetime().nullable(),
   status: z.enum(['ready', 'never', 'error', 'expired']),
-  cloudGeneration: z.string().uuid().optional(),
+  cloudGeneration: z.guid().optional(),
 });
 export type GogRecord = z.infer<typeof gogRecordSchema>;
 export interface GogAccountStore { available(): boolean; read(): GogRecord | null; write(record: GogRecord): void; clear(): void }

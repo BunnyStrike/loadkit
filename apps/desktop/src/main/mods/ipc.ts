@@ -11,7 +11,7 @@ interface Ipc {
 export function registerModsIpc(ipc: Ipc, service: ModsMainApi, trusted: (id: number) => boolean, playRequests?: { rendererReady(): void }): void {
   const id = z.string().regex(/^[a-f0-9]{64}$/),
     mod = z.string().regex(MOD_ID_PATTERN),
-    token = z.string().uuid();
+    token = z.guid();
   function bind<T extends unknown[]>(name: string, schema: z.ZodType<T>, fn: (...args: T) => unknown) {
     ipc.handle(`loadkit:mods:${name}`, (event, ...args) => {
       if (!trusted(event.sender.id) || event.senderFrame !== event.sender.mainFrame)

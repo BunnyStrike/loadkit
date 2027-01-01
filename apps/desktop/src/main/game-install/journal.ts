@@ -49,13 +49,13 @@ export interface DamagedInstallSummary extends InstallRecovery {
   index: number; id?: string; loadkitUserId?: string; storeAccountId?: string; gameId?: string; name?: string;
 }
 const jobSchema = z.object({
-  id: z.string().uuid(), identity: installIdentitySchema, state: stateSchema,
+  id: z.guid(), identity: installIdentitySchema, state: stateSchema,
   attempt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), updatedAt: z.string().datetime(), launch: managedLaunchSchema.optional(),
   selection: installationSelectionSchema.optional(), selectionFinalized: z.boolean().optional(), recovery: installRecoverySchema.optional(),
 }).strict().superRefine((job, context) => {
-  if (job.selection && job.selection.installationId !== job.id) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Selection belongs to another installation.' });
-  if (job.selectionFinalized !== undefined && !job.selection) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Missing selection.' });
-  if ((job.state === 'ready') !== !!job.launch) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Only ready jobs have a launch route.' });
+  if (job.selection && job.selection.installationId !== job.id) context.addIssue({ code: 'custom', message: 'Selection belongs to another installation.' });
+  if (job.selectionFinalized !== undefined && !job.selection) context.addIssue({ code: 'custom', message: 'Missing selection.' });
+  if ((job.state === 'ready') !== !!job.launch) context.addIssue({ code: 'custom', message: 'Only ready jobs have a launch route.' });
 });
 export type InstallJob = z.infer<typeof jobSchema>;
 const envelopeSchema = z.object({ version: z.union([z.literal(1), z.literal(2)]), jobs: z.array(z.unknown()).max(1000) }).strict();
@@ -120,7 +120,7 @@ export async function openInstallJournal(file: string, options: { store?: 'gog' 
       if (version === 1 && (job.selection || job.recovery || job.selectionFinalized !== undefined)) throw new Error('Unexpected v2 metadata');
       jobs.push(job);
     } catch {
-      const id = z.string().uuid().safeParse(typeof row === 'object' && row !== null && 'id' in row ? row.id : undefined);
+      const id = z.guid().safeParse(typeof row === 'object' && row !== null && 'id' in row ? row.id : undefined);
       const identity = installIdentitySchema.safeParse(typeof row === 'object' && row !== null && 'identity' in row ? row.identity : undefined);
       const association = identity.success ? { loadkitUserId: identity.data.loadkitUserId, storeAccountId: identity.data.storeAccountId, gameId: identity.data.gameId, name: identity.data.name } : {};
       damaged.set(index, { index, ...(id.success ? { id: id.data } : {}), ...association, code: 'damaged-record',

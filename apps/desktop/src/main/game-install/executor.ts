@@ -17,7 +17,7 @@ export class InstallPlanChangedError extends Error {
   }
 }
 
-const sizeSchema = z.record(z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
+const sizeSchema = z.record(z.string(), z.object({ download_size: z.number().int().nonnegative(), disk_size: z.number().int().nonnegative() }));
 /** Reserve download + installed bytes, plus 1 GiB staging overhead. Unknown language fails closed. */
 export function gogRequiredBytes(info: unknown, language: string): number {
   const sizes = z.object({ size: sizeSchema }).parse(info).size;

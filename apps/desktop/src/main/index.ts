@@ -38,6 +38,7 @@ import { inspectGameFolder } from './game-storage';
 import { openInstallJournal, type InstallJob, type InstallJournal } from './game-install/journal';
 import { createManagedGogInstallService, createUnavailableManagedGogInstallService,
   type ManagedGogInstallService } from './game-install/service';
+import { createOwnerUpdates } from './game-install/owner-updates';
 import { registerManagedGameInstallIpc } from './game-install/ipc';
 import { launchManagedGogGame } from './game-install/launch';
 import { ensureGogBackend } from './gog/backend-provision';
@@ -1825,6 +1826,7 @@ if (!gotLock) {
       recordActivity({ kind, gameKey, title: gameTitle(gameKey, job.name),
         ...(kind !== 'install-finished' && job.message ? { detail: job.message } : {}) });
     };
+    const sendToOwner = createOwnerUpdates({ getToken: auth.getToken, getOwner: ownerOf, send: sendToLoadkitWindows });
     let managedGog: ManagedGogInstallService;
     let gogJobJournal: InstallJournal | undefined;
     let epicJobJournal: InstallJournal | undefined;
@@ -1849,13 +1851,13 @@ if (!gotLock) {
         verifyInstall: (job, downloader, options) => job.identity.contentPlatform === 'osx'
           ? verifyNativeMacGogInstall(job, installStateRoot, downloader, options)
           : verifyLinuxProtonGogInstall(job, installStateRoot, downloader, options),
-        onChanged: job => {
-          for (const window of BrowserWindow.getAllWindows())
-            if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:gameInstall:changed', job);
+        onChanged: (job, owner) => {
+          sendToOwner('loadkit:gameInstall:changed', job, owner);
           invalidateGameStatuses();
           noteJobTransition(job); scheduleJobsPush();
         },
       });
+      await managedGog.recoverLogins().catch(() => console.warn('[loadkit] could not check for leftover GOG logins'));
     } catch (error) {
       // A damaged journal must not make the rest of Loadkit unusable. Leave it untouched so it
       // can be inspected or recovered, hide its unverified launch routes, and fail install
@@ -1893,9 +1895,8 @@ if (!gotLock) {
         backend: epicBackend, heroic: epicHeroicDeps, processes: { listProcesses: listProcfsProcesses },
         ownProcessPaths: [join(app.getPath('userData'), 'loadkit', 'backends')],
         stateRoot: installStateRoot,
-        onChanged: job => {
-          for (const window of BrowserWindow.getAllWindows())
-            if (loadkitWindows.has(window.webContents.id)) window.webContents.send('loadkit:epicInstall:changed', job);
+        onChanged: (job, owner) => {
+          sendToOwner('loadkit:epicInstall:changed', job, owner);
           invalidateGameStatuses();
           noteJobTransition(job); scheduleJobsPush();
         },

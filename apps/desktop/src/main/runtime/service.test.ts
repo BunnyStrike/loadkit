@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile, chmod, stat, symlink } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { nativeEnvironment } from './environment';
 import { createRunnerService } from './service';
 import { createProcessService } from './process';
 import { NATIVE_RUNNER_RELEASE, RunnerRegistry, UMU_RUNNER_RELEASE } from './registry';
@@ -68,6 +69,11 @@ it('filters credentials from native launch environment while preserving normal h
   const plan = await service.planLaunch(f.job);
   expect(plan.env).toMatchObject({ HOME: '/home/user', PATH: '/usr/bin', XAUTHORITY: '/display' });
   expect(JSON.stringify(plan.env)).not.toContain('secret');
+});
+it('passes only known host variables to a native game, so secrets with ordinary names stay out', () => {
+  const kept = { HOME: '/home/user', PATH: '/usr/bin', TMPDIR: '/tmp/x', LANG: 'en_US.UTF-8', LC_CTYPE: 'UTF-8', XDG_RUNTIME_DIR: '/run/user/1', SDL_VIDEODRIVER: 'x11', MTL_HUD_ENABLED: '1' };
+  const dropped = { GITHUB_PAT: 'x', OPENAI_KEY: 'x', DATABASE_URL: 'x', SENTRY_DSN: 'x', NODE_OPTIONS: 'x', ELECTRON_RUN_AS_NODE: '1', DYLD_INSERT_LIBRARIES: 'x', STEAM_API_KEY: 'x', LOADKIT_API_BASE: 'x' };
+  expect(nativeEnvironment({ ...kept, ...dropped })).toEqual(kept);
 });
 it('launch appends transient args to the planned argv without changing job.launch', async () => {
   const f = await fixture();

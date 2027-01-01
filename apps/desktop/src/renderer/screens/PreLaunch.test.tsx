@@ -34,7 +34,7 @@ const status = (automatable: boolean): RecipeApplyStatus => ({
 
 const baseProps = () => ({
   entry,
-  loadStatus: vi.fn(async () => status(false)),
+  loadStatus: vi.fn(async (_recipe: RecipeEntry) => status(false)),
   applyRecipe: vi.fn(async () => ({ ok: true })),
   onLaunch: vi.fn(), onPlay: vi.fn(), onViewFixes: vi.fn(), onDismissed: vi.fn(), onDone: vi.fn(),
 });
