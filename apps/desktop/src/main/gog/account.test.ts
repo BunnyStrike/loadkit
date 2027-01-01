@@ -195,3 +195,14 @@ it('recovers a crash-left login without network, but never over a newer saved on
   s.setToken(null);
   await s.service.recoverLogins(async accountId => { expect(accountId).toBeNull(); });
 });
+
+it('touches no crash-left login while secure storage is unavailable', async () => {
+  const s = setup(); await connect(s);
+  s.store.available = () => false;
+  const recover = vi.fn(async () => {});
+  await expect(s.service.recoverLogins(recover)).rejects.toMatchObject({ code: 'storage' });
+  expect(recover).not.toHaveBeenCalled();
+  s.store.available = () => true;
+  await s.service.recoverLogins(recover);
+  expect(recover).toHaveBeenCalledWith('7', expect.any(Function));
+});

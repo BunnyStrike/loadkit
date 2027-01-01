@@ -88,6 +88,8 @@ export function createGogAccountService(deps: Dependencies): GogLocalApi & {
   return {
     clear, getEpoch: () => epoch,
     async recoverLogins(recover) {
+      // With the keychain locked, a connected account looks like none at all, and its login would be thrown away.
+      if (!deps.store.available()) throw new GogError('storage');
       if (operation) throw new GogError('busy');
       const controller = new AbortController(); operation = controller;
       try {
