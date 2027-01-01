@@ -80,6 +80,13 @@ describe('view', () => {
     expect((await make().effectiveForLaunch(current))!.toggles['community-fixes']).toMatchObject({ value: false });
   });
 
+  it('offers the community fixes choice while another build is pending, even if the installed one does not know the game', async () => {
+    await store.setUserLayer(A, { runner: NEW });
+    const view = await make().view('gog', '1207');
+    expect(view!.pendingRunner).toBe(NEW); expect(view!.communityFix).toEqual({});
+    expect(view!.toggles.find(t => t.id === 'community-fixes')).toMatchObject({ on: true });
+  });
+
   it('describes a managed Epic installation and returns null for an unknown game', async () => {
     current = epicJob();
     expect(await make().view('epic', 'Sugar')).toMatchObject({ installationId: A });

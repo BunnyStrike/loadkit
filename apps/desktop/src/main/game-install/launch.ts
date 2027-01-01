@@ -1,7 +1,7 @@
 import type { InstallJob } from './journal';
 import type { RunnerService } from '../runtime/service';
 import type { BeforeSpawn, RuntimeSpawn } from '../runtime/process';
-import type { EffectiveProfile } from '../../shared/launch-profile';
+import { COMMUNITY_FIXES, effectiveProfile, type EffectiveProfile } from '../../shared/launch-profile';
 import { runnerMetadata } from '../runtime/runner-metadata';
 import { LaunchBlockedError } from '../launch-profile/launch-blocked';
 interface Dependencies {
@@ -32,14 +32,18 @@ export async function recordRunSafely(job: InstallJob, d: Pick<Dependencies, 're
   catch { try { onFailure?.(); } catch { /* best effort */ } }
 }
 
-/** A profile that cannot be read launches without one. A LaunchBlockedError is different: the player asked for a Proton
+/** Stands in for a profile that cannot be read. Community fixes stay off: the player may have turned them off, and what a fix
+ *  installs stays in the prefix. */
+const unreadableProfile = (): EffectiveProfile => effectiveProfile({ installationId: '', layers: [{ source: { kind: 'user' }, toggles: { [COMMUNITY_FIXES]: false } }] }, () => []);
+
+/** A profile that cannot be read launches without its settings. A LaunchBlockedError is different: the player asked for a Proton
  *  build and it is not in place, so the launch stops (callers turn it into a failed result carrying its message). */
 export async function profileSafely(job: InstallJob, d: Pick<Dependencies, 'profile'>, onFailure?: () => void, signal?: AbortSignal): Promise<EffectiveProfile | undefined> {
   try { return await d.profile?.(job, signal); }
   catch (error) {
     if (error instanceof LaunchBlockedError) throw error;
     try { onFailure?.(); } catch { /* best effort */ }
-    return undefined;
+    return unreadableProfile();
   }
 }
 /** The notice (if any) the launch preparation left, never throwing. */

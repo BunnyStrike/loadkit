@@ -124,7 +124,8 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     const pendingRunner = chooser && wanted && wanted !== currentRelease(job) && runnerKnown(wanted)
       && d.registry.byReleaseId(wanted)?.adapterId === 'umu' ? wanted : undefined;
     const runnerId = effective.runner?.value ?? currentRelease(job);
-    const fix = await d.communityFix?.(job).catch(() => undefined);
+    // The next Play uses the pending build, which may not be downloaded yet: offer the choice without claiming what it knows.
+    const fix: LaunchProfileView['communityFix'] = pendingRunner ? {} : await d.communityFix?.(job).catch(() => undefined);
     const toggles = TOGGLES.filter(def => def.id !== COMMUNITY_FIXES || fix).map(def => {
       const found = effective.toggles[def.id];
       return { id: def.id, label: def.label, supported: !def.requires || capabilities(runnerId).includes(def.requires),
@@ -135,7 +136,7 @@ export function createLaunchProfileService(d: LaunchProfileServiceDependencies):
     if (rest.length > 0) pending.set(job.id, rest); else pending.delete(job.id);
     return { installationId: job.id, effective, userLayer, runners, ...(pendingRunner ? { pendingRunner } : {}),
       ...(job.selection?.layout === 'legacy' ? { runnerPickerDisabled: LEGACY_RUNNER_TEXT } : {}),
-      toggles, ...(fix ? { communityFix: { hasFix: fix.hasFix } } : {}), ...(notice ? { notice } : {}), editable: !busy(job) };
+      toggles, ...(fix ? { communityFix: fix.hasFix === undefined ? {} : { hasFix: fix.hasFix } } : {}), ...(notice ? { notice } : {}), editable: !busy(job) };
   }
 
   async function view(store: StoreKind, gameId: string, installDir?: string) {
