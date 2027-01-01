@@ -10,7 +10,8 @@ long way.
   (Game Mode or Desktop Mode).
 - **Share a game fix:** if a fix, patch or mod made a game work, or a game is broken with no fix,
   use [Send a tip](https://getloadkit.com/tip/) on the website. Fixes are tested on real hardware and
-  signed before they reach the catalog, so they are not added through pull requests here.
+  signed before they reach the catalog, so they are not added through pull requests here. The automated
+  checks they pass first are in [recipe-checks](apps/desktop/recipe-checks/README.md).
 - **Send code:** pick an open issue, or open one first for anything bigger than a small fix so we can
   agree on the approach before you spend time on it.
 

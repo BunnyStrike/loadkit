@@ -15,6 +15,7 @@
     "./cache-v3": "./src/cache-v3.ts",
     "./slug": "./src/slug.ts",
     "./content-checks": "./src/content-checks.ts",
+    "./recipe-check-report": "./src/recipe-check-report.ts",
     "./mods-format": "./src/mods-format.ts",
     "./protocol-mods": "./src/protocol-mods.ts",
     "./cache-mods": "./src/cache-mods.ts"

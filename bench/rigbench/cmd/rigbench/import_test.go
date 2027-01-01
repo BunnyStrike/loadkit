@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/bunnystrike/rigbench/internal/bundle"
 	"github.com/bunnystrike/rigbench/internal/metrics"
@@ -318,6 +319,9 @@ func TestDoImportSameLogTwiceDoesNotDuplicateTheIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Re-imported later, not within the same second.
+	importNow = func() time.Time { return time.Now().Add(time.Hour) }
+	t.Cleanup(func() { importNow = time.Now })
 	m2, _, err := doImport(fakeLinuxRoot(), o)
 	if err != nil {
 		t.Fatal(err)
